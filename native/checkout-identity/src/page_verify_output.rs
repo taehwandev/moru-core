@@ -7,6 +7,9 @@ use crate::page_verify_offline::probe as offline;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[path = "page_verify_verdict_groups.rs"]
+mod verdict_groups;
+
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     let mut fields = payload.as_object()?.len();
@@ -16,7 +19,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         let groups = groups.as_array()?;
         let floor = match mode {
             "floor" | "basic" => payload.get("floor")?,
-            "finalized" | "observer" => payload,
+            "finalized" | "verdict_groups" | "observer" => payload,
             _ => return None,
         };
         if !groups.iter().all(Value::is_string)
@@ -66,6 +69,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         }
         ("skipped", 5) => skipped(payload),
         ("finalized", 4) => finalized(payload),
+        ("verdict_groups", 4) => verdict_groups::resolve(payload),
         ("cli_plan", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if !(1..=4096).contains(&rows.len()) {

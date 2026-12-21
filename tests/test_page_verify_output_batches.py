@@ -61,24 +61,64 @@ class PageOutputBatchTests(unittest.TestCase):
             expected = verify.finalize(results, {})
         reply = [{"id": "0", "verdict": "fail", "basis": "contradicted", "reason": ""},
                  {"id": pointer, "verdict": "fail", "basis": "unverified", "reason": "unverified: input was not probed"},
-                 {"id": "2", "verdict": "fail", "basis": "unverified", "reason": "unverified: timeout"},
+                 {"id": "2", "verdict": "fail", "basis": "unverified", "reason": "unverified: "},
                  {"id": "3", "verdict": "fail", "basis": "unchecked", "reason": ""}]
+        for row, indices in zip(reply, [[0, *range(4, 4095)], [1, 4095], [2], [3]]):
+            row["indices"] = indices
         with patch.object(verify.NativeProbe, "request", return_value={"rows": reply}) as send:
             actual = verify.native_finalized(results, [], False)
             self.assertEqual(actual, expected)
             self.assertIs(actual[-1]["claim"], results[-1]["claim"])
             send.assert_called_once()
             wire = send.call_args.args[-1]["rows"]
-            self.assertEqual(len(wire), 4)
+            self.assertEqual(send.call_args.args[-1]["mode"], "verdict_groups")
+            self.assertEqual(len(wire), 4096)
+            self.assertEqual(wire[1:4], [[True, "fail", None], [False, "unobserved", None],
+                                        [False, "fail", "unchecked"]])
             self.assertNotIn("local-", str(wire))
+            self.assertNotIn("timeout", str(wire))
             reply.reverse()
             self.assertIsNone(verify.native_finalized(results, [], False))
             send.reset_mock()
-            distinct = [dict(row, verdict="unobserved", id=str(i), reason=str(i))
-                        for i, row in enumerate(results[:129])]
-            self.assertIsNone(verify.native_finalized(distinct, [], False))
             self.assertIsNone(verify.native_finalized(results + results[:1], [], False))
             send.assert_not_called()
+
+    def test_distinct_unobserved_reasons_stay_local_and_bad_positions_decline(self):
+        results = [dict(id="duplicate", verdict="unobserved", reason=f"private-{i}" + "🧪" * 410)
+                   for i in range(129)]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.finalize(results, {})
+        row = dict(id="0", verdict="fail", basis="unverified", reason="unverified: ",
+                   indices=list(range(129)))
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": [row]}) as send:
+            self.assertEqual(verify.finalize(results, {}), expected)
+            send.assert_called_once()
+            self.assertNotIn("private", str(send.call_args))
+            for bad in (dict(row, indices=[True, *range(1, 129)]), dict(row, indices=list(range(128))),
+                        dict(row, indices=[0, *range(129)]), dict(row, indices=[129]),
+                        dict(row, indices=list(reversed(range(129)))), dict(row, reason="wrong"),
+                        dict(row, verdict="pass"), dict(row, claim="injected")):
+                send.return_value = {"rows": [bad]}
+                self.assertIsNone(verify.native_finalized(results, [], False))
+            send.return_value = None
+            self.assertEqual(verify.finalize(results, {}), expected)
+
+    def test_grouped_pointer_facts_override_judge_and_never_accept_false_clear(self):
+        pointer = "input-reaches-controls"
+        rows = [dict(id=pointer, verdict="unobserved", reason="judge", basis="unchecked")] * 129
+        reply = dict(id=pointer, verdict="pass", basis="unchecked", indices=list(range(129)),
+                     reason="no invisible element sat over the probed controls or scene")
+        masks = ["1", "", "", "", "", ""]
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": [reply]}) as send:
+            actual = verify.native_finalized(rows, [], True, masks=masks)
+            self.assertEqual(send.call_args.args[-1]["groups"], masks)
+            self.assertEqual((actual[-1]["verdict"], actual[-1]["basis"]), ("pass", "unchecked"))
+            self.assertIsNone(verify.native_finalized(rows, ["blocked"], True))
+            self.assertIsNone(verify.native_finalized(rows, [], False))
+            reply.update(verdict="fail", reason="blocked")
+            self.assertEqual(verify.native_finalized(rows, ["blocked"], True)[0]["reason"], "blocked")
+            rows[-1] = dict(rows[-1], verdict="pass")
+            self.assertIsNone(verify.native_finalized(rows, ["blocked"], True))
 
     def test_long_finalization_restores_local_reasons_and_checks_pointer_text(self):
         original = "界" * 401000
