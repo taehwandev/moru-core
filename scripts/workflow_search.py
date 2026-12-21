@@ -304,13 +304,13 @@ def _offline_fields(root, scoring=None):
     paths = iter(_searchable_markdown_paths(root))
     native = NativeProbe.available()
     if not native or not root.is_absolute():
-        yield from _offline_fields_from_python(paths, native=native)
+        yield from _offline_fields_from_python(paths, native=native, scoring=scoring)
         return
     pending = []
     while batch := pending + list(islice(paths, _OFFLINE_READ_DOCS - len(pending))):
         fields = _extract_offline_file_batch(root, batch, scoring)
         if fields is None:
-            yield from _offline_fields_from_python(chain(batch, paths), native=True)
+            yield from _offline_fields_from_python(chain(batch, paths), native=True, scoring=scoring)
             return
         pending = batch[len(fields):]
         for entry, row in zip(batch, fields):
@@ -326,21 +326,25 @@ def _extract_offline_file_batch(root, batch, scoring):
         payload["scoring"] = scoring(batch)
         payload["allow_prefix"] = True
     reply = NativeProbe.request("--workflow-query-probe", "extract-offline-files", payload)
+    return _offline_batch_rows(reply, len(batch), scoring, file_backed=True)
+
+
+def _offline_batch_rows(reply, count, scoring, *, file_backed):
     if reply is None:
         return None
     # Old readers ignore scoring and return only the three extracted fields.
     keys = set(reply)
-    count = len(batch)
     compact = scoring is not None and "scored" in reply
-    if compact and keys == {"scored", "consumed"}:
-        count = reply["consumed"]
-        if type(count) is not int or not 0 < count < len(batch):
+    if file_backed and compact and keys == {"scored", "consumed"}:
+        consumed = reply["consumed"]
+        if type(consumed) is not int or not 0 < consumed < count:
             return None
+        count = consumed
     elif keys != ({"scored"} if compact else {"fields"}):
         return None
     rows = reply["scored" if compact else "fields"]
     if (type(rows) is list and len(rows) == count
-            and all(row is None or _offline_fields_row(row) or (
+            and all((file_backed and row is None) or _offline_fields_row(row) or (
                 compact and type(row) is list and len(row) == 2
                 and type(row[0]) is str and type(row[1]) is int
             ) for row in rows)):
@@ -353,7 +357,7 @@ def _offline_fields_row(row):
             and all(type(field) is str for field in row))
 
 
-def _offline_fields_from_python(paths, *, native):
+def _offline_fields_from_python(paths, *, native, scoring=None):
     batch = []
     size = 0
     for rel, path in paths:
@@ -363,7 +367,7 @@ def _offline_fields_from_python(paths, *, native):
             continue
 
         if batch and size + len(text) + 4 > _OFFLINE_EXTRACT_CHARS:
-            yield from _extract_offline_batch(batch)
+            yield from _extract_offline_batch(batch, scoring)
             batch = []
             size = 0
         if native and len(text) <= _OFFLINE_EXTRACT_CHARS:
@@ -372,16 +376,16 @@ def _offline_fields_from_python(paths, *, native):
         else:
             yield rel, _python_offline_fields(text)
     if batch:
-        yield from _extract_offline_batch(batch)
+        yield from _extract_offline_batch(batch, scoring)
 
 
-def _extract_offline_batch(batch):
-    native = NativeProbe.request("--workflow-query-probe", "extract-offline", {
-        "texts": [text for _, text in batch],
-    })
-    fields = native.get("fields") if native is not None else None
-    if (isinstance(fields, list) and len(fields) == len(batch)
-            and all(_offline_fields_row(row) for row in fields)):
+def _extract_offline_batch(batch, scoring):
+    payload = {"texts": [text for _, text in batch]}
+    if scoring is not None:
+        payload["scoring"] = scoring(batch)
+    reply = NativeProbe.request("--workflow-query-probe", "extract-offline", payload)
+    fields = _offline_batch_rows(reply, len(batch), scoring, file_backed=False)
+    if fields is not None:
         yield from ((rel, row) for (rel, _), row in zip(batch, fields))
         return
     yield from ((rel, _python_offline_fields(text)) for rel, text in batch)

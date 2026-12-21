@@ -1,8 +1,9 @@
 //! owner: extract Markdown fields for offline workflow query.
-//! allowed imports: prepared JSON and string handling.
+//! allowed imports: prepared JSON, string handling and the offline field scorer.
 //! forbidden imports: filesystem, ranking, process and state writes.
 //! callers/tests: WorkflowQueryProcess and test_workflow_query_text.
 //! verification: frontmatter, headings and Unicode body cutoff.
+use crate::workflow_offline_score::OfflineScore;
 use serde_json::{json, Value};
 
 pub(super) fn batch(payload: &Value) -> Option<Value> {
@@ -10,9 +11,20 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
         .get("texts")?
         .as_array()?
         .iter()
-        .map(|text| text.as_str().map(extract))
+        .map(|text| {
+            text.as_str()
+                .map(|s| Value::Array(Vec::from(extract(s).map(Value::String))))
+        })
         .collect::<Option<Vec<_>>>()?;
-    Some(json!({"fields": fields}))
+    let count = fields.len();
+    match payload.get("scoring") {
+        Some(scoring) => OfflineScore::score_rows(scoring, fields, count),
+        None => {
+            let mut reply = json!({});
+            reply["fields"] = Value::Array(fields);
+            Some(reply)
+        }
+    }
 }
 
 fn extract(text: &str) -> [String; 3] {
@@ -47,6 +59,29 @@ fn strip(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::extract;
+    use serde_json::json;
+
+    #[test]
+    fn text_batch_scores_matching_metadata_and_keeps_unsupported_fields() {
+        let mut input = json!({
+            "texts": ["# One\nprivate", "# Σ\nprivate"],
+            "scoring": {"raw": [["one"], 2], "expanded": [["private"], 1],
+                        "metadata": [["One", -3], ["", 0]]}
+        });
+        assert_eq!(
+            super::batch(&input),
+            Some(json!({"scored": [["One", 12], ["Σ", "", "private"]]}))
+        );
+        for invalid in [json!([]), json!([["", 0], ["", true]]), json!([["", 0]])] {
+            input["scoring"]["metadata"] = invalid;
+            assert!(super::batch(&input).is_none());
+        }
+        input.as_object_mut().unwrap().remove("scoring");
+        assert_eq!(
+            super::batch(&input),
+            Some(json!({"fields": [["One", "", "private"], ["Σ", "", "private"]]}))
+        );
+    }
 
     #[test]
     fn offline_fields_preserve_markdown_and_character_boundaries() {

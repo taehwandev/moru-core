@@ -3,7 +3,7 @@
 //! forbidden imports: filesystem, retrieval, permission checks, vendor code.
 //! callers/tests: WorkflowQueryProcess; test_workflow_query_text.
 //! verification: weighted field presence, signed boosts and compatibility.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::borrow::Cow;
 
 fn normalized(field: &Value) -> Option<Cow<'_, str>> {
@@ -82,6 +82,44 @@ impl<'a> OfflineScore<'a> {
                 scorer.score(boost.as_i64()?, fields.as_array()?)
             })
             .collect()
+    }
+
+    pub(crate) fn score_rows(
+        scoring: &'a Value,
+        mut rows: Vec<Value>,
+        requested: usize,
+    ) -> Option<Value> {
+        let scorer = Self::prepare(scoring)?;
+        let metadata = scoring.get("metadata")?.as_array()?;
+        if metadata.len() != requested || rows.is_empty() || rows.len() > requested {
+            return None;
+        }
+        for (row, meta) in rows.iter_mut().zip(metadata) {
+            let [description, boost] = meta.as_array()?.as_slice() else {
+                return None;
+            };
+            let (description, boost) = (description.as_str()?, boost.as_i64()?);
+            if row.is_null() {
+                continue;
+            }
+            let [title, headings, body] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            // Retain the original fields for Python when Unicode or arithmetic declines.
+            let fields = [
+                json!({"raw": description}),
+                json!({"raw": title}),
+                json!({"raw": headings}),
+                json!({"raw": body}),
+            ];
+            if let Some(score) = scorer.score(boost, &fields) {
+                *row = json!([title, score]);
+            }
+        }
+        if rows.len() < requested {
+            return Some(json!({"scored": rows, "consumed": rows.len()}));
+        }
+        Some(json!({"scored": rows}))
     }
 
     pub(crate) fn score(&self, mut score: i64, fields: &[Value]) -> Option<i64> {

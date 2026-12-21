@@ -59,7 +59,7 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
     };
     let ordered = extract_files(root, &paths[..count], &admitted)?;
     match payload.get("scoring") {
-        Some(scoring) => score_files(scoring, ordered, paths.len()),
+        Some(scoring) => OfflineScore::score_rows(scoring, ordered, paths.len()),
         None => Some(json!({"fields": ordered})),
     }
 }
@@ -87,40 +87,6 @@ fn extract_files(root: &Path, paths: &[&str], admitted: &[&str]) -> Option<Vec<V
     Some(ordered)
 }
 
-fn score_files(scoring: &Value, mut rows: Vec<Value>, requested: usize) -> Option<Value> {
-    let scorer = OfflineScore::prepare(scoring)?;
-    let metadata = scoring.get("metadata")?.as_array()?;
-    if metadata.len() != requested || rows.is_empty() || rows.len() > requested {
-        return None;
-    }
-    for (row, meta) in rows.iter_mut().zip(metadata) {
-        let [description, boost] = meta.as_array()?.as_slice() else {
-            return None;
-        };
-        let (description, boost) = (description.as_str()?, boost.as_i64()?);
-        if row.is_null() {
-            continue;
-        }
-        let [title, headings, body] = row.as_array()?.as_slice() else {
-            return None;
-        };
-        // Retain the original fields for Python when Unicode or arithmetic declines.
-        let fields = [
-            json!({"raw": description}),
-            json!({"raw": title}),
-            json!({"raw": headings}),
-            json!({"raw": body}),
-        ];
-        if let Some(score) = scorer.score(boost, &fields) {
-            *row = json!([title, score]);
-        }
-    }
-    if rows.len() < requested {
-        return Some(json!({"scored": rows, "consumed": rows.len()}));
-    }
-    Some(json!({"scored": rows}))
-}
-
 #[test]
 fn compact_scores_preserve_positions_and_defer_unsupported_rows() {
     let mut query = json!({
@@ -134,11 +100,11 @@ fn compact_scores_preserve_positions_and_defer_unsupported_rows() {
         json!(["ONE", "", ""]),
     ];
     assert_eq!(
-        score_files(&query, rows.clone(), 4),
+        OfflineScore::score_rows(&query, rows.clone(), 4),
         Some(json!({"scored": [["One", 12], null, ["Σ", "", "private"], ["ONE", "", ""]]}))
     );
-    assert!(score_files(&query, vec![], 4).is_none());
-    assert!(score_files(&query, rows.clone(), 5).is_none());
+    assert!(OfflineScore::score_rows(&query, vec![], 4).is_none());
+    assert!(OfflineScore::score_rows(&query, rows.clone(), 5).is_none());
     query["metadata"][1][1] = json!(false);
-    assert!(score_files(&query, rows, 4).is_none());
+    assert!(OfflineScore::score_rows(&query, rows, 4).is_none());
 }

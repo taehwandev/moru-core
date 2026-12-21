@@ -33,6 +33,47 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_python_read_text_scores_in_place_without_replaying_the_batch(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "missing.md", "b.md")]
+            paths[0][1].write_bytes(b"# One\r\nprivate\xff")
+            paths[2][1].write_text("# Σ\nprivate", encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={"a.md": "One"}))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            args = (["one"], ["private"], [], {"a.md": -3}, 8)
+            fields = [["One", "", "private"], ["Σ", "", "private"]]
+            compact = {"scored": [["One", 12], ["Σ", 1]]}
+            mixed = {"scored": [["Native", 50], fields[1]]}
+            for base in (root, Path("relative")):
+                for reply in (
+                    compact, mixed, {"scored": [["Bad", 42], None]}, {"scored": [["Bad", True], fields[1]]},
+                    {"scored": [["Bad", 42]], "consumed": 1}, {"fields": fields},
+                    {"scored": [["Bad", 42], fields[1]], "extra": 1}, None,
+                ):
+                    calls = []
+
+                    def probe(_, op, payload):
+                        calls.append(op)
+                        if op == "extract-offline":
+                            self.assertEqual(payload["texts"], ["# One\nprivate", "# Σ\nprivate"])
+                            self.assertEqual(payload["scoring"], {
+                                "raw": [["one"], 2], "expanded": [["private"], 1],
+                                "metadata": [["One", -3], ["", 0]],
+                            })
+                            return reply
+
+                    with self.subTest(base=base, reply=reply), patch.object(search.NativeProbe, "request", side_effect=probe):
+                        rows = search._legacy_search_docs(base, *args)
+                        first = ("Native", 50) if reply is mixed else ("One", 12)
+                        self.assertEqual([(row["title"], row["score"]) for row in rows], [first, ("Σ", 1)])
+                        prefix = ["extract-offline-files"] if base.is_absolute() else []
+                        if reply is compact:
+                            self.assertEqual(calls, prefix + ["extract-offline", "select-offline"])
+
     def test_file_score_prefix_consumes_only_confirmed_paths_and_rebuilds_metadata(self):
         import workflow_search as search
 
