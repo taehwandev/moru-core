@@ -269,6 +269,53 @@ class NativeMemoryAnalysisTests(unittest.TestCase):
 
 
 class SparseCandidateTests(unittest.TestCase):
+    def test_dense_partial_filter_keeps_exact_scope_nulls_and_order(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(scope="task", analysis={"question":str(i),"context":"same"})
+                for i in range(60000)]
+        rows[0] = {"scope":"other", "analysis":object()}
+        rows[1] = {"scope":None, "analysis":object()}
+        rows[2] = {"scope":"task"}
+        rows[3] = {"scope":"task", "analysis":{}}
+        rows[4] = {"scope":"task", "analysis":{"context":None}}
+        binding = {"context":None}
+        expected = source._analysis_candidates_reference("task", binding, rows)
+        with patch.object(NativeProbe, "request", return_value={"indices":[3,4]}) as probe:
+            with patch.object(source, "_analysis_candidates_reference", side_effect=AssertionError("replay")):
+                result = source._analysis_candidates("task", binding, rows)
+            self.assertEqual(list(map(id, expected)), list(map(id, result)))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertIs(packet["candidate_columns"], True)
+            self.assertEqual([[1,None],[None,None],[0],[0,None,None],[0,None,None]], packet["records"][:5])
+            self.assertEqual(59995, len({cells[1] for cells in packet["records"][5:]}))
+            for indices in ([0], [2], [4,3], [5]):
+                probe.return_value = {"indices":indices}
+                self.assertEqual(expected, source._analysis_candidates("task", binding, rows))
+            rows[0]["scope"] = "task"
+            probe.return_value = None
+            with self.assertRaises(AttributeError):
+                source._analysis_candidates("task", binding, rows)
+
+    def test_dense_presence_only_distinguishes_absence_and_opaque_metadata(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [{"scope":"task"} for _ in range(60000)]
+        rows[0]["analysis"] = None
+        rows[1].update(scope="Task", analysis=object())
+        rows[-1]["analysis"] = object()
+        with patch.object(NativeProbe, "request", return_value={"indices":[0,len(rows)-1]}) as probe:
+            self.assertEqual([rows[0], rows[-1]], source._analysis_candidates("task", {}, rows))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertTrue(packet["presence"])
+            self.assertEqual([[0,True],[1,True],[0]], packet["records"][:3])
+            self.assertEqual([0,True], packet["records"][-1])
+            self.assertNotIn("binding_codes", packet)
+
     def test_missing_identity_and_invalid_selection(self):
         binding = {"question":"q", "context":"c"}
         rows = [{"scope":"task"}, {"scope":"task", "analysis":{"question":"q"}},

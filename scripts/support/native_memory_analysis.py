@@ -12,7 +12,7 @@ from types import FunctionType
 
 from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _encode_ordered_ids, _oversized_ranking,
                                    _pack_identifier_chunks, _pack_identifier_column, _ranking_rows,
-                                   _share_profiles, store_items as _store_items)
+                                   _rows_over_limit, _share_profiles, store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
 
@@ -112,10 +112,7 @@ class NativeMemoryAnalysis:
             if "analysis" in record:
                 row["analysis"] = _candidate_fields(record["analysis"]) if binding else True
             rows.append(row)
-        packet = {"sparse":True, **({} if binding else {"presence":True}),
-                  "scope":scope, "binding":binding, "records":rows}
-        if binding and _oversized_ranking({"unicode":unicodedata.unidata_version, **packet}):
-            _compact_bindings(packet)
+        packet = _candidate_packet(scope, binding, rows)
         result = NativeMemoryAnalysis._request("analysis-candidates", packet)
         if type(result) is not dict or set(result) != {"indices"}:
             return None
@@ -210,6 +207,38 @@ def store_output(path, scope, today, binding, *, query=False):
 
 
 _OUTPUT_FIELDS = ("id", "digest", "body", "source", "applies_when", "not_when")
+
+
+def _candidate_packet(scope, binding, rows):
+    """Scope equality is independent of criteria. Never transmit opaque metadata."""
+    packet = {"sparse":True, **({} if binding else {"presence":True}),
+              "scope":scope, "binding":binding, "records":rows}
+    if binding:
+        if not _oversized_ranking({"unicode":unicodedata.unidata_version, **packet}):
+            return packet
+        _compact_bindings(packet)
+    header = len(json.dumps({"unicode": unicodedata.unidata_version, **packet, "records":[]}))
+    # At most two symbols per binding or row. Null needs four bytes.
+    largest = max(1000, 2 * (len(rows) + 1))
+    full = len(json.dumps({"scope":None, "analysis":{"question":largest, "context":largest}})) + 2
+    upper = header + full * len(rows) + sum(12 * len(row["scope"] or "") for row in rows)
+    if not _rows_over_limit(rows, header, upper):
+        return packet
+    scopes = {packet["scope"]: 0}
+    columns = []
+    for row in rows:
+        value = row["scope"]
+        cells = [scopes.setdefault(value, len(scopes)) if value is not None else None]
+        if "analysis" in row:
+            analysis = row["analysis"]
+            if type(analysis) is dict:
+                # Missing and null criteria both use dict.get semantics.
+                cells.extend((analysis.get("question"), analysis.get("context")))
+            else:
+                cells.append(analysis)  # True for presence, None for opaque values.
+        columns.append(cells)
+    packet.update(scope=0, candidate_columns=True, records=columns)
+    return packet
 
 
 def _compact_bindings(packet):

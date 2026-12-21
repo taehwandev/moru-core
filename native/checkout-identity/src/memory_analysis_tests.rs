@@ -206,6 +206,39 @@ fn packed_shortlist_retains_non_analysis_edges_and_original_output_widths() {
 }
 
 #[test]
+fn candidate_columns_preserve_scope_nulls_and_opaque_short_circuiting() {
+    let input = json!({"unicode":MemoryTerms::version(),"scope":0,
+        "sparse":true,"binding_codes":true,"candidate_columns":true,
+        "binding":{"context":null},
+        "records":[[1,null],[0,1,null],[0],[null,null],[0,null,1],[0,null,null]]});
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-candidates", p);
+    assert_eq!(run(&input), Some(json!({"indices":[1,5]})));
+    assert!(MemoryAnalysis::evaluate("analysis-recall", &input).is_none());
+    for (path, bad) in [
+        ("/scope", json!("0")),
+        ("/scope", Value::Null),
+        ("/candidate_columns", json!(false)),
+        ("/binding_codes", json!(false)),
+        ("/records/0", json!([0, null])),
+        ("/records/0", json!([1, true])),
+        ("/records/2", json!([])),
+        ("/records/3/0", json!(false)),
+        ("/records/5", json!([0, null, null, null])),
+        ("/records/5/1", json!("1")),
+    ] {
+        let mut invalid = input.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    let mut presence = json!({"unicode":MemoryTerms::version(),"scope":0,
+        "sparse":true,"presence":true,"candidate_columns":true,"binding":{},
+        "records":[[0],[1,true],[0,true],[null,true]]});
+    assert_eq!(run(&presence), Some(json!({"indices":[2]})));
+    presence["records"][1] = json!([1, null]);
+    assert!(run(&presence).is_none());
+}
+
+#[test]
 fn binding_symbols_match_both_columns_only_in_preloaded_requests() {
     let mut input = fused_request(json!([fused_row("z"), fused_row("b"), fused_row("a")]));
     input["sparse"] = json!(true);

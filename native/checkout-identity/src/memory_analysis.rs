@@ -454,12 +454,40 @@ impl MemoryAnalysis {
         }))
     }
 
+    // Only sparse candidate requests can replace scopes with equality codes.
+    // Keep absent analysis distinct from an opaque value requiring fallback.
+    fn candidate_row(item: &Value, presence: bool) -> Option<Value> {
+        let [scope, fields @ ..] = item.as_array()?.as_slice() else {
+            return None;
+        };
+        if !Self::criterion(scope, true) {
+            return None;
+        }
+        let mut row = json!({"scope":scope});
+        match fields {
+            [] => {}
+            [Value::Bool(true)] if presence => row["analysis"] = Value::Bool(true),
+            [Value::Null] if !presence => row["analysis"] = Value::Null,
+            [q, c] if !presence && Self::criterion(q, true) && Self::criterion(c, true) => {
+                row["analysis"] = json!({"question":q,"context":c});
+            }
+            _ => return None,
+        }
+        Some(row)
+    }
+
     fn candidates(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         let sparse = object.contains_key("sparse");
         let presence = object.contains_key("presence");
         let coded = object.contains_key("binding_codes");
-        if object.len() != 4 + usize::from(sparse) + usize::from(presence) + usize::from(coded)
+        let columns = object.contains_key("candidate_columns");
+        if object.len()
+            != 4 + usize::from(sparse)
+                + usize::from(presence)
+                + usize::from(coded)
+                + usize::from(columns)
+            || (columns && (!(coded || presence) || !object.get("candidate_columns")?.as_bool()?))
             || (coded && (!sparse || presence || !object.get("binding_codes")?.as_bool()?))
             || (presence && (!sparse || !object.get("presence")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
@@ -467,7 +495,10 @@ impl MemoryAnalysis {
         {
             return None;
         }
-        let scope = object.get("scope")?.as_str()?;
+        let scope = object.get("scope")?;
+        if scope.is_null() || !Self::criterion(scope, columns) {
+            return None;
+        }
         let binding = object.get("binding")?;
         let criteria = binding.as_object()?;
         if sparse {
@@ -485,13 +516,17 @@ impl MemoryAnalysis {
         let records = object.get("records")?.as_array()?;
         let mut indices = Vec::new();
         for (index, item) in records.iter().enumerate() {
-            let row = item.as_object()?;
-            let raw_scope = row.get("scope")?;
-            let row_scope = if sparse && raw_scope.is_null() {
-                None
+            let expanded;
+            let row = if columns {
+                expanded = Self::candidate_row(item, presence)?;
+                expanded.as_object()?
             } else {
-                Some(raw_scope.as_str()?)
+                item.as_object()?
             };
+            let row_scope = row.get("scope")?;
+            if (!sparse && row_scope.is_null()) || !Self::criterion(row_scope, columns) {
+                return None;
+            }
             if sparse && row.len() == 1 {
                 continue;
             }
@@ -500,14 +535,14 @@ impl MemoryAnalysis {
             }
             let analysis = row.get("analysis")?;
             if presence && analysis.as_bool() == Some(true) {
-                if row_scope == Some(scope) {
+                if row_scope == scope {
                     indices.push(index);
                 }
                 continue;
             }
             // Opaque values are never transmitted. Only a matching scope
             // needs Python to evaluate their .get() semantics.
-            if analysis.is_null() && (!sparse || (!presence && row_scope != Some(scope))) {
+            if analysis.is_null() && (!sparse || (!presence && row_scope != scope)) {
                 continue;
             }
             let fields = analysis.as_object()?;
@@ -519,7 +554,7 @@ impl MemoryAnalysis {
             {
                 return None;
             }
-            let matched = row_scope == Some(scope)
+            let matched = row_scope == scope
                 && criteria.iter().all(|(key, value)| {
                     fields
                         .get(key)
