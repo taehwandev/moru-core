@@ -63,24 +63,46 @@ impl ReviewPacketContextPlan {
     }
 
     fn helpers(payload: &Value) -> Option<Value> {
-        let name = payload.get("name")?.as_str()?;
-        let func_names: HashSet<&str> = payload
+        let mut available: HashSet<&str> = payload
             .get("func_names")?
             .as_array()?
             .iter()
             .map(Value::as_str)
             .collect::<Option<_>>()?;
-        let candidates: Vec<&str> = payload
-            .get("candidates")?
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<_>>()?;
-        let mut found: Vec<&str> = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for callee in candidates {
-            if callee != name && func_names.contains(callee) && seen.insert(callee) {
-                found.push(callee);
+        let mut found = Vec::new();
+        if let Some(calls) = payload.get("calls") {
+            let calls = calls.as_array()?;
+            // Exclude every changed definition, including later owners with no calls.
+            for row in calls {
+                available.remove(row.get(0)?.as_str()?);
+            }
+            for row in calls {
+                let [name, candidates] = row.as_array()?.as_slice() else {
+                    return None;
+                };
+                let owner = name
+                    .as_str()?
+                    .rsplit_once('.')
+                    .map_or("", |(prefix, _)| prefix);
+                for call in candidates.as_array()? {
+                    let [member, target] = call.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    let target = target.as_str()?;
+                    let qualified = member.as_bool()?.then(|| format!("{owner}.{target}"));
+                    let callee = qualified.as_deref().unwrap_or(target);
+                    if let Some(helper) = available.take(callee) {
+                        found.push(helper);
+                    }
+                }
+            }
+        } else {
+            // Older callers send a single owner and already qualified names.
+            available.remove(payload.get("name")?.as_str()?);
+            for candidate in payload.get("candidates")?.as_array()? {
+                if let Some(helper) = available.take(candidate.as_str()?) {
+                    found.push(helper);
+                }
             }
         }
         Some(json!({"helpers": found}))
@@ -140,6 +162,25 @@ impl ReviewPacketContextPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_calls_exclude_all_changed_owners_and_share_first_seen_order() {
+        let mut payload = json!({
+            "mode": "helpers",
+            "func_names": ["C.run", "C.next", "C.step", "shared", "D.run", "D.step", "step"],
+            "calls": [
+                ["C.run", [[true, "next"], [true, "step"], [false, "shared"], [true, "run"]]],
+                ["D.run", [[false, "shared"], [true, "step"], [false, "unknown"]]],
+                ["C.next", []]
+            ]
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&payload),
+            Some(json!({"helpers": ["C.step", "shared", "D.step"]}))
+        );
+        payload["calls"][0][1][0][0] = json!(1);
+        assert!(ReviewPacketContextPlan::plan(&payload).is_none());
+    }
 
     #[test]
     fn selects_smallest_enclosing_span_and_filters_direct_helpers() {

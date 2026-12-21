@@ -279,6 +279,51 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertEqual(entry["sha256"], hashlib.sha256((self.root / "app.py").read_bytes()).hexdigest())
         self.assertTrue(packet["context_only"] and packet["no_execution"])
 
+    def test_direct_helpers_share_one_plan_across_changed_definitions(self):
+        import agent_review_packet_context as context
+
+        source = (
+            "def shared(): pass\n"
+            "class C:\n"
+            "    def run(self): self.next(); self.step(); shared(); self.run()\n"
+            "    def next(self): pass\n"
+            "    def step(self): pass\n"
+            "class D:\n"
+            "    @classmethod\n"
+            "    def run(cls): shared(); cls.step(); other.step()\n"
+            "    async def step(self): pass\n"
+        )
+        self.write("big.py", source)
+        git(self.root, "add", "big.py")
+        git(self.root, "commit", "-qm", "two owners")
+        self.write("big.py", source.replace("self.next()", "self.next(1)").replace(
+            "next(self): pass", "next(self): return 1").replace("cls.step()", "cls.step(1)"))
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = ReviewPacket.build(self.root, ["big.py"])
+        selected = ["C.step", "shared", "D.step"]
+        self.assertEqual([d["symbol"] for d in expected["definitions"]],
+                         ["C.run", "C.next", "D.run", *selected])
+        for helpers in (selected, None, ["C.next"], ["C.step", "C.step"], [False]):
+            calls = []
+
+            def request(protocol, action, payload):
+                if action != "review-packet-context-plan" or payload["mode"] != "helpers":
+                    return None
+                calls.append(payload["calls"])
+                return None if helpers is None else {"helpers": helpers}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=request),
+                  patch.object(context, "_local_helpers", wraps=context._local_helpers) as fallback):
+                actual = ReviewPacket.build(self.root, ["big.py"])
+            self.assertEqual(actual, expected)
+            self.assertEqual(fallback.call_count, int(helpers != selected))
+            self.assertEqual(calls, [[
+                ["C.run", [[True, "next"], [True, "step"], [False, "shared"], [True, "run"]]],
+                ["C.next", []],
+                ["D.run", [[False, "shared"], [True, "step"]]],
+            ]])
+
     def test_changed_definitions_share_the_native_diff_request(self):
         with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
             expected = ReviewPacket.build(self.root, ["app.py"])

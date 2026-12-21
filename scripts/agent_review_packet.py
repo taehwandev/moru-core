@@ -344,7 +344,7 @@ class ReviewPacket:
                 continue
             if unindexed:
                 fixed.append(_omit('definition', rel, 'outside_indexed_definition'))
-            called = dict.fromkeys(name for owner in names for name in _Context.helpers(index, owner) if name not in names)
+            called = _Context.helpers(index, names)
             selections[rel] = [*names, *called]
             for name, role, bucket in [(n, "changed", changed) for n in names] + [(n, "helper", helpers) for n in called]:
                 seen.add((rel, name))

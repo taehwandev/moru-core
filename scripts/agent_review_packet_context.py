@@ -66,33 +66,49 @@ def _changed_defs(index, old, new):
     return names, unindexed
 
 
-def _helpers(index, name):
-    owner, candidates = name.rpartition(".")[0], []
-    for call in ast.walk(index[name]):
+def _direct_calls(node):
+    candidates = []
+    for call in ast.walk(node):
         target = call.func if isinstance(call, ast.Call) else None
         if isinstance(target, ast.Attribute) and getattr(target.value, "id", None) in ("self", "cls"):
-            callee = f"{owner}.{target.attr}"
-        else:
-            callee = getattr(target, "id", None)
-        if isinstance(callee, str):
-            candidates.append(callee)
-    if candidates and NativeProbe.available():
+            candidates.append([True, target.attr])
+        elif isinstance(target, ast.Name):
+            candidates.append([False, target.id])
+    return candidates
+
+
+def _helpers(index, name):
+    names = [name] if isinstance(name, str) else name
+    calls = [[owner, _direct_calls(index[owner])] for owner in names]
+    if not any(candidates for _, candidates in calls):
+        return []
+    changed = set(names)
+    if NativeProbe.available():
         func_names = [k for k, node in index.items() if isinstance(node, _FUNCS)]
         reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", {
-            "mode": "helpers", "name": name, "func_names": func_names, "candidates": candidates,
+            "mode": "helpers", "func_names": func_names, "calls": calls,
         })
         if (
             isinstance(reply, dict)
             and set(reply) == {"helpers"}
             and isinstance(reply["helpers"], list)
-            and all(isinstance(c, str) and isinstance(index.get(c), _FUNCS) for c in reply["helpers"])
+            and all(isinstance(c, str) and c not in changed and isinstance(index.get(c), _FUNCS)
+                    for c in reply["helpers"])
+            and len(set(reply["helpers"])) == len(reply["helpers"])
         ):
             return reply["helpers"]
-    found = []
-    for callee in candidates:
-        if callee != name and callee not in found and isinstance(index.get(callee), _FUNCS):
-            found.append(callee)
-    return found
+    return _local_helpers(index, calls, changed)
+
+
+def _local_helpers(index, calls, changed):
+    found = {}
+    for name, candidates in calls:
+        owner = name.rpartition(".")[0]
+        for member, target in candidates:
+            callee = f"{owner}.{target}" if member else target
+            if callee not in changed and isinstance(index.get(callee), _FUNCS):
+                found[callee] = None
+    return list(found)
 
 
 def _section(rel, symbol, node, rows, role):
