@@ -1,6 +1,6 @@
 """Typed grouping transport; custom normalization and report values stay local.
 
-Owner: NativeMemoryConsolidation. Allowed: stdlib/NativeProbe/typed upkeep and
+Owner: NativeMemoryConsolidation. Allowed: stdlib/NativeProbe/memory row encoding/typed upkeep and
 review decoders, supplied normalizer. Forbidden: grouping algorithms, store IO/writes.
 Callers/tests: consolidation group helpers and native consolidation tests.
 """
@@ -8,6 +8,7 @@ import json
 import unicodedata
 
 from support.native_probe_transport import NativeProbe
+from support.native_memory import _encode_ordered_ids, _oversized_ranking
 from support import native_memory_upkeep as upkeep
 from support import native_memory_review as review
 
@@ -42,8 +43,9 @@ def _report_packet(records, threshold, *, relations=False):
     if relations:
         for row,record in zip(rows,records): row["replaces"] = record.get("replaces")
     try:
-        result = NativeProbe.request("--memory-probe", "report-text-groups",
-            {"unicode":unicodedata.unidata_version,"records":rows,**({"relations":True} if relations else {})})
+        packet = {"unicode":unicodedata.unidata_version,"records":rows,**({"relations":True} if relations else {})}
+        _share_group_text(packet)
+        result = NativeProbe.request("--memory-probe", "report-text-groups", packet)
     except (OSError, ValueError, RuntimeError):
         return None, True
     return result, True
@@ -81,32 +83,23 @@ def _portable_conditions(records):
     return True
 
 
-def _share_plan_text(packet):
-    # Bound the usual small request without encoding the text twice.
-    # A scalar occupies at most two escaped UTF-16 code units in ASCII JSON.
-    rows = packet["records"]
-    limit = 1024 * 1024
-    upper = len(json.dumps({**packet, "records": []}))
-    for row in rows:
-        # Keys are fixed ASCII literals. Values are strings or null.
-        upper += 2 + sum(len(k) + 6 + (4 if v is None else 2 + 12*len(v)) for k, v in row.items())
-        if upper > limit:
-            break
-    else:
-        return
-    if len(json.dumps(packet, ensure_ascii=True, allow_nan=False)) <= limit:
+def _share_group_text(packet):
+    if not _oversized_ranking(packet):
         return
     # Only request decisions. Original conditions stay with the renderer.
     table = {}
-    for row in rows:
-        if "body" in row:
-            for key in ("body", "source"):
+    for row in packet["records"]:
+        for key in ("body", "source"):
+            if key in row:
                 row[key] = table.setdefault(row[key], len(table))
-            for key in _CONDITIONS:
-                row.pop(key, None)
+        for key in _CONDITIONS:
+            row.pop(key, None)
     packet["texts"] = list(table)
     packet.pop("assemble", None)
-    packet["review"].pop("render_days", None)
+    if "review" in packet:
+        packet["review"].pop("render_days", None)
+    if len(json.dumps(packet, allow_nan=False)) > 1024 * 1024:
+        _encode_ordered_ids(packet["records"])
 
 
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):
@@ -148,7 +141,7 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
                 row.update((key, record[key]) for key in _CONDITIONS if key in record)
         packet = {"unicode":unicodedata.unidata_version,"records":rows,
                   **({"assemble":True} if assemble else {}), "review":review_fields}
-        _share_plan_text(packet)
+        _share_group_text(packet)
         result = NativeProbe.request("--memory-probe", "report-text-groups", packet)
         if "texts" in packet and (type(result) is not dict or set(result) != {"review", "relations"}):
             return None, True
@@ -205,8 +198,10 @@ class NativeMemoryConsolidation:
             return None, False
         rows = [{key:record[key] for key in required} for record in records]
         try:
-            result = NativeProbe.request("--memory-probe", "duplicate-text-groups" if duplicate else "shared-source-text-groups",
-                {"unicode":unicodedata.unidata_version,"records":rows})
+            packet = {"unicode":unicodedata.unidata_version,"records":rows}
+            _share_group_text(packet)
+            result = NativeProbe.request("--memory-probe",
+                "duplicate-text-groups" if duplicate else "shared-source-text-groups", packet)
         except (OSError, ValueError, RuntimeError):
             return None, True
         return NativeMemoryConsolidation._result(records, result), True

@@ -18,6 +18,52 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_oversized_offline_groups_and_relations_keep_original_index_spaces(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(self.records()[0], id=str(i) + "한"*18000, applies_when=str(i))
+                for i in reversed(range(12))]
+        rows[0]["replaces"] = rows[-1]["id"]
+        order = sorted(range(len(rows)), key=lambda i: rows[i]["id"])
+        groups = {"duplicates": [order], "shared_sources": [order]}
+        relations = dict(groups, findings=[{"index": 11, "replacements": [0]}])
+        positions = list(range(len(rows)))
+        plan = {"review": {"live": order, "expired": [], "expiring": []},
+                "relations": {"duplicates": [positions], "shared_sources": [positions],
+                              "findings": [{"index": 0, "replacements": [order.index(0)]}]}}
+        self.assertGreater(len(json.dumps(rows)), 1024 * 1024)
+        for operation, invoke, reply in (
+            ("duplicate-text-groups", source._duplicate_groups, {"groups": [order]}),
+            ("shared-source-text-groups", source._shared_source_groups, {"groups": [order]}),
+            ("report-text-groups", source._report_groups, groups),
+            ("report-text-groups", source._report_relations, relations),
+            ("report-text-groups", lambda r: source.findings(r, 1, today=date(2026, 12, 22)), plan),
+        ):
+            with self.subTest(operation=operation), patch.object(NativeProbe, "available", return_value=False), \
+                    patch.object(NativeProbe, "request", return_value=None):
+                expected = invoke(rows)
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(source, "sorted", create=True, side_effect=AssertionError("group replay")):
+                self.assertEqual(expected, invoke(rows))
+                probe.assert_called_once()
+                _, name, packet = probe.call_args.args
+                self.assertEqual(operation, name)
+                self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+                sent = packet["records"]
+                self.assertEqual(order, sorted(order, key=lambda i: sent[i]["id"]))
+                if reply is plan or reply is relations:
+                    self.assertEqual(sent[-1]["id"], sent[0]["replaces"])
+                for key in ("body", "source"):
+                    if key in sent[0]:
+                        self.assertEqual(rows[0][key], packet["texts"][sent[0][key]])
+            for bad in (None, {"groups": [[True, 0]]}):
+                with patch.object(NativeProbe, "available", return_value=True), \
+                        patch.object(NativeProbe, "request", return_value=bad) as probe:
+                    self.assertEqual(expected, invoke(rows))
+                    probe.assert_called_once()
+        self.assertTrue(rows[-1]["id"].endswith("한"*18000))
+
     def test_oversized_input_shares_text_without_regrouping_or_dropping_conditions(self):
         from support.native_probe_transport import NativeProbe
 

@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn shared_text_drives_independent_and_combined_group_requests() {
+    let mut report = payload(json!([
+        {"id":"02","scope":"task","body":0,"source":1},
+        {"id":"01","scope":"all","body":2,"source":3},
+        {"id":"01","scope":"other","body":0,"source":1}
+    ]));
+    report["texts"] = json!(["a b c d e", "Guide!", "a b c d", "guide"]);
+    let evaluate = |op, p: &Value| MemoryConsolidation::evaluate(op, p);
+    let groups = json!([[1, 2, 0]]);
+    let mut expected = json!({"duplicates":groups,"shared_sources":groups});
+    assert_eq!(
+        evaluate("report-text-groups", &report),
+        Some(expected.clone())
+    );
+    for (op, columns, key) in [
+        ("duplicate-text-groups", &["source"][..], "body"),
+        (
+            "shared-source-text-groups",
+            &["scope", "body"][..],
+            "source",
+        ),
+    ] {
+        let mut single = report.clone();
+        for row in single["records"].as_array_mut().unwrap() {
+            for &column in columns {
+                row.as_object_mut().unwrap().remove(column);
+            }
+        }
+        assert_eq!(evaluate(op, &single), Some(json!({"groups":groups})));
+        assert!(evaluate(op, &report).is_none());
+        for bad in [json!(false), json!(-1), json!(4), json!("0")] {
+            single["records"][0][key] = bad;
+            assert!(evaluate(op, &single).is_none());
+        }
+    }
+    report["relations"] = json!(true);
+    assert!(evaluate("report-text-groups", &report).is_none());
+    report["records"][0]["replaces"] = json!("01");
+    report["records"][1]["replaces"] = Value::Null;
+    report["records"][2]["replaces"] = Value::Null;
+    expected["findings"] = json!([{"index":1,"replacements":[0]},{"index":2,"replacements":[0]}]);
+    assert_eq!(evaluate("report-text-groups", &report), Some(expected));
+    report["relations"] = json!(false);
+    assert!(evaluate("report-text-groups", &report).is_none());
+}
+
+#[test]
 fn date_entries_follow_original_positions_and_decline_missing_rows() {
     let row =
         |id: &str| json!({"id":id,"body":"note","scope":"task","source":"s","review_on":null});

@@ -42,6 +42,26 @@ impl MemoryConsolidation {
             }
             return Self::report_plan(records, object.get("review")?, assemble);
         }
+        if let Some(table) = object.get("texts") {
+            let links = object.contains_key("relations");
+            if object.len() != 3 + usize::from(links)
+                || (links
+                    && (!object.get("relations")?.as_bool()?
+                        || operation != "report-text-groups"
+                        || records.iter().any(|row| row.get("replaces").is_none())))
+            {
+                return None;
+            }
+            let width = match operation {
+                "duplicate-text-groups" => 3,
+                "shared-source-text-groups" => 2,
+                "report-text-groups" => 4 + usize::from(links),
+                _ => return None,
+            };
+            let ids = Self::row_ids(records, width)?;
+            let live = records.iter().collect::<Vec<_>>();
+            return Self::indexed_groups(operation, &live, &ids, table.as_array()?, links);
+        }
         if operation == "report-text-groups"
             && object.len() == 3
             && object.get("relations")?.as_bool()?
@@ -244,7 +264,7 @@ impl MemoryConsolidation {
             .map(|row| row.get("id")?.as_str())
             .collect::<Option<Vec<_>>>()?;
         let relations = match texts {
-            Some(table) => Self::indexed_relations(&live, &ids, table)?,
+            Some(table) => Self::indexed_groups("report-text-groups", &live, &ids, table, true)?,
             None => Self::relations(live.iter().copied(), &ids)?,
         };
         let mut result = json!({});
@@ -386,7 +406,13 @@ impl MemoryConsolidation {
 
     // Only indices are returned. Normalize and tokenize each distinct
     // text once without expanding repeated values back into JSON rows.
-    fn indexed_relations(live: &[&Value], ids: &[&str], table: &[Value]) -> Option<Value> {
+    fn indexed_groups(
+        operation: &str,
+        live: &[&Value],
+        ids: &[&str],
+        table: &[Value],
+        links: bool,
+    ) -> Option<Value> {
         let normalized = table
             .iter()
             .map(|v| {
@@ -395,6 +421,15 @@ impl MemoryConsolidation {
                 (text.chars().count() <= 500).then(|| MemoryTerms::normalize(text))
             })
             .collect::<Option<Vec<_>>>()?;
+        let sources = || {
+            let values = live
+                .iter()
+                .map(|row| normalized.get(usize::try_from(row.get("source")?.as_u64()?).ok()?));
+            Self::source_components(ids, values)
+        };
+        if operation == "shared-source-text-groups" {
+            return sources();
+        }
         let tokens = normalized
             .iter()
             .map(|text| Self::tokens(text))
@@ -406,17 +441,16 @@ impl MemoryConsolidation {
             let index = usize::try_from(row.get("body")?.as_u64()?).ok()?;
             bodies.push(tokens.get(index)?);
         }
-        let sources = live
-            .iter()
-            .map(|row| normalized.get(usize::try_from(row.get("source")?.as_u64()?).ok()?));
+        let mut duplicates = Self::components(ids, &scopes, |index| bodies[index]);
+        if operation == "duplicate-text-groups" {
+            return Some(duplicates);
+        }
         let mut result = json!({});
-        result["duplicates"] = Self::components(ids, &scopes, |index| bodies[index])
-            .get_mut("groups")?
-            .take();
-        result["shared_sources"] = Self::source_components(ids, sources)?
-            .get_mut("groups")?
-            .take();
-        result["findings"] = MemoryUpkeep::linked_rows(live.iter().copied())?;
+        result["duplicates"] = duplicates.get_mut("groups")?.take();
+        result["shared_sources"] = sources()?.get_mut("groups")?.take();
+        if links {
+            result["findings"] = MemoryUpkeep::linked_rows(live.iter().copied())?;
+        }
         Some(result)
     }
 
