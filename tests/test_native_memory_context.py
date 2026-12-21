@@ -26,9 +26,15 @@ def row(name="a", **values):
 
 class ContextReplyTests(unittest.TestCase):
     def test_distinct_width_columns_keep_lazy_sources_and_exact_clipped_parent_costs(self):
+        self.check_width_columns(12000, sparse=False)
+
+    def test_sparse_width_changes_preserve_lazy_parent_and_source_selection(self):
+        self.check_width_columns(33000, sparse=True)
+
+    def check_width_columns(self, count, *, sparse):
         rows = [row(f"{i:016x}", body="retry", scope="other",
                     source="s" * (i % 120 + 1), not_when="한" * (i // 120))
-                for i in range(12000)]
+                for i in range(count)]
         rows[0].update(status="retired", body='한"\n😀tail')
         rows[1].update(scope="task", replaces=rows[0]["id"], applies_when="")
         rows[2].update(scope="task")
@@ -38,13 +44,24 @@ class ContextReplyTests(unittest.TestCase):
             expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[1:3])
             self.assertEqual('한"\n…', json.loads(expected[1][2:])["previously"])
             for query in ("", "retry"):
-                with patch.object(NativeProbe, "request", return_value={"candidates":[1,2],"parent_indices":[0]}) as probe:
+                with patch.object(NativeProbe, "request", return_value={"candidates":[1,2],"parent_indices":[0]}) as probe, \
+                     patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("ID sort")):
                     with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
                         self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
                     probe.assert_called_once()
                     packet = probe.call_args.args[2]
                     self.assertLess(len(json.dumps(packet)), 1024*1024)
-                    columns = packet["widths"]["columns"]
+                    columns = dict(packet["widths"]["columns"])
+                    if sparse:
+                        self.assertEqual({"default":5,"changes":[[0,7]]}, columns["prefix"])
+                        self.assertEqual({"default":None,"changes":[[1,2]]}, columns["applies_when"])
+                        self.assertEqual({"default":False,"changes":[[count-1,True]]}, columns["sourced"])
+                        for key in ("prefix","applies_when","sourced","body"):
+                            values = [columns[key]["default"]]*count
+                            for i, value in columns[key]["changes"]:
+                                values[i] = value
+                            columns[key] = values
+                        self.assertGreater(len(json.dumps(dict(packet, widths={"columns":columns}))), 1024*1024)
                     self.assertEqual(18, columns["id"])
                     self.assertEqual(12, columns["review_on"])
                     self.assertEqual([7,5], columns["prefix"][:2])

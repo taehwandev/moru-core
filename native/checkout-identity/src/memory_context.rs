@@ -199,6 +199,30 @@ impl MemoryContext {
         Some((size, "previously".len() + 6 + prior, sourced))
     }
 
+    // Borrow values instead of copying a repeated default. At least one row
+    // must use it, so field_costs validates every supplied scalar.
+    fn sparse_column(column: &Value, count: usize) -> Option<Vec<&Value>> {
+        let default = column.get("default")?;
+        let changes = column.get("changes")?.as_array()?;
+        if column.as_object()?.len() != 2 || changes.is_empty() || changes.len() >= count {
+            return None;
+        }
+        let mut values = vec![default; count];
+        let mut first = 0;
+        for change in changes {
+            let [position, value] = change.as_array()?.as_slice() else {
+                return None;
+            };
+            let index = usize::try_from(position.as_u64()?).ok()?;
+            if index < first || value == default {
+                return None;
+            }
+            *values.get_mut(index)? = value;
+            first = index + 1;
+        }
+        Some(values)
+    }
+
     fn column_costs(
         columns: &Value,
         count: usize,
@@ -208,16 +232,16 @@ impl MemoryContext {
         if count == 0 || fields.len() != REQUIRED.len() + OPTIONAL.len() + 2 {
             return None;
         }
+        let mut sparse = HashMap::new();
         for key in REQUIRED
             .into_iter()
             .chain(OPTIONAL)
             .chain(["prefix", "sourced"])
         {
-            if fields
-                .get(key)?
-                .as_array()
-                .is_some_and(|v| v.len() != count)
-            {
+            let column = fields.get(key)?;
+            if column.is_object() {
+                sparse.insert(key, Self::sparse_column(column, count)?);
+            } else if column.as_array().is_some_and(|v| v.len() != count) {
                 return None;
             }
         }
@@ -225,7 +249,9 @@ impl MemoryContext {
             .map(|index| {
                 let cell = |key: &str| {
                     let value = fields.get(key)?;
-                    let value = if value.is_array() {
+                    let value = if let Some(values) = sparse.get(key) {
+                        values[index]
+                    } else if value.is_array() {
                         value.get(index)?
                     } else {
                         value

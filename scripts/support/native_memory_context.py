@@ -3,6 +3,7 @@ Allowed: stdlib, NativeMemory profile guard, NativeProbe. Forbidden: ranking,
 projection/selection algorithms, store IO/writes/providers/authority.
 Caller/tests: recall_lines and test_native_memory_context; verify real probes.
 """
+from collections import Counter
 from datetime import date
 import json
 from json.encoder import encode_basestring
@@ -10,11 +11,21 @@ from pathlib import Path
 import re
 import unicodedata
 
-from support.native_memory import NativeMemory, _compact_recall, _oversized_ranking, _ranking_rows
+from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _compact_recall,
+                                   _oversized_ranking, _ranking_rows)
 from support.native_probe_transport import NativeProbe
 
 _REQUIRED = ("id", "body", "source", "review_on")
 _OPTIONAL = ("applies_when", "not_when")
+
+
+def _sparse_column(values):
+    default, frequency = Counter(values).most_common(1)[0]
+    if frequency * 2 <= len(values):
+        return values
+    changes = [[i, value] for i, value in enumerate(values) if value != default]
+    sparse = {"default":default, "changes":changes}
+    return sparse if len(json.dumps(sparse)) < len(json.dumps(values)) else values
 
 
 def _shared_widths(widths):
@@ -37,9 +48,19 @@ def _shared_widths(widths):
                   else [entry["fields"].get(name) for entry in widths])
         columns[name] = values[0] if values.count(values[0]) == len(values) else values
     compact = {"columns": columns}
+    # Even the smallest packed ranking needs one profile slot per row.
+    # A single clipped parent or evidence file can otherwise force a whole
+    # constant column to be sent once per record.
+    minimum = len(widths) * (len(json.dumps([0])) + 2) - 2
+    size = len(json.dumps(compact))
+    if minimum + size > _MEMORY_PACKET_BYTES:
+        for name, values in columns.items():
+            if type(values) is list:
+                columns[name] = _sparse_column(values)
+        size = len(json.dumps(compact))
     if len(entries) < len(widths):
         shared = {"entries": entries, "slots": slots}
-        if len(json.dumps(shared)) < len(json.dumps(compact)):
+        if len(json.dumps(shared)) < size:
             return shared
     return compact
 

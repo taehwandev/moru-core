@@ -95,6 +95,28 @@ fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
         let mut packed = packet.clone();
         let widths = &packet["widths"];
         packed["widths"] = json!({"columns":{
+            "id":3,"body":{"default":3,"changes":[[4,9]]},"source":3,"review_on":12,
+            "applies_when":null,"not_when":null,"prefix":{"default":null,"changes":[[4,7]]},
+            "sourced":{"default":false,"changes":[[1,true]]}}});
+        assert_eq!(
+            MemoryContext::evaluate(&packed),
+            MemoryContext::evaluate(&packet)
+        );
+        for (pointer, bad) in [
+            ("/widths/columns/body/default", json!(1)),
+            ("/widths/columns/body/changes", json!([])),
+            ("/widths/columns/body/changes", json!([[4, 9], [4, 9]])),
+            ("/widths/columns/body/changes", json!([[4, 9], [0, 7]])),
+            ("/widths/columns/sourced/changes/0/0", json!(5)),
+            ("/widths/columns/sourced/changes/0/1", json!(false)),
+            ("/widths/columns/sourced/changes/0/1", json!(1)),
+            ("/widths/columns/prefix/changes/0/1", json!(8)),
+        ] {
+            let mut invalid = packed.clone();
+            *invalid.pointer_mut(pointer).unwrap() = bad;
+            assert!(MemoryContext::evaluate(&invalid).is_none(), "{pointer}");
+        }
+        packed["widths"] = json!({"columns":{
             "id":3,"body":[3,3,3,3,9],"source":3,"review_on":12,
             "applies_when":null,"not_when":null,"prefix":[null,null,null,null,7],
             "sourced":[false,true,false,false,false]}});
