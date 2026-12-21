@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 #[path = "marketing_numbers.rs"]
 mod numbers;
+use numbers::NumericRuns;
 
 // Eight fields per extra row are charged against the numeric frame below.
 const COPY_ROWS: usize = 512;
@@ -139,7 +140,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                     return None;
                 }
                 let mut result = if payload["version"] == 5 {
-                    numbers::check_copy(payload)?
+                    NumericRuns::check_copy(payload)?
                 } else {
                     copy_claims(payload)?
                 };
@@ -212,6 +213,9 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                         selected.as_array()?.len() >= 3 && ((pipe && rule) || table || list);
                     result["signals"] = json!(signals);
                     result["selected"] = selected;
+                    if let Some(widths) = ranked.get_mut("widths") {
+                        result["widths"] = widths.take();
+                    }
                 }
                 let evidence: [bool; 12] =
                     serde_json::from_value(payload.get("evidence")?.clone()).ok()?;
@@ -359,7 +363,17 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
 
 fn rank_ledger(payload: &Value, dense: bool) -> Option<Value> {
     let defaults = payload.get("defaults")?.as_array()?;
-    let tokens = payload.get("tokens")?.as_array()?;
+    let expanded;
+    let (tokens, widths) = match (payload.get("runs"), payload.get("tokens")) {
+        (None, Some(tokens)) => (tokens.as_array()?, None),
+        (Some(runs), None) => {
+            let mut batch = NumericRuns::new(if dense { 16_384 } else { 4096 });
+            let (values, widths) = batch.expand(runs)?;
+            expanded = values;
+            (&expanded, Some(widths))
+        }
+        _ => return None,
+    };
     let packed = dense && tokens.len() > 4096;
     let limit = if packed { 16_384 } else { 4096 };
     if !(1..=60).contains(&defaults.len()) || tokens.len() > limit {
@@ -393,7 +407,11 @@ fn rank_ledger(payload: &Value, dense: bool) -> Option<Value> {
             ledger.pop_last();
         }
     }
-    Some(json!({"selected": ledger.into_values().collect::<Vec<_>>()}))
+    let mut result = json!({"selected": ledger.into_values().collect::<Vec<_>>()});
+    if let Some(widths) = widths {
+        result["widths"] = json!(widths);
+    }
+    Some(result)
 }
 
 fn grouped_claim(value: &Value) -> Option<String> {

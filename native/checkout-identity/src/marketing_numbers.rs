@@ -1,5 +1,5 @@
 //! owner: marketing numeric run segmentation; allowed imports: PythonText, JSON, claim verifier;
-//! forbidden imports: providers, files, campaign prose; callers/tests: offline copy batches;
+//! forbidden imports: providers, files, campaign prose; callers/tests: copy and profile ledgers;
 //! verification: Unicode widths, ambiguous punctuation, expanded budget and rejection order.
 use super::{copy_claims, PythonText};
 use serde_json::{json, Value};
@@ -50,41 +50,77 @@ fn push(
     Some(())
 }
 
-fn expand(runs: &Value, remaining: &mut usize) -> Option<(Vec<Value>, Vec<usize>)> {
-    let mut tokens = Vec::new();
-    let mut widths = Vec::new();
-    for run in runs.as_array()? {
-        segment(run.as_str()?, remaining, &mut tokens, &mut widths)?;
-    }
-    Some((tokens, widths))
+pub(super) struct NumericRuns {
+    remaining: usize,
 }
 
-pub(super) fn check_copy(payload: &Value) -> Option<Value> {
-    let verified = payload.get("verified")?.as_array()?;
-    if verified.len() > 4351 {
-        return None;
+impl NumericRuns {
+    pub(super) fn new(limit: usize) -> Self {
+        Self { remaining: limit }
     }
-    let mut remaining = 4096;
-    let mut rows = Vec::new();
-    let mut widths = Vec::new();
-    for runs in payload["claims"].as_array()? {
-        let (tokens, sizes) = expand(runs, &mut remaining)?;
-        rows.push(Value::Array(tokens));
-        widths.push(sizes);
+
+    pub(super) fn expand(&mut self, runs: &Value) -> Option<(Vec<Value>, Vec<usize>)> {
+        let mut tokens = Vec::new();
+        let mut widths = Vec::new();
+        for run in runs.as_array()? {
+            segment(run.as_str()?, &mut self.remaining, &mut tokens, &mut widths)?;
+        }
+        Some((tokens, widths))
     }
-    // Reuse exact membership, masked ledger handling and the shared frame
-    // charge on the expanded occurrences, including wide grouped numbers.
-    let mut result = copy_claims(&json!({
-        "version":4, "claims":rows, "verified":verified
-    }))?;
-    result["widths"] = json!(widths);
-    Some(result)
+
+    pub(super) fn check_copy(payload: &Value) -> Option<Value> {
+        let verified = payload.get("verified")?.as_array()?;
+        if verified.len() > 4351 {
+            return None;
+        }
+        let mut batch = Self::new(4096);
+        let mut rows = Vec::new();
+        let mut widths = Vec::new();
+        for runs in payload["claims"].as_array()? {
+            let (tokens, sizes) = batch.expand(runs)?;
+            rows.push(Value::Array(tokens));
+            widths.push(sizes);
+        }
+        // Reuse exact membership, masked ledger handling and the shared frame
+        // charge on the expanded occurrences, including wide grouped numbers.
+        let mut result = copy_claims(&json!({
+            "version":4, "claims":rows, "verified":verified
+        }))?;
+        result["widths"] = json!(widths);
+        Some(result)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn ranks_expanded_occurrences_and_uses_distinct_numbers_for_table_evidence() {
+        let op = "marketing-profile-ledger";
+        let ledger = json!({"defaults":["8"],"runs":["1.23.٤,567","8,9","1.23.٤,567"]});
+        let ranked = probe(op, &ledger).unwrap();
+        assert_eq!(ranked, json!({"selected":[1,0,4,2],"widths":[4,5,1,1,4,5]}));
+        let mut request = json!({"version":6,"prefixes":".|","url_masks":[],
+            "markers":[true,true,false,false,false,false,false,false,false,false,false],
+            "evidence":vec![false;12],"ledger":ledger});
+        let result = probe(op, &request).unwrap();
+        assert_eq!(result["signals"][0], true);
+        assert_eq!(result["widths"], ranked["widths"]);
+        assert_eq!(result["selected"], ranked["selected"]);
+        request["ledger"]["runs"] = json!(["8,8,9"]);
+        assert_eq!(probe(op, &request).unwrap()["signals"][0], false);
+    }
+
+    #[test]
+    fn enforces_ledger_capacity_after_splitting_and_rejects_mixed_formats() {
+        let op = "marketing-profile-ledger";
+        let ledger = json!({"defaults":["8"],"runs":vec!["1,2";2049]});
+        assert!(probe(op, &ledger).is_none());
+        assert!(probe(op, &json!({"defaults":["8"],"tokens":["1"],"runs":["2"]})).is_none());
+        assert!(probe(op, &json!({"defaults":["8"],"runs":["1x2"]})).is_none());
+    }
 
     #[test]
     fn greedily_groups_before_fraction_and_preserves_unicode_positions() {
