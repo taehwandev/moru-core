@@ -18,6 +18,81 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_dense_individual_and_combined_groups_share_exact_text_slots_before_id_coding(self):
+        from support import native_memory_consolidation as owner
+
+        rows = [dict(self.records()[0], id=f"{i:016x}") for i in reversed(range(26000))]
+        group = [list(reversed(range(len(rows))))]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("id sort")), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for op, cells, texts in (
+                ("duplicate-groups", ["task",0], ["one two"]),
+                ("shared-source-groups", [0], ["Guide!"]),
+                ("report", ["task",0,1], ["one two","Guide!"]),
+            ):
+                if op == "report":
+                    probe.return_value = {"duplicates":group,"shared_sources":group}
+                    groups, attempted = owner.NativeMemoryConsolidation.report_groups(rows)
+                    self.assertEqual(groups[0], groups[1])
+                    groups = groups[0]
+                else:
+                    probe.return_value = {"groups":group}
+                    groups, attempted = owner.NativeMemoryConsolidation.raw_groups(op, rows)
+                self.assertTrue(attempted)
+                self.assertEqual(list(map(id, reversed(rows))), list(map(id, groups[0])))
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                self.assertEqual(texts, packet["texts"])
+                self.assertEqual([rows[0]["id"], *cells], packet["records"][0])
+                probe.reset_mock()
+
+    def test_dense_review_and_relations_keep_original_ids_and_both_index_spaces(self):
+        from support import native_memory_consolidation as owner
+
+        count = 14000
+        records = [dict(self.records()[0], id=f"{i:016x}") for i in reversed(range(count))]
+        records[0].update(replaces=records[-1]["id"], review_on="2026-12-22")
+        records[-1].update(applies_when="only here", review_on="2026-12-23")
+        descending = list(reversed(range(count)))
+        positions = list(range(count))
+        relations = {"duplicates":[descending], "shared_sources":[descending],
+                     "findings":[{"index":count-1, "replacements":[0]}]}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("id sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=relations) as probe:
+            groups, links = owner.NativeMemoryConsolidation.report_relations(records)[0]
+            self.assertIs(records[-1], groups[0][0][0])
+            self.assertEqual([(records[-1], [records[0]["id"]])], links)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([records[0]["id"], "task", 0, 1, records[-1]["id"]], packet["records"][0])
+            probe.reset_mock()
+            records.insert(1, {"status":"retired", "body":object()})
+            live = list(reversed(range(2, count+1))) + [0]
+            probe.return_value = {"review":{"live":live, "expired":[0], "expiring":[count]},
+                "relations":{"duplicates":[positions], "shared_sources":[positions],
+                             "findings":[{"index":0, "replacements":[count-1]}]}}
+            with patch.object(source, "sorted", create=True, side_effect=AssertionError("report replay")):
+                result = source.findings(records, 2, today=date(2026,12,22))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertIs(packet["packed"], True)
+            self.assertEqual("retired", packet["records"][1])
+            self.assertEqual(["one two","Guide!"], packet["texts"])
+            self.assertEqual([records[0]["id"], "task", 0, 1, records[-1]["id"], "active", "2026-12-22"],
+                             packet["records"][0])
+            self.assertEqual([records[i]["id"] for i in live], result["duplicate_groups"][0]["ids"])
+            self.assertEqual(records[0]["id"], result["expired"][0]["id"])
+            self.assertEqual(records[-1]["id"], result["expiring"][0]["id"])
+            self.assertEqual("only here", result["unfinished_replacements"][0]["applies_when"])
+            probe.return_value["relations"]["duplicates"] = [[0,count]]
+            self.assertEqual((None, True), owner.NativeMemoryConsolidation.report_plan(
+                records, date(2026,12,22), 1, memory.RECALLABLE_STATUSES))
+
     def test_utf8_review_uses_input_positions_for_dates_and_live_positions_for_links(self):
         import base64
         from support.native_probe_transport import NativeProbe

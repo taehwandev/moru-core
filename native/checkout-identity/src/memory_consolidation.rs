@@ -38,9 +38,27 @@ impl MemoryConsolidation {
             return None;
         }
         let records = object.get("records")?.as_array()?;
+        let packed = object.contains_key("packed");
+        let expanded;
+        let records = if packed {
+            if !object.get("packed")?.as_bool()? || !object.contains_key("texts") {
+                return None;
+            }
+            expanded = Self::unpack(
+                operation,
+                records,
+                object.contains_key("review"),
+                object.contains_key("relations"),
+            )?;
+            &expanded
+        } else {
+            records
+        };
         if operation == "report-text-groups" && object.contains_key("review") {
             if let Some(texts) = object.get("texts") {
-                if object.len() != 4 || object.get("review")?.get("render_days").is_some() {
+                if object.len() != 4 + usize::from(packed)
+                    || object.get("review")?.get("render_days").is_some()
+                {
                     return None;
                 }
                 return Self::build_plan(
@@ -61,7 +79,7 @@ impl MemoryConsolidation {
         }
         if let Some(table) = object.get("texts") {
             let links = object.contains_key("relations");
-            if object.len() != 3 + usize::from(links)
+            if object.len() != 3 + usize::from(links) + usize::from(packed)
                 || (links
                     && (!object.get("relations")?.as_bool()?
                         || operation != "report-text-groups"
@@ -96,6 +114,39 @@ impl MemoryConsolidation {
             "report-text-groups" => Self::report_groups(records),
             _ => None,
         }
+    }
+
+    // Only preloaded text requests can supply columns. Reconstruct the same
+    // rows before validating slots, sorting live ids or resolving replacements.
+    fn unpack(operation: &str, records: &[Value], review: bool, links: bool) -> Option<Vec<Value>> {
+        let keys: &[&str] = match (operation, review, links) {
+            ("shared-source-text-groups", false, false) => &["id", "source"],
+            ("duplicate-text-groups", false, false) => &["id", "scope", "body"],
+            ("report-text-groups", false, false) => &["id", "scope", "body", "source"],
+            ("report-text-groups", false, true) => &["id", "scope", "body", "source", "replaces"],
+            ("report-text-groups", true, false) => &[
+                "id", "scope", "body", "source", "replaces", "status", "review",
+            ],
+            _ => return None,
+        };
+        records
+            .iter()
+            .map(|row| {
+                if review && row.is_string() {
+                    return Some(json!({"status":row}));
+                }
+                let cells = row.as_array()?;
+                if cells.len() != keys.len() {
+                    return None;
+                }
+                Some(Value::Object(
+                    keys.iter()
+                        .zip(cells)
+                        .map(|(&key, value)| (key.to_owned(), value.clone()))
+                        .collect(),
+                ))
+            })
+            .collect()
     }
 
     pub(super) fn store_report(payload: &Value, unreadable: &Value) -> Option<Value> {

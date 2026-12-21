@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn positional_text_rows_keep_group_and_link_order_and_reject_crossed_operations() {
+    let mut input = payload(json!([["b", "task", 0, 1, "a"], ["a", "task", 0, 1, null]]));
+    input["packed"] = json!(true);
+    input["texts"] = json!(["one two", "Guide!"]);
+    input["relations"] = json!(true);
+    let run = |op, p: &Value| MemoryConsolidation::evaluate(op, p);
+    assert_eq!(
+        run("report-text-groups", &input),
+        Some(json!({
+            "duplicates":[[1,0]],"shared_sources":[[1,0]],"findings":[{"index":1,"replacements":[0]}]
+        }))
+    );
+    input.as_object_mut().unwrap().remove("relations");
+    assert!(run("report-text-groups", &input).is_none());
+    input["records"] = json!([["b", "task", 0, 1], ["a", "task", 0, 1]]);
+    assert_eq!(
+        run("report-text-groups", &input),
+        Some(json!({"duplicates":[[1,0]],"shared_sources":[[1,0]]}))
+    );
+    for (op, rows) in [
+        (
+            "duplicate-text-groups",
+            json!([["b", "task", 0], ["a", "task", 0]]),
+        ),
+        ("shared-source-text-groups", json!([["b", 1], ["a", 1]])),
+    ] {
+        input["records"] = rows;
+        assert_eq!(run(op, &input), Some(json!({"groups":[[1,0]]})));
+        assert!(run("report-text-groups", &input).is_none());
+    }
+    input.as_object_mut().unwrap().remove("texts");
+    assert!(run("shared-source-text-groups", &input).is_none());
+}
+
+#[test]
 fn shared_text_drives_independent_and_combined_group_requests() {
     let mut report = payload(json!([
         {"id":"02","scope":"task","body":0,"source":1},
@@ -277,6 +312,28 @@ fn shared_text_plan_matches_inline_scope_bridges_dates_and_replacements() {
         MemoryConsolidation::evaluate("report-text-groups", &input),
         Some(expected)
     );
+    let mut columns = input.clone();
+    columns["packed"] = json!(true);
+    columns["records"] = json!([
+        ["b", "review", 0, 2, "a", "active", "2026-11-16"],
+        "retired",
+        ["c", "all", 1, 3, null, "approved", "2026-11-17"],
+        ["a", "task", 0, 2, null, "pending", "2026-11-15"]
+    ]);
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    assert_eq!(run(&columns), run(&input));
+    for (path, bad) in [
+        ("/packed", json!(false)),
+        ("/records/1", json!("active")),
+        ("/records/3/2", json!(4)),
+        ("/records/2/3", json!(false)),
+        ("/records/0/4", json!(0)),
+        ("/records/2", json!([])),
+    ] {
+        let mut invalid = columns.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
     let mut inline = input.clone();
     let table = inline.as_object_mut().unwrap().remove("texts").unwrap();
     for row in inline["records"].as_array_mut().unwrap() {

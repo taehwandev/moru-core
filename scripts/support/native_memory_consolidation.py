@@ -83,6 +83,34 @@ def _portable_conditions(records):
     return True
 
 
+def _fit_group_text(packet):
+    budget = _MEMORY_PACKET_BYTES - len(json.dumps({**packet, "texts": []})) + 2
+    if budget < 2:
+        return False
+    if len(json.dumps(packet["texts"])) <= budget:
+        return True
+    compact = _bounded_text_table(packet["texts"], budget)
+    if compact is None:
+        return False
+    packet["texts"] = compact
+    return True
+
+
+def _fit_group_rows(packet):
+    if _fit_group_text(packet):
+        return True
+    # Preserve identifiers even when repeated field names crowd out the text
+    # table. A status alone keeps inactive rows in the date index space.
+    keys = ("id", "scope", "body", "source", "replaces", "status", "review")
+    packed = [[row[k] for k in keys if k in row] if "id" in row else row["status"]
+              for row in packet["records"]]
+    candidate = {**packet, "packed": True, "records": packed}
+    if not _fit_group_text(candidate):
+        return False
+    packet.update(candidate)
+    return True
+
+
 def _share_group_text(packet):
     if not _oversized_ranking(packet):
         return
@@ -98,13 +126,8 @@ def _share_group_text(packet):
     packet.pop("assemble", None)
     if "review" in packet:
         packet["review"].pop("render_days", None)
-    if len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-        _encode_ordered_ids(packet["records"])
-        if len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-            budget = _MEMORY_PACKET_BYTES - len(json.dumps({**packet, "texts": []})) + 2
-            compact = _bounded_text_table(packet["texts"], budget)
-            if compact is not None:
-                packet["texts"] = compact
+    if not _fit_group_rows(packet) and _encode_ordered_ids(packet["records"]):
+        _fit_group_rows(packet)
 
 
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):
