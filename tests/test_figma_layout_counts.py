@@ -56,9 +56,61 @@ class LayoutCountTests(unittest.TestCase):
         rows[-1]["rectangleCornerRadii"] = [1, [], 2, 3]
         self.assertIs(layout._metric_batch(rows), rows)
         unique = [{"itemSpacing": i} for i in range(12000)]
-        self.assertIs(layout._metric_batch(unique), unique)
+        self.assertEqual(layout._metric_batch(unique),
+                         {"observations": 12000, "columns": {"itemSpacing": list(range(12000))}})
         small = self.rows[:2]
         self.assertIs(layout._metric_batch(small), small)
+
+    def test_distinct_combinations_use_one_ordered_column_batch(self):
+        rows = [{"paddingTop": i % 101, "maxWidth": i // 101, "layoutMode": "H" if i % 2 else "V",
+                 "cornerRadius": 2.675} for i in range(5200)]
+        rows[0]["rectangleCornerRadii"] = [1, 2.67, 1, True]
+        del rows[-1]["cornerRadius"]
+        expected = layout._summarize_layout_metrics_reference(rows)
+        self.assertEqual(expected["layoutMode"][0], {"value": "V", "count": 2600})
+        self.assertEqual(expected["cornerRadius"][0], {"value": "2.67", "count": 5199})
+        self.assertIsNone(_summary_text(rows))
+        nodes = [dict(row, name="private") for row in rows]
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-layout-metrics")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private", text)
+            packet = json.loads(text)
+            self.assertEqual(packet["observations"], 5200)
+            columns = packet["columns"]
+            self.assertTrue(all(len(column) == 5200 for column in columns.values()))
+            self.assertIs(columns["rectangleCornerRadii"][0][-1], True)
+            self.assertIsNone(columns["cornerRadius"][-1])
+            decoded = [dict(zip(columns, values)) for values in zip(*columns.values())]
+            self.assertEqual(layout._summarize_layout_metrics_reference(decoded), expected)
+            result = {"metrics_json": json.dumps(expected), "observations": 5200}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(nodes), expected)
+            run.assert_called_once()
+        self.assertNotIn("cornerRadius", nodes[-1])
+
+    def test_column_budget_and_mismatched_receipts_fall_back(self):
+        rows = [{"itemSpacing": i, "layoutMode": "V"} for i in range(16000)]
+        self.assertIs(layout._metric_batch(rows), rows)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(rows),
+                             layout._summarize_layout_metrics_reference(rows))
+            run.assert_not_called()
+        rows = rows[:7000]
+        receipt = {"observations": 6999, "metrics_json": '{"layoutMode":[{"value":"V","count":1}]}'}
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}), \
+             patch.object(layout, "_probe", return_value=receipt) as probe:
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(rows),
+                             layout._summarize_layout_metrics_reference(rows))
+            self.assertIn("columns", probe.call_args.args[1])
+        rows[-1]["itemSpacing"] = []
+        self.assertIs(layout._metric_batch(rows), rows)
 
     def test_malformed_or_missing_counts_restore_the_whole_reference(self):
         receipt = {"observations": len(self.rows), "metrics_json": json.dumps(self.expected)}

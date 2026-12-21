@@ -49,10 +49,31 @@ def _metric_batch(rows):
         if index == len(unique):
             remaining -= 1 + 2 * len(row) + (4 if type(row.get("rectangleCornerRadii")) is list else 0)
             if remaining < 0:
-                return rows
+                return _metric_columns(rows)
             unique.append(row)
         order.append(index)
     return {"templates": unique, "order": order} if len(unique) < len(rows) else rows
+
+
+def _metric_columns(rows):
+    # Distinct combinations can still fit by sharing the field names. Null
+    # padding keeps the corner-radius override aligned with its source row.
+    keys = dict.fromkeys(key for row in rows for key in row)
+    remaining = 32000 - 5 - len(keys) * (2 + len(rows))
+    if remaining < 0 or not keys:
+        return rows
+    for row in rows:
+        for key, value in row.items():
+            if key == "rectangleCornerRadii" and type(value) is list:
+                remaining -= len(value)
+                if remaining < 0 or len(value) != 4:
+                    return rows
+                values = value
+            else:
+                values = (value,)
+            if any(type(v) not in (int, float, str, bool, type(None)) for v in values):
+                return rows
+    return {"observations": len(rows), "columns": {key: [row.get(key) for row in rows] for key in keys}}
 
 
 def _summarize_layout_metrics(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
