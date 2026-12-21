@@ -107,7 +107,12 @@ impl MemoryHistory {
     }
 
     pub(crate) fn store_items(mut payload: Value) -> Option<Value> {
-        if payload.as_object()?.len() != 4
+        let checked = match payload.get("require_record") {
+            Some(Value::Bool(true)) => true,
+            None => false,
+            _ => return None,
+        };
+        if payload.as_object()?.len() != 4 + usize::from(checked)
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
@@ -115,7 +120,8 @@ impl MemoryHistory {
         let mut source = payload.get_mut("records")?.take();
         let records = source.as_array_mut()?;
         let fields = Self::field_names(payload.get("fields")?)?;
-        let indices = Self::chain(records, payload.get("record_id")?.as_str()?, false)?;
+        let member = payload.get("record_id")?.as_str()?;
+        let (indices, offset) = Self::trace(records, member, false, checked)?;
         // Resolve both directions before moving any links. Each position
         // occurs once even in a cycle, and field_names rejects repeated keys.
         let mut items = Vec::with_capacity(indices.len());
@@ -130,10 +136,24 @@ impl MemoryHistory {
         }
         let mut packet = json!({});
         packet["items"] = Value::Array(items);
+        // The named file was validated before the scan. Only attest an
+        // omitted member if the reverse walk would reach it beyond the cap.
+        if let Some(offset) = offset.filter(|&n| n >= MAX_HISTORY_ITEMS) {
+            packet["member"] = json!({"id":member, "offset":offset});
+        }
         Some(packet)
     }
 
     fn chain(records: &[Value], record_id: &str, sparse: bool) -> Option<Vec<usize>> {
+        Self::trace(records, record_id, sparse, false).map(|(indices, _)| indices)
+    }
+
+    fn trace(
+        records: &[Value],
+        record_id: &str,
+        sparse: bool,
+        checked: bool,
+    ) -> Option<(Vec<usize>, Option<usize>)> {
         let mut ordered: Vec<Row<'_>> = Vec::with_capacity(records.len());
         let mut by_id: HashMap<&str, usize> = HashMap::new();
         for (index, item) in records.iter().enumerate() {
@@ -157,6 +177,7 @@ impl MemoryHistory {
             }
         }
         let mut newest = *by_id.get(record_id)?;
+        let mut offset = checked.then_some(0usize);
         // Preserve first insertion order with the last value for each id.
         // Later claimants win, and only existing targets can be visited.
         for slot in 0..ordered.len() {
@@ -179,7 +200,14 @@ impl MemoryHistory {
                 break;
             };
             if ordered[next].visited {
+                offset = None;
                 break;
+            }
+            // Explicit forward links can be disconnected. Count only
+            // reciprocal edges, without walking or returning an unbounded tail.
+            if let Some(distance) = offset {
+                offset =
+                    (by_id.get(ordered[next].replaces) == Some(&newest)).then_some(distance + 1);
             }
             newest = next;
         }
@@ -194,7 +222,7 @@ impl MemoryHistory {
             indices.push(row.index);
             current = by_id.get(row.replaces).copied();
         }
-        Some(indices)
+        Some((indices, offset))
     }
 
     fn field_names(value: &Value) -> Option<Vec<&str>> {

@@ -18,6 +18,36 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_checked_member_beyond_history_window_needs_only_one_store_read(self):
+        records = [{"id":f"{i:016x}", "body":str(i), "status":"retired", "source":"fixture",
+                    **({"replaces":f"{i-1:016x}"} if i else {})} for i in range(30)]
+        for position in (0, 9):
+            record_id = records[position]["id"]
+            expected = source._history_reference(record_id, records)
+            self.assertNotIn(record_id, [row["id"] for row in expected])
+            packet = {"items":expected, "member":{"id":record_id, "offset":29-position}}
+            with patch.object(source, "store_dir", return_value=Path("/synthetic")), \
+                    patch.object(NativeProbe, "request", side_effect=[packet]) as probe:
+                self.assertEqual(expected, source._history(Path("."), record_id))
+                probe.assert_called_once()
+                self.assertTrue(probe.call_args.args[2]["require_record"])
+
+    def test_disconnected_or_malformed_capped_member_keeps_explicit_missing_record_error(self):
+        record_id = "0"*16
+        rows = [{"id":f"{i:016x}", "replaces":f"{i-1:016x}"} for i in range(20, 0, -1)]
+        good = {"items":rows, "member":{"id":record_id, "offset":20}}
+        for packet in ({"items":rows}, dict(good, extra=True), dict(good, member=None),
+                       dict(good, member={"id":"f"*16, "offset":20}),
+                       *(dict(good, member={"id":record_id, "offset":v}) for v in (True, 19, 21, 20.0)),
+                       dict(good, items=rows[:-1]), dict(good, items=rows[::-1]),
+                       dict(good, items=[dict(rows[0], replaces="f"*16), *rows[1:]]),
+                       dict(good, items=[*rows[:-1], dict(rows[-1], replaces=rows[0]["id"])])):
+            with self.subTest(packet=packet), patch.object(source, "store_dir", return_value=Path("/synthetic")), \
+                    patch.object(NativeProbe, "request", side_effect=[packet, {"record":None}]) as probe:
+                with self.assertRaisesRegex(ValueError, "missing or invalid"):
+                    source._history(Path("."), record_id)
+                self.assertEqual(["store-history", "record"], [c.args[1] for c in probe.call_args_list])
+
     def test_shared_schemas_keep_large_histories_inside_the_existing_wire_limit(self):
         marker = object()
         records = [{"id": f"{i:016x}", "body": marker, "status": "active",

@@ -30,8 +30,8 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
         let binding = query_binding(fields.remove("query")?, fields.get("unicode")?)?;
         fields.insert("binding".into(), binding);
     }
-    let mut scan = if let Some(required) = fields.remove("require_record") {
-        if operation != "store-history" || !required.as_bool()? || fields.len() != 3 {
+    let mut scan = if let Some(required) = fields.get("require_record") {
+        if operation != "store-history" || !required.as_bool()? || fields.len() != 4 {
             return None;
         }
         let mut request = file_packet;
