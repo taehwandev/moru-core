@@ -22,6 +22,63 @@ def fixture():
 
 
 class AssetForestTests(unittest.TestCase):
+    def test_repeated_geometry_is_batched_once_with_or_without_ancestry(self):
+        vector = {"name": "Vector", "type": "VECTOR", "size": {"x": 2, "y": 3},
+                  "fillGeometry": [{"path": "M0 0 L2 3", "windingRule": "NONZERO"}]}
+        picture = {"name": "Photo", "type": "RECTANGLE", "exportSettings": [{"format": "PNG"}],
+                   "fills": [{"type": "IMAGE", "imageRef": "img"}]}
+        ignored = {"name": "Body", "type": "TEXT"}
+        templates = [vector, picture, ignored]
+        nodes = [dict(templates[i % 3], id=f"1-{i}") for i in range(2400)]
+        docs = {"screen": {"id": "s", "children": [
+            {"id": "p", "componentId": "9-1", "children": nodes[:1200]},
+            {"id": "q", "componentId": "9-2", "children": nodes[1200:]}]}}
+        labels = {"9:1": "First", "9:2": "Second"}
+        self.assertIsNone(_summary_text(nodes))
+        call = summary._asset_candidates_with_fallback
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = call(nodes, docs, labels)
+            plain = assets.AssetAnalysis.summarize_asset_candidates(nodes)
+        self.assertEqual(len(plain), 1600)
+        self.assertEqual(expected[0][0]["nearestComponentName"], "First")
+        self.assertEqual(expected[0][800]["nearestComponentName"], "Second")
+        self.assertEqual(expected[0][0]["dedupKey"], expected[0][800]["dedupKey"])
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-asset-candidates")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            enriched = type(packet) is dict
+            tag, definitions, order, ids = packet["nodes"] if enriched else packet
+            self.assertEqual(tag, "asset-templates")
+            self.assertEqual(definitions, templates)
+            self.assertEqual([dict(definitions[i], id=key) for i, key in zip(order, ids)], nodes)
+            if enriched:
+                self.assertEqual(packet["component_labels"], labels)
+                self.assertEqual(packet["documents"]["screen"]["children"][1]["children"][0]["id"], "1-1200")
+                result = dict(assets_json=json.dumps(expected[0]), inventory_json=json.dumps(expected[1]))
+            else:
+                result = dict(assets_json=json.dumps(plain))
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+                patch.object(assets, "_summarize_asset_candidates_reference", side_effect=AssertionError):
+            self.assertEqual(call(nodes, docs, labels), expected)
+            run.assert_called_once()
+            self.assertEqual(assets.AssetAnalysis.summarize_asset_candidates(nodes), plain)
+            self.assertEqual(run.call_count, 2)
+
+    def test_unsupported_or_unique_candidate_templates_decline_without_mutation(self):
+        from figma_native_probe import _asset_candidate_text
+        rows = [{"id": "a", "type": "VECTOR", "opacity": True},
+                {"id": "b", "type": "VECTOR", "opacity": 1}]
+        self.assertIsNone(_asset_candidate_text(rows))
+        self.assertIsNone(_asset_candidate_text([rows[0], dict(rows[0], id=None)]))
+        self.assertIsNone(_asset_candidate_text([rows[0]] * 16000))
+        self.assertEqual(rows[0]["id"], "a")
+
     def test_deep_overlap_maps_screen_keys_in_source_order_in_one_request(self):
         nodes, docs, labels = fixture()
         self.assertIsNone(_summary_text(docs))

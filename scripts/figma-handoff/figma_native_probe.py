@@ -384,6 +384,25 @@ def _visibility_text(nodes):
     return _summary_text({"visibility_rows": rows})
 
 
+def _asset_candidate_text(value):
+    """Share only identical candidate inputs. Ancestry remains per occurrence."""
+    nodes = value.get("nodes") if type(value) is dict else value
+    if type(nodes) is not list or 2 * len(nodes) + 5 > 32000:
+        return None
+    definitions, ids = [], []
+    for node in nodes:
+        if type(node) is not dict or type(node.get("id", "")) is not str:
+            return None
+        ids.append(node.get("id", ""))
+        definitions.append({k: v for k, v in node.items() if k != "id"})
+    shared = _intern_templates(definitions)
+    if shared is None:
+        return None
+    # A legacy reader requires objects in every position and rejects this tag.
+    batch = ["asset-templates", *shared, ids]
+    return _summary_text(dict(value, nodes=batch) if type(value) is dict else batch)
+
+
 def _inventory_text(rows):
     """Intern repeated metadata without deciding group membership or ID order."""
     if type(rows) is not list or 2 * len(rows) + 7 > 32000:
@@ -926,8 +945,8 @@ def request(operation, value, source_file):
             text = _variable_text(value)
         if text is None and operation == "figma-visibility-inventory":
             text = _visibility_text(value)
-        if text is None and operation == "figma-asset-inventory":
-            text = _inventory_text(value)
+        if text is None and operation in ("figma-asset-inventory", "figma-asset-candidates"):
+            text = _inventory_text(value) if operation == "figma-asset-inventory" else _asset_candidate_text(value)
         if text is None and operation == "figma-component-catalog":
             text = _catalog_text(value)
         if text is None and operation == "figma-component-blueprints":

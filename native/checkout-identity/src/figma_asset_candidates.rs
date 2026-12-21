@@ -3,7 +3,7 @@
 //! imports: filesystem and network; callers/tests: guarded asset candidate probe
 //! and offline extraction fixtures.
 use super::target::Target;
-use crate::python_json::{Object, PythonJson, Value};
+use crate::python_json::{Number, Object, PythonJson, Value};
 use sha1::{Digest, Sha1};
 
 #[path = "figma_asset_ancestry.rs"]
@@ -109,6 +109,58 @@ fn candidate(node: &Value) -> Option<Option<Value>> {
     Some(Some(Value::Object(out)))
 }
 
+fn candidate_rows(nodes: &[Value]) -> Option<Vec<Value>> {
+    let mut output = Vec::new();
+    let [Value::String(tag), Value::Array(templates), Value::Array(order), Value::Array(ids)] =
+        nodes
+    else {
+        for node in nodes {
+            if let Some(row) = candidate(node)? {
+                output.push(row);
+            }
+        }
+        return Some(output);
+    };
+    if tag != "asset-templates"
+        || order.len() != ids.len()
+        || templates.len() >= ids.len()
+        || ids.len() > (32000 - 5) / 2
+    {
+        return None;
+    }
+    // The ID is not part of the signature. Compute paint references, export
+    // eligibility and the geometry key just once for each distinct definition.
+    let mut cache = Vec::new();
+    let mut remaining = 1024 * 1024_usize;
+    for (slot, raw) in order.iter().zip(ids) {
+        let Value::Number(Number::Integer(slot)) = slot else {
+            return None;
+        };
+        let slot = slot.parse::<usize>().ok()?;
+        if slot == cache.len() {
+            let template = templates.get(slot)?;
+            if template.get("id").is_some() {
+                return None;
+            }
+            cache.push(match candidate(template)? {
+                Some(row) => {
+                    let cost = PythonJson::render(&row, false, false)?.len() + 1;
+                    Some((row, cost))
+                }
+                None => None,
+            });
+        }
+        let raw = raw.as_str()?;
+        if let Some((template, cost)) = cache.get(slot)? {
+            remaining = remaining.checked_sub(*cost)?.checked_sub(raw.len())?;
+            let mut row = template.as_object()?.clone();
+            row.insert("id".into(), Value::String(Target::offline_id(raw)?));
+            output.push(Value::Object(row));
+        }
+    }
+    (cache.len() == templates.len()).then_some(output)
+}
+
 fn screen_documents(packet: &Value) -> Option<Value> {
     let [keys, forest] = packet.as_array()?.as_slice() else {
         return None;
@@ -150,12 +202,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         ),
         _ => return None,
     };
-    let mut output = Vec::new();
-    for node in nodes {
-        if let Some(row) = candidate(node)? {
-            output.push(row)
-        }
-    }
+    let mut output = candidate_rows(nodes)?;
     if let Some((documents, labels)) = provenance {
         ancestry::enrich(&mut output, documents, labels)?;
     }
@@ -167,6 +214,44 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         reply["inventory_json"] = serde_json::Value::String(groups);
     }
     Some(reply)
+}
+
+#[test]
+fn shared_assets_keep_individual_ancestry_and_inventory_order() {
+    use serde_json::json;
+    let vector = json!({"type":"VECTOR","name":"Vector","size":{"x":2,"y":3}});
+    let image = json!({"type":"FRAME","fills":[{"type":"IMAGE","imageRef":"ref"}]});
+    let empty = json!({"type":"TEXT"});
+    let mut request = json!({
+        "documents":{"screen":{"id":"s","children":[
+            {"id":"p","componentId":"8-1","children":[{"id":"1:1"}]},
+            {"id":"q","componentId":"8-2","children":[{"id":"1:3"}]}]}},
+        "component_labels":{"8:1":"One","8:2":"Two"},
+        "nodes":[vector,empty,image,vector,image]
+    });
+    let ids = ["1-1", "1:2", "b", "1:3", "a"];
+    for (index, id) in ids.iter().enumerate() {
+        request["nodes"][index]["id"] = json!(id);
+    }
+    let expected = summarize(&request.to_string()).unwrap();
+    request["nodes"] = json!([
+        "asset-templates",
+        [vector, empty, image],
+        [0, 1, 2, 0, 2],
+        ids
+    ]);
+    assert_eq!(summarize(&request.to_string()).unwrap(), expected);
+    for bad in [
+        json!([[{"id":"x"}],[0,0],["a","b"]]),
+        json!([[{}], [0, 0], ["a"]]),
+        json!([[{}], [0, true], ["a", "b"]]),
+        json!([[{}, {}], [1, 0, 0], ["a", "b", "c"]]),
+        json!([[{}, {}], [0, 0, 0], ["a", "b", "c"]]),
+        json!([[{"type":"VECTOR","name":"x".repeat(524288)}],[0,0],["a","b"]]),
+    ] {
+        let input = json!(["asset-templates", bad[0], bad[1], bad[2]]);
+        assert!(summarize(&input.to_string()).is_none());
+    }
 }
 
 #[test]
