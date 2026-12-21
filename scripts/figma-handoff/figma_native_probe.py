@@ -167,18 +167,24 @@ def _layout_shapes(summary, nodes, fields):
             if shape.get(key) is not None:
                 shape[key] = True
         definitions.append(shape)
+    remaining = 32000 - 2 * len(nodes) - wrapped
+    key = "shapes"
     shared = _intern_templates(definitions, charge_repeats=True)
+    if shared is None:
+        # A distinct key keeps old readers from treating widths as reasons.
+        key = "observations"
+        shared, remaining = _layout_observations(definitions, remaining)
     if shared is None:
         return None
     shapes, order = shared
+    remaining -= len(shapes)
+    if remaining < 0:
+        return None
     rest = _validation_rest(summary)
-    # The distinct field makes older readers decline the entire mixed batch.
-    batch = {"shapes": shapes, "idCells" if mixed else "ids": ids, "order": order}
+    batch = {key: shapes, "idCells" if mixed else "ids": ids, "order": order}
     text = _summary_text([rest, batch])
     if text is None:
-        remaining = 32000 - len(ids) - len(order) - len(shapes) - wrapped
-        if remaining >= 0:
-            text = _validation_sections(rest, batch, remaining)
+        text = _validation_sections(rest, batch, remaining)
     return {"layout_text": text} if text is not None else None
 
 
@@ -293,6 +299,57 @@ def _validation_columns(rest, remaining):
     return sections, remaining
 
 
+def _paint_groups(stack, remaining):
+    remaining -= len(stack)
+    if remaining < 0:
+        return None, -1
+    groups = {}
+    for field, paints in stack.items():
+        if not isinstance(paints, list):
+            groups[field] = None
+            continue
+        if type(paints) is not list or len(paints) > remaining:
+            return None, -1
+        remaining -= len(paints)
+        cells = []
+        for paint in paints:
+            if isinstance(paint, dict) and type(paint) is not dict:
+                return None, -1
+            cells.append([paint.get("type"), paint.get("hex")] if type(paint) is dict else None)
+        groups[field] = cells
+    return groups, remaining
+
+
+def _reason_widths(value, remaining):
+    if not isinstance(value, list):
+        return (None if value is None else False), remaining
+    if type(value) is not list or len(value) > remaining:
+        return None, -1
+    result = []
+    for item in value:
+        if isinstance(item, str) and type(item) is not str:
+            return None, -1
+        result.append(len(item) if type(item) is str else None)
+    return result, remaining - len(value)
+
+
+def _layout_observations(definitions, remaining):
+    # Each definition is a fresh, shallow projection. Charge nested cells for
+    # every occurrence before interning, even if all nodes use the same paint.
+    changed = False
+    for shape in definitions:
+        stack = shape.get("renderedPaints")
+        if type(stack) is dict:
+            shape["renderedPaints"], remaining = _paint_groups(stack, remaining)
+            changed = True
+        if "visibilityReasons" in shape:
+            shape["visibilityReasons"], remaining = _reason_widths(shape["visibilityReasons"], remaining)
+            changed = True
+        if remaining < 0:
+            return None, -1
+    return (_intern_templates(definitions, charge_repeats=True) if changed else None), remaining
+
+
 def _validation_paints(rest, rows, sections, remaining):
     """Keep paint field order, row positions and every diagnostic operand."""
     changed = False
@@ -304,23 +361,9 @@ def _validation_paints(rest, rows, sections, remaining):
         stack = row[slot]
         if type(stack) is not dict:
             continue
-        remaining -= len(stack)
+        groups, remaining = _paint_groups(stack, remaining)
         if remaining < 0:
             return None
-        groups = {}
-        for field, paints in stack.items():
-            if not isinstance(paints, list):
-                groups[field] = None
-                continue
-            if type(paints) is not list or len(paints) > remaining:
-                return None
-            remaining -= len(paints)
-            cells = []
-            for paint in paints:
-                if isinstance(paint, dict) and type(paint) is not dict:
-                    return None
-                cells.append([paint.get("type"), paint.get("hex")] if type(paint) is dict else None)
-            groups[field] = cells
         # Unknown high bit makes legacy validators decline the whole packet.
         row[0] |= 1 << 12
         row[slot] = groups
@@ -378,21 +421,10 @@ def _validation_visibility(rest, rows, sections, remaining):
 
     def widths(value):
         nonlocal remaining
-        if not isinstance(value, list):
-            return None if value is None else False
-        remaining -= len(value)
-        if type(value) is not list or remaining < 0:
-            remaining = -1
-            return None
-        result = []
-        for item in value:
-            if isinstance(item, str) and type(item) is not str:
-                remaining = -1
-                return None
-            result.append(len(item) if type(item) is str else None)
+        result, remaining = _reason_widths(value, remaining)
         return result
 
-    # Templates retain literal reasons. Only masked rows use reason widths.
+    # Template reasons are encoded separately. Only modify masked rows here.
     # The original summary is untouched even if the final packet is declined.
     for row in rows if type(rows) is list else ():
         if row and row[0] & (1 << 5):

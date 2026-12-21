@@ -23,6 +23,75 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_shared_paint_and_reason_observations_reach_both_validators(self):
+        large = "unobserved" * 120000
+        ids = [str(i) for i in range(3600)]
+        nodes = [dict(id=key, type="FRAME", visible=True, effectiveVisible=False,
+                      visibilityReasons=[large], opacity=1, rotation=0,
+                      renderedPaints={"fills": [{"type": "SOLID", "hex": "#FFFFFF",
+                                                 "gradient": large, "index": i}]})
+                 for i, key in enumerate(ids)]
+        nodes[1].update(visibilityReasons=["", 7], renderedPaints={
+            "strokes": [False, {"hex": "bad"}], "fills": False})
+        nodes[2].update(effectiveVisible=True, visibilityReasons=False, renderedPaints=[])
+        nodes[3] = None
+        data = {"schemaVersion": 4, "layoutNodes": nodes, "textRuns": [{"text": large}]}
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("layoutNodes[1].renderedPaints.strokes[1].hex invalid: 'bad'", expected)
+        self.assertIn("layoutNodes[2].visibilityReasons present for rendered node", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            text = json.loads(kwargs["input"])["layout_text"]
+            self.assertNotIn("unobserved", text)
+            rest, batch, columns = json.loads(text)
+            self.assertEqual(columns, {"textRuns": 1})
+            shapes = batch["observations"]
+            self.assertEqual(len(shapes), 4)
+            self.assertEqual(shapes[0]["visibilityReasons"], [len(large)])
+            restored = []
+            for key, slot in zip(batch["idCells"], batch["order"]):
+                if key is None:
+                    restored.append(None)
+                    continue
+                node = dict(shapes[slot], id=key)
+                widths = node["visibilityReasons"]
+                if isinstance(widths, list):
+                    node["visibilityReasons"] = [None if n is None else "+" if n else "" for n in widths]
+                groups = node["renderedPaints"]
+                if isinstance(groups, dict):
+                    node["renderedPaints"] = {
+                        name: None if cells is None else [None if cell is None else
+                            dict(type=cell[0], hex=cell[1]) for cell in cells]
+                        for name, cells in groups.items()}
+                restored.append(node)
+            rest.update(layoutNodes=restored, textRuns=[None])
+            self.assertEqual(schema._validate_summary_reference(rest), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(rest), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(schema.validate_summary(data), expected)
+            data["textRuns"] = [large] * 15000
+            self.assertIsNone(cli._native_loaded_report(data))
+            data["textRuns"] = []
+            nodes[0]["renderedPaints"]["fills"][0]["hex"] = large
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 3)
+        self.assertIs(nodes[0]["visibilityReasons"][0], large)
+
     def test_mixed_templates_preserve_positions_missing_null_and_typed_ids(self):
         nodes = [dict(id=str(i), type="FRAME", visible=True, effectiveVisible=True,
                       opacity=1, rotation=0, strokeWeight=1) for i in range(4600)]

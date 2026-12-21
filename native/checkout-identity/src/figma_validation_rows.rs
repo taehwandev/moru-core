@@ -3,6 +3,7 @@
 //! verification: ordered diagnostics and coverage parity, malformed mask refusal.
 use super::FigmaProcess;
 use crate::python_json::{Number, Object, PythonJson, Value};
+use std::borrow::Cow;
 use std::path::Path;
 
 #[path = "figma_validation_columns.rs"]
@@ -98,21 +99,20 @@ fn shaped_layout(batch: &Value, remaining: &mut usize) -> Option<Vec<Value>> {
     let mixed = batch.get("idCells").is_some();
     let ids = batch[if mixed { "idCells" } else { "ids" }].as_array()?;
     let order = batch["order"].as_array()?;
-    let shapes = batch["shapes"].as_array()?;
+    let compact = batch.get("observations").is_some();
+    let shapes = batch[if compact { "observations" } else { "shapes" }].as_array()?;
     *remaining = remaining.checked_sub(ids.len() + order.len() + shapes.len())?;
     if ids.len() != order.len() || shapes.len() >= ids.len() {
         return None;
     }
     // Charge repeated JSON before cloning, even for a tiny packet referencing
     // a single large paint stack many times.
-    let mut widths = Vec::with_capacity(shapes.len());
+    let mut templates = Vec::with_capacity(shapes.len());
     for shape in shapes {
-        for (field, _) in shape.as_object()?.iter() {
-            if !FIELDS[1..].contains(&field.as_str()) {
-                return None;
-            }
-        }
-        widths.push(PythonJson::render(shape, false, true)?.len());
+        let mut budget = *remaining;
+        let decoded = decode_shape(shape, compact, &mut budget)?;
+        let width = PythonJson::render(&decoded, false, true)?.len();
+        templates.push((decoded, width, *remaining - budget));
     }
     let mut bytes = 1024usize * 1024;
     let mut nodes = Vec::with_capacity(ids.len());
@@ -122,16 +122,45 @@ fn shaped_layout(batch: &Value, remaining: &mut usize) -> Option<Vec<Value>> {
             return None;
         };
         let index = index.parse::<usize>().ok()?;
-        if mixed {
+        if mixed || compact {
             if index > next {
                 return None;
             }
             next += usize::from(index == next);
         }
-        bytes = bytes.checked_sub(*widths.get(index)?)?;
-        nodes.push(restore_shape(&shapes[index], id, mixed, remaining)?);
+        let (shape, width, nested) = templates.get(index)?;
+        bytes = bytes.checked_sub(*width)?;
+        *remaining = remaining.checked_sub(*nested)?;
+        nodes.push(restore_shape(shape, id, mixed, remaining)?);
     }
-    (!mixed || next == shapes.len()).then_some(nodes)
+    (!(mixed || compact) || next == shapes.len()).then_some(nodes)
+}
+
+fn decode_shape<'a>(
+    shape: &'a Value,
+    compact: bool,
+    remaining: &mut usize,
+) -> Option<Cow<'a, Value>> {
+    let mut result = Object::new();
+    for (field, cell) in shape.as_object()?.iter() {
+        if !FIELDS[1..].contains(&field.as_str()) {
+            return None;
+        }
+        if !compact {
+            continue;
+        }
+        let value = match field.as_str() {
+            "renderedPaints" if cell.is_object() => paint_stack(cell, remaining)?,
+            "visibilityReasons" => reason_list(cell, remaining)?,
+            _ => cell.clone(),
+        };
+        result.insert(field.clone(), value);
+    }
+    Some(if compact {
+        Cow::Owned(Value::Object(result))
+    } else {
+        Cow::Borrowed(shape)
+    })
 }
 
 fn restore_shape(shape: &Value, cell: &Value, mixed: bool, remaining: &mut usize) -> Option<Value> {
@@ -399,6 +428,47 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn shared_observations_restore_order_and_charge_every_occurrence() {
+        let shape = json!({"type":"TEXT","effectiveVisible":false,"visibilityReasons":[999999,0,null],
+            "renderedPaints":{"fills":[["SOLID","#BAD"],null,[null,null]],"other":null}});
+        let batch = json!({"ids":["a","b"],"order":[0,0],"observations":[shape]});
+        let packet = json!([{"schemaVersion":4},batch]);
+        let actual = restore(&packet.to_string()).unwrap();
+        let mut node = json!({"type":"TEXT","effectiveVisible":false,"visibilityReasons":["hide","",false],
+            "renderedPaints":{"fills":[{"type":"SOLID","hex":"#BAD"},false,{}],"other":false}});
+        let mut expected = json!({"schemaVersion":4,"layoutNodes":[]});
+        for key in ["a", "b"] {
+            node["id"] = json!(key);
+            expected["layoutNodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(node.clone());
+        }
+        let expected = PythonJson::parse(&expected.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        for bad in [
+            json!({"visibilityReasons":[-1]}),
+            json!({"visibilityReasons":["hidden"]}),
+            json!({"renderedPaints":{"fills":[["SOLID"]]}}),
+            json!({"renderedPaints":{"fills":[{}]}}),
+        ] {
+            let mut broken = packet.clone();
+            broken[1]["observations"][0] = bad;
+            assert!(restore(&broken.to_string()).is_none());
+        }
+        // Five layout cells and eight nested operands at each of two positions.
+        assert!(restore(&json!([{},batch,{"effects":31979}]).to_string()).is_some());
+        assert!(restore(&json!([{},batch,{"effects":31980}]).to_string()).is_none());
+    }
 
     #[test]
     fn templates_and_sections_join_before_visibility_validation_and_coverage() {
