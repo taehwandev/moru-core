@@ -34,6 +34,46 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_partial_file_scores_send_only_declined_columns_to_selection(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md")]
+            paths[0][1].write_text("# ΟΣ\n## X\nx", encoding="utf-8")
+            paths[1][1].write_text("# X\n## ΟΣΑ\nΟΣ", encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions",
+                                             return_value={"a.md": "X", "b.md": "ΟΣ"}))
+            args = (root, ["x", "ος"], ["οσ"], [], {"a.md": -2, "b.md": 1}, 2)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in expected], [("X", 19), ("ΟΣ", 18)])
+            partial = [
+                {"title": "ΟΣ", "score": 12, "pending": [False, True, None, None]},
+                {"title": "X", "score": 7, "pending": [True, False, "ΟΣΑ", "ΟΣ"]},
+            ]
+            valid = {"ranked": [[1, []], [0, []]], "scores": [18, 19]}
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for reply in (valid, None, {**valid, "scores": [99, False]}):
+                with patch.object(search.NativeProbe, "request", side_effect=[
+                    {"scored": partial}, {"selected": reply},
+                ]) as probe, patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as fallback:
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+                self.assertEqual(fallback.call_count, 0 if reply is valid else 2)
+                first, second = probe.call_args_list
+                self.assertTrue(first.args[2]["scoring"]["partial_fields"])
+                self.assertEqual(second.args[1], "select-offline")
+                self.assertEqual(second.args[2]["ordered_scores"], [12, 7])
+                self.assertEqual(second.args[2]["deferred"]["fields"],
+                                 [(0, ["", "ος", "", ""]), (1, ["ος", "", "οσα", "ος"])])
+            for bad in ({"score": False}, {"title": 1}, {"pending": [True]},
+                        {"pending": [0, True, None, None]}, {"pending": [False, True, 0, None]},
+                        {"pending": [False, False, None, None]}, {"unknown": True}):
+                invalid = {"scored": [{**partial[0], "score": 999}, {**partial[1], **bad}]}
+                with patch.object(search.NativeProbe, "request", side_effect=[invalid, None, None, None]):
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+
     def test_repeated_lines_keep_order_across_frontmatter_title_and_heading_matches(self):
         import workflow_search as search
 
@@ -199,6 +239,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                         if op == "extract-offline":
                             self.assertEqual(payload["texts"], ["# One\nprivate", "# Σ\nprivate"])
                             self.assertEqual(payload["scoring"], {
+                                "partial_fields": True,
                                 "unicode_version": unicodedata.unidata_version,
                                 "raw": [["one"], 2], "expanded": [["private"], 1],
                                 "metadata": [["One", -3], ["", 0]],
@@ -339,6 +380,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                     self.assertEqual(search.search_docs_outcome(root, "one"), expected)
                     payload = probe.call_args_list[0].args[2]
                     self.assertEqual(payload["scoring"], {
+                        "partial_fields": True,
                         "unicode_version": unicodedata.unidata_version,
                         "raw": [["one"], 2], "expanded": [["private"], 1],
                         "metadata": [["One", -3], ["", 0], ["", 0]],

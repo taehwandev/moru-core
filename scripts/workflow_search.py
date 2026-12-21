@@ -377,11 +377,15 @@ def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):
     def scoring(batch):
         return {
             **_offline_terms(raw_terms, expanded_terms),
+            "partial_fields": True,
             "metadata": [[descriptions.get(rel, ""), doc_boosts.get(rel, 0)] for rel, _ in batch],
         }
 
     for rel, row in _offline_fields(root, scoring):
         index_desc = descriptions.get(rel, "")
+        if isinstance(row, dict):
+            yield {"path": rel, "title": row["title"], "score": row["score"], "description": index_desc}, row
+            continue
         item = {"path": rel, "title": "" if isinstance(row, str) else row[0], "description": index_desc}
         if isinstance(row, str):
             item["score"] = doc_boosts.get(rel, 0)
@@ -438,12 +442,24 @@ def _offline_batch_rows(reply, count, scoring, *, file_backed):
         return None
     rows = reply["scored" if compact else "fields"]
     if (type(rows) is list and len(rows) == count
-            and all((file_backed and row is None) or _offline_fields_row(row) or (
+            and all((file_backed and row is None) or _offline_fields_row(row)
+                    or (compact and _partial_offline_row(row)) or (
                 compact and type(row) is list and len(row) == 2
                 and type(row[0]) is str and type(row[1]) is int
             ) for row in rows)):
         return rows
     return None
+
+
+def _partial_offline_row(row):
+    if (type(row) is not dict or set(row) != {"title", "score", "pending"}
+            or type(row["title"]) is not str or type(row["score"]) is not int):
+        return False
+    fields = row["pending"]
+    return (type(fields) is list and len(fields) == 4
+            and all(type(flag) is bool for flag in fields[:2])
+            and all(value is None or type(value) is str for value in fields[2:])
+            and any(fields))
 
 
 def _offline_fields_row(row):
@@ -564,6 +580,13 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     size = held = 0
     seen_final = False
     for index, (item, fields) in enumerate(rows):
+        if isinstance(fields, dict):
+            # The base now includes every resolved column. Lower only the
+            # remaining whole fields before the existing rank request.
+            description, title, headings, body = fields["pending"]
+            fields = (item["description"] if description else "", item["title"] if title else "",
+                      headings or "", body or "")
+            seen_final = True
         if isinstance(fields, str):
             overhead = len(item["description"]) + 32
             budget = _OFFLINE_BATCH_CHARS - held - size - overhead

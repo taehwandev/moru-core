@@ -133,6 +133,10 @@ impl<'a> OfflineScore<'a> {
         requested: usize,
     ) -> Option<Value> {
         let scorer = Self::prepare(scoring)?;
+        let partial = match scoring.get("partial_fields") {
+            None => false,
+            Some(value) => value.as_bool()?,
+        };
         let metadata = scoring.get("metadata")?.as_array()?;
         if metadata.len() != requested || rows.is_empty() || rows.len() > requested {
             return None;
@@ -157,12 +161,45 @@ impl<'a> OfflineScore<'a> {
             ];
             if let Some(score) = scorer.score(boost, &fields) {
                 *row = json!([title, score]);
+            } else if partial {
+                if let Some(remainder) = scorer.partial_row(boost, &fields) {
+                    *row = remainder;
+                }
             }
         }
         if rows.len() < requested {
             return Some(json!({"scored": rows, "consumed": rows.len()}));
         }
         Some(json!({"scored": rows}))
+    }
+
+    fn partial_row(&self, boost: i64, fields: &[Value; 4]) -> Option<Value> {
+        // Masking resolved columns with "" on replay is exact only when
+        // no term can match an empty string. Keep full rollback on overflow.
+        if self.pooled.is_some() || self.groups.iter().any(|(terms, _)| terms.contains(&"")) {
+            return None;
+        }
+        let mut pending = [false; 4];
+        let mut resolved = Vec::with_capacity(4);
+        for (i, field) in fields.iter().enumerate() {
+            field.get("raw")?.as_str()?;
+            match normalized(field, self.matching_unicode) {
+                Some(text) => resolved.push(Value::String(text.into_owned())),
+                None => {
+                    pending[i] = true;
+                    resolved.push(Value::String(String::new()));
+                }
+            }
+        }
+        if !pending.contains(&true) {
+            return None;
+        }
+        let score = self.score(boost, &resolved)?;
+        let remainder = |i: usize| pending[i].then(|| &fields[i]["raw"]);
+        Some(json!({
+            "title": fields[1]["raw"], "score": score,
+            "pending": [pending[0], pending[1], remainder(2), remainder(3)]
+        }))
     }
 
     pub(crate) fn score(&self, score: i64, fields: &[Value]) -> Option<i64> {
@@ -214,6 +251,33 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
         .map(Value::as_str)
         .collect::<Option<_>>()?;
     Some((words, weight.as_i64()?))
+}
+
+#[test]
+fn partial_rows_keep_supported_field_weights_and_decline_unsafe_masks() {
+    let mut input = json!({
+        "raw":[["x","ος"],2], "expanded":[["οσ"],1], "partial_fields":true,
+        "metadata":[["X",-2],["ΟΣ",1]]
+    });
+    let rows = vec![json!(["ΟΣ", "X", "x"]), json!(["X", "ΟΣΑ", "ΟΣ"])];
+    let score = |query: &Value| OfflineScore::score_rows(query, rows.clone(), 2);
+    assert_eq!(
+        score(&input),
+        Some(json!({"scored":[
+            {"title":"ΟΣ","score":12,"pending":[false,true,null,null]},
+            {"title":"X","score":7,"pending":[true,false,"ΟΣΑ","ΟΣ"]}
+        ]}))
+    );
+    input["partial_fields"] = json!(1);
+    assert!(score(&input).is_none());
+    input["partial_fields"] = json!(false);
+    assert_eq!(score(&input), Some(json!({"scored":rows})));
+    input["partial_fields"] = json!(true);
+    input["raw"][0][0] = json!("");
+    assert_eq!(score(&input), Some(json!({"scored":rows})));
+    input["raw"][0][0] = json!("x");
+    input["metadata"] = json!([["X", i64::MAX], ["ΟΣ", i64::MAX]]);
+    assert_eq!(score(&input), Some(json!({"scored":rows})));
 }
 
 #[test]
