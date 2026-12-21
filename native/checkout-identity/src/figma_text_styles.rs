@@ -88,8 +88,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         remaining: 8 * 1024 * 1024,
     };
     let combined = input.is_object();
+    let blocked = input.get("blockedNodes");
     let nodes = if combined {
-        input.get("nodes")?
+        blocked.or_else(|| input.get("nodes"))?
     } else {
         &input
     }
@@ -113,7 +114,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     }
     let encoded = PythonJson::render(&Value::Array(rows), false, false)?;
     if combined {
-        let runs = super::text_runs::projection::project(nodes);
+        let runs = super::text_runs::projection::project(nodes, blocked.is_some());
         Some(serde_json::json!({"rows_json":encoded,"runs_json":runs}))
     } else {
         Some(serde_json::json!({"rows_json":encoded}))

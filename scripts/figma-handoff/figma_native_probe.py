@@ -74,6 +74,48 @@ def _summary_text(summary):
         return None
 
 
+def _blocked_text(value):
+    """Intern fixed-width ID blocks, leaving actual style boundaries to Rust."""
+    width = 128  # Must match BLOCK_WIDTH in figma_text_run_projection.rs.
+    nodes = value.get("nodes") if type(value) is dict else value
+    if type(nodes) is not list or len(nodes) > 32000:
+        return None
+    projected = []
+    remaining = 1024 * 1024
+    changed = False
+    for node in nodes:
+        if type(node) is not dict:
+            return None
+        ids = node.get("characterStyleOverrides")
+        if isinstance(ids, dict):
+            return None
+        if type(ids) is not list or len(ids) < 2 * width:
+            projected.append(node)
+            continue
+        text = node.get("characters")
+        remaining -= len(ids)
+        if remaining < 0 or type(text) is not str or len(ids) != len(text):
+            return None
+        indices, blocks, order = {}, [], []
+        for start in range(0, len(ids), width):
+            chunk = ids[start:start + width]
+            if any(type(key) is not int or not 0 <= key <= 0xffffffff for key in chunk):
+                return None
+            index = indices.setdefault(tuple(chunk), len(blocks))
+            if index == len(blocks):
+                if len(blocks) * width + len(chunk) > 32000:
+                    return None
+                blocks.append(chunk)
+            order.append(index)
+        if len(order) == len(blocks):
+            projected.append(node)
+            continue
+        changed = True
+        projected.append({**node, "characterStyleOverrides": {"blocks": blocks, "order": order}})
+    # Old paired and standalone readers both decline this envelope.
+    return _summary_text({"blockedNodes": projected}) if changed else None
+
+
 def request(operation, value, source_file):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
         return None
@@ -105,6 +147,9 @@ def request(operation, value, source_file):
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
+        if text is None and (operation == "figma-text-runs" or (
+                operation == "figma-text-styles" and type(value) is dict)):
+            text = _blocked_text(value)
         if text is None:
             return None
         payload = {"text": text}

@@ -111,7 +111,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         return None;
     }
     let input = PythonJson::parse(text)?;
-    Some(json!({"rows_json":projection::project(input.as_array()?)?}))
+    let blocked = input.get("blockedNodes");
+    let nodes = blocked.unwrap_or(&input).as_array()?;
+    Some(json!({"rows_json":projection::project(nodes, blocked.is_some())?}))
 }
 
 #[path = "figma_text_run_projection.rs"]
