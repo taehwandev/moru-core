@@ -116,6 +116,22 @@ def _validation_payload(summary):
 def _validation_sections(rest, rows, remaining):
     """Retain each observation consumed by schema validation and coverage."""
     sections = {}
+    tokens = rest.get("designTokens")
+    if type(tokens) is dict:
+        # Missing variables is a schema error. A present but empty or malformed
+        # collection contributes zero variable rows to the coverage report.
+        wrapper = tokens.get("variables")
+        if isinstance(wrapper, dict) and type(wrapper) is not dict:
+            return None
+        variables = wrapper.get("variables") if type(wrapper) is dict else None
+        if isinstance(variables, list) and type(variables) is not list:
+            return None
+        count = len(variables) if type(variables) is list else 0
+        remaining -= count
+        if remaining < 0:
+            return None
+        sections["designTokens"] = count if "variables" in tokens else None
+        del rest["designTokens"]
     # Keep diagnostic values intact. Only coverage-only fields can be reduced
     # to presence bits, in the same order as figma_validation_rows.rs.
     inventories = {
@@ -124,7 +140,7 @@ def _validation_sections(rest, rows, remaining):
         "components": (("componentId", "usageCount", "instanceNodeIds"), ("variantProperties",)),
     }
     for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "textStyles", "componentBlueprints",
-                *inventories):
+                "colors", "gradients", *inventories):
         items = rest.get(key)
         if type(items) is not list or not items:
             continue
@@ -153,9 +169,23 @@ def _validation_sections(rest, rows, remaining):
                 column.append([*(item.get(field) for field in fields), bits])
             elif key == "componentBlueprints":
                 column.append([item.get("componentId"), isinstance(item.get("structure"), list)])
-            elif key == "textStyles":
-                # A null row is malformed. A missing or null font size is valid.
-                column.append([item.get("fontSize")])
+            elif key in ("textStyles", "colors"):
+                # Null marks a malformed row, [null] a missing or null value.
+                column.append([item.get("fontSize" if key == "textStyles" else "hex")])
+            elif key == "gradients":
+                stops = item.get("stops", [])
+                if not isinstance(stops, list):
+                    column.append(False)
+                    continue
+                if type(stops) is not list or len(stops) > remaining:
+                    return None
+                remaining -= len(stops)
+                positions = []
+                for stop in stops:
+                    if isinstance(stop, dict) and type(stop) is not dict:
+                        return None
+                    positions.append([stop.get("position")] if type(stop) is dict else None)
+                column.append(positions)
             else:
                 source = item.get("fromNodeId")
                 column.append([] if isinstance(source, (dict, list)) else source)

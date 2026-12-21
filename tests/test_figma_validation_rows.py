@@ -23,6 +23,58 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_color_errors_nested_stops_and_variable_counts_share_one_packet(self):
+        large = "extra" * 220000
+        data = {
+            "layoutNodes": [],
+            "designTokens": {"variables": {"variables": [{"value": large}, None]}, "colorStyles": [large]},
+            "colors": [None, {}, {"hex": "#BAD"}, {"hex": "#ABCDEF", "sources": [large]}],
+            "gradients": [False, {}, {"stops": None}, {"stops": [False, {}, {"position": -0.002},
+                          {"position": True}, {"position": 1.001, "hex": large}]}],
+        }
+        expected = schema._validate_summary_reference(data)
+        self.assertEqual([p for p in expected if p.startswith(("colors[", "gradients["))], [
+            "colors[0] is not an object", "colors[1].hex invalid: None", "colors[2].hex invalid: '#BAD'",
+            "gradients[0] is not an object", "gradients[2].stops is not a list",
+            "gradients[3].stops[0] is not an object",
+            "gradients[3].stops[2].position out of [0,1]: -0.002",
+            "gradients[3].stops[3].position out of [0,1]: True",
+        ])
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+        self.assertEqual(coverage["variables"], {"count": 2, "metadataAvailable": True})
+
+        def reply(command, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(packet, [{}, [], {
+                "designTokens": 2, "colors": [None, [None], ["#BAD"], ["#ABCDEF"]],
+                "gradients": [None, [], False, [None, [None], [-0.002], [True], [1.001]]],
+            }])
+            self.assertIs(packet[2]["gradients"][3][3][0], True)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            data["gradients"][3]["stops"][2]["position"] = large
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 2)
+
+    def test_variable_presence_and_nested_budget(self):
+        for tokens, count in [({}, None), ({"variables": False}, 0), ({"variables": {"variables": []}}, 0)]:
+            tokens["colorStyles"] = ["x" * (1024 * 1024)]
+            data = {"layoutNodes": [], "designTokens": tokens}
+            self.assertEqual(json.loads(_validation_payload(data)["layout_text"]), [{}, [], {"designTokens": count}])
+        data = {"layoutNodes": [], "designTokens": {"variables": {"variables": [None] * 31999}},
+                "gradients": [{"stops": [{}]}]}
+        self.assertIsNone(_validation_payload(data))
+
     def test_inventory_rows_keep_malformed_positions_first_asset_and_visibility(self):
         large = "unused" * 200000
         data = {

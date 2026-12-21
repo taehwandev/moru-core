@@ -120,8 +120,34 @@ fn inventory_row(key: &str, cell: &Value) -> Option<Object> {
     Some(row)
 }
 
+fn gradient_stops(cell: &Value, remaining: &mut usize) -> Option<Value> {
+    if matches!(cell, Value::Bool(false)) {
+        // A malformed stops field must still trigger the non-list diagnostic.
+        return Some(Value::Null);
+    }
+    let positions = cell.as_array()?;
+    *remaining = remaining.checked_sub(positions.len())?;
+    let mut stops = Vec::with_capacity(positions.len());
+    for position in positions {
+        if matches!(position, Value::Null) {
+            stops.push(Value::Null);
+            continue;
+        }
+        let [value] = position.as_array()?.as_slice() else {
+            return None;
+        };
+        let mut stop = Object::new();
+        stop.insert("position".into(), value.clone());
+        stops.push(Value::Object(stop));
+    }
+    Some(Value::Array(stops))
+}
+
 fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
-    if matches!(key, "textRuns" | "effects") {
+    if key == "designTokens" && matches!(column, Value::Null) {
+        return Some(Value::Object(Object::new()));
+    }
+    if matches!(key, "textRuns" | "effects" | "designTokens") {
         // These lists contribute only their length. Charge against the same
         // budget as layout cells before allocating any placeholders.
         let Value::Number(Number::Integer(size)) = column else {
@@ -129,13 +155,23 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
         };
         let size = size.parse::<usize>().ok()?;
         *remaining = remaining.checked_sub(size)?;
-        return Some(Value::Array(vec![Value::Null; size]));
+        let rows = Value::Array(vec![Value::Null; size]);
+        if key == "designTokens" {
+            let mut wrapper = Object::new();
+            wrapper.insert("variables".into(), rows);
+            let mut tokens = Object::new();
+            tokens.insert("variables".into(), Value::Object(wrapper));
+            return Some(Value::Object(tokens));
+        }
+        return Some(rows);
     }
     if !matches!(
         key,
         "flowEdges"
             | "flowInteractions"
             | "textStyles"
+            | "colors"
+            | "gradients"
             | "componentBlueprints"
             | "assetCandidates"
             | "assetInventory"
@@ -154,12 +190,14 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
         let mut row = Object::new();
         match key {
             "flowEdges" | "flowInteractions" => row.insert("fromNodeId".into(), cell.clone()),
-            "textStyles" => {
-                let [size] = cell.as_array()?.as_slice() else {
+            "textStyles" | "colors" => {
+                let [value] = cell.as_array()?.as_slice() else {
                     return None;
                 };
-                row.insert("fontSize".into(), size.clone());
+                let field = if key == "colors" { "hex" } else { "fontSize" };
+                row.insert(field.into(), value.clone());
             }
+            "gradients" => row.insert("stops".into(), gradient_stops(cell, remaining)?),
             "componentBlueprints" => {
                 let [id, Value::Bool(list)] = cell.as_array()?.as_slice() else {
                     return None;
@@ -284,6 +322,34 @@ mod tests {
     }
 
     #[test]
+    fn token_diagnostics_preserve_gradient_indices_and_variable_counts() {
+        let colors = json!([null, {}, {"hex":"#BAD"}, {"hex":"#ABCDEF"}]);
+        let gradients = json!([null, {}, {"stops":null}, {"stops":[false,{},{"position":-0.002},
+            {"position":true},{"position":1.001}]}]);
+        for (tokens, count) in [
+            (json!({}), json!(null)),
+            (json!({"variables":false}), json!(0)),
+            (json!({"variables":{"variables":[{},{}]}}), json!(2)),
+        ] {
+            let original = json!({"layoutNodes":[],"designTokens":tokens,
+                "colors":colors,"gradients":gradients});
+            let packet = json!([{},[],{"designTokens":count,
+                "colors":[null,[null],["#BAD"],["#ABCDEF"]],
+                "gradients":[null,[],false,[null,[null],[-0.002],[true],[1.001]]]}]);
+            let expected = PythonJson::parse(&original.to_string()).unwrap();
+            let actual = restore(&packet.to_string()).unwrap();
+            assert_eq!(
+                FigmaValidation::validate(&actual).unwrap(),
+                FigmaValidation::validate(&expected).unwrap()
+            );
+            assert_eq!(
+                FigmaProcess::validation_report(&actual).unwrap(),
+                FigmaProcess::validation_report(&expected).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn sections_cannot_override_fields_or_exceed_the_shared_budget() {
         for bad in [
             json!({}),
@@ -294,6 +360,11 @@ mod tests {
             json!({"assetInventory":[["k",1,true]]}),
             json!({"components":[["x",1,0]]}),
             json!({"components":[["x",1,[],2]]}),
+            json!({"designTokens":false}),
+            json!({"colors":[["one","two"]]}),
+            json!({"gradients":[true]}),
+            json!({"gradients":[[[]]]}),
+            json!({"gradients":[[[0]]],"designTokens":31997}),
             json!({"textRuns":true}),
             json!({"textRuns":31999,"effects":1}),
             json!({"effects":-1}),
