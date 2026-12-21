@@ -417,6 +417,123 @@ class MergedCleanupWithoutRunTests(_Repository):
                     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
                     self.assertEqual(expected, not checkout_removal_denial(command, self.task, session=session))
 
+    def test_agy_and_grok_owner_messages_allow_only_native_human_input(self) -> None:
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "unique")
+        branch = "retire/topic"
+        _git(self.main, "branch", branch, "owner/fix/task")
+        _git(self.task, "reset", "-q", "--hard", "HEAD~1")
+        foreign = self.base / "foreign"
+        _git(self.base, "clone", "-q", str(self.main), str(foreign))
+        worker_id = "00000000-0000-0000-0000-000000000001"
+        parent_id = "00000000-0000-0000-0000-000000000002"
+        run = f"hqrun-{worker_id}"
+        status_path = self.main / ".moru" / "hq" / "runs" / run / "status.json"
+        status_path.parent.mkdir(parents=True)
+        status = {"runId": run, "origin": "lead_sub", "sessionId": worker_id,
+                  "parentSessionId": parent_id, "targetRepo": str(self.main), "workDir": str(self.task)}
+        evidence = self.base / "preflight.json"
+        command = ["git", "-C", str(self.main), "branch", "-D", branch]
+        prompt = f"Please get rid of `{branch}`."
+
+        def check(expected, quote=prompt, message_id="0", session=None, **reference):
+            claim = {"session_id": parent_id, "quote": quote, **(reference or {"message_id": message_id})}
+            evidence.write_text(json.dumps({"route": {"command": "cleanup", "request_classification": {
+                "intent_envelope": {"authority": "envelope", "effective_effect": "destructive",
+                                    "schema_valid": True, "failures": []}}},
+                "request_intake": {"request": "Retire unique work", "owner_message": claim}}))
+            denial = checkout_removal_denial(command, self.task, session=session)
+            self.assertEqual(expected, not denial)
+
+        def jsonl(path, *rows):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+        agy = self.base / ".gemini" / "antigravity-cli"
+        transcript = agy / "brain" / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
+        history = agy / "history.jsonl"
+        user = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-21T00:00:00Z",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>"}
+        typed = {"display": prompt, "timestamp": 1, "workspace": str(self.main), "conversationId": parent_id}
+        grok = self.base / ".grok" / "sessions" / "encoded" / parent_id
+        summary = {"info": {"id": parent_id, "cwd": str(self.main)}}
+
+        def chunk(meta=None, session_id=parent_id, kind="user_message_chunk", text=prompt):
+            return {"timestamp": 7, "method": "session/update", "params": {
+                "sessionId": session_id, "_meta": {"eventId": "0"},
+                "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text},
+                           "_meta": {"promptIndex": 0, **(meta or {})}}}}
+
+        with patch("agent_runtime_session.resolve_runtime_evidence", return_value=evidence), \
+                patch("agent_checkout_owner_message.Path.home", return_value=self.base), \
+                patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": run}):
+            for worker, recorded in (("claude", "claude"), ("antigravity", "agy"), ("grok", "grok")):
+                session = {"runtime": worker, "session_id": worker_id}
+                status_path.write_text(json.dumps({**status, "runtime": recorded}))
+                for label, row, entry, expected in (
+                    ("typed by owner", {}, {}, True),
+                    ("subagent input", {"source": "SYSTEM_SDK"}, {}, False),
+                    ("system message", {"type": "SYSTEM_MESSAGE"}, {}, False),
+                    ("print mode, no history", {}, {"display": "other"}, False),
+                    ("other conversation", {}, {"conversationId": worker_id}, False),
+                    ("other project", {}, {"workspace": str(foreign)}, False),
+                    ("slash command", {}, {"type": "slash_command"}, False),
+                ):
+                    with self.subTest(worker=worker, runtime="antigravity", label=label):
+                        jsonl(transcript, {**user, **row})
+                        jsonl(history, {**typed, **entry})
+                        check(expected, session=session)
+                jsonl(transcript, user)
+                jsonl(history, typed)
+                check(True, session=session, timestamp="2026-12-21T00:00:00Z")
+                check(False, session=session, quote=prompt + "!")
+                check(False, session=session, message_id="1")
+                for path in (transcript, history):
+                    real = path.with_name("forged")
+                    path.rename(real)
+                    path.symlink_to(real)
+                    with self.subTest(worker=worker, symlink=path.name):
+                        check(False, session=session)
+                    path.unlink()
+                    real.rename(path)
+                brief = f"[Moru Sub-Run Preflight] remove `{branch}`."
+                jsonl(transcript, {**user, "content": f"<USER_REQUEST>\n{brief}\n</USER_REQUEST>"})
+                jsonl(history, {**typed, "display": brief})
+                check(False, session=session, quote=brief)
+                transcript.unlink()
+
+                for label, row, changes, expected in (
+                    ("typed by owner", chunk(), {}, True),
+                    ("synthetic", chunk({"syntheticPrompt": True}), {}, False),
+                    ("image attached", chunk({"imageNumbers": [1]}), {}, False),
+                    ("agent reply", chunk(kind="agent_message_chunk"), {}, False),
+                    ("other session row", chunk(session_id=worker_id), {}, False),
+                    ("headless", chunk(), {"session_kind": "headless"}, False),
+                    ("subagent", chunk(), {"session_kind": "subagent"}, False),
+                    ("other project", chunk(), {"info": {"id": parent_id, "cwd": str(foreign)}}, False),
+                    ("copied summary", chunk(), {"info": {"id": worker_id, "cwd": str(self.main)}}, False),
+                ):
+                    with self.subTest(worker=worker, runtime="grok", label=label):
+                        jsonl(grok / "updates.jsonl", row)
+                        (grok / "summary.json").write_text(json.dumps({**summary, **changes}))
+                        check(expected, session=session)
+                jsonl(grok / "updates.jsonl", chunk())
+                (grok / "summary.json").write_text(json.dumps(summary))
+                real = grok / "forged"
+                (grok / "updates.jsonl").rename(real)
+                (grok / "updates.jsonl").symlink_to(real)
+                check(False, session=session)
+                (grok / "updates.jsonl").unlink()
+
+            # The same session's own input, under either spelling of the AGY runtime name.
+            jsonl(transcript, user)
+            jsonl(history, typed)
+            status_path.write_text("{}")
+            for name in ("agy", "antigravity"):
+                check(True, session={"runtime": name, "session_id": parent_id})
+            check(False, session={"runtime": "antigravity", "session_id": worker_id})
+
     def test_named_discard_uses_only_the_session_checkout_in_the_same_repository(self) -> None:
         remove = ["git", "-C", str(self.main), "worktree", "remove", str(self.task)]
         discard = ["git", "-C", str(self.main), "branch", "-D", "owner/fix/task"]

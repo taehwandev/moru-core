@@ -15,6 +15,12 @@ from pathlib import Path
 _SESSION = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 _HQ_RUN = re.compile(r"hqrun-[0-9a-fA-F-]{36}")
 _COMMON_DIR = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+_RUNTIMES = ("claude", "codex", "antigravity", "grok")
+_AGY_REQUEST = re.compile(r"\A<USER_REQUEST>\n(.*?)\n</USER_REQUEST>(?=\n|\Z)", re.S)
+
+
+def _runtime_name(value) -> str:
+    return "antigravity" if value == "agy" else str(value or "")
 
 
 def parse_owner_message(value: str) -> dict:
@@ -34,7 +40,7 @@ def parse_owner_message(value: str) -> dict:
 
 def _source_runtimes(root: Path, project: Path, identity: dict, source_id: str) -> tuple[str, ...]:
     if source_id == identity.get("session_id"):
-        return (identity.get("runtime", ""),)
+        return (_runtime_name(identity.get("runtime")),)
     # Only the orchestrator's status can link a worker to a parent. An inbox,
     # ticket, environment-supplied parent ID or request brief cannot do so.
     run = os.environ.get("MORU_HQ_ATTEMPT_RUN_ID", "")
@@ -44,12 +50,17 @@ def _source_runtimes(root: Path, project: Path, identity: dict, source_id: str) 
     status = json.loads(path.read_text(encoding="utf-8"))
     if (status.get("runId") == run and status.get("origin") == "lead_sub"
             and status.get("sessionId") == identity.get("session_id")
-            and status.get("runtime") == identity.get("runtime")
+            and _runtime_name(status.get("runtime")) == _runtime_name(identity.get("runtime"))
             and status.get("parentSessionId") == source_id
             and Path(status["workDir"]).resolve() == project.resolve()
             and Path(status["targetRepo"]).resolve() == root.resolve()):
-        return ("claude", "codex")
+        return _RUNTIMES
     return ()
+
+
+def _native_file(path: Path) -> bool:
+    """A runtime's own record is a regular file reached without any symlink."""
+    return path.resolve() == path and path.is_file()
 
 
 def _transcript(runtime: str, session_id: str) -> Path | None:
@@ -59,9 +70,15 @@ def _transcript(runtime: str, session_id: str) -> Path | None:
     elif runtime == "codex":
         base = Path.home() / ".codex" / "sessions"
         pattern = f"*/*/*/rollout-*-{session_id}.jsonl"
+    elif runtime == "antigravity":
+        base = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+        pattern = f"{session_id}/.system_generated/logs/transcript.jsonl"
+    elif runtime == "grok":
+        base = Path.home() / ".grok" / "sessions"
+        pattern = f"*/{session_id}/updates.jsonl"
     else:
         return None
-    paths = [path for path in base.glob(pattern) if path.resolve() == path and path.is_file()]
+    paths = [path for path in base.glob(pattern) if _native_file(path)]
     return paths[0] if len(paths) == 1 else None
 
 
@@ -93,11 +110,66 @@ def _codex_text(row: dict) -> tuple[str, str]:
     return "", ""
 
 
+def _agy_typed(session_id: str) -> dict[str, str]:
+    """Prompts a person entered in AGY's TUI, mapped to the workspace of each.
+
+    The transcript names no directory, and print-mode or subagent input never
+    reaches this history, so it is both the provenance and the project binding.
+    """
+    path = Path.home() / ".gemini" / "antigravity-cli" / "history.jsonl"
+    typed: dict[str, str] = {}
+    if not _native_file(path):
+        return typed
+    with path.open(encoding="utf-8") as rows:
+        for line in rows:
+            if not line.endswith("\n"):
+                break
+            row = json.loads(line)
+            if row.get("conversationId") == session_id and not row.get("type"):
+                typed[row["display"]] = row.get("workspace", "")
+    return typed
+
+
+def _agy_text(row: dict) -> tuple[str, str]:
+    if row.get("type") != "USER_INPUT" or row.get("source") != "USER_EXPLICIT":
+        return "", ""
+    request = _AGY_REQUEST.match(row.get("content", ""))
+    return (str(row.get("step_index", "")), request[1]) if request else ("", "")
+
+
+def _grok_cwd(path: Path, session_id: str) -> str:
+    """The workspace of an interactive Grok session; headless and subagent ones have none."""
+    summary = path.with_name("summary.json")
+    if not _native_file(summary):
+        return ""
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    if data.get("session_kind") or data["info"].get("id") != session_id:
+        return ""
+    return data["info"].get("cwd", "")
+
+
+def _grok_text(row: dict, session_id: str) -> tuple[str, str]:
+    params = row.get("params", {})
+    update = params.get("update", {})
+    content = update.get("content", {})
+    # Extra metadata marks synthetic (hidden) prompts and attached images.
+    if (row.get("method") != "session/update" or params.get("sessionId") != session_id
+            or update.get("sessionUpdate") != "user_message_chunk" or content.get("type") != "text"
+            or "promptIndex" not in update.get("_meta", {})
+            or set(update["_meta"]) - {"modelId", "promptIndex"}):
+        return "", ""
+    return params.get("_meta", {}).get("eventId", ""), content.get("text", "")
+
+
 def _record_matches(path: Path, runtime: str, claim: dict, common: str) -> bool:
     from agent_checkout_judgment import _read_git
 
+    # A Moru launcher brief is another agent's message, never the owner's.
+    if runtime in ("antigravity", "grok") and claim["quote"].startswith("[Moru "):
+        return False
+    typed = _agy_typed(claim["session_id"]) if runtime == "antigravity" else {}
     with path.open(encoding="utf-8") as rows:
-        cwd = ""
+        cwd = _grok_cwd(path, claim["session_id"]) if runtime == "grok" else ""
         if runtime == "codex":
             metadata = json.loads(next(rows, "{}"))
             session = metadata.get("payload", {})
@@ -113,11 +185,17 @@ def _record_matches(path: Path, runtime: str, claim: dict, common: str) -> bool:
                 if row.get("type") == "turn_context":
                     cwd = row["payload"].get("cwd", "")
                 message_id, quote = _codex_text(row)
+            elif runtime == "antigravity":
+                message_id, quote = _agy_text(row)
+                cwd = typed.get(quote, "")
+            elif runtime == "grok":
+                message_id, quote = _grok_text(row, claim["session_id"])
             else:
                 cwd = row.get("cwd", "")
                 message_id, quote = _claude_text(row, claim["session_id"])
             matches_reference = (message_id == claim["message_id"] if "message_id" in claim
-                                 else row.get("timestamp") == claim["timestamp"])
+                                 else str(row.get("created_at" if runtime == "antigravity" else "timestamp"))
+                                 == claim["timestamp"])
             if (quote == claim["quote"] and matches_reference
                     and cwd and Path(cwd).is_absolute()
                     and _read_git(Path(cwd), *_COMMON_DIR) == common):

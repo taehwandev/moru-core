@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import adapter_gate_policy as policy
+import agent_runtime_identity
 import agy_hook_adapter as adapter
 import agy_hook_state
 import agy_hook_verify
@@ -20,6 +21,80 @@ from support.agy_setup import _agy_hooks_spec, _merge_agy_hooks
 
 def gate_output(decision: str, reason: str) -> str:
     return json.dumps({"hookSpecificOutput": {"permissionDecision": decision, "permissionDecisionReason": reason}})
+
+
+class ProcessSessionBindingTests(unittest.TestCase):
+    """A shell may borrow a conversation ID only from its own AGY process, and only when unambiguous."""
+
+    PROCESS = "pid-10-100"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.process = self.PROCESS
+        for context in (
+            patch.object(agy_hook_state, "MARKER_DIR", self.home / ".moru" / "agy-hook"),
+            patch.object(Path, "home", return_value=self.home),
+            patch("agent_run_owner.runtime_ancestor", side_effect=lambda: ("antigravity", self.process)),
+        ):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def payload(self, conversation):
+        return {"conversationId": conversation,
+                "transcriptPath": f"/b/{conversation}/.system_generated/logs/transcript.jsonl"}
+
+    def shell(self, env=None):
+        with patch.dict(os.environ, env or {}, clear=True):
+            return agent_runtime_identity.detect_runtime()
+
+    def test_shell_resolves_the_hook_conversation(self):
+        self.assertEqual(("antigravity", self.PROCESS), self.shell())
+        agy_hook_state.record_process_session(self.payload("conv-a"))
+        self.assertEqual(("antigravity", "conv-a"), self.shell())
+        self.assertEqual(("antigravity", "native"), self.shell({"ANTIGRAVITY_CONVERSATION_ID": "native"}))
+
+    def test_another_or_restarted_process_does_not_borrow_it(self):
+        agy_hook_state.record_process_session(self.payload("conv-a"))
+        for process in ("pid-11-100", "pid-10-999"):  # another process; a reused PID
+            with self.subTest(process=process):
+                self.process = process
+                self.assertEqual(("antigravity", process), self.shell())
+
+    def test_concurrent_conversations_are_ambiguous_until_one_stops(self):
+        agy_hook_state.record_process_session(self.payload("conv-a"))
+        agy_hook_state.record_process_session(self.payload("conv-b"))
+        self.assertEqual(("antigravity", self.PROCESS), self.shell())
+        agy_hook_state.release_process_session(self.payload("conv-a"))
+        self.assertEqual(("antigravity", "conv-b"), self.shell())
+
+    def test_ended_expired_subagent_and_hand_made_payloads_name_nothing(self):
+        unnamed = ("antigravity", self.PROCESS)
+        for payload in ({"conversationId": "conv-a"}, {**self.payload("conv-a"), "conversationId": "../conv-a"}):
+            agy_hook_state.record_process_session(payload)
+            self.assertEqual(unnamed, self.shell())
+        child = self.home / ".gemini/antigravity-cli/brain/parent/.system_generated/subagents/child.json"
+        child.parent.mkdir(parents=True)
+        child.write_text("{}")
+        agy_hook_state.record_process_session(self.payload("child"))
+        self.assertEqual(unnamed, self.shell())
+        agy_hook_state.record_process_session(self.payload("conv-a"))
+        mark = agy_hook_state.MARKER_DIR / "process" / self.PROCESS / "conv-a"
+        os.utime(mark, (1, 1))
+        self.assertEqual(unnamed, self.shell())
+
+    def test_adapter_events_mark_and_release(self):
+        payload = self.payload("conv-a")
+        with patch.object(adapter, "run_script", return_value=""):
+            adapter.pre_tool({**payload, "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+        self.assertEqual(("antigravity", "conv-a"), self.shell())
+        with patch.object(adapter, "_stop_verdict", return_value={"decision": "continue"}):
+            adapter.stop(payload)
+        self.assertEqual(("antigravity", "conv-a"), self.shell())
+        with patch.object(adapter, "_stop_verdict", return_value={}):
+            adapter.stop(payload)
+        self.assertEqual(("antigravity", self.PROCESS), self.shell())
 
 
 class PreToolTranslationTests(unittest.TestCase):

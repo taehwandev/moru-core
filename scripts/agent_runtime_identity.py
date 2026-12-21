@@ -1,14 +1,15 @@
 """Select the executing tool before reading its session ID.
 
 Owner: runtime identity selection. Allowed imports: OS metadata, run owner and the
-Grok hook adapter's process-session record (read only).
+Grok and AGY hook adapters' process-session records (read only).
 Forbidden imports: registry, lifecycle writers and tool adapters.
 Callers/tests: session, preflight and Spill. Verification: test_nested_runtime_start,
-test_grok_hook_adapter.
+test_grok_hook_adapter, test_agy_hook_adapter.
 """
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Mapping
 
@@ -41,6 +42,26 @@ def grok_process_session(process_id: str) -> str:
     return text.strip() if len(text) <= 256 else ""
 
 
+# The AGY adapter marks each conversation that is mid-turn in a process. One AGY process can
+# run several conversations, so only an unambiguous one may name its shells.
+AGY_PROCESS_SESSION_DIR = (".moru", "agy-hook", "process")
+AGY_ACTIVE_SECONDS = 3600
+
+
+def agy_process_session(process_id: str) -> str:
+    """The only conversation this AGY process is running now, or empty when none or several are."""
+    safe = "".join(ch for ch in process_id if ch.isalnum() or ch in "-_")
+    if not safe:
+        return ""
+    try:
+        cutoff = time.time() - AGY_ACTIVE_SECONDS
+        active = [mark.name for mark in Path.home().joinpath(*AGY_PROCESS_SESSION_DIR, safe).iterdir()
+                  if not mark.is_symlink() and mark.stat().st_mtime >= cutoff]
+    except (OSError, RuntimeError):
+        return ""
+    return active[0] if len(active) == 1 else ""
+
+
 def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     """Return the tool and only its own ID. Child tool shells inherit parent IDs.
 
@@ -51,6 +72,7 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     its PID plus birth time identifies that invocation without borrowing a parent ID.
     Grok exports GROK_SESSION_ID to its hooks; a Grok shell without it reads the ID
     the hook adapter recorded for its Grok process, else the PID-plus-birth identity.
+    An AGY shell without a conversation ID resolves the same way, from the AGY adapter's record.
     """
     values = os.environ if env is None else env
     ids = {name: values.get(key, "").strip() for name, key in SESSION_ENV_VARS}
@@ -69,6 +91,8 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
         ancestor, process_id = agent_run_owner.runtime_ancestor()
         if ancestor == "grok" and not ids["grok"]:
             return ancestor, grok_process_session(process_id) or process_id
+        if ancestor == "antigravity" and not ids["antigravity"]:
+            return ancestor, agy_process_session(process_id) or process_id
         if ancestor and (ids.get(ancestor) or ancestor in PROCESS_IDENTITY_RUNTIMES):
             return ancestor, ids[ancestor] or process_id
     if explicit in (*ids, "openai", "gemini"):

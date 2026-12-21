@@ -36,6 +36,8 @@ from agy_hook_state import (
     count_continuation,
     has_delivered,
     has_inflight_background_task,
+    record_process_session,
+    release_process_session,
     session_id,
     workspace,
 )
@@ -234,6 +236,7 @@ def _required_docs_steps(payload: dict) -> list[dict]:
 
 
 def pre_invocation(payload: dict) -> dict:
+    record_process_session(payload)
     try:
         guidance = _prompt_guidance_steps(payload)
     except Exception:  # noqa: BLE001 - fail open so required-doc delivery still runs
@@ -333,6 +336,7 @@ def pre_tool(payload: dict) -> dict:
     name = str(call.get("name") or "")
     args = call.get("args") if isinstance(call.get("args"), dict) else {}
     cwd = workspace(payload)
+    record_process_session(payload)
     if name in READ_TOOLS:
         denial = binary_read_denial(args, cwd)
         if denial:
@@ -380,6 +384,13 @@ def pre_tool(payload: dict) -> dict:
 
 
 def stop(payload: dict) -> dict:
+    verdict = _stop_verdict(payload)
+    if verdict.get("decision") != "continue" and not has_inflight_background_task(payload):
+        release_process_session(payload)
+    return verdict
+
+
+def _stop_verdict(payload: dict) -> dict:
     if payload.get("error") == "rate_limit":
         from agent_leader_quota import rejected_until
         signal = {**payload, "cwd": workspace(payload), "session_id": session_id(payload)}

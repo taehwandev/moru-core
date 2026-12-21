@@ -79,6 +79,56 @@ def already_delivered(conversation: str, text: str, kind: str = "route") -> bool
     return False
 
 
+def _process_mark(payload: dict) -> Path | None:
+    """This AGY process's mark for the payload's conversation; agent_runtime_identity reads it."""
+
+    sid = session_id(payload)
+    # A real hook names the conversation's own transcript; a hand-made payload does not.
+    if (not sid or not all(ch.isalnum() or ch in "-_" for ch in sid)
+            or sid not in Path(str(payload.get("transcriptPath") or "")).parts):
+        return None
+    import agent_run_owner
+
+    runtime, process_id = agent_run_owner.runtime_ancestor()
+    safe = "".join(ch for ch in process_id if ch.isalnum() or ch in "-_")
+    return MARKER_DIR / "process" / safe / sid if runtime == "antigravity" and safe else None
+
+
+def record_process_session(payload: dict) -> None:
+    """Mark this conversation as running in this AGY process, so its shells resolve the same ID."""
+
+    try:
+        mark = _process_mark(payload)
+        if mark is None:
+            return
+        if not mark.exists():
+            # A subagent works for its parent conversation and must not rename the parent's shells.
+            brain = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+            if next(brain.glob(f"*/.system_generated/subagents/{mark.name}.json"), None):
+                return
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+        cutoff = time.time() - MARKER_MAX_AGE_SECONDS
+        for old in mark.parent.parent.glob("*/*"):
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+                if not any(old.parent.iterdir()):
+                    old.parent.rmdir()
+    except Exception:  # noqa: BLE001 - identity hints are best-effort
+        return
+
+
+def release_process_session(payload: dict) -> None:
+    """The conversation's turn ended, so it no longer competes for this process's shells."""
+
+    try:
+        mark = _process_mark(payload)
+        if mark is not None:
+            mark.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 - an unreleased mark only expires later
+        return
+
+
 def _verifier():
     sys.path.insert(0, str(SCRIPTS / "page_verify"))
     import verify
