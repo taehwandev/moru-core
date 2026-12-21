@@ -14,7 +14,7 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
     let mut positions = HashMap::new();
     let mut groups: Vec<Candidate> = Vec::new();
     let mut source_bytes = 0;
-    for node in nodes {
+    for (node, weight) in Paint::observations(nodes)? {
         node.as_object()?;
         let name = node.get("name").map(PythonJson::string).unwrap_or_default();
         for field in ["background", "fills", "strokes"] {
@@ -37,7 +37,7 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
                     });
                 }
                 let group = &mut groups[index];
-                group.count += 1;
+                group.count += weight;
                 if group.sources.len() < 8 {
                     let label = source.get_or_insert_with(|| format!("{name} ({field})"));
                     if !group.sources.contains(label) {
@@ -68,4 +68,22 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
             })
             .collect(),
     )
+}
+
+#[test]
+fn weighted_gradients_merge_across_channels_and_keep_first_sources() {
+    use serde_json::json;
+    let linear = json!({"type":"GRADIENT_LINEAR","gradientStops":[{"position":0.25}]});
+    let radial = json!({"type":"GRADIENT_RADIAL"});
+    let a = json!({"name":"A","background":[radial,radial],"fills":[linear]});
+    let b = json!({"name":"B","strokes":[linear,{"type":"GRADIENT_LINEAR","visible":false}]});
+    let batch = Value::from(json!(["paint-templates", [a, b], [0, 1, 1, 1, 0]]));
+    let direct = Value::from(json!([a, b, b, b, a]));
+    let render = |nodes: &Value| {
+        let rows = summarize(nodes.as_array().unwrap()).unwrap();
+        assert_eq!(rows[0]["type"].as_str(), Some("GRADIENT_LINEAR"));
+        assert_eq!(PythonJson::string(&rows[0]["count"]), "5");
+        PythonJson::render(&Value::Array(rows), false, false).unwrap()
+    };
+    assert_eq!(render(&batch), render(&direct));
 }

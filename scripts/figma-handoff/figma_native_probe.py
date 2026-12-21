@@ -261,13 +261,23 @@ def _paint_templates(nodes):
     return ["paint-templates", templates, order]
 
 
+def _paint_text(value, section=None):
+    with_labels = section in (None, "solid-colors")
+    if with_labels and (type(value) is not dict or set(value) != {"nodes", "variables"}):
+        return None
+    batch = _paint_templates(value["nodes"] if with_labels else value)
+    if batch is None:
+        return None
+    packet = {"nodes": batch, "variables": value["variables"]} if with_labels else batch
+    return _summary_text(packet if section is None else [section, packet])
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
     kind, payload = value
-    if kind == "effects":
-        batch = _paint_templates(payload)
-        return _summary_text([kind, batch]) if batch is not None else None
+    if kind in ("effects", "gradients", "solid-colors"):
+        return _paint_text(payload, kind)
     if kind == "prototype-links":
         if type(payload) is not list or len(payload) != 4:
             return None
@@ -370,6 +380,8 @@ def request(operation, value, source_file):
         text = _summary_text(value)
         if text is None and operation == "figma-asset-inventory":
             text = _inventory_text(value)
+        if text is None and operation == "figma-paint-candidates":
+            text = _paint_text(value)
         if text is None and operation == "figma-bundle-projection":
             text = _compact_bundle_text(value)
         if text is None and (operation == "figma-text-runs" or (

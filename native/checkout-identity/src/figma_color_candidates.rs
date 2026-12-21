@@ -134,7 +134,7 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
     let mut budget = 4usize * 1024 * 1024;
     let labels = variable_names(parsed_variables, &mut budget)?;
     let mut colors = HashMap::<String, (usize, Color)>::new();
-    for node in nodes {
+    for (node, weight) in Paint::observations(nodes)? {
         node.as_object()?;
         let name = field(node, "name");
         let mut record = |hex: String, key: &str, id: Option<&str>| -> Option<()> {
@@ -146,7 +146,7 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
                 .entry(hex)
                 .or_insert_with(|| (order, Color::default()))
                 .1;
-            row.count += 1;
+            row.count += weight;
             if row.sources.len() < 8 {
                 budget = budget.checked_sub(name.len() + key.len())?;
                 let source = format!("{name} ({key})");
@@ -209,4 +209,26 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
             })
             .collect(),
     )
+}
+
+#[test]
+fn weighted_colors_preserve_bindings_sources_and_ties() {
+    use serde_json::json;
+    let red = json!({"r":1,"g":0,"b":0});
+    let blue = json!({"r":0,"g":0,"b":1});
+    let a = json!({"name":"A","fills":[{"visible":false},{"type":"SOLID","color":red}],
+        "boundVariables":{"fills":[null,{"id":"v1"}]}});
+    let b = json!({"name":"B","backgroundColor":blue,"strokes":[{"type":"SOLID","color":blue}]});
+    let c = json!({"name":"C","backgroundColor":red,"boundVariableIds":{"background":"v2"}});
+    let labels = Value::from(json!({"collections":[{"id":"k","name":"Palette"}],
+        "variables":[{"id":"v1","collectionId":"k","name":"One"},{"id":"v2","name":"Two"}]}));
+    let batch = Value::from(json!(["paint-templates", [a, b, c], [0, 1, 2, 0, 1, 2]]));
+    let direct = Value::from(json!([a, b, c, a, b, c]));
+    let render = |nodes: &Value| {
+        let rows = summarize(nodes.as_array().unwrap(), &labels).unwrap();
+        assert_eq!(rows[0]["hex"].as_str(), Some("#FF0000"));
+        assert_eq!(PythonJson::string(&rows[0]["count"]), "4");
+        PythonJson::render(&Value::Array(rows), false, false).unwrap()
+    };
+    assert_eq!(render(&batch), render(&direct));
 }
