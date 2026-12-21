@@ -296,6 +296,53 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 self.assertEqual(fallback.call_count, 2 * rescored)
                 self.assertEqual(request.call_count, 2)
 
+    def test_interleaved_fields_are_scored_at_selection_or_recovered_once(self):
+        import workflow_search as search
+
+        def rows(*_):
+            for name, boost, fields in (
+                ("a", -2, ("", "ΟΣ", "", "X")), ("b", 6, None),
+                ("c", 0, ("", "", "X", "X")), ("d", -1, None),
+                ("e", -8, ("X", "", "", "")),
+            ):
+                yield {"path": name, "score": boost}, fields
+
+        ranked = [[0, []], [1, []], [2, []]]
+        valid = {"ranked": ranked, "scores": [6, 6, 0]}
+        for reply in (valid, None, ranked, {**valid, "scores": [99, 99, True]},
+                      {**valid, "scores": [99]}, {"ranked": [[8, []]], "scores": [99, 99, 99]}):
+            with self.subTest(reply=reply), ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_legacy_search_rows", side_effect=rows))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request",
+                                                         return_value={"selected": reply}))
+                fallback = stack.enter_context(patch.object(search, "_score_terms", wraps=search._score_terms))
+                result = search._legacy_search_docs(Path("."), ["ος", "x"], [], [], {}, 3)
+                self.assertEqual([(r["path"], r["score"]) for r in result], [("a", 6), ("b", 6), ("c", 6)])
+                self.assertEqual(fallback.call_count, 0 if reply is valid else 6)
+                probe.assert_called_once()
+                _, op, payload = probe.call_args.args
+                self.assertEqual(op, "select-offline")
+                self.assertEqual(payload["ordered_scores"], [-2, 6, 0, -1, -8])
+                self.assertEqual(payload["deferred"]["fields"], [
+                    (0, ["", "ος", "", "x"]), (2, ["", "", "x", "x"]), (4, ["x", "", "", ""]),
+                ])
+
+    def test_interrupted_rows_over_budget_recover_without_losing_positions(self):
+        import workflow_search as search
+
+        rows = [({"path": str(i), "score": 1}, None if i % 2 else ("", "X", "", "")) for i in range(4)]
+        with patch.object(search, "_legacy_search_rows", return_value=rows), patch.object(
+            search, "_OFFLINE_BATCH_CHARS", 33,
+        ), patch.object(search.NativeProbe, "available", return_value=True), patch.object(
+            search.NativeProbe, "request", return_value=None,
+        ) as probe:
+            result = search._legacy_search_docs(Path("."), ["x"], [], [], {}, -1)
+            self.assertEqual([(r["path"], r["score"]) for r in result], [("0", 7), ("2", 7), ("1", 1)])
+            payload = probe.call_args.args[2]
+            self.assertEqual(payload["deferred"]["fields"], [(0, ["", "x", "", ""])])
+            self.assertEqual(payload["ordered_scores"], [1, 1, 7, 1])
+
     def test_sorted_long_paths_fit_one_selection_with_duplicate_facets(self):
         import workflow_search as search
 

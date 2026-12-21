@@ -1,8 +1,9 @@
 //! owner: offline workflow query result selection and facets.
-//! allowed imports: prepared JSON and in-memory ordering and membership.
+//! allowed imports: prepared JSON, offline scoring, in-memory ordering and membership.
 //! forbidden imports: filesystem access, retrieval, runtime and policy catalogs.
 //! callers/tests: WorkflowQueryProcess and test_workflow_query_text.
 //! verification: positive scores, global ordering, signed limits and facet parity.
+use crate::workflow_offline_score::OfflineScore;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -28,7 +29,49 @@ fn merged_groups<K: Eq + Hash + DeserializeOwned>(
     )
 }
 
-pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Selection {
+    Ranked(Vec<(usize, Vec<String>)>),
+    Mixed {
+        ranked: Vec<(usize, Vec<String>)>,
+        scores: Vec<i64>,
+    },
+}
+
+pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
+    let Some(deferred) = payload.as_object_mut()?.remove("deferred") else {
+        return select_scored(payload).map(Selection::Ranked);
+    };
+    let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
+    let scorer = OfflineScore::prepare(&deferred)?;
+    let mut scores = Vec::new();
+    let mut previous = None;
+    for row in deferred.get("fields")?.as_array()? {
+        let [slot, fields] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        let index = usize::try_from(slot.as_u64()?).ok()?;
+        let fields = fields.as_array()?;
+        if previous.is_some_and(|last| index <= last) || !fields.iter().all(Value::is_string) {
+            return None;
+        }
+        previous = Some(index);
+        let base = bases.get_mut(index)?;
+        let score = scorer.score(base.as_i64()?, fields)?;
+        *base = Value::from(score);
+        scores.push(score);
+    }
+    if scores.is_empty() {
+        return None;
+    }
+    Some(Selection::Mixed {
+        ranked: select_scored(payload)?,
+        scores,
+    })
+}
+
+fn select_scored(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
     let Value::Object(mut payload) = payload else {
         return None;
     };
@@ -105,8 +148,35 @@ fn rank<K: Ord + Hash>(
 
 #[cfg(test)]
 mod tests {
-    use super::select;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
+        let reply = super::select(payload)?;
+        serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn interleaved_fields_are_scored_before_signed_selection() {
+        let mut input = json!({
+            "ordered_scores": [-2,6,0,-1], "facet_slots": [["tag",[0],[2]]], "limit": -1,
+            "deferred": {"raw": [["ος","x"],2], "expanded": [[],1],
+                         "fields": [[0,["","ος","","x"]], [2,["","","x","x"]]]}
+        });
+        let reply = super::select(input.clone()).unwrap();
+        assert_eq!(
+            json!(reply),
+            json!({"ranked": [[0,["tag"]],[1,[]]], "scores": [6,6]})
+        );
+        for bad in [json!(0), json!(4), json!(false), json!(-1)] {
+            input["deferred"]["fields"][1][0] = bad;
+            assert!(super::select(input.clone()).is_none());
+        }
+        input["deferred"]["fields"][1][0] = json!(2);
+        input["ordered_scores"][0] = json!(i64::MAX);
+        assert!(super::select(input.clone()).is_none());
+        input.as_object_mut().unwrap().remove("deferred");
+        assert_eq!(json!(super::select(input).unwrap()), json!([[0, ["tag"]]]));
+    }
 
     #[test]
     fn ordered_scores_match_path_ties_signed_slices_and_overlapping_facets() {

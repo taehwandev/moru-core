@@ -257,16 +257,20 @@ def _legacy_search_docs(
     """Preserve the previous in-process scorer as an offline recovery path."""
 
     rows = _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms)
-    scored = _scored_offline_rows(rows, raw_terms, expanded_terms)
+    deferred = {}
+    native = NativeProbe.available()
+    scored = _scored_offline_rows(rows, raw_terms, expanded_terms, deferred if native else None)
     facets = [(name, facet_docs(name)) for name in matched_facets]
-    if NativeProbe.available():
+    if native:
         scored = list(scored)
-        selected = _native_offline_selection(scored, facets, max_results)
+        selected = _native_offline_selection(scored, facets, max_results, deferred, raw_terms, expanded_terms)
         if selected is not None:
             return [
                 {**scored[index], "matched_facets": names}
                 for index, names in selected
             ]
+        for index, fields in deferred.items():
+            scored[index]["score"] += _offline_field_score(fields, raw_terms, expanded_terms)
     facets = [(name, paths.union(CONCERNS.get(name, ()))) for name, paths in facets]
     results = [item for item in scored if item["score"] > 0]
     results.sort(key=lambda item: (-int(item["score"]), str(item["path"])))
@@ -303,17 +307,36 @@ def _offline_rank_payload(scored, facets, limit):
     }
 
 
-def _native_offline_selection(scored, facets, limit):
-    response = NativeProbe.request(
-        "--workflow-query-probe", "select-offline", _offline_rank_payload(scored, facets, limit),
-    )
+def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms):
+    payload = _offline_rank_payload(scored, facets, limit)
+    if deferred:
+        if "ordered_scores" not in payload:
+            return None
+        # These rows may have been declined for a Unicode table mismatch.
+        # Lower the whole field with the caller's tables before native scoring.
+        payload["deferred"] = {
+            **_offline_terms(raw_terms, expanded_terms),
+            "fields": [(i, [s.lower() for s in fields]) for i, fields in deferred.items()],
+        }
+    response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if response is not None else None
+    scores = []
+    if deferred:
+        if type(selected) is not dict or set(selected) != {"ranked", "scores"}:
+            return None
+        scores = selected["scores"]
+        if (type(scores) is not list or len(scores) != len(deferred)
+                or not all(type(value) is int for value in scores)):
+            return None
+        selected = selected["ranked"]
     if type(selected) is list and all(
         type(row) is list and len(row) == 2
         and type(row[0]) is int and 0 <= row[0] < len(scored)
         and type(row[1]) is list and all(type(name) is str for name in row[1])
         for row in selected
     ):
+        for index, score in zip(deferred, scores):
+            scored[index]["score"] = score
         return selected
     return None
 
@@ -458,15 +481,22 @@ def _python_offline_fields(text):
     return title, " ".join(headings), " ".join(body_lines)[:2000]
 
 
-def _scored_offline_rows(rows, raw_terms, expanded_terms):
+def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     native = NativeProbe.available()
     batch = []
-    size = 0
-    for item, fields in rows:
+    size = held = 0
+    seen_final = False
+    for index, (item, fields) in enumerate(rows):
         if fields is None:
-            # A file score is final. Flush any deferred rows before it in input order.
+            # Keep interrupted groups for the final rank request instead of
+            # starting a process per gap. Preserve input ordinals and bound retention.
+            seen_final = True
             if batch:
-                yield from _score_offline_batch(batch, raw_terms, expanded_terms, False)
+                if deferred is not None and held + size <= _OFFLINE_BATCH_CHARS:
+                    held += size
+                    yield from _hold_for_ranking(batch, index, deferred)
+                else:
+                    yield from _score_offline_batch(batch, raw_terms, expanded_terms, False)
                 batch = []
                 size = 0
             yield item
@@ -483,7 +513,16 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms):
             batch = []
             size = 0
     if batch:
-        yield from _score_offline_batch(batch, raw_terms, expanded_terms, native)
+        if seen_final and deferred is not None and held + size <= _OFFLINE_BATCH_CHARS:
+            yield from _hold_for_ranking(batch, index + 1, deferred)
+        else:
+            yield from _score_offline_batch(batch, raw_terms, expanded_terms, native)
+
+
+def _hold_for_ranking(batch, end, deferred):
+    for slot, (pending, values) in enumerate(batch, end - len(batch)):
+        deferred[slot] = values
+        yield pending
 
 
 def _score_offline_batch(batch, raw_terms, expanded_terms, native):
@@ -507,12 +546,16 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
                 scores = values
     for index, (item, fields) in enumerate(batch):
         if scores is None or scores[index] is None:
-            fields = tuple(field.lower() for field in fields)
-            item["score"] += _score_terms(raw_terms, RAW_TERM_WEIGHT, *fields)
-            item["score"] += _score_terms(expanded_terms, EXPANDED_TERM_WEIGHT, *fields)
+            item["score"] += _offline_field_score(fields, raw_terms, expanded_terms)
         else:
             item["score"] = scores[index]
         yield item
+
+
+def _offline_field_score(fields, raw_terms, expanded_terms):
+    lowered = tuple(field.lower() for field in fields)
+    return (_score_terms(raw_terms, RAW_TERM_WEIGHT, *lowered)
+            + _score_terms(expanded_terms, EXPANDED_TERM_WEIGHT, *lowered))
 
 
 def _wikimap_results(
