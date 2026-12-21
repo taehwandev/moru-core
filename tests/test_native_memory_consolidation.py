@@ -18,6 +18,41 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_utf8_review_uses_input_positions_for_dates_and_live_positions_for_links(self):
+        import base64
+        from support.native_probe_transport import NativeProbe
+
+        records = [dict(self.records()[0], id=f"{i:04}", body=chr(0xac00+i)*480,
+                        source=f"guide {i}") for i in reversed(range(380))]
+        records[0].update(replaces=records[-1]["id"], review_on="2026-12-22")
+        records[-1].update(review_on="2026-12-23", source=records[0]["source"])
+        records.insert(1, {"status":"retired"})
+        live = [i for i in reversed(range(len(records))) if i != 1]
+        relation = {"duplicates":[], "shared_sources":[[0,379]],
+                    "findings":[{"index":0, "replacements":[379]}]}
+        review = {"live":live, "expired":[0], "expiring":[380]}
+        def report():
+            return source.findings(records, 2, today=date(2026,12,22))
+
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = report()
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value={"review":review,"relations":relation}) as probe:
+            with patch.object(source, "sorted", create=True, side_effect=AssertionError("ranking replay")):
+                self.assertEqual(expected, report())
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            encoded = packet["texts"]
+            table = json.loads(base64.b64decode(encoded + "="*(-len(encoded)%4), validate=True))
+            self.assertEqual({"status":"retired"}, packet["records"][1])
+            self.assertEqual(len(table)-1, packet["records"][380]["body"])
+            self.assertEqual(records[380]["body"], table[-1])
+            for invalid in (dict(review, expired=[1]), dict(review, expiring=[0])):
+                probe.reset_mock()
+                probe.return_value = {"review":invalid,"relations":relation}
+                self.assertEqual(expected, report())
+                probe.assert_called_once()
+
     def test_distinct_unicode_slots_match_group_and_report_index_spaces(self):
         import base64
         from support.native_probe_transport import NativeProbe

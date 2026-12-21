@@ -15,6 +15,22 @@ const DUPLICATE_JACCARD: f64 = 1.0 - 1.0 / MISMATCH_DENOMINATOR as f64;
 
 pub(crate) struct MemoryConsolidation;
 
+// Decode once, before checking row positions. A UTF-8 packet is a string
+// on the wire, but its decoded entries use the same indices as a JSON array.
+enum GroupTexts<'a> {
+    Whole(Vec<String>),
+    Parts(Vec<Vec<&'a str>>),
+}
+
+impl GroupTexts<'_> {
+    fn slot_count(&self) -> usize {
+        match self {
+            Self::Whole(texts) => texts.len(),
+            Self::Parts(slots) => slots.len(),
+        }
+    }
+}
+
 impl MemoryConsolidation {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
@@ -32,7 +48,7 @@ impl MemoryConsolidation {
                     object.get("review")?,
                     "review",
                     false,
-                    Some(texts),
+                    Some(Self::text_slots(texts)?),
                 );
             }
             let assemble = object.contains_key("assemble");
@@ -61,7 +77,7 @@ impl MemoryConsolidation {
             };
             let ids = Self::row_ids(records, width)?;
             let live = records.iter().collect::<Vec<_>>();
-            return Self::indexed_groups(operation, &live, &ids, table, links);
+            return Self::indexed_groups(operation, &live, &ids, Self::text_slots(table)?, links);
         }
         if operation == "report-text-groups"
             && object.len() == 3
@@ -210,7 +226,7 @@ impl MemoryConsolidation {
         review: &Value,
         date_key: &str,
         conditions: bool,
-        texts: Option<&Value>,
+        texts: Option<GroupTexts<'_>>,
     ) -> Option<Value> {
         let review = review.as_object()?;
         let render_days = review.get("render_days").map(Value::as_u64);
@@ -245,9 +261,10 @@ impl MemoryConsolidation {
             }
             for key in ["body", "source"] {
                 let value = row.get(key)?;
-                if let Some(table) = texts {
-                    let slots = table.get("entries").unwrap_or(table).as_array()?;
-                    slots.get(usize::try_from(value.as_u64()?).ok()?)?;
+                if let Some(table) = &texts {
+                    if usize::try_from(value.as_u64()?).ok()? >= table.slot_count() {
+                        return None;
+                    }
                 } else {
                     value.as_str()?;
                 }
@@ -406,10 +423,13 @@ impl MemoryConsolidation {
         Some(result)
     }
 
-    fn text_slots(table: &Value) -> Option<Vec<Vec<&str>>> {
+    fn text_slots(table: &Value) -> Option<GroupTexts<'_>> {
         // Bound reuse to the largest validated text field, the body.
+        if let Some(encoded) = table.as_str() {
+            return MemoryJson::utf8_texts(encoded, 500).map(GroupTexts::Whole);
+        }
         if table.is_object() {
-            return MemoryJson::text_fragments(table, 500);
+            return MemoryJson::text_fragments(table, 500).map(GroupTexts::Parts);
         }
         table
             .as_array()?
@@ -418,7 +438,8 @@ impl MemoryConsolidation {
                 let text = value.as_str()?;
                 (text.chars().count() <= 500).then_some(vec![text])
             })
-            .collect()
+            .collect::<Option<_>>()
+            .map(GroupTexts::Parts)
     }
 
     // ASCII spaces end both word and final-sigma context. Normalize a shared
@@ -427,23 +448,22 @@ impl MemoryConsolidation {
         operation: &str,
         live: &[&Value],
         ids: &[&str],
-        table: &Value,
+        table: GroupTexts<'_>,
         links: bool,
     ) -> Option<Value> {
-        if let Some(encoded) = table.as_str() {
-            // Each distinct whole text already owns one slot. Normalize it
-            // once without indexing every string as a reusable fragment.
-            let mut texts = MemoryJson::utf8_texts(encoded, 500)?;
-            for text in &mut texts {
-                *text = MemoryTerms::normalize(text);
+        let slots = match table {
+            GroupTexts::Parts(slots) => slots,
+            GroupTexts::Whole(mut texts) => {
+                for text in &mut texts {
+                    *text = MemoryTerms::normalize(text);
+                }
+                let ordered = texts
+                    .iter()
+                    .map(|s| s.split_ascii_whitespace().collect())
+                    .collect();
+                return Self::slot_groups(operation, live, ids, ordered, links);
             }
-            let ordered = texts
-                .iter()
-                .map(|s| s.split_ascii_whitespace().collect())
-                .collect();
-            return Self::slot_groups(operation, live, ids, ordered, links);
-        }
-        let slots = Self::text_slots(table)?;
+        };
         let mut normalized = BTreeMap::new();
         for &part in slots.iter().flatten() {
             normalized

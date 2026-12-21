@@ -219,7 +219,19 @@ fn fragments_preserve_ordered_sources_across_punctuation_whitespace_and_case() {
         "WyLtlZwgdHdvIHRocmVlIGZvdXIgZml2ZSIsIu2VnCB0d28gdGhyZWUgZm91ciBmb3VyIiw",
         "izp/OoyEgICEgZ3VpZGUiLCLOv8+CXHRHdWlkZSIsImd1aWRlIM6fzqMhIl0"
     ));
-    assert_eq!(evaluate(&dense), evaluate(&full));
+    let decoded = evaluate(&dense).expect("UTF-8 plans must reach date and relation analysis");
+    assert_eq!(decoded["review"]["expired"], json!([3, 0]));
+    assert_eq!(decoded["relations"]["shared_sources"], json!([[1, 2]]));
+    assert_eq!(Some(decoded), evaluate(&full));
+    // A fully supplied inactive row must still have valid slot references.
+    let mut inactive = dense.clone();
+    inactive["records"][2]["status"] = json!("retired");
+    assert!(evaluate(&inactive).is_some());
+    for (key, bad) in [("source", json!(5)), ("body", json!(false))] {
+        let mut invalid = inactive.clone();
+        invalid["records"][2][key] = bad;
+        assert!(evaluate(&invalid).is_none());
+    }
     dense["records"][2]["source"] = json!(0);
     full["records"][2]["source"] = json!(0);
     assert_eq!(evaluate(&dense), evaluate(&full));
