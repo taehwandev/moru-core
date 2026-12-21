@@ -356,6 +356,24 @@ def _blocked_text(value):
     return _summary_text({"blockedNodes": projected}) if changed else None
 
 
+def _visibility_text(nodes):
+    """Only excluded rows can contribute names, types and visibility reasons."""
+    if type(nodes) is not list or not nodes or 3 + 3 * len(nodes) > 32000:
+        return None
+    rows = []
+    for node in nodes:
+        if type(node) is not dict:
+            return None
+        visible = node.get("effectiveVisible")
+        row = [node.get("id"), visible]
+        if visible is False:
+            row.extend((node.get("name", ""), node.get("type", ""), node.get("visibilityReasons", [])))
+        rows.append(row)
+    # Preserve every ID and the exact visibility value for Rust, including
+    # duplicates, missing IDs, and integer flags that are not booleans.
+    return _summary_text({"visibility_rows": rows})
+
+
 def _inventory_text(rows):
     """Intern repeated metadata without deciding group membership or ID order."""
     if type(rows) is not list or 2 * len(rows) + 7 > 32000:
@@ -594,6 +612,8 @@ def request(operation, value, source_file):
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
+        if text is None and operation == "figma-visibility-inventory":
+            text = _visibility_text(value)
         if text is None and operation == "figma-asset-inventory":
             text = _inventory_text(value)
         if text is None and operation == "figma-paint-candidates":
