@@ -14,6 +14,56 @@ from figma_summary import _summary_text_rows
 
 
 class RepeatedTextTests(unittest.TestCase):
+    def test_shared_run_ranges_keep_each_node_id_name_and_unicode_slice(self):
+        plain = [0] * 64
+        accent = [0, 1, 1] + [0] * 61
+        nodes = [{"type": "TEXT", "id": f"2-{i}", "name": f"N{i}", "style": {"fontSize": 12},
+                  "styleOverrideTable": {"1": {"fontWeight": 700}},
+                  "characters": f"{i % 10}🙂가" + "x" * 61,
+                  "characterStyleOverrides": accent if i % 2 else plain} for i in range(480)]
+        styles = color._summarize_text_styles_reference(nodes)
+        expected = layout._summarize_text_runs_reference(nodes)
+        self.assertEqual(len(expected), 240)
+        self.assertEqual((expected[-1]["nodeId"], expected[-1]["nodeName"], expected[-1]["text"]),
+                         ("2:479", "N479", "🙂가"))
+
+        def reply(command, **kwargs):
+            wire = json.loads(json.loads(kwargs["input"])["text"])
+            paired = command[-1] == "figma-text-styles"
+            tag, templates, order, labels = wire["runNodes"] if paired else wire
+            self.assertEqual(tag, "run-templates")
+            self.assertEqual(order, [0, 1] * 240)
+            self.assertEqual(len(templates), 2)
+            restored = [dict(templates[slot], **label) for slot, label in zip(order, labels)]
+            self.assertEqual(restored, nodes)
+            result = {"rows_json": json.dumps(expected)}
+            if paired:
+                result = {"rows_json": json.dumps(styles), "runs_json": json.dumps(expected)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(layout, "_summarize_text_runs_reference", side_effect=AssertionError):
+            self.assertEqual(_summary_text_rows(nodes), (styles, expected))
+            run.assert_called_once()
+            self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+            self.assertEqual(run.call_count, 2)
+        self.assertIs(nodes[1]["characterStyleOverrides"], accent)
+
+    def test_shared_run_decline_and_ambiguous_ids_keep_the_original_ranges(self):
+        node = {"type": "TEXT", "characters": "α" * 64, "characterStyleOverrides": [1] * 64,
+                "styleOverrideTable": {"1": {"fontWeight": 600}}}
+        nodes = [node] * 500
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), \
+             patch("subprocess.run", return_value=subprocess.CompletedProcess([], 125, b"", b"")) as run:
+            for key in (1, True, -1, 2**32, 1.0, "1", {}):
+                nodes[0] = dict(node, characterStyleOverrides=[key] * 64)
+                self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes),
+                                 layout._summarize_text_runs_reference(nodes))
+            run.assert_called_once()
+
     def test_shared_styles_preserve_sample_prefixes_ties_and_sparse_runs(self):
         long = "🙂" * 81
         first = {"type": "TEXT", "style": {"fontSize": 15},

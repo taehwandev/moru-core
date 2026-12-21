@@ -40,7 +40,83 @@ fn blocks(value: &Value, length: usize) -> Option<Vec<&[Value]>> {
     (seen == table.len()).then_some(slices)
 }
 
+fn segments<'a>(
+    chunks: &[&'a [Value]],
+    limit: usize,
+    mut emit: impl FnMut(usize, usize, &'a Value) -> Option<()>,
+) -> Option<()> {
+    // Consecutive blocks can share a style across their boundary.
+    let mut entries = chunks.iter().copied().flatten().enumerate();
+    let Some((_, mut current)) = entries.next() else {
+        return Some(());
+    };
+    let mut start = 0;
+    let mut length = 1;
+    for (i, next) in entries {
+        length = i + 1;
+        if !same(current, next)? {
+            emit(start, i, current)?;
+            current = next;
+            start = i;
+        }
+    }
+    emit(start, length.min(limit), current)
+}
+
+fn repeated(nodes: &[Value]) -> Option<String> {
+    let [_, Value::Array(templates), Value::Array(order), Value::Array(labels)] = nodes else {
+        return None;
+    };
+    if order.len() > 32000 || templates.len() >= order.len() || labels.len() != order.len() {
+        return None;
+    }
+    let empty = Object::new();
+    let mut remaining = super::LIMIT;
+    let mut cache = Vec::new();
+    let mut out = String::from("[");
+    for (slot, node) in order.iter().zip(labels) {
+        let index = integer(slot)? as usize;
+        let pattern = templates.get(index)?;
+        let ids = pattern["characterStyleOverrides"].as_array()?;
+        remaining = remaining.checked_sub(ids.len())?;
+        if index > cache.len() || ids.is_empty() || pattern["type"].as_str() != Some("TEXT") {
+            return None;
+        }
+        if index == cache.len() {
+            for key in ids {
+                integer(key)?;
+            }
+            let mut ranges = Vec::new();
+            segments(&[ids.as_slice()], ids.len(), |start, end, key| {
+                ranges.push((start, end, key));
+                Some(())
+            })?;
+            cache.push(ranges);
+        }
+        let text = node["characters"].as_str()?;
+        let boundaries: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+        if boundaries.len() != ids.len() {
+            return None;
+        }
+        let runs = Runs {
+            node,
+            text: text.to_owned(),
+            boundaries,
+            base: pattern["style"].as_object().unwrap_or(&empty),
+            table: pattern["styleOverrideTable"].as_object()?,
+        };
+        for &(start, end, key) in &cache[index] {
+            runs.append(&mut out, start, end, key)?;
+        }
+    }
+    out.push(']');
+    (cache.len() == templates.len()).then_some(out)
+}
+
 pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String> {
+    if !blocked && nodes.first().and_then(Value::as_str) == Some("run-templates") {
+        return repeated(nodes);
+    }
     let empty = Object::new();
     let mut out = String::from("[");
     for node in nodes {
@@ -65,11 +141,9 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
             }
             _ => continue,
         };
-        // Consecutive blocks can share a style across their boundary.
-        let mut entries = chunks.iter().flat_map(|chunk| chunk.iter()).enumerate();
-        let Some((_, mut current)) = entries.next() else {
+        if chunks.iter().all(|chunk| chunk.is_empty()) {
             continue;
-        };
+        }
         let characters = node
             .get("characters")
             .map(PythonJson::string)
@@ -85,17 +159,9 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
             base: node["style"].as_object().unwrap_or(&empty),
             table,
         };
-        let mut start = 0;
-        let mut length = 1;
-        for (i, next) in entries {
-            length = i + 1;
-            if !same(current, next)? {
-                runs.append(&mut out, start, i, current)?;
-                current = next;
-                start = i;
-            }
-        }
-        runs.append(&mut out, start, length.min(runs.boundaries.len()), current)?;
+        segments(chunks, runs.boundaries.len(), |start, end, key| {
+            runs.append(&mut out, start, end, key)
+        })?;
     }
     out.push(']');
     Some(out)
@@ -105,6 +171,36 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
 mod tests {
     use super::super::summarize;
     use serde_json::json;
+
+    #[test]
+    fn repeated_ranges_bind_to_each_nodes_characters_and_metadata() {
+        let pattern = json!({"type":"TEXT","style":{"fontSize":14},
+            "styleOverrideTable":{"2":{"fontWeight":700}},"characterStyleOverrides":[0,2,2]});
+        let labels = json!([{"id":"1-2","name":"a","characters":"x🙂y"},
+                            {"id":"3-4","name":"b","characters":"한글z"}]);
+        let mut ordinary = json!([pattern, pattern]);
+        for (i, label) in labels.as_array().unwrap().iter().enumerate() {
+            ordinary[i]
+                .as_object_mut()
+                .unwrap()
+                .extend(label.as_object().unwrap().clone());
+        }
+        let mut packet = json!(["run-templates", [pattern], [0, 0], labels]);
+        assert_eq!(
+            summarize(&packet.to_string()).unwrap(),
+            summarize(&ordinary.to_string()).unwrap()
+        );
+        for order in [json!([1, 0]), json!([0, false]), json!([0, 1]), json!([0])] {
+            packet[2] = order;
+            assert!(summarize(&packet.to_string()).is_none());
+        }
+        packet[2] = json!([0, 0]);
+        packet[3][1]["characters"] = json!("한글");
+        assert!(summarize(&packet.to_string()).is_none());
+        packet[3] = labels;
+        packet[1][0]["characterStyleOverrides"][0] = json!(true);
+        assert!(summarize(&packet.to_string()).is_none());
+    }
 
     #[test]
     fn shared_blocks_preserve_unicode_spans_and_paired_styles() {

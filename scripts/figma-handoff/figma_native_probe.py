@@ -355,7 +355,38 @@ def _style_text(value):
     packet = {"styleTemplates": shared[0], "order": shared[1], "samples": samples}
     if paired:
         packet["runNodes"] = runs
+    text = _summary_text(packet)
+    if text is not None or not runs:
+        return text
+    batch = _run_templates(runs)
+    if batch is None:
+        return None
+    packet["runNodes"] = batch
     return _summary_text(packet)
+
+
+def _run_templates(nodes):
+    """Share override sequences across nodes, leaving range detection to Rust."""
+    if type(nodes) is not list or len(nodes) > 32000:
+        return None
+    patterns, labels = [], []
+    remaining = 1024 * 1024
+    for node in nodes:
+        if type(node) is not dict or node.get("type") != "TEXT":
+            return None
+        ids = node.get("characterStyleOverrides")
+        if not isinstance(ids, list) or not ids or not isinstance(node.get("styleOverrideTable"), dict):
+            continue
+        remaining -= len(ids)
+        if (remaining < 0 or type(ids) is not list or type(node.get("characters")) is not str
+                or len(ids) != len(node["characters"])
+                or any(type(key) is not int or not 0 <= key <= 0xffffffff for key in ids)):
+            return None
+        patterns.append({k: node[k] for k in ("type", "style", "styleOverrideTable",
+                                             "characterStyleOverrides") if k in node})
+        labels.append({k: node[k] for k in ("id", "name", "characters") if k in node})
+    shared = _intern_templates(patterns)
+    return ["run-templates", *shared, labels] if shared else None
 
 
 def _paint_templates(nodes):
@@ -494,6 +525,9 @@ def request(operation, value, source_file):
             text = _blocked_text(value)
         if text is None and operation == "figma-text-styles":
             text = _style_text(value)
+        if text is None and operation == "figma-text-runs":
+            batch = _run_templates(value)
+            text = _summary_text(batch) if batch else None
         if text is None:
             return None
         payload = {"text": text}
