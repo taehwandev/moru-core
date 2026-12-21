@@ -61,9 +61,32 @@ fn collect_paint_sample(node: &Value, field_name: &str) -> Option<Option<Object>
     Some(Some(sample))
 }
 
-fn collect_samples(file_styles: &Object, documents: &Object) -> Option<HashMap<String, Object>> {
+fn sample_roots(input: &Value) -> Option<Vec<&Value>> {
+    match (input.get("documents"), input.get("styleSources")) {
+        (Some(documents), None) => {
+            Some(documents.as_object()?.iter().map(|(_, doc)| doc).collect())
+        }
+        (None, Some(sources)) => {
+            let sources = sources.as_array()?;
+            if sources.len() > 32000 {
+                return None;
+            }
+            // A repeated source cannot supply a different first usable sample.
+            // Paint observations validate slot order and yield each template once.
+            Paint::observations(sources)?
+                .map(|(node, _)| {
+                    node["styles"].as_object()?;
+                    node.get("children").is_none().then_some(node)
+                })
+                .collect()
+        }
+        _ => None,
+    }
+}
+
+fn collect_samples(file_styles: &Object, input: &Value) -> Option<HashMap<String, Object>> {
     let mut samples: HashMap<String, Object> = HashMap::new();
-    for (_, document) in documents.iter() {
+    for document in sample_roots(input)? {
         let mut stack = vec![document];
         while let Some(node) = stack.pop() {
             if !node.is_object() {
@@ -134,8 +157,7 @@ fn collect_samples(file_styles: &Object, documents: &Object) -> Option<HashMap<S
 pub(super) fn build(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
     let file_styles = input["file_styles"].as_object()?;
-    let documents = input["documents"].as_object()?;
-    let samples = collect_samples(file_styles, documents)?;
+    let samples = collect_samples(file_styles, &input)?;
 
     let mut ordered = Vec::new();
     for (position, (raw_id, metadata)) in file_styles.iter().enumerate() {

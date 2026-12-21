@@ -2,6 +2,42 @@ use super::build;
 use serde_json::{json, Value};
 
 #[test]
+fn projected_samples_keep_the_first_usable_reference_per_style() {
+    let styles = json!({"1:1":{"styleType":"FILL","name":"Ink"},
+        "2:1":{"styleType":"TEXT","name":"Header"},"3:1":{"styleType":"EFFECT","name":"Soft"}});
+    let empty = json!({"styles":{"fill":"1-1","text":"2-1"},"fills":[],"style":{}});
+    let ink = json!({"styles":{"stroke":"1:1","fill":"1:1","text":"2:1"},
+        "strokes":[{"type":"SOLID","color":{"r":0,"g":0,"b":1}}],
+        "fills":[{"type":"SOLID","color":{"r":0,"g":1,"b":0}}],"style":{"fontFamily":"Inter"}});
+    let next = json!({"styles":{"text":"2:1","effect":"3:1"},"style":{"fontFamily":"Other"},
+        "effects":[{"type":"LAYER_BLUR","radius":2}]});
+    let docs = json!({"file_styles":styles,"documents":{"Z":{"children":[empty,empty,ink]},"A":{"children":[next,ink]}}});
+    let expected = build(&docs.to_string()).unwrap();
+    for rows in [
+        json!([empty, empty, ink, next, ink]),
+        json!(["paint-templates", [empty, ink, next], [0, 0, 1, 2, 1]]),
+    ] {
+        let packet = json!({"file_styles":styles,"styleSources":rows});
+        assert_eq!(build(&packet.to_string()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn malformed_or_ambiguous_sample_sources_decline() {
+    let row = json!({"styles":{"fill":"1:1"}});
+    for rows in [
+        json!([null]),
+        json!([{}]),
+        json!([{"styles":{},"children":[]}]),
+        json!(["paint-templates", [row], [0, 1]]),
+        json!(["paint-templates", [row], [0, false]]),
+    ] {
+        assert!(build(&json!({"file_styles":{},"styleSources":rows}).to_string()).is_none());
+    }
+    assert!(build(r#"{"file_styles":{},"documents":{},"styleSources":[]}"#).is_none());
+}
+
+#[test]
 fn only_array_children_supply_style_samples() {
     let mut input = json!({"file_styles":{"1:1":{"key":"k","name":"Title","styleType":"TEXT"}},
         "documents":{"s":{"children":[]}}});
