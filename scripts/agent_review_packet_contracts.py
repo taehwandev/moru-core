@@ -190,17 +190,50 @@ def _local_imports(declarations):
     }
 
 
-def _native_contract_plan(root, rel, declarations, candidates, facts):
-    if not candidates or not (declarations or facts['assigned']):
-        return None
-    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', _scope_request({
-        'root': str(Path(root).resolve()),
-        'rel': rel,
-        **({'import_declarations': declarations} if declarations else {'imports': {}}),
-        'scopes': [scope for _, scope in candidates],
-        'scope_names': [name for name, _ in candidates],
-        'local_bindings': facts,
-    }))
+def _contract_inputs(text, symbols):
+    tree, index, facts = _contract_facts(text)
+    candidates = []
+    if not facts:
+        return index, facts, [], candidates
+    for name in symbols:
+        if index.get(name) is not None:
+            scope = _reference_scope(index[name])
+            if scope['loads']:
+                candidates.append((name, scope))
+    # Once loads have been collected, only constants need a renderable node.
+    # Keep declaration presence for shadow checks without retaining bodies.
+    for name, node in index.items():
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            index[name] = True
+    return index, facts, list(_import_declarations(tree)), candidates
+
+
+def _native_contract_plans(root, inputs):
+    requests = {}
+    for rel, (_, _, facts, declarations, candidates) in inputs.items():
+        if candidates and (declarations or facts['assigned']):
+            requests[rel] = _scope_request({
+                'root': str(Path(root).resolve()), 'rel': rel,
+                **({'import_declarations': declarations} if declarations else {'imports': {}}),
+                'scopes': [scope for _, scope in candidates],
+                'scope_names': [name for name, _ in candidates],
+                'local_bindings': facts,
+            })
+    if not requests:
+        return {}
+    batched = len(requests) > 1
+    payload = {'batch': list(requests.values())} if batched else next(iter(requests.values()))
+    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
+    if not isinstance(reply, dict):
+        return {}
+    rows = reply.get('plans') if batched else [reply]
+    if not isinstance(rows, list) or len(rows) != len(requests):
+        return {}
+    plans = {rel: _decode_plan(row) for rel, row in zip(requests, rows)}
+    return plans if all(plans.values()) else {}
+
+
+def _decode_plan(reply):
     if not isinstance(reply, dict) or not {'actions', 'omissions'}.issubset(reply):
         return None
     actions, omissions = reply['actions'], reply['omissions']
@@ -219,20 +252,66 @@ def _native_contract_plan(root, rel, declarations, candidates, facts):
     return actions, omissions
 
 
-def _apply_native_contract_plan(section_builder, rel, text, index, read_source, actions, plan_omissions):
+def _qualified_node(index, symbol):
+    parts = symbol.split('.')
+    if all(index.get('.'.join(parts[:end])) is not None for end in range(1, len(parts))):
+        return index.get(symbol)
+    return None
+
+
+def _imported_nodes(plans, read_source):
+    # Read only after action selection. Keep all AST nodes local and share a
+    # guarded snapshot across symbols, including duplicate requests by callers.
+    names = {}
+    for actions, _ in plans.values():
+        for action in actions:
+            if action['kind'] == 'imported':
+                names.setdefault(action['path'], {})[action['symbol']] = None
+    modules, targets = {}, []
+    for path, symbols in names.items():
+        try:
+            source = read_source(path)
+        except (OSError, ValueError):
+            continue
+        _, index, facts = _contract_facts(source)
+        modules[path] = source, {}
+        if facts:
+            # Retain nodes only for requested excerpts. Qualifiers need
+            # presence for the Python resolver but no unrequested class body.
+            selected = {key: node if key in symbols else True for key, node in index.items()}
+            targets.append((path, selected, {'bindings': facts, 'symbols': list(symbols)}))
+    # Reuse the process saved by combining source plans. Never launch a
+    # per-import probe or spend an extra process on single-source packets.
+    flags = None
+    if len(plans) > 1 and targets:
+        payload = {'targets': [row for _, _, row in targets]}
+        reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
+        rows = reply['resolved'] if isinstance(reply, dict) and set(reply) == {'resolved'} else None
+        if (type(rows) is list and len(rows) == len(targets)
+                and all(type(row) is list and len(row) == len(target['symbols'])
+                        and all(type(flag) is bool for flag in row)
+                        for row, (_, _, target) in zip(rows, targets))):
+            flags = rows
+    for i, (path, index, target) in enumerate(targets):
+        nodes = modules[path][1]
+        if flags is None:
+            _resolve_index(index, target['bindings'])
+            nodes.update((name, _qualified_node(index, name)) for name in target['symbols'])
+        else:
+            nodes.update((name, index.get(name)) for name, ok in zip(target['symbols'], flags[i]) if ok)
+    return modules
+
+
+def _apply_native_contract_plan(section_builder, text, index, modules, actions, plan_omissions):
     sections, omissions = [], list(plan_omissions)
     for action in actions:
         target_rel, symbol = action['path'], action['symbol']
         if action['kind'] == 'imported':
-            try:
-                source = read_source(target_rel)
-            except (OSError, ValueError):
+            if target_rel not in modules:
                 omissions.append(dict(kind='contract', path=target_rel, symbol=symbol, reason='guarded_source_unavailable'))
                 continue
-            _, target_index = _contract_index(source)
-            parts = symbol.split('.')
-            node = (target_index.get(symbol) if all(target_index.get('.'.join(parts[:end])) is not None
-                    for end in range(1, len(parts) + 1)) else None)
+            source, nodes = modules[target_rel]
+            node = nodes.get(symbol)
         else:
             source, node = text, index.get(symbol)
         try:
@@ -275,23 +354,35 @@ class ReviewContracts:
 
     @classmethod
     def collect(cls, root, rel, text, symbols, read_source):
-        tree, index, facts = _contract_facts(text)
-        sections, omissions, candidates, seen = [], [], [], set()
-        if tree is None:
-            return sections, omissions
-        if '*' in index:
-            return sections, [dict(kind='contract', path=rel, reason='wildcard_import_requires_explicit_context')]
-        declarations = list(_import_declarations(tree))
-        for name in symbols:
-            if name not in index or index[name] is None:
+        return cls.collect_many(root, [(rel, text, symbols)], read_source)
+
+    @classmethod
+    def collect_many(cls, root, sources, read_source):
+        inputs = ((rel, (text, *_contract_inputs(text, symbols))) for rel, text, symbols in sources)
+        plans = {}
+        if sources and NativeProbe.available():
+            prepared = dict(inputs)
+            plans = _native_contract_plans(root, prepared)
+            inputs = prepared.items()
+        modules = _imported_nodes(plans, read_source)
+        sections, omissions = [], []
+        for rel, (text, index, facts, declarations, candidates) in inputs:
+            if '*' in index:
+                omissions.append(dict(kind='contract', path=rel, reason='wildcard_import_requires_explicit_context'))
                 continue
-            scope = _reference_scope(index[name])
-            if scope['loads']:
-                candidates.append((name, scope))
-        if NativeProbe.available():
-            native_plan = _native_contract_plan(root, rel, declarations, candidates, facts)
-            if native_plan is not None:
-                return _apply_native_contract_plan(cls._section, rel, text, index, read_source, *native_plan)
+            if not candidates:
+                continue
+            if rel in plans:
+                rows, gaps = _apply_native_contract_plan(cls._section, text, index, modules, *plans[rel])
+            else:
+                rows, gaps = cls._reference(root, rel, text, index, facts, declarations, candidates, read_source)
+            sections.extend(rows)
+            omissions.extend(gaps)
+        return sections, omissions
+
+    @classmethod
+    def _reference(cls, root, rel, text, index, facts, declarations, candidates, read_source):
+        sections, omissions, seen = [], [], set()
         index = _resolve_index(index, facts)
         scopes = (scope for name, scope in candidates if index[name] is not None)
         imports = _local_imports(declarations)
@@ -319,9 +410,7 @@ class ReviewContracts:
                     omissions.append(dict(kind='contract', path=target_rel, symbol=symbol, reason='guarded_source_unavailable'))
                     continue
                 _, target_index = _contract_index(source)
-                parts = symbol.split('.')
-                node = (target_index.get(symbol) if all(target_index.get('.'.join(parts[:end])) is not None
-                        for end in range(1, len(parts) + 1)) else None)
+                node = _qualified_node(target_index, symbol)
             else:
                 node = index.get(symbol)
                 if not isinstance(node, (ast.Assign, ast.AnnAssign)):

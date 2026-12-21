@@ -37,22 +37,7 @@ impl<'a> LocalBindings<'a> {
         if payload.get("local_index").is_some() || payload.get("local_consts").is_some() {
             return None;
         }
-        let mut bindings = Self::default();
-        let mut blocked = Self::names(facts.get("imports")?)?;
-        for group in ["defined", "assigned", "stored"] {
-            for entry in facts.get(group)?.as_array()? {
-                let name = entry.as_str()?;
-                // Conditional stores also block imported actions when there
-                // was no direct declaration for the name.
-                if !bindings.index.insert(name) || group == "stored" {
-                    blocked.insert(name);
-                }
-                if group == "assigned" {
-                    bindings.constants.insert(name);
-                }
-            }
-        }
-        bindings.constants.retain(|name| !blocked.contains(name));
+        let (mut bindings, blocked) = Self::declarations(facts)?;
         let owners = payload.get("scope_names")?.as_array()?;
         if owners.len() != payload.get("scopes")?.as_array()?.len() {
             return None;
@@ -69,6 +54,40 @@ impl<'a> LocalBindings<'a> {
         Some(bindings)
     }
 
+    fn declarations(facts: &'a Value) -> Option<(Self, HashSet<&'a str>)> {
+        let mut bindings = Self::default();
+        let mut blocked = Self::names(facts.get("imports")?)?;
+        for group in ["defined", "assigned", "stored"] {
+            for entry in facts.get(group)?.as_array()? {
+                let name = entry.as_str()?;
+                // Conditional stores also block imported actions when there
+                // was no direct declaration for the name.
+                if !bindings.index.insert(name) || group == "stored" {
+                    blocked.insert(name);
+                }
+                if group == "assigned" {
+                    bindings.constants.insert(name);
+                }
+            }
+        }
+        bindings.constants.retain(|name| !blocked.contains(name));
+        Some((bindings, blocked))
+    }
+
+    fn imported(target: &'a Value) -> Option<Vec<bool>> {
+        let (bindings, blocked) = Self::declarations(target.get("bindings")?)?;
+        let mut results = Vec::new();
+        for symbol in target.get("symbols")?.as_array()? {
+            let name = symbol.as_str()?;
+            // A unique method cannot establish a contract if its enclosing
+            // class is absent, rebound, or defined multiple times.
+            let visible = |key: &str| bindings.index.contains(key) && !blocked.contains(key);
+            results
+                .push(visible(name) && name.match_indices('.').all(|(i, _)| visible(&name[..i])));
+        }
+        Some(results)
+    }
+
     fn names(value: &'a Value) -> Option<HashSet<&'a str>> {
         value.as_array()?.iter().map(Value::as_str).collect()
     }
@@ -76,6 +95,29 @@ impl<'a> LocalBindings<'a> {
 
 impl ReviewPacketContractsPlan {
     pub(super) fn plan(payload: &Value) -> Option<Value> {
+        if let Some(batch) = payload.get("batch") {
+            let rows = batch.as_array()?;
+            if payload.as_object()?.len() != 1 || rows.is_empty() {
+                return None;
+            }
+            let plans = rows.iter().map(Self::source).collect::<Option<Vec<_>>>()?;
+            return Some(json!({"plans":plans}));
+        }
+        if let Some(targets) = payload.get("targets") {
+            let rows = targets.as_array()?;
+            if payload.as_object()?.len() != 1 || rows.is_empty() {
+                return None;
+            }
+            let resolved = rows
+                .iter()
+                .map(LocalBindings::imported)
+                .collect::<Option<Vec<_>>>()?;
+            return Some(json!({"resolved":resolved}));
+        }
+        Self::source(payload)
+    }
+
+    fn source(payload: &Value) -> Option<Value> {
         let root = Path::new(payload.get("root")?.as_str()?);
         if !root.is_absolute() {
             return None;
@@ -305,6 +347,37 @@ impl ReviewPacketContractsPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_batches_have_independent_budgets_and_target_prefixes() {
+        let names: Vec<_> = (0..33).map(|i| format!("C{i}")).collect();
+        let refs: Vec<_> = names.iter().map(|s| json!([s, ""])).collect();
+        let source = json!({"root":"/","rel":"a.py","imports":{},
+            "local_index":names,"local_consts":names,"references":refs});
+        let single = ReviewPacketContractsPlan::plan(&source).unwrap();
+        let batch = json!({"batch":[source,source]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&batch),
+            Some(json!({"plans":[single,single]}))
+        );
+        let mut target = json!({"bindings":{
+            "defined":["Box","Box","Box.run","한","한.Inner","한.Inner.run","absent.run"],
+            "assigned":["A","A","B","C","D"], "stored":["B"], "imports":["D"]
+        }, "symbols":["A","B","C","D","Box.run","한.Inner.run","absent.run"]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&json!({"targets":[target]})),
+            Some(json!({"resolved":[[false,false,true,false,false,true,false]]}))
+        );
+        target["symbols"][1] = json!(false);
+        for bad in [
+            json!({"targets":[target]}),
+            json!({"batch":[source,{}]}),
+            json!({"batch":[source],"targets":[]}),
+            json!({"batch":[batch]}),
+        ] {
+            assert!(ReviewPacketContractsPlan::plan(&bad).is_none());
+        }
+    }
 
     #[test]
     fn collision_filter_precedes_visible_use_order_and_import_lookup() {

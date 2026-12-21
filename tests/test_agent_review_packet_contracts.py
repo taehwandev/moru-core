@@ -10,6 +10,52 @@ class ContractTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_shared_imports_resolve_once_after_guarded_reads_in_packet_order(self):
+        import agent_review_packet_contracts as contracts
+
+        self.write('api.py', 'class Box:\n    def run(self): pass\nclass Box: pass\n'
+                   'def valid(a="hidden"): pass\nA = 1\nA = 2\nB = 3\nif flag: B = 4\nC = 5\n')
+        self.write('other.py', 'from fast import *\nD = 1\n')
+        fixture.git(self.root, 'add', 'api.py', 'other.py')
+        self.write('app.py', 'from api import A, B, C, valid\ndef run(): return A, B, C, valid\n')
+        self.write('big.py', 'from api import Box, C\nfrom other import D\n'
+                   'def run(): return Box.run, C, D\n')
+        paths = ['app.py', 'big.py']
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = ReviewPacket.build(self.root, paths)
+        self.assertEqual({r['symbol'] for r in expected['contracts']}, {'C', 'valid'})
+        self.assertNotIn('hidden', ReviewPacket.render(expected))
+        self.assertIn('Box.run', [r.get('symbol') for r in expected['omissions']])
+
+        def plan(names):
+            return {'actions': [dict(kind='imported', path='other.py' if name == 'D' else 'api.py',
+                                    symbol=name) for name in names], 'omissions': []}
+
+        plans = {'plans': [plan(['A', 'B', 'C', 'valid']), plan(['Box.run', 'C', 'D', 'Box'])]}
+        valid = {'resolved': [[False, False, True, True, False, False]]}
+        for first, second in ((plans, valid), (plans, None), (plans, {'resolved': [[True]]}),
+                              (plans, {'resolved': [[True, True, True, True, 1, True]]}),
+                              (None, None), ({'plans': [plans['plans'][0]]}, None)):
+            calls = []
+
+            def respond(_, op, payload):
+                if op == 'review-packet-contracts-plan':
+                    calls.append(payload)
+                    return first if len(calls) == 1 else second
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond),
+                  patch.object(contracts, '_contract_facts', wraps=contracts._contract_facts) as facts,
+                  patch.object(contracts, '_resolve_index', wraps=contracts._resolve_index) as fallback):
+                self.assertEqual(ReviewPacket.build(self.root, paths), expected)
+            self.assertEqual([r['rel'] for r in calls[0]['batch']], paths)
+            self.assertEqual(len(calls), 2 if first is plans else 1)
+            if first is plans:
+                self.assertEqual(facts.call_count, 4)
+                self.assertEqual(calls[1]['targets'][0]['symbols'], ['A', 'B', 'C', 'valid', 'Box.run', 'Box'])
+                self.assertNotIn('hidden', json.dumps(calls))
+                self.assertEqual(fallback.call_count, 0 if second is valid else 1)
+
     def test_local_collisions_are_planned_before_selecting_scopes_and_constants(self):
         import agent_review_packet_contracts as contracts
 

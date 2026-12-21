@@ -499,7 +499,6 @@ def _fallback_groups(diffs, findings, sources, contracts, added_rows):
 
 
 def _collect_contracts(root, head, loaded, files, selections):
-    sections, omissions = [], []
     def read(rel):
         if rel not in loaded:
             if len(loaded) >= 50:
@@ -511,11 +510,8 @@ def _collect_contracts(root, head, loaded, files, selections):
         if text is None or reason:
             raise _PacketError('local contract source is unavailable')
         return text
-    for rel, symbols in selections.items():
-        additions, gaps = _Contracts.collect(root, rel, loaded[rel][1], symbols, read)
-        omissions += gaps
-        sections.extend(additions)
-    return sections, omissions
+    sources = [(rel, loaded[rel][1], symbols) for rel, symbols in selections.items()]
+    return _Contracts.collect_many(root, sources, read)
 
 
 def _group_contract_sections(sections):
