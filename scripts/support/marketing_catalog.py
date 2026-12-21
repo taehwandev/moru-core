@@ -141,6 +141,7 @@ def build_demo_funnel_variants(archetype: str = "saas") -> List[Dict[str, Any]]:
 
 
 _NUMBER = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b")
+_NEXT_GROUP = re.compile(r",\d{3}(?!\d)")
 
 
 def _ledger_tokens(text):
@@ -153,12 +154,39 @@ def _numeric_runs(text):
     return re.findall(r"\b\d+(?:[,.]\d+)*\b", text)
 
 
+def _wire_runs(rows, slots):
+    """Keep separators attached to digit groups. Rust decides token boundaries."""
+    packed = []
+    for runs in rows:
+        row = []
+        for run in runs:
+            if len(run) <= 42:
+                slots -= 1 + (len(run) > 32)
+                if slots < 0 or len(run) - run.count(",") > 32:
+                    return None
+                row.append(run)
+                continue
+            # A single oversized claim cannot be made valid by chunking it.
+            groups = 1 + run.count(",") + run.count(".")
+            if groups > slots or groups < 2 or _NUMBER.fullmatch(run):
+                return None
+            parts = re.findall(r"\d+[,.]?", run)
+            if len(parts) != groups or any(len(p.rstrip(".,")) > 32 for p in parts):
+                return None
+            slots -= groups
+            row.append(parts)
+        packed.append(row)
+    return packed
+
+
 def _run_tokens(runs, widths):
     """Bind a partition to the original spellings, refusing gaps or short matches."""
     if type(widths) is not list:
         return None
     tokens = []
     for run in runs:
+        if type(run) is list:
+            run = "".join(run)
         start = 0
         while start < len(run):
             if len(tokens) >= len(widths):
@@ -168,13 +196,13 @@ def _run_tokens(runs, widths):
                 return None
             end = start + width
             token = run[start:end]
-            if not _NUMBER.fullmatch(token):
+            if len(token) > 42 or len(token) - token.count(",") > 32 or not _NUMBER.fullmatch(token):
                 return None
             if end < len(run):
                 if run[end] not in ".,":
                     return None
                 # A fraction or an exact next thousands group must be consumed.
-                if "." not in token and (run[end] == "." or re.match(r",\d{3}(?!\d)", run[end:])):
+                if "." not in token and (run[end] == "." or _NEXT_GROUP.match(run, end)):
                     return None
             tokens.append(token)
             start = end + 1
@@ -213,16 +241,21 @@ def _local_ledger(defaults, tokens):
     return sorted(numbers)[:60]
 
 
-def _ledger_input(defaults, runs):
+def _ledger_input(defaults, runs, *, layout=False):
     # Previous readers require tokens, so cannot mistake a run for one claim.
+    if not _ledger_fits(defaults, runs, layout=layout):
+        if not _ledger_fits(defaults, []) or not any(len(n) > 42 for n in runs):
+            return None
+        packed = _wire_runs([runs], 4096)
+        return {"defaults": defaults, "runs": packed[0]} if packed else None
     key = "runs" if any("." in n or "," in n for n in runs) else "tokens"
     return {"defaults": defaults, key: runs}
 
 
 def _layout_ledger(defaults, text, dense):
     runs = _numeric_runs(text)
-    if runs and _ledger_fits(defaults, runs, layout=True):
-        return _ledger_input(defaults, runs), None, dense or len(runs) > 4096
+    if runs and (ledger := _ledger_input(defaults, runs, layout=True)):
+        return ledger, None, dense or len(runs) > 4096
     return None, _local_ledger(defaults, _ledger_tokens(text) if runs else []), dense
 
 
@@ -241,9 +274,9 @@ def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
     if not NativeProbe.available():
         return _local_ledger(defaults, _ledger_tokens(text))
     runs = _numeric_runs(text)
-    if (_ledger_fits(defaults, runs)
-            and (len(defaults) + len(runs) > 60 or any("," in n or not n.isascii() for n in runs))):
-        ledger = _ledger_input(defaults, runs)
+    ledger = _ledger_input(defaults, runs)
+    if ledger and (len(defaults) + len(runs) > 60
+                   or any("," in n or len(n) > 42 or not n.isascii() for n in runs)):
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", ledger)
         keys = {"selected", "widths"} if "runs" in ledger else {"selected"}
         if type(reply) is dict and set(reply) == keys:

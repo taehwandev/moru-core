@@ -1,41 +1,62 @@
 //! owner: marketing numeric run segmentation; allowed imports: PythonText, JSON, claim verifier;
 //! forbidden imports: providers, files, campaign prose; callers/tests: copy and profile ledgers;
 //! verification: Unicode widths, ambiguous punctuation, expanded budget and rejection order.
-use super::{copy_claims, PythonText};
+use super::{claim_slots, copy_claims, PythonText};
 use serde_json::{json, Value};
 
 fn segment(
-    run: &str,
+    run: &Value,
+    wire_remaining: &mut usize,
     remaining: &mut usize,
     tokens: &mut Vec<Value>,
     widths: &mut Vec<usize>,
 ) -> Option<()> {
-    if run.chars().nth(42).is_some() {
-        return None;
-    }
-    let mut start = 0;
-    let mut fraction = false;
-    let mut parts = run.split([',', '.']);
-    let first = parts.next()?;
-    if first.is_empty() || !first.chars().all(PythonText::decimal) {
-        return None;
-    }
-    let mut end = first.len();
-    for part in parts {
-        if part.is_empty() || !part.chars().all(PythonText::decimal) {
+    // The wire budget is separate from the expanded token budget. A long
+    // series spends one slot per digit group before any grouping decisions.
+    let parts: Vec<&str> = if let Some(raw) = run.as_str() {
+        let len = raw.chars().take(43).count();
+        if len == 0 || len > 42 {
             return None;
         }
-        let dot = run.as_bytes()[end] == b'.';
-        if !fraction && (dot || part.chars().count() == 3) {
-            fraction = dot;
-        } else {
-            push(&run[start..end], remaining, tokens, widths)?;
-            start = end + 1;
-            fraction = false;
+        *wire_remaining = wire_remaining.checked_sub(1 + usize::from(len > 32))?;
+        raw.split_inclusive([',', '.']).collect()
+    } else {
+        let groups = run.as_array()?;
+        if groups.len() < 2 {
+            return None;
         }
-        end += 1 + part.len();
+        *wire_remaining = wire_remaining.checked_sub(groups.len())?;
+        groups.iter().map(Value::as_str).collect::<Option<_>>()?
+    };
+    let mut token = String::new();
+    let mut separator = None;
+    for part in parts {
+        let suffix = part.chars().next_back().filter(|&c| matches!(c, ',' | '.'));
+        let digits = &part[..part.len() - usize::from(suffix.is_some())];
+        let width = digits.chars().take(33).count();
+        if !(1..=32).contains(&width) || !digits.chars().all(PythonText::decimal) {
+            return None;
+        }
+        if let Some(mark) = separator {
+            if !token.contains('.') && (mark == '.' || width == 3) {
+                token.push(mark);
+            } else {
+                push(&token, remaining, tokens, widths)?;
+                token.clear();
+            }
+        } else if !token.is_empty() {
+            return None;
+        }
+        token.push_str(digits);
+        if token.chars().nth(42).is_some() {
+            return None;
+        }
+        separator = suffix;
     }
-    push(&run[start..], remaining, tokens, widths)
+    if separator.is_some() {
+        return None;
+    }
+    push(&token, remaining, tokens, widths)
 }
 
 fn push(
@@ -52,31 +73,39 @@ fn push(
 
 pub(super) struct NumericRuns {
     remaining: usize,
+    wire_remaining: usize,
 }
 
 impl NumericRuns {
     pub(super) fn new(limit: usize) -> Self {
-        Self { remaining: limit }
+        Self {
+            remaining: limit,
+            wire_remaining: limit,
+        }
     }
 
     pub(super) fn expand(&mut self, runs: &Value) -> Option<(Vec<Value>, Vec<usize>)> {
         let mut tokens = Vec::new();
         let mut widths = Vec::new();
         for run in runs.as_array()? {
-            segment(run.as_str()?, &mut self.remaining, &mut tokens, &mut widths)?;
+            segment(
+                run,
+                &mut self.wire_remaining,
+                &mut self.remaining,
+                &mut tokens,
+                &mut widths,
+            )?;
         }
         Some((tokens, widths))
     }
 
     pub(super) fn check_copy(payload: &Value) -> Option<Value> {
         let verified = payload.get("verified")?.as_array()?;
-        if verified.len() > 4351 {
-            return None;
-        }
-        let mut batch = Self::new(4096);
+        let claims = payload["claims"].as_array()?;
+        let mut batch = Self::new(claim_slots(claims.len(), verified.len())?);
         let mut rows = Vec::new();
         let mut widths = Vec::new();
-        for runs in payload["claims"].as_array()? {
+        for runs in claims {
             let (tokens, sizes) = batch.expand(runs)?;
             rows.push(Value::Array(tokens));
             widths.push(sizes);
@@ -95,6 +124,39 @@ impl NumericRuns {
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn grouped_series_crosses_decimal_and_thousands_boundaries_in_both_consumers() {
+        let mut parts = ["1,", "234.", "50,", "٦٧,"].repeat(5);
+        *parts.last_mut().unwrap() = "٦٧";
+        let widths = [8, 2].repeat(5);
+        let ledger = json!({"defaults":["1234.50"], "runs":[parts]});
+        assert_eq!(
+            probe("marketing-profile-ledger", &ledger).unwrap(),
+            json!({"selected":[0,2],"widths":widths})
+        );
+        let mut copy = json!({"version":5,"verified":["1234.50"],"claims":[[parts]],
+            "fields":[[60,3,-1,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe("marketing-copy-claims", &copy).unwrap(),
+            json!({"issues":[0],"rejected":[[1,3,5,7,9]],"widths":[widths]})
+        );
+        copy["verified"] = json!(vec!["0"; 4333]);
+        assert!(probe("marketing-copy-claims", &copy).is_none());
+        for bad in [
+            json!([]),
+            json!(["1,", ""]),
+            json!(["1", "2"]),
+            json!(["1.", "2,"]),
+            json!(["1,", "²"]),
+            json!(["1,", false]),
+            json!(["1,", "2,3"]),
+            json!(["1".repeat(30) + ",", "000"]),
+        ] {
+            let payload = json!({"defaults":["1"],"runs":[bad]});
+            assert!(probe("marketing-profile-ledger", &payload).is_none());
+        }
+    }
 
     #[test]
     fn ranks_expanded_occurrences_and_uses_distinct_numbers_for_table_evidence() {

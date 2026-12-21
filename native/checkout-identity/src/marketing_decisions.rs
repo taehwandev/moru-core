@@ -433,18 +433,24 @@ fn grouped_claim(value: &Value) -> Option<String> {
     (normalized.chars().count() <= 32).then_some(normalized)
 }
 
+fn claim_slots(rows: usize, ledger: usize) -> Option<usize> {
+    if rows > COPY_ROWS || ledger > 4351 {
+        return None;
+    }
+    let capacity = 4352usize - 8 * rows.saturating_sub(64);
+    Some(4096.min(capacity.checked_sub(ledger)?))
+}
+
 fn copy_claims(payload: &Value) -> Option<Value> {
     let claims = payload.get("claims")?.as_array()?;
     let verified = payload.get("verified")?.as_array()?;
     let masked = payload.get("version") == Some(&json!(4));
     let mixed = masked || payload.get("version") == Some(&json!(3));
-    let limit = if mixed { COPY_ROWS } else { 64 };
-    if claims.len() > limit || verified.len() > 4351 {
+    if !mixed && claims.len() > 64 {
         return None;
     }
     // Charge every wire entry before deduplicating for membership checks.
-    let capacity = 4352usize - 8 * claims.len().saturating_sub(64);
-    let mut remaining = 4096usize.min(capacity.checked_sub(verified.len())?);
+    let mut remaining = claim_slots(claims.len(), verified.len())?;
     let verified = verified
         .iter()
         .filter(|value| !masked || !value.is_null())

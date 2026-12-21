@@ -588,6 +588,41 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
                     self.assertEqual(local.call_count, 2)
 
+    def test_long_punctuated_series_keeps_grouping_across_copy_and_profile(self):
+        from support import marketing_catalog as catalog
+        series = ",".join(["1,234.50,٦٧"] * 5)
+        text = "Private " + series
+        pieces = ["1,", "234.", "50,", "٦٧,"] * 5
+        pieces[-1] = "٦٧"
+        widths = [8, 2] * 5
+        allowed = ["1234.50"]
+        variant = {"headline": text, "cta": "Try"}
+        expected = self.mod._local_copy_variant(variant, allowed)
+        self.assertEqual(expected["issues"], ["unverified_number:٦٧"] * 5)
+        reply = {"issues": [0], "rejected": [[1, 3, 5, 7, 9]], "widths": [widths]}
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
+            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("lost copy batch")):
+                self.assertEqual(self.mod.validate_copy_variant(variant, allowed), expected)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[-1]["claims"], [[pieces]])
+            self.assertNotIn("Private", str(probe.call_args))
+            probe.return_value = {"selected": [0, 2], "widths": widths}
+            with patch.object(catalog, "_ledger_tokens", side_effect=AssertionError("lost ledger batch")):
+                self.assertEqual(catalog._profile_ledger(text, allowed), [*allowed, "٦٧"])
+                layout, local, _ = catalog._layout_ledger(allowed, text, False)
+                self.assertIsNone(local)
+                self.assertEqual(layout, {"defaults": allowed, "runs": [pieces]})
+                self.assertEqual(catalog._ranked_values(layout, probe.return_value), [*allowed, "٦٧"])
+            self.assertEqual(probe.call_args.args[-1], layout)
+            for bad in (None, dict(reply, widths=[[1, 6, 2] * 5]), dict(reply, rejected=[[]])):
+                probe.return_value = bad
+                self.assertEqual(self.mod.validate_copy_variant(variant, allowed), expected)
+            probe.reset_mock()
+            self.assertEqual(self.mod.validate_copy_variant(variant, allowed * 4333), expected)
+            self.assertEqual(catalog._profile_ledger("1," * 4096 + "2", allowed), ["1", "1234.50", "2"])
+            probe.assert_not_called()
+
     def test_grouped_claims_match_scalar_with_legacy_probe(self):
         variants = [{"headline": "1,000.50 1000.5 1,000.50", "cta": "Go"}]
         allowed = ["1000.50"]
