@@ -22,6 +22,18 @@ impl MemoryConsolidation {
         }
         let records = object.get("records")?.as_array()?;
         if operation == "report-text-groups" && object.contains_key("review") {
+            if let Some(texts) = object.get("texts") {
+                if object.len() != 4 || object.get("review")?.get("render_days").is_some() {
+                    return None;
+                }
+                return Self::build_plan(
+                    records,
+                    object.get("review")?,
+                    "review",
+                    false,
+                    Some(texts.as_array()?),
+                );
+            }
             let assemble = object.contains_key("assemble");
             if object.len() != 3 + usize::from(assemble)
                 || (assemble && !object.get("assemble")?.as_bool()?)
@@ -169,6 +181,16 @@ impl MemoryConsolidation {
         date_key: &str,
         conditions: bool,
     ) -> Option<Value> {
+        Self::build_plan(records, review, date_key, conditions, None)
+    }
+
+    fn build_plan(
+        records: &[Value],
+        review: &Value,
+        date_key: &str,
+        conditions: bool,
+        texts: Option<&[Value]>,
+    ) -> Option<Value> {
         let review = review.as_object()?;
         let render_days = review.get("render_days").map(Value::as_u64);
         if review.len() != 3 + usize::from(render_days.is_some()) || render_days == Some(None) {
@@ -197,8 +219,16 @@ impl MemoryConsolidation {
                     return None;
                 }
             }
-            for key in ["id", "status", "scope", "body", "source", date_key] {
+            for key in ["id", "status", "scope", date_key] {
                 row.get(key)?.as_str()?;
+            }
+            for key in ["body", "source"] {
+                let value = row.get(key)?;
+                if let Some(table) = texts {
+                    table.get(usize::try_from(value.as_u64()?).ok()?)?;
+                } else {
+                    value.as_str()?;
+                }
             }
             if !matches!(&item["replaces"], Value::Null | Value::String(_)) {
                 return None;
@@ -213,7 +243,10 @@ impl MemoryConsolidation {
             .iter()
             .map(|row| row.get("id")?.as_str())
             .collect::<Option<Vec<_>>>()?;
-        let relations = Self::relations(live.iter().copied(), &ids)?;
+        let relations = match texts {
+            Some(table) => Self::indexed_relations(&live, &ids, table)?,
+            None => Self::relations(live.iter().copied(), &ids)?,
+        };
         let mut result = json!({});
         if let Some(Some(days)) = render_days {
             result["date_entries"] = Self::review_entries(records, &expired, &expiring, days)?;
@@ -351,6 +384,46 @@ impl MemoryConsolidation {
         Some(result)
     }
 
+    // Only indices are returned. Normalize and tokenize each distinct
+    // text once without expanding repeated values back into JSON rows.
+    fn indexed_relations(live: &[&Value], ids: &[&str], table: &[Value]) -> Option<Value> {
+        let normalized = table
+            .iter()
+            .map(|v| {
+                let text = v.as_str()?;
+                // Bound reuse to the largest validated text field, the body.
+                (text.chars().count() <= 500).then(|| MemoryTerms::normalize(text))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let tokens = normalized
+            .iter()
+            .map(|text| Self::tokens(text))
+            .collect::<Vec<_>>();
+        let mut scopes = Vec::with_capacity(live.len());
+        let mut bodies = Vec::with_capacity(live.len());
+        for row in live {
+            scopes.push(row.get("scope")?.as_str()?);
+            let index = usize::try_from(row.get("body")?.as_u64()?).ok()?;
+            bodies.push(tokens.get(index)?);
+        }
+        let sources = live
+            .iter()
+            .map(|row| normalized.get(usize::try_from(row.get("source")?.as_u64()?).ok()?));
+        let mut result = json!({});
+        result["duplicates"] = Self::components(ids, &scopes, |index| bodies[index])
+            .get_mut("groups")?
+            .take();
+        result["shared_sources"] = Self::source_components(ids, sources)?
+            .get_mut("groups")?
+            .take();
+        result["findings"] = MemoryUpkeep::linked_rows(live.iter().copied())?;
+        Some(result)
+    }
+
+    fn tokens(text: &str) -> BTreeSet<&str> {
+        text.split(' ').filter(|part| !part.is_empty()).collect()
+    }
+
     fn report_groups(records: &[Value]) -> Option<Value> {
         Self::normalized_report(records.iter(), &Self::row_ids(records, 4)?)
     }
@@ -392,14 +465,7 @@ impl MemoryConsolidation {
         let scopes = records
             .map(|row| row.get("scope")?.as_str())
             .collect::<Option<Vec<_>>>()?;
-        let tokens = text
-            .iter()
-            .map(|s| {
-                s.split(' ')
-                    .filter(|part| !part.is_empty())
-                    .collect::<BTreeSet<_>>()
-            })
-            .collect::<Vec<_>>();
+        let tokens = text.iter().map(|s| Self::tokens(s)).collect::<Vec<_>>();
         Some(Self::duplicate_components(ids, &scopes, &tokens))
     }
 
@@ -424,12 +490,21 @@ impl MemoryConsolidation {
     }
 
     fn duplicate_components(ids: &[&str], scopes: &[&str], token_sets: &[BTreeSet<&str>]) -> Value {
+        Self::components(ids, scopes, |index| &token_sets[index])
+    }
+
+    fn components<'a>(
+        ids: &[&str],
+        scopes: &[&str],
+        tokens_at: impl Fn(usize) -> &'a BTreeSet<&'a str>,
+    ) -> Value {
         let mut parent: Vec<usize> = (0..ids.len()).collect();
         // A match shares at least 4/5 of each set. Its first common token
         // occurs within the first floor(n/5)+1 tokens in both sorted sets.
         let mut postings: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut visited = vec![usize::MAX; ids.len()];
-        'rows: for (right, tokens) in token_sets.iter().enumerate() {
+        'rows: for right in 0..ids.len() {
+            let tokens = tokens_at(right);
             for &token in tokens.iter().take(tokens.len() / MISMATCH_DENOMINATOR + 1) {
                 let prior = postings.entry(token).or_default();
                 for &left in prior.iter() {
@@ -440,7 +515,7 @@ impl MemoryConsolidation {
                     if !Self::scopes_overlap(scopes[left], scopes[right]) {
                         continue;
                     }
-                    let other = &token_sets[left];
+                    let other = tokens_at(left);
                     let larger = other.len().max(tokens.len());
                     if other.len().min(tokens.len()) < larger - larger / MISMATCH_DENOMINATOR {
                         continue;

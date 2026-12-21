@@ -18,6 +18,50 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_oversized_input_shares_text_without_regrouping_or_dropping_conditions(self):
+        from support.native_probe_transport import NativeProbe
+
+        count = 350
+        rows = [dict(self.records()[0], id=f"{i:016x}", body="한"*490,
+                     review_on="2026-11-16", applies_when=f"local {i}") for i in range(count)]
+        rows[-1]["replaces"] = rows[0]["id"]
+        rows.reverse()
+        rows.insert(1, {"status": "retired", "body": object()})
+        today = date(2026, 11, 16)
+        with patch.object(NativeProbe, "available", return_value=False), \
+             patch.object(NativeProbe, "request", return_value=None):
+            expected = source.findings(rows, 2, today=today)
+        live = [i for i in reversed(range(len(rows))) if i != 1]
+        positions = list(range(count))
+        reply = {"review": {"live": live, "expired": live, "expiring": []},
+                 "relations": {"duplicates": [positions], "shared_sources": [positions],
+                               "findings": [{"index": 0, "replacements": [count-1]}]}}
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=reply) as probe, \
+             patch.object(source, "sorted", create=True, side_effect=AssertionError("repeated sort")):
+            actual = source.findings(rows, 2, today=today)
+            probe.assert_called_once()
+        self.assertEqual(expected, actual)
+        packet = probe.call_args.args[2]
+        self.assertEqual(["한"*490, "Guide!"], packet["texts"])
+        # The repeated text fits on its own, the complete rows do not.
+        self.assertLess(len(json.dumps(["한"*490]*count)), 1024*1024)
+        self.assertGreater(len(json.dumps([row for row in rows if "id" in row])), 1024*1024)
+        self.assertLess(len(json.dumps(packet)), 1024*1024)
+        self.assertNotIn("assemble", packet)
+        self.assertNotIn("render_days", packet["review"])
+        self.assertEqual({"status": "retired"}, packet["records"][1])
+        self.assertEqual(rows[-1]["id"], packet["records"][0]["replaces"])
+        self.assertEqual((0, 1), tuple(packet["records"][0][key] for key in ("body", "source")))
+        self.assertNotIn("applies_when", packet["records"][0])
+        self.assertEqual("local 0", rows[-1]["applies_when"])
+        for bad in (None, dict(reply, report={}),
+                    dict(reply, relations=dict(reply["relations"], duplicates=[[0, count]]))):
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value=bad) as probe:
+                self.assertEqual(expected, source.findings(rows, 2, today=today))
+                probe.assert_called_once()
+
     def test_oversized_report_reuses_compact_decisions_without_repeating_grouping(self):
         from support.native_probe_transport import NativeProbe
 

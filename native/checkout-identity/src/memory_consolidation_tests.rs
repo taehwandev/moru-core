@@ -128,6 +128,63 @@ fn plan_payload(records: Value) -> Value {
                   "statuses":["active","pending","approved"]}})
 }
 
+#[test]
+fn shared_text_plan_matches_inline_scope_bridges_dates_and_replacements() {
+    let mut input = plan_payload(json!([
+        {"id":"b","status":"active","scope":"review","body":0,"source":2,
+         "review":"2026-11-16","replaces":"a"},
+        {"status":"retired"},
+        {"id":"c","status":"approved","scope":"all","body":1,"source":3,
+         "review":"2026-11-17","replaces":null},
+        {"id":"a","status":"pending","scope":"task","body":0,"source":2,
+         "review":"2026-11-15","replaces":null}
+    ]));
+    input["texts"] = json!([
+        "한 two three four five",
+        "한 two three four",
+        "Guide!",
+        "guide"
+    ]);
+    let expected = json!({"review":{"live":[3,0,2],"expired":[3,0],"expiring":[2]},
+        "relations":{"duplicates":[[0,1,2]],"shared_sources":[[0,1,2]],
+                     "findings":[{"index":0,"replacements":[1]}]}});
+    assert_eq!(
+        MemoryConsolidation::evaluate("report-text-groups", &input),
+        Some(expected)
+    );
+    let mut inline = input.clone();
+    let table = inline.as_object_mut().unwrap().remove("texts").unwrap();
+    for row in inline["records"].as_array_mut().unwrap() {
+        for key in ["body", "source"] {
+            if let Some(index) = row[key].as_u64() {
+                row[key] = table[index as usize].clone();
+            }
+        }
+    }
+    assert_eq!(
+        MemoryConsolidation::evaluate("report-text-groups", &input),
+        MemoryConsolidation::evaluate("report-text-groups", &inline)
+    );
+    for bad in [json!(-1), json!(true), json!("0"), json!(4), Value::Null] {
+        let mut packet = input.clone();
+        packet["records"][3]["source"] = bad;
+        assert!(MemoryConsolidation::evaluate("report-text-groups", &packet).is_none());
+    }
+    for bad in [json!("x".repeat(501)), json!(3)] {
+        let mut packet = input.clone();
+        packet["texts"][1] = bad;
+        assert!(MemoryConsolidation::evaluate("report-text-groups", &packet).is_none());
+    }
+    input["review"]["render_days"] = json!(14);
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
+    input["review"]
+        .as_object_mut()
+        .unwrap()
+        .remove("render_days");
+    input["assemble"] = json!(true);
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
+}
+
 fn store_packet(records: Value) -> Value {
     let mut input = plan_payload(records);
     input["review"]["render_days"] = json!(14);

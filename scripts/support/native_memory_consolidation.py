@@ -4,6 +4,7 @@ Owner: NativeMemoryConsolidation. Allowed: stdlib/NativeProbe/typed upkeep and
 review decoders, supplied normalizer. Forbidden: grouping algorithms, store IO/writes.
 Callers/tests: consolidation group helpers and native consolidation tests.
 """
+import json
 import unicodedata
 
 from support.native_probe_transport import NativeProbe
@@ -80,6 +81,34 @@ def _portable_conditions(records):
     return True
 
 
+def _share_plan_text(packet):
+    # Bound the usual small request without encoding the text twice.
+    # A scalar occupies at most two escaped UTF-16 code units in ASCII JSON.
+    rows = packet["records"]
+    limit = 1024 * 1024
+    upper = len(json.dumps({**packet, "records": []}))
+    for row in rows:
+        # Keys are fixed ASCII literals. Values are strings or null.
+        upper += 2 + sum(len(k) + 6 + (4 if v is None else 2 + 12*len(v)) for k, v in row.items())
+        if upper > limit:
+            break
+    else:
+        return
+    if len(json.dumps(packet, ensure_ascii=True, allow_nan=False)) <= limit:
+        return
+    # Only request decisions. Original conditions stay with the renderer.
+    table = {}
+    for row in rows:
+        if "body" in row:
+            for key in ("body", "source"):
+                row[key] = table.setdefault(row[key], len(table))
+            for key in _CONDITIONS:
+                row.pop(key, None)
+    packet["texts"] = list(table)
+    packet.pop("assemble", None)
+    packet["review"].pop("render_days", None)
+
+
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):
     if (not _relation_profile() or not _bindings_match(NativeMemoryConsolidation,_PLAN_BINDINGS)
             or not _bindings_match(review.NativeMemoryReview,review._REVIEW_BINDINGS)
@@ -117,10 +146,12 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
                        review=record["review_on"], replaces=record.get("replaces"))
             if assemble:
                 row.update((key, record[key]) for key in _CONDITIONS if key in record)
-        result = NativeProbe.request("--memory-probe","report-text-groups",{
-            "unicode":unicodedata.unidata_version,"records":rows,
-            **({"assemble":True} if assemble else {}),
-            "review":review_fields})
+        packet = {"unicode":unicodedata.unidata_version,"records":rows,
+                  **({"assemble":True} if assemble else {}), "review":review_fields}
+        _share_plan_text(packet)
+        result = NativeProbe.request("--memory-probe", "report-text-groups", packet)
+        if "texts" in packet and (type(result) is not dict or set(result) != {"review", "relations"}):
+            return None, True
     except (OSError, ValueError, RuntimeError):
         return None, True
     return result, True
