@@ -25,6 +25,33 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_shared_widths_fit_large_context_without_losing_original_costs(self):
+        rows = [row("id-"+str(i).zfill(6)+"z"*100, body="retry", not_when='한"')
+                for i in range(8000)]
+        rows[0].update(status="retired", body='한"\n😀old')
+        rows[1].update(replaces=rows[0]["id"], applies_when="")
+        rows[-1].update(source_files=[{"path":"p", "blob":"a"*40}])
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 4), patch.object(NativeProbe, "available", return_value=True):
+            expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[1:3])
+            for query in ("", "retry"):
+                reply = {"candidates":[1,2], "parent_indices":[0]}
+                with patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                     patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")), \
+                     patch.object(source, "_source_blob", side_effect=AssertionError("unselected source")):
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                entries, slots = (packet["widths"][k] for k in ("entries", "slots"))
+                self.assertEqual(4, len(entries))
+                self.assertEqual(len(rows), len(slots))
+                self.assertGreater(len(json.dumps(dict(packet, widths=[entries[i] for i in slots]))), 1024*1024)
+                self.assertEqual(7, entries[slots[0]]["prefix"])
+                self.assertEqual(2, entries[slots[1]]["fields"]["applies_when"])
+                self.assertEqual(111, entries[slots[2]]["fields"]["id"])
+                self.assertTrue(entries[slots[-1]]["sourced"])
+                self.assertEqual(packet["ranking"]["records"][0]["id"], packet["ranking"]["records"][1]["replaces"])
+
     def test_oversized_parent_positions_avoid_full_python_index_after_selection(self):
         parent = "한" * 45000
         rows = [row(parent, body="stale"), row(parent, body="한😀new", status="retired"),

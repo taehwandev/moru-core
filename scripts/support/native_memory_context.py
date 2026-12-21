@@ -17,6 +17,22 @@ _REQUIRED = ("id", "body", "source", "review_on")
 _OPTIONAL = ("applies_when", "not_when")
 
 
+def _shared_widths(widths):
+    # Share only identical JSON costs, including optional field presence,
+    # clipping and workspace evidence. Slots always follow original positions.
+    slots, entries, seen = [], [], {}
+    for entry in widths:
+        key = (tuple(entry["fields"].items()), entry.get("prefix"), entry["sourced"])
+        if key not in seen:
+            seen[key] = len(entries)
+            entries.append(entry)
+        slots.append(seen[key])
+    shared = {"entries": entries, "slots": slots}
+    if len(entries) < len(widths) and len(json.dumps(shared)) < len(json.dumps(widths)):
+        return shared
+    return widths
+
+
 def _context_packet(scope, today, records, context, limits, sourced):
     # Indexed requests only need paths for scoring. The original files stay
     # with the caller that will actually validate workspace status.
@@ -48,6 +64,8 @@ def _context_packet(scope, today, records, context, limits, sourced):
         widths.append(entry)
     # Account for the complete envelope before choosing shared text or shorter ids.
     packet = {"ranking": ranking, "widths": widths, "limits": limits}
+    if _oversized_ranking(packet):
+        packet["widths"] = _shared_widths(widths)
     _compact_recall(packet)
     return packet
 

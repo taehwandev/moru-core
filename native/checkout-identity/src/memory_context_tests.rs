@@ -92,6 +92,26 @@ fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
             MemoryContext::evaluate(&packet),
             Some(json!({"candidates":expected, "parent_indices":parents}))
         );
+        let mut packed = packet.clone();
+        let widths = &packet["widths"];
+        packed["widths"] = json!({
+            "entries":[widths[4],widths[1],widths[0]],"slots":[2,1,2,2,0]
+        });
+        assert_eq!(
+            MemoryContext::evaluate(&packed),
+            MemoryContext::evaluate(&packet)
+        );
+        for (pointer, bad) in [
+            ("/widths/slots", json!([2, 1])),
+            ("/widths/slots/4", json!(3)),
+            ("/widths/slots/0", json!(false)),
+            ("/widths/slots/2", json!(-1)),
+            ("/widths/entries/0/prefix", json!(8)),
+        ] {
+            let mut invalid = packed.clone();
+            *invalid.pointer_mut(pointer).unwrap() = bad;
+            assert!(MemoryContext::evaluate(&invalid).is_none(), "{pointer}");
+        }
     }
     packet["widths"][1]["sourced"] = json!(false);
     assert_eq!(

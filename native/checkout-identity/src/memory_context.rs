@@ -184,19 +184,45 @@ impl MemoryContext {
         Some((size, "previously".len() + 6 + prior, sourced))
     }
 
-    fn candidates(ranking: &Value, widths: &Value, limits: &Value) -> Option<Value> {
-        let records = ranking.get("records")?.as_array()?;
-        let widths = widths.as_array()?;
-        let mut slots = Self::limit(limits.get("items")?, 256)?;
-        let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
-        let previous = Self::limit(limits.get("previous")?, 1_000_000)?;
-        if limits.as_object()?.len() != 3 || previous == 0 || records.len() != widths.len() {
-            return None;
-        }
-        let costs = widths
+    fn row_costs(
+        widths: &Value,
+        count: usize,
+        previous: usize,
+    ) -> Option<Vec<(usize, usize, bool)>> {
+        let (entries, slots) = match widths {
+            Value::Array(rows) if rows.len() == count => (rows, None),
+            Value::Object(table) if table.len() == 2 => {
+                let entries = table.get("entries")?.as_array()?;
+                let slots = table.get("slots")?.as_array()?;
+                if slots.len() != count || entries.len() >= count {
+                    return None;
+                }
+                (entries, Some(slots))
+            }
+            _ => return None,
+        };
+        let costs = entries
             .iter()
             .map(|entry| Self::costs(entry, previous))
             .collect::<Option<Vec<_>>>()?;
+        match slots {
+            None => Some(costs),
+            Some(slots) => slots
+                .iter()
+                .map(|slot| costs.get(usize::try_from(slot.as_u64()?).ok()?).copied())
+                .collect(),
+        }
+    }
+
+    fn candidates(ranking: &Value, widths: &Value, limits: &Value) -> Option<Value> {
+        let records = ranking.get("records")?.as_array()?;
+        let mut slots = Self::limit(limits.get("items")?, 256)?;
+        let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
+        let previous = Self::limit(limits.get("previous")?, 1_000_000)?;
+        if limits.as_object()?.len() != 3 || previous == 0 {
+            return None;
+        }
+        let costs = Self::row_costs(widths, records.len(), previous)?;
         let indices = MemoryRecall::preloaded(ranking)?;
         let link = |i: usize| {
             records[i]
