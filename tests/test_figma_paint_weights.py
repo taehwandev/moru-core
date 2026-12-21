@@ -25,6 +25,52 @@ def intercept(callback, response):
 
 
 class PaintWeights(unittest.TestCase):
+    def test_large_binding_tables_keep_last_names_for_standalone_and_weighted_paints(self):
+        solid = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
+        first = {"name": "A", "fills": [solid], "boundVariables": {"fills": ["v"]}}
+        last = {"name": "B", "backgroundColor": solid["color"], "boundVariableIds": {"background": "w"}}
+        groups = [{"id": "c", "name": "old"}, {"id": "c", "name": "팔레트"}, {"id": 0, "name": "skip"}]
+        rows = [{"id": str(i), "name": str(i), "collectionId": "c"} for i in range(4800)]
+        rows.extend([{"id": "v", "name": "old"}, {"id": "w"}, {"id": "v", "name": "Ink", "collectionId": "c"}])
+        labels = {"collections": groups, "variables": rows}
+        self.assertIsNone(probe._summary_text(labels))
+        for combined in (True, False):
+            nodes = [first, last] * (600 if combined else 1)
+            colors = color._summarize_colors(nodes, labels)
+            self.assertEqual(colors[0]["boundVariableNames"], ["팔레트/Ink", "w"])
+            receipt = {"colors_json": json.dumps(colors), "gradients_json": "[]", "effects_json": "[]"}
+            with patch.object(color, "_summarize_colors", side_effect=AssertionError("unexpected rollback")):
+                if combined:
+                    result, sent = intercept(
+                        lambda: color.ColorAnalysis.summarize_paint_effect_candidates(nodes, labels), receipt)
+                    self.assertEqual(result, (colors, [], []))
+                else:
+                    result, sent = intercept(lambda: color.ColorAnalysis.summarize_colors(nodes, labels),
+                                             {"result_json": json.dumps(colors)})
+                    self.assertEqual(result, colors)
+            [(operation, packet)] = sent
+            if combined:
+                self.assertEqual(operation, "figma-paint-candidates")
+                self.assertEqual(packet["nodes"], ["paint-templates", [first, last], [0, 1] * 600])
+            else:
+                self.assertEqual(operation, "figma-bundle-projection")
+                self.assertEqual(packet[0], "solid-colors")
+                packet = packet[1]
+                self.assertEqual(packet["nodes"], nodes)
+            tag, collections, variables = packet["variables"]
+            self.assertEqual(tag, "binding-rows")
+            self.assertEqual(collections, [["c", "old"], ["c", "팔레트"], [0, "skip"]])
+            restored = {"collections": [dict(id=i, name=n) for i, n in collections],
+                        "variables": [dict(id=i, name=n, collectionId=c) for i, n, c in variables]}
+            self.assertEqual(color._summarize_colors(nodes, restored), colors)
+        fallback, sent = intercept(lambda: color.ColorAnalysis.summarize_colors(nodes, labels), None)
+        self.assertEqual(fallback, colors)
+        self.assertEqual(len(sent), 1)
+        labels["variables"] = rows * 2
+        fallback, sent = intercept(lambda: color.ColorAnalysis.summarize_colors(nodes, labels), None)
+        self.assertEqual(fallback, colors)
+        self.assertEqual(sent, [])
+
     def test_combined_batch_keeps_binding_priority_gradient_order_and_effect_deferral(self):
         solid = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
         gradient = {"type": "GRADIENT_LINEAR", "gradientStops": [{"position": 0.25}]}

@@ -685,14 +685,37 @@ def _blueprint_text(value):
     return _summary_text(packet)
 
 
+def _binding_rows(labels):
+    """Keep the ordered lookup inputs shared by both color projections."""
+    if type(labels) is not dict or set(labels) != {"collections", "variables"}:
+        return None
+    groups, variables = labels["collections"], labels["variables"]
+    if (type(groups) is not list or type(variables) is not list
+            or len(groups) + len(variables) > 32000
+            or any(type(row) is not dict for rows in (groups, variables) for row in rows)):
+        return None
+    return ["binding-rows",
+            [[row.get("id", ""), row.get("name", "")] for row in groups],
+            [[row.get("id", ""), row.get("name", ""), row.get("collectionId", "")] for row in variables]]
+
+
 def _paint_text(value, section=None):
     with_labels = section in (None, "solid-colors")
     if with_labels and (type(value) is not dict or set(value) != {"nodes", "variables"}):
         return None
-    batch = _paint_templates(value["nodes"] if with_labels else value)
-    if batch is None:
+    nodes = value["nodes"] if with_labels else value
+    batch = _paint_templates(nodes)
+    if batch is not None:
+        packet = {"nodes": batch, "variables": value["variables"]} if with_labels else batch
+        text = _summary_text(packet if section is None else [section, packet])
+        if text is not None:
+            return text
+    if not with_labels or type(nodes) is not list or len(nodes) > 32000:
         return None
-    packet = {"nodes": batch, "variables": value["variables"]} if with_labels else batch
+    labels = _binding_rows(value["variables"])
+    if labels is None:
+        return None
+    packet = {"nodes": batch if batch is not None else nodes, "variables": labels}
     return _summary_text(packet if section is None else [section, packet])
 
 

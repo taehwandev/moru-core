@@ -18,26 +18,53 @@ fn list<'a>(row: &'a Value, key: &str) -> Option<&'a [Value]> {
     }
 }
 fn variable_names(vars: &Value, budget: &mut usize) -> Option<HashMap<String, String>> {
-    vars.as_object()?;
+    let (groups, rows, compact) = match vars {
+        Value::Object(_) => (list(vars, "collections")?, list(vars, "variables")?, false),
+        Value::Array(packet) => {
+            let [tag, groups, rows] = packet.as_slice() else {
+                return None;
+            };
+            let groups = groups.as_array()?;
+            let rows = rows.as_array()?;
+            if tag.as_str()? != "binding-rows" || groups.len() + rows.len() > 32000 {
+                return None;
+            }
+            (groups.as_slice(), rows.as_slice(), true)
+        }
+        _ => return None,
+    };
     let mut collections = HashMap::new();
-    for c in list(vars, "collections")? {
-        c.as_object()?;
-        if PythonJson::truthy(&c["id"]) {
+    for c in groups {
+        if compact {
+            let [id, name] = c.as_array()?.as_slice() else {
+                return None;
+            };
+            if PythonJson::truthy(id) {
+                collections.insert(PythonJson::string(id), PythonJson::string(name));
+            }
+        } else if c.as_object()?.get("id").is_some_and(PythonJson::truthy) {
             collections.insert(field(c, "id"), field(c, "name"));
         }
     }
     let mut result = HashMap::new();
-    for v in list(vars, "variables")? {
-        v.as_object()?;
-        let id = field(v, "id");
+    for v in rows {
+        let (id, name, group) = if compact {
+            let [id, name, group] = v.as_array()?.as_slice() else {
+                return None;
+            };
+            (
+                PythonJson::string(id),
+                PythonJson::string(name),
+                PythonJson::string(group),
+            )
+        } else {
+            v.as_object()?;
+            (field(v, "id"), field(v, "name"), field(v, "collectionId"))
+        };
         if id.is_empty() {
             continue;
         }
-        let prefix = collections
-            .get(&field(v, "collectionId"))
-            .map(String::as_str)
-            .unwrap_or("");
-        let name = field(v, "name");
+        let prefix = collections.get(&group).map(String::as_str).unwrap_or("");
         *budget = budget.checked_sub(prefix.len() + name.len() + id.len())?;
         let label = [prefix, &name]
             .into_iter()
@@ -209,6 +236,37 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
             })
             .collect(),
     )
+}
+
+#[test]
+fn compact_binding_names_preserve_duplicate_ids_and_decline_bad_cells() {
+    use serde_json::json;
+    let labels = Value::from(json!([
+        "binding-rows",
+        [["c", "old"], ["c", "Palette"], [false, "Ignored"]],
+        [
+            ["v", "old", ""],
+            ["v", "Ink", "c"],
+            ["w", "", ""],
+            [null, false, "False"]
+        ]
+    ]));
+    let mut budget = 512;
+    let names = variable_names(&labels, &mut budget).unwrap();
+    assert_eq!(names["v"], "Palette/Ink");
+    assert_eq!(names["w"], "w");
+    assert_eq!(names["None"], "False");
+    let mut small = 2;
+    assert!(variable_names(&labels, &mut small).is_none());
+    for bad in [
+        json!(["unknown", [], []]),
+        json!(["binding-rows", [["c"]], []]),
+        json!(["binding-rows", [], [["v", "name"]]]),
+        json!(["binding-rows", [], [{"id":"x"}]]),
+        json!({"variables":[["v","name","c"]]}),
+    ] {
+        assert!(variable_names(&Value::from(bad), &mut budget).is_none());
+    }
 }
 
 #[test]
