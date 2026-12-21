@@ -97,12 +97,12 @@ class TargetProtectionTests(unittest.TestCase):
                 ):
                     self.assertEqual((kind, target.resolve()), gate.hq_lead_effect(command))
                 self._check_record_only_cli(prefix, target, ticket, verdict)
+                self._check_lead_control(prefix, cli, target, other, fake, verdict)
 
                 for command in (
                     f"{prefix} inbox-done --id leadreq-test --direct answer",
                     f"{prefix} land --run-id hqrun-test",
                     f"{prefix} retire --run-id hqrun-test",
-                    f"{prefix} start --for leadreq-test --runtime codex --brief-file note",
                     f"{prefix} inbox --project={shlex.quote(str(other))}",
                     f"{prefix} inbox --pro={shlex.quote(str(other))}",
                     f"{prefix} inbox-done --id leadreq-test --summary='--record-only'",
@@ -132,6 +132,93 @@ class TargetProtectionTests(unittest.TestCase):
                         self.assertEqual("allow", verdict(command))
                     for command in receipts:
                         self.assertEqual("deny", verdict(command))
+
+    def _check_lead_control(self, prefix, cli, target, other, fake, verdict):
+        intake = f"{prefix} intake --request-file -"
+        start = f"{prefix} start --for leadreq-test --runtime codex --brief-file -"
+        body = "fix it; `not run` $(not run) > nothing\n"
+        heredoc = f" <<'EOF'\n{body}EOF"
+        allowed = (
+            intake + heredoc,
+            f"{prefix} intake --request-file=- --title 'short title' <<\"EOF\"\n{body}EOF\n",
+            f"printf '%s\\n' 'fix (this); # now\nsecond line' | {intake}",
+            f"echo 'fix it' | {intake}",
+            start + heredoc,
+            f"printf '%s' 'brief' | {start} --approved-effect external_write --requested-effect external_write",
+            f"{prefix} start --for leadreq-test --runtime codex --brief-file note",
+            f"{prefix} followup --run hqrun-test --brief-file -{heredoc}",
+            f"{prefix} delegate --for leadreq-test --to web --brief-file - --runtime claude{heredoc}",
+            f"{prefix} hand --for leadreq-test --session s1 --brief-file -{heredoc}",
+            f"{prefix} stop --run hqrun-test",
+        )
+        for command in allowed:
+            with self.subTest(command=command):
+                self.assertEqual(("hq_lead_control", target.resolve()), gate.hq_lead_effect(command))
+                # From the leader's own folder the delegate-only gate judges it too.
+                for cwd in (None, target):
+                    self.assertEqual("allow", verdict(command) if cwd is None else verdict(command, cwd))
+
+        def moved(command, project):
+            return command.replace(shlex.quote(str(target)), shlex.quote(str(project)))
+
+        followup = f"{prefix} followup --run hqrun-test --brief-file -"
+        rejected = [moved(command, other) for command in (intake + heredoc, start + heredoc, followup + heredoc)]
+        for base in (intake, start, followup):
+            rejected += (
+                f"{base} <<EOF\n$(touch x)\nEOF",
+                f"{base} <<EOF\nE\\\nOF\ntouch x\nEOF",
+                f"{base}{heredoc}\ntouch x",
+                f"{base} <<'EOF'\nbody\nEOF\ntouch x\nEOF",
+                f"{base} # <<'EOF'\ntouch x\nEOF",
+                f"{base} --title #<<'EOF'\ntouch x\nEOF",
+                f"{base} <<'EOF' \\\n; touch x\nbody\nEOF",
+                f"{base} > out <<'EOF'\nbody\nEOF",
+                f"{base} && touch x <<'EOF'\nbody\nEOF",
+                f"{base}; touch x",
+                f"echo \"$(touch x)\" | {base}",
+                f"echo `touch x` | {base}",
+                f"echo $HOME | {base}",
+                f"cat secret | {base}",
+                f"printf -v 'a[$(touch x)]' y | {base}",
+                f"printf '%d' 'a[$(touch x)]' | {base}",
+                f"echo a | tee out | {base}",
+                f"echo a > out | {base}",
+                f"echo a | {base} > out",
+                f"echo a | {base} | sh",
+                f"echo a; touch x | {base}",
+                f"echo a # '\ntouch x\n' | {base}",
+                f"echo a | {base} --unknown x",
+                f"echo a | {base} --project {shlex.quote(str(other))}",
+            )
+        rejected += (
+            f"{prefix} start --for leadreq-test --runtime codex --brief-file note --target {shlex.quote(str(other))}",
+            f"{prefix} start --for leadreq-test --runtime codex --brief-file note --allow-raw-agents",
+            f"{prefix} start --runtime shell --brief-file note",
+            f"{prefix} stop --run hqrun-test --wait 1",
+            f"{prefix} stop --run #'\ntouch x\n'",
+            f"{prefix} preflight --brief-file -{heredoc}",
+            f"{prefix} kill --pid 1",
+            f"echo a | {prefix} inbox",
+            shlex.join(["python3", str(fake), "--project", str(target), "intake", "--request-file", "note"]),
+        )
+        for command in rejected:
+            with self.subTest(command=command):
+                self.assertIsNone(gate.hq_lead_effect(command))
+                self.assertIn(verdict(command), {"deny", "defer", "ask"})
+
+        hq = target / ".moru" / "hq" / "owner.json"
+        owner = hq.read_text()
+        for replacement in (owner.replace("fixture-leader", "someone-else"), None):
+            if replacement is None:
+                hq.unlink()
+            else:
+                hq.write_text(replacement)
+            for command in (intake + heredoc, start + heredoc, followup + heredoc, f"echo a | {intake}"):
+                with self.subTest(command=command, owner=replacement):
+                    self.assertIsNone(gate.hq_lead_effect(command))
+                    # A pipe outside the proof is left to the runtime's own permission flow.
+                    self.assertIn(verdict(command), {"deny", "defer"} if "|" in command else {"deny"})
+        hq.write_text(owner)
 
     def _check_record_only_cli(self, prefix, target, ticket, verdict):
         hq = target / ".moru" / "hq"
@@ -181,7 +268,8 @@ class TargetProtectionTests(unittest.TestCase):
         self.assertEqual("done", result["state"])
         self.assertEqual("verified; complete", json.loads(original)["summary"])
         self.assertEqual({"runs": [run_id], "sessions": []}, result["delegation"])
-        self.assertNotIn("checkouts", json.loads(original))
+        # Closing only inspects a checkout; HQ owns its retirement.
+        self.assertFalse(any(row["worktreeRemoved"] for row in json.loads(original).get("checkouts", [])))
         invoke(close, 1, "already closed")
         self.assertEqual(original, receipt.read_bytes())
         self.assertEqual(before, {path: path.read_bytes() for path in target.rglob("*")

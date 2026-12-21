@@ -178,6 +178,30 @@ def single_quote_masked(command: str) -> str:
     return "".join(masked)
 
 
+def starts_comment(line: str) -> bool:
+    """Whether an unquoted `#` begins a word, so the shell ignores the rest of that line."""
+
+    quote = ""
+    index = 0
+    previous = " "
+    while index < len(line):
+        char = line[index]
+        if quote != "'" and char == "\\":
+            index += 2
+            previous = "x"
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in {"'", '"'}:
+            quote = char
+        elif char == "#" and previous in " \t\n;&|<>()":
+            return True
+        previous = char
+        index += 1
+    return False
+
+
 def computes_text(command: str) -> bool:
     """Whether the shell will run a command or open a process substitution here.
 
@@ -601,7 +625,9 @@ def _is_passive_heredoc_header(header: str) -> bool:
         from claude_bash_moru_scripts import is_trusted_moru_script
 
         return is_trusted_moru_script(Path(cmd[1]).expanduser(), "agent_sub_run.py") and any(
-            cmd[i:i + 2] == ["--brief-file", "-"] for i in range(2, len(cmd))
+            cmd[i] in {"--brief-file=-", "--request-file=-"}
+            or cmd[i:i + 2] in (["--brief-file", "-"], ["--request-file", "-"])
+            for i in range(2, len(cmd))
         )
     if prog == "moru-hook" or (prog.startswith("python") and len(cmd) >= 3 and Path(cmd[1]).name == "agent-hook.py"):
         sub_idx = 2 if prog.startswith("python") else 1
@@ -634,7 +660,9 @@ def without_passive_heredocs(command: str) -> str:
             continue
         start, end, strip_tabs, quoted, tag = found
         header = (line[:start] + " " + line[end:]).strip()
-        if not _is_passive_heredoc_header(header):
+        # A commented-out `<<` opens nothing and a continued line takes the
+        # next one as its own words: either way the "body" would run.
+        if starts_comment(line) or line.endswith("\\") or not _is_passive_heredoc_header(header):
             return command
         # Find closing delimiter line.
         body_lines: list[str] = []
@@ -648,7 +676,9 @@ def without_passive_heredocs(command: str) -> str:
         if end_index is None:
             return command
         body = "\n".join(body_lines)
-        if not quoted and re.search(r"[$`]", body):
+        # An unquoted body joins a line ending in `\` with the next, which can
+        # spell the terminator early and run what follows.
+        if not quoted and (re.search(r"[$`]", body) or re.search(r"\\$", body, re.M)):
             return command
         out_lines.append(header)
         stripped_any = True

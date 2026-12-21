@@ -2678,7 +2678,10 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
     effective_cwd, tokens, syntax_is_simple = bash_invocation(payload, cwd)
     command_cwd = _git_effective_cwd(tokens, effective_cwd)
     command = bash_command(payload)
-    hq_effect = hq_lead_effect(command) if syntax_is_simple and not _BROKEN_INSTALL else None
+    # Judged on the text as typed: the leader proof is stricter than the
+    # tokeniser and reads its own here-document or pipe.
+    typed = (payload.get("tool_input") or {}).get("command")
+    hq_effect = hq_lead_effect(typed) if isinstance(typed, str) and not _BROKEN_INSTALL else None
     if hq_effect is not None:
         kind, project = hq_effect
         cwd_root = find_project_root(cwd)

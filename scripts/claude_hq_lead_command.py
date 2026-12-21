@@ -1,5 +1,9 @@
 """Effects of standalone HQ leader commands.
 
+A leader may not change anything itself, so the commands that hand work out must pass: `agent_sub_run.py` with one of
+the actions below, on the leader's own registered primary checkout, spelled literally. Request and brief text may
+arrive on stdin from a quoted here-document or one literal `printf`/`echo` pipe; nothing else may surround it.
+
 Owner: HQ leader shell admission. Allowed imports: stdlib, shell syntax and
 classification, project registry reader, leader identity reader. Forbidden
 imports: HQ writers, Git operations and runtime execution.
@@ -18,13 +22,66 @@ from pathlib import Path
 from agent_project_search import load_registry, registry_project_path
 from claude_bash_moru_scripts import allowlisted_cli_args
 from claude_bash_readonly import _is_hq_lead_cli, _trusted_installed_executable
-from claude_bash_syntax import SHELL_PUNCTUATION, single_quote_masked, unmodelled_operator
+from claude_bash_syntax import (
+    SHELL_PUNCTUATION, _find_unquoted_heredoc, single_quote_masked, starts_comment, unmodelled_operator,
+)
 from moru_project_leader import leader_project
 
 HQ_MARK_READ = "hq_mark_read"
 HQ_CLOSE_RECEIPT = "hq_close_receipt"
-HQ_RECEIPT_KINDS = frozenset({HQ_MARK_READ, HQ_CLOSE_RECEIPT})
+HQ_LEAD_CONTROL = "hq_lead_control"
+HQ_RECEIPT_KINDS = frozenset({HQ_MARK_READ, HQ_CLOSE_RECEIPT, HQ_LEAD_CONTROL})
 _SHELL_EXPANSION = re.compile(r"[$`~*?\[\]{}!()\r\n]")
+_RUNTIMES = frozenset({"claude", "codex", "agy", "grok"})
+_EFFECTS = frozenset({"read", "local_write", "git_write", "external_write", "destructive"})
+_EFFECT_CHOICES = {"--requested-effect": _EFFECTS, "--approved-effect": _EFFECTS}
+# action: (flags, valued options, the option that may read stdin). `start --target` (another repository) and
+# `--allow-raw-agents` are deliberately absent.
+_CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] = {
+    "intake": (frozenset(), frozenset({"--request-file", "--title"}), "--request-file"),
+    "start": (
+        frozenset({"--terminal", "--madang-ticket", "--no-madang-ticket"}),
+        frozenset({"--runtime", "--isolation", "--brief-file", "--budget", "--wait", "--for", "--command",
+                   "--model", *_EFFECT_CHOICES}),
+        "--brief-file",
+    ),
+    "followup": (
+        frozenset(),
+        frozenset({"--run", "--run-id", "--brief-file", "--budget", "--wait", *_EFFECT_CHOICES}),
+        "--brief-file",
+    ),
+    "delegate": (
+        frozenset(),
+        frozenset({"--for", "--to", "--brief-file", "--wait", "--runtime", "--model", *_EFFECT_CHOICES}),
+        "--brief-file",
+    ),
+    "hand": (frozenset(), frozenset({"--for", "--session", "--brief-file"}), "--brief-file"),
+    "stop": (frozenset(), frozenset({"--run", "--run-id", "--shell-run"}), None),
+}
+
+
+def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
+    flags, valued, stdin_option = _CONTROL_ACTIONS[action]
+    checked: list[str] = []
+    reads_stdin = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if stdin_option and (token == f"{stdin_option}=-" or args[index:index + 2] == [stdin_option, "-"]):
+            # `-` is stdin, which the option grammar below would read as another option.
+            checked.append(f"{stdin_option}=stdin")
+            reads_stdin = True
+            index += 1 if "=" in token else 2
+            continue
+        checked.append(token)
+        index += 1
+    if fed and not reads_stdin:
+        return None
+    choices = {"--runtime": _RUNTIMES, "--isolation": frozenset({"worktree", "readonly", "shared"}),
+               **_EFFECT_CHOICES}
+    if allowlisted_cli_args(checked, flags=flags, valued=valued, choices=choices):
+        return HQ_LEAD_CONTROL
+    return None
 
 
 def _effect(action: str, args: list[str]) -> str | None:
@@ -71,6 +128,22 @@ def _effect(action: str, args: list[str]) -> str | None:
     return None
 
 
+def _literal_writer(tokens: list[str]) -> bool:
+    """Whether a pipe's left side is one command that only prints its literal words.
+
+    `printf -v` assigns (running a subscript's substitution), and a numeric conversion evaluates its argument as
+    arithmetic in zsh, so `printf` takes a format with `%s` and `%%` only.
+    """
+    if any(token in SHELL_PUNCTUATION for token in tokens):
+        return False
+    if tokens[:1] == ["echo"]:
+        return True
+    if tokens[:1] != ["printf"]:
+        return False
+    words = tokens[2:] if tokens[1:2] == ["--"] else tokens[1:]
+    return bool(words) and not words[0].startswith("-") and "%" not in words[0].replace("%%", "").replace("%s", "")
+
+
 def _registered_leader_root(raw: str) -> Path | None:
     try:
         project = Path(raw)
@@ -88,9 +161,35 @@ def _registered_leader_root(raw: str) -> Path | None:
     return None
 
 
+def _without_stdin_heredoc(command: str) -> tuple[str, bool] | None:
+    """The command line and whether a here-document feeds it; None for any shape the shell could read differently.
+
+    Only `<line> <<'TAG'`, the body, and `TAG` as the last line pass. A quoted tag keeps the body literal; a comment,
+    a continued line or anything after the terminator would put body text back in front of the shell.
+    """
+    if "<<" not in command or "\n" not in command:
+        return command, False
+    lines = command.rstrip("\n").split("\n")
+    found = _find_unquoted_heredoc(lines[0])
+    if found is None:
+        return command, False
+    start, end, strip_tabs, quoted, tag = found
+    if not quoted or "\r" in command or lines[0][end:].strip():
+        return None
+    body = [line.lstrip("\t") if strip_tabs else line for line in lines[1:]]
+    if tag not in body or body.index(tag) != len(body) - 1:
+        return None
+    return lines[0][:start].rstrip(), True
+
+
 def hq_lead_effect(command: str) -> tuple[str, Path] | None:
     """Prove a literal invocation against this session's registered primary root."""
-    if "agent_sub_run.py" not in command or _SHELL_EXPANSION.search(single_quote_masked(command)):
+    if "agent_sub_run.py" not in command or (split := _without_stdin_heredoc(command)) is None:
+        return None
+    command, fed = split
+    # A comment hides its quotes from the shell but not from the lexer below.
+    if (command.endswith("\\") or starts_comment(command)
+            or _SHELL_EXPANSION.search(single_quote_masked(command))):
         return None
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
@@ -99,8 +198,15 @@ def hq_lead_effect(command: str) -> tuple[str, Path] | None:
         tokens = list(lexer)
     except ValueError:
         return None
+    if unmodelled_operator(tokens):
+        return None
+    if not fed and tokens.count("|") == 1:
+        pipe = tokens.index("|")
+        if not _literal_writer(tokens[:pipe]):
+            return None
+        tokens, fed = tokens[pipe + 1:], True
     if (len(tokens) < 4 or any(token in SHELL_PUNCTUATION for token in tokens)
-            or unmodelled_operator(tokens) or not Path(tokens[1]).is_absolute()):
+            or not Path(tokens[1]).is_absolute()):
         return None
     if not re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", Path(tokens[0]).name):
         return None
@@ -113,7 +219,10 @@ def hq_lead_effect(command: str) -> tuple[str, Path] | None:
     if not equals:
         project = tokens[3]
     action, *args = tokens[3 if equals else 4:]
-    kind = _effect(action, args)
+    if action in _CONTROL_ACTIONS:
+        kind = _control_effect(action, args, fed=fed)
+    else:
+        kind = None if fed else _effect(action, args)
     if kind and (root := _registered_leader_root(project)) is not None:
         return kind, root
     return None
