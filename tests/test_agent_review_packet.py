@@ -539,6 +539,51 @@ class ReviewPacketTest(unittest.TestCase):
                              [(1, "step"), (0, "shared"), (2, "step")])
             self.assertEqual(payload["calls"][-1], [names.index(changed[2]), []])
 
+    def test_oversized_definition_names_use_sorted_slots_and_recover_bad_selections(self):
+        import agent_review_packet_context as context
+
+        parent = "한" * 160
+        source = (f"class {parent}:\n" +
+                  "".join(f"    def f{i}(self): pass\n" for i in range(1200)) +
+                  "    def wrap(self):\n        def nested(): pass\n        return nested()\n")
+        self.assertLess(len(source.encode()), 256 * 1024)
+        index = context.ReviewContext.index(source)
+        names, spans = context.ReviewContext.spans(index)
+        self.assertGreater(len(json.dumps(names)), 1024 * 1024)
+        new = source.splitlines()
+        old = ["# removed", *new[:2], "# removed", *new[2:-2], "        def nested(): return 1", new[-1]]
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = context.ReviewContext.changed_defs(index, old, new)
+        self.assertEqual(expected, ([f"{parent}.f0", f"{parent}.f1", f"{parent}.wrap.nested"], True))
+        slots = [names.index(name) for name in expected[0]]
+        valid = {"definitions": slots, "unindexed": True}
+        for reply in (valid, None, {**valid, "unindexed": 1}, {**valid, "extra": []},
+                      *({**valid, "definitions": bad} for bad in ([True], [-1], [len(names)], [0, 0], None))):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(context, "_changed_lines", wraps=context._changed_lines) as lines):
+                self.assertEqual(context.ReviewContext.changed_defs(index, old, new), expected)
+            self.assertEqual(lines.call_count, 1 + int(reply is not valid))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertEqual(payload, {"mode": "changed_ranges", "definition_spans": spans,
+                                      "gaps": [(0, 0), (2, 2), (1202, 1203)], "line_count": len(new)})
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+
+    def test_dense_changed_lines_stay_in_one_bounded_range(self):
+        import agent_review_packet_context as context
+
+        new = ["def run(): pass"] + [""] * 160000
+        index = context.ReviewContext.index("\n".join(new))
+        self.assertGreater(len(json.dumps(list(range(1, len(new) + 1)))), 1024 * 1024)
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"definitions": [0], "unindexed": True}) as probe,
+              patch.object(context, "_changed_lines", side_effect=AssertionError)):
+            self.assertEqual(context.ReviewContext.changed_defs(index, ["# before"], new), (["run"], True))
+        probe.assert_called_once_with("--review-packet-probe", "unified-diff", {
+            "mode": "changed_ranges", "definition_spans": [(1, 1)], "gaps": [(0, len(new))], "line_count": len(new),
+        })
+
     def test_changed_definitions_share_the_native_diff_request(self):
         with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
             expected = ReviewPacket.build(self.root, ["app.py"])

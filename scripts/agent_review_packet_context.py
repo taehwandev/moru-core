@@ -38,26 +38,49 @@ def _spans(index):
     return names, [_span(index[name]) for name in names]
 
 
+def _changed_lines(gaps):
+    for start, end in gaps:
+        yield from range(start + 1, end + 1) if end > start else (start, start + 1)
+
+
+def _changed_plan(index, gaps, count):
+    # Retain the named protocol for small diffs. Beyond the diff matcher's
+    # line budget, send zero-based opcodes instead of expanding every line.
+    payload = None
+    if count <= 4096:
+        rows = [[name, *_span(node)] for name, node in index.items() if isinstance(node, _FUNCS)]
+        payload = {"mode": "changed_defs", "func_spans": rows, "changed_lines": list(_changed_lines(gaps))}
+        if sum(len(row[0]) for row in rows) > 1024 * 1024 or len(json.dumps(payload)) > 1024 * 1024:
+            payload = None
+    if payload is None:
+        symbols, spans = _spans(index)
+        payload = {"mode": "changed_ranges", "definition_spans": spans, "gaps": gaps, "line_count": count}
+        reply = NativeProbe.request("--review-packet-probe", "unified-diff", payload)
+    else:
+        reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", payload)
+    if not isinstance(reply, dict) or type(reply.get("unindexed")) is not bool:
+        return None
+    if payload["mode"] == "changed_ranges":
+        selected = reply.get("definitions")
+        if (set(reply) == {"definitions", "unindexed"} and type(selected) is list
+                and all(type(i) is int and 0 <= i < len(symbols) for i in selected)
+                and len(set(selected)) == len(selected)):
+            return [symbols[i] for i in selected], reply["unindexed"]
+    elif (set(reply) == {"names", "unindexed"} and isinstance(reply["names"], list)
+          and all(isinstance(n, str) and n in index for n in reply["names"])):
+        return reply["names"], reply["unindexed"]
+    return None
+
+
 def _changed_defs(index, old, new):
-    changed_lines = []
-    for tag, _, _, start, end in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-        if tag != "equal":
-            changed_lines.extend(range(start + 1, end + 1) if end > start else (start, start + 1))
-    if changed_lines and NativeProbe.available():
-        func_spans = [[name, *_span(node)] for name, node in index.items() if isinstance(node, _FUNCS)]
-        reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", {
-            "mode": "changed_defs", "func_spans": func_spans, "changed_lines": changed_lines,
-        })
-        if (
-            isinstance(reply, dict)
-            and set(reply) == {"names", "unindexed"}
-            and isinstance(reply["names"], list)
-            and all(isinstance(n, str) and n in index for n in reply["names"])
-            and type(reply["unindexed"]) is bool
-        ):
-            return reply["names"], reply["unindexed"]
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    gaps = [(start, end) for tag, _, _, start, end in matcher.get_opcodes() if tag != "equal"]
+    if gaps and NativeProbe.available():
+        selection = _changed_plan(index, gaps, len(new))
+        if selection is not None:
+            return selection
     names, unindexed = [], False
-    for line in changed_lines:
+    for line in _changed_lines(gaps):
         spans = [(_span(node)[1] - _span(node)[0], name) for name, node in index.items()
                  if isinstance(node, _FUNCS) and _span(node)[0] <= line <= _span(node)[1]]
         if spans and min(spans)[1] not in names:

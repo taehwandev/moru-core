@@ -12,6 +12,9 @@ const CONTEXT: usize = 3;
 type Blocks = Vec<(usize, usize, usize)>;
 
 pub(crate) fn render(request: &Value) -> Option<Value> {
+    if request.get("mode").and_then(Value::as_str) == Some("changed_ranges") {
+        return changed_ranges(request);
+    }
     if let Some(counts) = request.get("whole_file") {
         return whole_file(request, counts);
     }
@@ -121,6 +124,42 @@ fn indexed_lines(request: &Value) -> Option<(Vec<&str>, Vec<&str>)> {
         }
     }
     Some((old, new))
+}
+
+// Python's SequenceMatcher can supply the new-side gaps when the line
+// matcher declines a snapshot. A deletion has equal endpoints.
+fn changed_ranges(payload: &Value) -> Option<Value> {
+    let count = usize::try_from(payload.get("line_count")?.as_u64()?).ok()?;
+    let spans = payload.get("definition_spans")?;
+    let gaps = payload.get("gaps")?.as_array()?;
+    if payload.as_object()?.len() != 4
+        || count > 256 * 1024
+        || gaps.is_empty()
+        || spans.as_array()?.len() > count
+    {
+        return None;
+    }
+    let mut changes = Vec::with_capacity(gaps.len());
+    let mut previous = None;
+    for gap in gaps {
+        let [start, end] = gap.as_array()?.as_slice() else {
+            return None;
+        };
+        let new_start = usize::try_from(start.as_u64()?).ok()?;
+        let new_end = usize::try_from(end.as_u64()?).ok()?;
+        if new_start > new_end || new_end > count || previous.is_some_and(|p| p >= new_start) {
+            return None;
+        }
+        previous = Some(new_end);
+        changes.push(Change {
+            old_start: 0,
+            old_end: 0,
+            new_start,
+            new_end,
+        });
+    }
+    let (definitions, unindexed) = select_definitions(spans, &changes)?;
+    Some(json!({"definitions": definitions, "unindexed": unindexed}))
 }
 
 fn select_definitions(value: &Value, changes: &[Change]) -> Option<(Vec<usize>, bool)> {
@@ -494,6 +533,31 @@ mod test {
                 "+"
             ])
         );
+    }
+
+    #[test]
+    fn changed_ranges_reuse_the_diff_sweep_and_validate_opcode_order() {
+        let payload = json!({
+            "mode": "changed_ranges", "line_count": 200000,
+            "definition_spans": [[2, 20], [5, 8], [5, 8], [21, 200000]],
+            "gaps": [[0, 0], [4, 8], [20, 20], [22, 200000]]
+        });
+        assert_eq!(
+            render(&payload),
+            Some(json!({"definitions": [1, 0, 3], "unindexed": true}))
+        );
+        for gaps in [
+            json!([]),
+            json!([[0, 3], [3, 5]]),
+            json!([[2, 1]]),
+            json!([[2, 200001]]),
+            json!([[0, true]]),
+            json!([[0]]),
+        ] {
+            let mut invalid = payload.clone();
+            invalid["gaps"] = gaps;
+            assert!(render(&invalid).is_none());
+        }
     }
 
     #[test]
