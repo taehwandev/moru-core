@@ -113,7 +113,16 @@ def _local_helpers(index, calls, changed):
 
 def _section(rel, symbol, node, rows, role):
     start, end = _span(node)
-    return {"path": rel, "symbol": symbol, "role": role, "start_line": start, "end_line": end, "lines": rows[start - 1:end]}
+    section = {"path": rel, "symbol": symbol, "role": role, "start_line": start, "end_line": end}
+    if rows is not None:
+        section["lines"] = rows[start - 1:end]
+    return section
+
+
+def _full_addition(diff, rows):
+    # Keep the original source for fallback on partial or inconsistent diffs.
+    return (len(diff) == len(rows) + 3
+            and all(diff[i] == "+" + line for i, line in enumerate(rows, 3)))
 
 
 class ReviewContext:
@@ -122,3 +131,4 @@ class ReviewContext:
     changed_defs = staticmethod(_changed_defs)
     helpers = staticmethod(_helpers)
     section = staticmethod(_section)
+    full_addition = staticmethod(_full_addition)

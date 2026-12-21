@@ -328,7 +328,7 @@ class ReviewPacket:
         head, loaded = _guard_and_load_targets(root, targets)
         files, fixed, diffs, sources, selections = [], [], [], [], {}
         context_files = {rel for rel, _ in specs}
-        context_rows = {}
+        context_rows, added_rows = {}, {}
         for rel in paths:
             entry, current, previous, reason = loaded[rel]
             files.append(dict(entry, role="selected"))
@@ -350,8 +350,12 @@ class ReviewPacket:
                 fixed.append(_omit('definition', rel, 'outside_indexed_definition'))
             called = _Context.helpers(index, names)
             selections[rel] = [*names, *called]
+            if (entry["status"] == "added" and not old and NativeProbe.available()
+                    and _Context.full_addition(diff, new)):
+                added_rows[rel] = new
+            rows = None if rel in added_rows else new
             for role, selected in (("changed", names), ("helper", called)):
-                sources.extend(_Context.section(rel, name, index[name], new, role) for name in selected)
+                sources.extend(_Context.section(rel, name, index[name], rows, role) for name in selected)
         for rel, symbol in specs:
             entry, current, _, reason = loaded[rel]
             if all(item["path"] != rel for item in files):
@@ -366,14 +370,17 @@ class ReviewPacket:
                 if rows is None:
                     rows = _source_lines(current)[0]
                     context_rows[rel] = (index, rows)
-                sources.append(_Context.section(rel, symbol, index[symbol], rows, "context"))
+                sources.append(_Context.section(rel, symbol, index[symbol],
+                                                None if rel in added_rows else rows, "context"))
         contracts, gaps = _collect_contracts(root, head, loaded, files, selections)
         fixed += gaps
         finding_items, re_review, finding_omissions = _packet_findings(
             root, head, loaded, files, findings, {item["path"] for item in diffs}
         )
         fixed += finding_omissions
-        groups = {"diffs": diffs, "findings": finding_items, "source_excerpts": sources,
+        # Earlier assemblers must decline instead of emitting sections without lines.
+        source_key = "source_spans" if added_rows else "source_excerpts"
+        groups = {"diffs": diffs, "findings": finding_items, source_key: sources,
                   "contract_excerpts": contracts}
         packet = {"schema_version": _SCHEMA_VERSION, "kind": "review_packet", "context_only": True, "no_execution": True,
                   "notice": _NOTICE, "head": head, "max_bytes": max_bytes, "files": files, "diffs": [], "definitions": [],
@@ -385,7 +392,7 @@ class ReviewPacket:
         try:
             result = _Assembly.build_native(packet, groups, fixed, render_output=render_output)
             if result is None:
-                groups = _fallback_groups(diffs, finding_items, sources, contracts)
+                groups = _fallback_groups(diffs, finding_items, sources, contracts, added_rows)
                 pending = _Assembly.prioritize(groups, fixed)
                 result = _Assembly.build(packet, pending, fixed, ReviewPacket.render)
             if render_output and isinstance(result, dict):
@@ -406,7 +413,7 @@ class ReviewPacket:
 
 
 
-def _fallback_groups(diffs, findings, sources, contracts):
+def _fallback_groups(diffs, findings, sources, contracts, added_rows):
     groups = {
         "diffs": [("diffs", d, _omit("diff", d["path"], _TOO_BIG)) for d in diffs],
         "findings": [("findings", f, _omit("finding", f["file"], _TOO_BIG, f["id"])) for f in findings],
@@ -421,6 +428,9 @@ def _fallback_groups(diffs, findings, sources, contracts):
         if role == "context" and key in seen:
             continue
         seen.add(key)
+        if "lines" not in section:
+            rows = added_rows[key[0]]
+            section = dict(section, lines=rows[section["start_line"] - 1:section["end_line"]])
         target = {"changed": "changed", "helper": "helpers", "context": "contexts"}[role]
         kind = "context" if role == "context" else "definition"
         groups[target].append((kind + "s", section, _omit(kind, key[0], _TOO_BIG, key[1])))

@@ -16,6 +16,8 @@ use std::{
     io::{self, Read, Write},
 };
 
+#[path = "review_added_excerpt.rs"]
+mod review_added_excerpt;
 #[path = "review_contract_groups.rs"]
 mod review_contract_groups;
 use review_contract_groups::ContractGroups;
@@ -149,7 +151,15 @@ impl ReviewPacketAssembly {
             return None;
         }
         let mut fixed = input.get("fixed")?.as_array()?.clone();
+        let mut spans = false;
         if let Some(groups) = input.get_mut("groups") {
+            if let Some(rows) = groups.as_object_mut()?.remove("source_spans") {
+                if groups.get("source_excerpts").is_some() {
+                    return None;
+                }
+                groups["source_excerpts"] = rows;
+                spans = true;
+            }
             prepare_evidence(groups)?;
             let fields = groups.as_object_mut()?;
             if let Some(rows) = fields.remove("contract_excerpts") {
@@ -185,9 +195,19 @@ impl ReviewPacketAssembly {
                 fixed.push(omission);
                 continue;
             }
-            packet[section.bucket]
-                .as_array_mut()?
-                .push(section.body.clone());
+            let mut body = section.body.clone();
+            if spans
+                && matches!(section.bucket, "definitions" | "contexts")
+                && body.get("lines").is_none()
+            {
+                if !added.contains(section.path) {
+                    return None;
+                }
+                let diffs = input["groups"]["diffs"].as_array()?;
+                let diff = diffs.iter().find(|row| row[1]["path"] == section.path)?;
+                body["lines"] = review_added_excerpt::added_excerpt(&diff[1], &body)?;
+            }
+            packet[section.bucket].as_array_mut()?.push(body);
             if packet_size(&mut packet, &pending, &fixed, &kept)? > max_bytes {
                 kept[index] = false;
                 packet[section.bucket].as_array_mut()?.pop();

@@ -92,6 +92,54 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(['tiny'], [d['symbol'] for d in packet['definitions']])
         self.assertLessEqual(len(ReviewPacket.render(packet).encode()), 4000)
 
+    def test_added_excerpts_share_diff_rows_and_recover_on_old_or_malformed_assembly(self):
+        self.write("new.py", "# padding\n" * 400 + "class New:\n    @staticmethod\n    def tiny():\n        return '+한글'\n")
+        fixture.git(self.root, "add", "new.py")
+        paths = ["app.py", "new.py"]
+        options = dict(contexts=["new.py:New", "new.py:New.tiny"], max_bytes=4000)
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = ReviewPacket.build(self.root, paths, **options)
+        self.assertEqual([s["symbol"] for s in expected["contexts"]], ["New"])
+        tiny = next(s for s in expected["definitions"] if s["path"] == "new.py")
+        self.assertEqual(tiny["lines"], ["    @staticmethod", "    def tiny():", "        return '+한글'"])
+        self.assertNotIn("new.py", [d["path"] for d in expected["diffs"]])
+
+        for reply in ({"packet": expected}, None, {"packet": {"schema_version": 0}}):
+            def respond(_, operation, payload):
+                if operation != "assemble":
+                    return None
+                groups = payload["groups"]
+                self.assertNotIn("source_excerpts", groups)
+                added = [row for row in groups["source_spans"] if row["path"] == "new.py"]
+                self.assertEqual([(s["symbol"], s["start_line"], s["end_line"]) for s in added],
+                                 [("New.tiny", 402, 404), ("New", 401, 404), ("New.tiny", 402, 404)])
+                self.assertTrue(all("lines" not in row for row in added))
+                self.assertTrue(all("lines" in row for row in groups["source_spans"] if row["path"] == "app.py"))
+                return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                self.assertEqual(ReviewPacket.build(self.root, paths, **options), expected)
+                self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+
+    def test_inconsistent_added_diff_cannot_replace_the_section_source(self):
+        self.write("new.py", "def run(): return 1\n")
+        fixture.git(self.root, "add", "new.py")
+        observed = []
+
+        def respond(_, operation, payload):
+            if operation == "unified-diff":
+                return {"lines": ["--- a/new.py", "+++ b/new.py", "@@ -0,0 +1 @@", "+wrong"]}
+            if operation == "assemble":
+                observed.extend(payload["groups"]["source_excerpts"])
+            return None
+
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", side_effect=respond)):
+            ReviewPacket.build(self.root, ["new.py"])
+        self.assertEqual([row["lines"] for row in observed], [["def run(): return 1"]])
+
     def test_native_assembly_matches_reference_at_multiple_byte_budgets(self):
         from native_launcher_support import NATIVE, install
         from native_pretool_support import environment
