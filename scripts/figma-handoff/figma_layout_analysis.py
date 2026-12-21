@@ -21,6 +21,17 @@ _ENUM_KEYS = (
 )
 
 
+def _typed_metric(key, value):
+    radii = key == "rectangleCornerRadii" and type(value) is list and len(value) == 4
+    values = value if radii else (value,)
+    if any(type(v) not in (bool, int, float, str, type(None))
+           or (type(v) is int and v.bit_length() > 1024)
+           or (type(v) is str and len(v) > 1024 * 1024) for v in values):
+        return None
+    # A boolean, an integer and a float may compare equal in Python.
+    return type(value), tuple((type(v), v) for v in values)
+
+
 def _metric_batch(rows):
     # Avoid interning small requests. Each key and its value take two visits.
     visits = 1 + len(rows)
@@ -34,17 +45,10 @@ def _metric_batch(rows):
     for row in rows:
         signature = []
         for key, value in row.items():
-            if type(value) is list and key == "rectangleCornerRadii" and len(value) == 4:
-                values = value
-            else:
-                values = [value]
-            if any(type(v) not in (bool, int, float, str, type(None))
-                   or (type(v) is int and v.bit_length() > 1024)
-                   or (type(v) is str and len(v) > 1024 * 1024) for v in values):
+            typed = _typed_metric(key, value)
+            if typed is None:
                 return rows
-            # Python equates True with 1 and can round large integers differently
-            # from floats. Only share exactly typed observations.
-            signature.append((key, type(value), tuple((type(v), v) for v in values)))
+            signature.append((key, typed))
         index = indices.setdefault(tuple(signature), len(unique))
         if index == len(unique):
             remaining -= 1 + 2 * len(row) + (4 if type(row.get("rectangleCornerRadii")) is list else 0)
@@ -68,10 +72,12 @@ def _metric_columns(rows):
         for key, value in row.items():
             remaining -= 1
             if remaining < 0:
-                return rows
+                return _metric_dictionaries(rows, keys)
             if key == "rectangleCornerRadii" and type(value) is list:
                 remaining -= len(value)
-                if remaining < 0 or len(value) != 4:
+                if remaining < 0:
+                    return _metric_dictionaries(rows, keys)
+                if len(value) != 4:
                     return rows
                 values = value
             else:
@@ -83,7 +89,7 @@ def _metric_columns(rows):
         # when the other distributions can omit missing values independently.
         if paired and ("cornerRadius" in row) != ("rectangleCornerRadii" in row):
             if remaining < 1:
-                return rows
+                return _metric_dictionaries(rows, keys)
             columns["rectangleCornerRadii" if "cornerRadius" in row else "cornerRadius"].append(None)
             remaining -= 1
     gaps = sum(len(rows) - len(column) for column in columns.values())
@@ -92,6 +98,44 @@ def _metric_columns(rows):
     if gaps:
         columns = {key: [row.get(key) for row in rows] for key in keys}
     return {"observations": len(rows), "columns": columns}
+
+
+def _metric_dictionaries(rows, keys):
+    """Share independent samples when whole-row combinations do not repeat."""
+    remaining = 32000 - 5 - len(rows)
+    wire = 1024 * 1024
+    columns = {}
+    for key in dict.fromkeys("cornerRadius" if k == "rectangleCornerRadii" else k for k in keys):
+        remaining -= 4  # key, pair, dictionary, packed references
+        indices, values, order = {}, [], bytearray()
+        corners = key == "cornerRadius"
+        for row in rows:
+            if key not in row and not (corners and "rectangleCornerRadii" in row):
+                continue
+            value = row.get(key)
+            typed = _typed_metric(key, value)
+            if typed is None or wire < 4:
+                return rows
+            cost = 1
+            if corners:
+                radii = row.get("rectangleCornerRadii")
+                signature = _typed_metric("rectangleCornerRadii", radii)
+                if signature is None:
+                    return rows
+                typed = (typed, signature)
+                value = [value, radii]
+                cost = 3 + (4 if type(radii) is list else 0)
+            slot = indices.setdefault(typed, len(values))
+            if slot == len(values):
+                remaining -= cost
+                if remaining < 0:
+                    return rows
+                values.append(value)
+            # Two bytes cover all slots under the existing 32000-visit limit.
+            order.extend(slot.to_bytes(2, "big"))
+            wire -= 4
+        columns[key] = [values, order.hex()]
+    return {"observations": len(rows), "dictionaries": columns}
 
 
 def _summarize_layout_metrics(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:

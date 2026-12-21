@@ -73,11 +73,18 @@ fn batch(input: &Value) -> Option<serde_json::Value> {
     if input.as_object()?.len() != 2 {
         return None;
     }
-    if let Some(columns) = input.get("columns").or_else(|| input.get("samples")) {
+    if let Some(columns) = input
+        .get("columns")
+        .or_else(|| input.get("samples"))
+        .or_else(|| input.get("dictionaries"))
+    {
         let Value::Number(Number::Integer(count)) = &input["observations"] else {
             return None;
         };
         let count = count.parse::<usize>().ok()?;
+        if input.get("dictionaries").is_some() {
+            return receipt(dictionary_metrics(columns, count)?, count);
+        }
         let sparse = input.get("samples").is_some();
         return receipt(column_metrics(columns, count, sparse)?, count);
     }
@@ -130,6 +137,18 @@ fn record<'a>(
     Some(())
 }
 
+fn check_sample(value: &Value, radii: bool, remaining: &mut usize) -> Option<()> {
+    if let Some(items) = value.as_array() {
+        if !radii || items.len() != 4 || items.iter().any(|v| v.is_array() || v.is_object()) {
+            return None;
+        }
+        *remaining = remaining.checked_sub(4)?;
+    } else if value.is_object() {
+        return None;
+    }
+    Some(())
+}
+
 fn column_metrics(input: &Value, count: usize, sparse: bool) -> Option<serde_json::Value> {
     let columns = input.as_object()?;
     if count == 0 || count > 32000 || columns.is_empty() {
@@ -148,15 +167,7 @@ fn column_metrics(input: &Value, count: usize, sparse: bool) -> Option<serde_jso
         }
         remaining = remaining.checked_sub(2)?.checked_sub(values.len())?;
         for value in values {
-            if let Some(items) = value.as_array() {
-                if !radii || items.len() != 4 || items.iter().any(|v| v.is_array() || v.is_object())
-                {
-                    return None;
-                }
-                remaining = remaining.checked_sub(4)?;
-            } else if value.is_object() {
-                return None;
-            }
+            check_sample(value, radii, &mut remaining)?;
         }
     }
     // Borrow each column directly. Scan in schema order and preserve first
@@ -180,6 +191,67 @@ fn column_metrics(input: &Value, count: usize, sparse: bool) -> Option<serde_jso
             (value, corners.map(|v| &v[i]), 1)
         });
         record(&mut result, key, samples)?;
+    }
+    Some(serde_json::Value::Object(result))
+}
+
+fn dictionary_weights(order: &str, size: usize, count: usize) -> Option<Vec<usize>> {
+    if size == 0 || size > count || order.len() > 4 * count || order.len() % 4 != 0 {
+        return None;
+    }
+    let mut weights = Vec::with_capacity(size);
+    for chunk in order.as_bytes().chunks_exact(4) {
+        if !chunk.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let index = usize::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
+        // Dictionary order must match first use, including values that later
+        // round into one bin. No unused, skipped or forward slots are valid.
+        if index == weights.len() && index < size {
+            weights.push(0);
+        }
+        *weights.get_mut(index)? += 1;
+    }
+    (weights.len() == size).then_some(weights)
+}
+
+fn dictionary_metrics(input: &Value, count: usize) -> Option<serde_json::Value> {
+    let columns = input.as_object()?;
+    if count == 0
+        || columns.is_empty()
+        || columns
+            .iter()
+            .any(|(k, _)| !NUMERIC.contains(&k.as_str()) && !ENUMS.contains(&k.as_str()))
+    {
+        return None;
+    }
+    let mut remaining = (32000usize - 5).checked_sub(count)?;
+    let mut result = Map::new();
+    for &key in NUMERIC.iter().chain(ENUMS) {
+        let Some(column) = columns.get(key) else {
+            continue;
+        };
+        let [Value::Array(values), Value::String(order)] = column.as_array()?.as_slice() else {
+            return None;
+        };
+        remaining = remaining.checked_sub(4 + values.len())?;
+        let weights = dictionary_weights(order, values.len(), count)?;
+        let mut samples = Vec::with_capacity(values.len());
+        for (cell, weight) in values.iter().zip(weights) {
+            let (value, radii) = if key == "cornerRadius" {
+                let [scalar, radii] = cell.as_array()?.as_slice() else {
+                    return None;
+                };
+                remaining = remaining.checked_sub(2)?;
+                check_sample(radii, true, &mut remaining)?;
+                (scalar, Some(radii))
+            } else {
+                (cell, None)
+            };
+            check_sample(value, false, &mut remaining)?;
+            samples.push((value, radii, weight));
+        }
+        record(&mut result, key, samples.into_iter())?;
     }
     Some(serde_json::Value::Object(result))
 }
@@ -217,4 +289,47 @@ fn sparse_samples_preserve_corner_precedence_and_first_seen_ties() {
         let packet = json!({"observations":2, "samples":bad});
         assert!(summarize(&packet.to_string()).is_none());
     }
+}
+
+#[test]
+fn dictionary_columns_match_expanded_counts_and_refuse_malformed_slots() {
+    let expanded = json!([
+        {"layoutMode":"V","itemSpacing":true,"cornerRadius":9,"rectangleCornerRadii":[2.675,true,1,2.67]},
+        {"layoutMode":"H","itemSpacing":2.675,"cornerRadius":9},
+        {"layoutMode":"H","itemSpacing":2.67},
+        {"layoutMode":"V","cornerRadius":9}]);
+    let packet = json!({"observations":4,"dictionaries":{
+        "layoutMode":[["V","H"],"0000000100010000"],
+        "itemSpacing":[[true,2.675,2.67],"000000010002"],
+        "cornerRadius":[[[9,[2.675,true,1,2.67]],[9,null]],"000000010001"]}});
+    let expected = summarize(&expanded.to_string()).unwrap();
+    let actual = summarize(&packet.to_string()).unwrap();
+    assert_eq!(actual["metrics_json"], expected["metrics"].to_string());
+    for order in [
+        "",
+        "000",
+        "0000000g",
+        "0000+001",
+        "00010000",
+        "00000002",
+        "0000",
+        "00000001000000010000",
+    ] {
+        let mut bad = packet.clone();
+        bad["dictionaries"]["layoutMode"][1] = json!(order);
+        assert!(summarize(&bad.to_string()).is_none());
+    }
+    for cell in [
+        json!([1, [1, 2, 3]]),
+        json!([1, [1, 2, 3, {}]]),
+        json!([1, {}]),
+        json!([]),
+    ] {
+        let mut bad = packet.clone();
+        bad["dictionaries"]["cornerRadius"][0][0] = cell;
+        assert!(summarize(&bad.to_string()).is_none());
+    }
+    let mut bad = packet;
+    bad["observations"] = json!(31990);
+    assert!(summarize(&bad.to_string()).is_none());
 }
