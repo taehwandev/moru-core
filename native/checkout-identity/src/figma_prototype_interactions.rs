@@ -142,7 +142,7 @@ fn append(output: &mut String, row: Value) -> Option<()> {
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
     let mut output = String::from("[");
-    visit(&input, |row| append(&mut output, row))?;
+    visit(&input, |_, row| append(&mut output, row))?;
     output.push(']');
     Some(json!({"interactions": output}))
 }
@@ -150,8 +150,10 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
 #[path = "figma_prototype_links.rs"]
 pub(super) mod links;
 
-fn visit(input: &Value, mut emit: impl FnMut(Value) -> Option<()>) -> Option<()> {
-    for row in input.as_array()? {
+// Nodes are zero-based. For interactions and actions zero denotes a legacy
+// fallback, while positive positions refer to one-based source slots.
+fn visit(input: &Value, mut emit: impl FnMut([usize; 3], Value) -> Option<()>) -> Option<()> {
+    for (node_index, row) in input.as_array()?.iter().enumerate() {
         row.as_object()?;
         let id = row.get("id").map(PythonJson::string).unwrap_or_default();
         let id = Target::offline_id(&id)?;
@@ -172,7 +174,10 @@ fn visit(input: &Value, mut emit: impl FnMut(Value) -> Option<()>) -> Option<()>
             .as_array()
             .filter(|rows| !rows.is_empty())
         {
-            for interaction in interactions.iter().filter(|item| item.is_object()) {
+            for (i, interaction) in interactions.iter().enumerate() {
+                if !interaction.is_object() {
+                    continue;
+                }
                 let empty = Value::Object(Object::new());
                 let trigger = interaction
                     .get("trigger")
@@ -182,15 +187,17 @@ fn visit(input: &Value, mut emit: impl FnMut(Value) -> Option<()>) -> Option<()>
                     .as_array()
                     .filter(|rows| !rows.is_empty())
                 {
-                    for action in actions.iter().filter(|item| item.is_object()) {
-                        emit(node.action(trigger, action)?)?;
+                    for (a, action) in actions.iter().enumerate() {
+                        if action.is_object() {
+                            emit([node_index, i + 1, a + 1], node.action(trigger, action)?)?;
+                        }
                     }
                 } else {
-                    emit(node.fallback(trigger, false))?;
+                    emit([node_index, i + 1, 0], node.fallback(trigger, false))?;
                 }
             }
         } else if PythonJson::truthy(&node.target) {
-            emit(node.fallback(&Value::Null, true))?;
+            emit([node_index, 0, 0], node.fallback(&Value::Null, true))?;
         }
     }
     Some(())

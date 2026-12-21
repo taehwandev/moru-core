@@ -829,6 +829,49 @@ def _summary_index_text(payload):
     return _summary_text(["summary-index", ["rendered-lines", ids, "\n".join(rendered)]])
 
 
+def _indexed_prototype_sources(nodes):
+    """Leave raw action and trigger metadata with the caller, preserving positions."""
+    if type(nodes) is not list or len(nodes) > 32000:
+        return None
+    remaining = 32000 - len(nodes)
+    projected = []
+    for node in nodes:
+        if type(node) is not dict:
+            return None
+        row = {k: node[k] for k in ("id", "transitionNodeID", "transitionDuration", "transitionEasing") if k in node}
+        groups = node.get("interactions", [])
+        if type(groups) is not list or len(groups) > remaining:
+            return None
+        remaining -= len(groups)
+        interactions = []
+        for group in groups:
+            if type(group) is not dict:
+                return None
+            trigger = group.get("trigger", {})
+            actions = group.get("actions", [])
+            if type(trigger) is not dict or type(actions) is not list or len(actions) > remaining:
+                return None
+            remaining -= len(actions)
+            selected = []
+            for action in actions:
+                if type(action) is not dict:
+                    return None
+                keys = ("type", "navigation", "destinationId", "destinationID", "destinationNodeID")
+                item = {k: action[k] for k in keys if k in action}
+                transition = action.get("transition")
+                if isinstance(transition, dict):
+                    if type(transition) is not dict:
+                        return None
+                    fields = ("type", "duration", "easing", "direction", "matchLayers", "easingFunctionCubicBezier")
+                    item["transition"] = {k: transition[k] for k in fields if k in transition}
+                selected.append(item)
+            interactions.append({"trigger": {"type": trigger.get("type")}, "actions": selected})
+        if interactions:
+            row["interactions"] = interactions
+        projected.append(row)
+    return {"indexed": projected}
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
@@ -850,7 +893,12 @@ def _compact_bundle_text(value):
         # Only sources participate in visibility. Keep destinations and
         # arbitrary edge metadata in the original summary.
         ids = [edge.get("fromNodeId", "") for edge in edges]
-        return _summary_text(["prototype-selection", [nodes, ids, rendered if ids else []]])
+        packet = [nodes, ids, rendered if ids else []]
+        text = _summary_text(["prototype-selection", packet])
+        if text is not None:
+            return text
+        packet[0] = _indexed_prototype_sources(nodes)
+        return _summary_text(["prototype-selection", packet]) if packet[0] is not None else None
     return _coverage_text(kind, payload)
 
 

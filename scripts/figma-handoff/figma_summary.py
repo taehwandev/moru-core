@@ -240,6 +240,39 @@ def _screen_rows(documents, image_paths):
     ]
 
 
+def _restore_interactions(rows, sources):
+    """Accept only a complete in-order plan before attaching original objects."""
+    if type(rows) is not list:
+        return None
+    restored = []
+    for n, node in enumerate(sources):
+        groups = node.get("interactions", [])
+        if type(groups) is not list:
+            return None
+        for i, group in enumerate(groups or [{}], start=1 if groups else 0):
+            if type(group) is not dict:
+                return None
+            trigger = group.get("trigger", {}) if i else None
+            actions = group.get("actions", [])
+            if type(actions) is not list:
+                return None
+            for a, action in enumerate(actions or [None], start=1 if actions else 0):
+                if len(restored) >= len(rows):
+                    return None
+                entry = rows[len(restored)]
+                if type(entry) is not list or len(entry) != 2:
+                    return None
+                slot, result = entry
+                if (type(slot) is not list or slot != [n, i, a] or any(type(x) is not int for x in slot)
+                        or type(result) is not dict or set(result) != {
+                            "fromNodeId", "triggerType", "actionType", "navigation", "toNodeId",
+                            "destinationSource", "transition"}):
+                    return None
+                restored.append({"fromNodeId": result["fromNodeId"], "fromName": str(node.get("name", "")),
+                                 **result, "rawTrigger": trigger, "rawAction": action, "toName": ""})
+    return restored if len(restored) == len(rows) else None
+
+
 def _selected_links(rows, mask, edges, names):
     linked = visible = None
     fields = {"fromNodeId", "fromName", "triggerType", "actionType", "navigation", "toNodeId",
@@ -264,8 +297,9 @@ def _flow_links(nodes, edges, names, rendered):
     if not sources and not edges:
         return [], []
     native = bundle_projection("prototype-links", [sources, edges, names, list(rendered)], __file__)
-    if type(native) is list and len(native) == 3 and native[0] == "prototype-selection":
-        linked, visible = _selected_links(native[1], native[2], edges, names)
+    if type(native) is list and len(native) == 3 and native[0] in ("prototype-selection", "prototype-indexed"):
+        rows = _restore_interactions(native[1], sources) if native[0] == "prototype-indexed" else native[1]
+        linked, visible = _selected_links(rows, native[2], edges, names)
     else:
         linked, visible = native if type(native) is list and len(native) == 2 else (None, None)
 
