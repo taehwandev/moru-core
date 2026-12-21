@@ -13,6 +13,32 @@ from native_launcher_support import NATIVE, PROJECT
 from native_pretool_support import environment
 
 
+def large_transcript(path):
+    first = b'{"type":"assistant","message":{"id":"a","usage":{"output_tokens":7}}}'
+    last = b'{"type":"assistant","message":{"id":"b","usage":{"output_tokens":11}}}'
+    with path.open("wb") as stream:
+        stream.write(first + b"\r")
+        padding = b" " * (65536 - 4) + b"{}\r\n"
+        for _ in range(1024):
+            stream.write(padding)
+        stream.write(b'{"partial":\xff\r' + first + b"\r\n" + last)
+
+
+class LargeTranscriptReferenceTests(unittest.TestCase):
+    def test_python_aggregates_across_the_old_whole_file_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root) / "p"
+            project.mkdir()
+            path = project / "large.jsonl"
+            large_transcript(path)
+            self.assertGreater(path.stat().st_size, 64 * 1024 * 1024)
+            args = reference.parse_args(["--projects-dir", root, "--timings", str(project / "absent")])
+            with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+                result = reference.build_report(args, dt.datetime.now(dt.timezone.utc))
+            self.assertEqual(2, result["all"]["assistant_turns"]["sum"])
+            self.assertEqual(18, result["all"]["tok_output"]["sum"])
+
+
 class NativeOverheadExceptionTests(unittest.TestCase):
     def setUp(self):
         self.native = Path(os.environ.get("MORU_OVERHEAD_TEST_BINARY", NATIVE))
@@ -54,6 +80,16 @@ class NativeOverheadExceptionTests(unittest.TestCase):
                 self.assertEqual(reference.render_markdown(expected), markdown.read_text())
         self.assertEqual(json.dumps(expected, indent=2, ensure_ascii=False) + "\n", done.stdout.decode())
         return actual
+
+    def test_large_public_transcript_streams_but_private_probe_still_declines(self):
+        path = self.project / "large.jsonl"
+        large_transcript(path)
+        report = self.parity()
+        self.assertEqual(18, report["all"]["tok_output"]["sum"])
+        done = subprocess.run([str(self.native), str(self.entry), "--overhead-probe", "session"],
+                              input=json.dumps({"path": str(path), "roots": [], "window": [None, None]}).encode(),
+                              env=self.env, cwd=self.base, capture_output=True, timeout=10)
+        self.assertEqual((125, b"", b""), (done.returncode, done.stdout, done.stderr))
 
     def test_wide_token_summary_keeps_exact_integer_sum_and_mean_type(self):
         count = (1 << 63) - 2001

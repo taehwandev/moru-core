@@ -22,6 +22,8 @@ use reply::Reply;
 
 pub(crate) struct OverheadProcess;
 impl OverheadProcess {
+    pub(crate) const BUFFER_LIMIT: usize = 64 * 1024 * 1024;
+
     pub(crate) fn decoded_text(bytes: &[u8]) -> Cow<'_, str> {
         let text = String::from_utf8_lossy(bytes);
         if text.contains('\r') {
@@ -225,12 +227,30 @@ impl OverheadProcess {
             }
         }
         let before = fs::metadata(&absolute).ok()?;
-        Self::read_regular(&absolute, &before)
+        if before.len() > Self::BUFFER_LIMIT as u64 {
+            return None;
+        }
+        Self::read_regular(&absolute, &before, Self::buffered)
+    }
+    fn buffered(input: &mut dyn Read) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+    pub(crate) fn read_explicit(path: &Path, before: &fs::Metadata) -> Option<Vec<u8>> {
+        if before.len() > Self::BUFFER_LIMIT as u64 {
+            return None;
+        }
+        Self::with_explicit(path, before, Self::buffered)
     }
     /// The public CLI follows regular file aliases like the reference glob and
     /// timing reader. Keep the probed input bound to the original path as well
     /// as to the descriptor, and never read a device or descriptor alias.
-    pub(crate) fn read_explicit(path: &Path, before: &fs::Metadata) -> Option<Vec<u8>> {
+    pub(crate) fn with_explicit<T>(
+        path: &Path,
+        before: &fs::Metadata,
+        consume: impl FnOnce(&mut dyn Read) -> Option<T>,
+    ) -> Option<T> {
         let absolute = if path.is_absolute() {
             path.to_owned()
         } else {
@@ -243,12 +263,15 @@ impl OverheadProcess {
         if resolved.starts_with("/dev") || resolved.starts_with("/proc") {
             return None;
         }
-        let bytes = Self::read_regular(&resolved, before)?;
-        Self::same(before, &fs::metadata(path).ok()?).then_some(bytes)
+        let result = Self::read_regular(&resolved, before, consume)?;
+        Self::same(before, &fs::metadata(path).ok()?).then_some(result)
     }
-    fn read_regular(path: &Path, before: &fs::Metadata) -> Option<Vec<u8>> {
-        const LIMIT: u64 = 64 * 1024 * 1024;
-        if !before.is_file() || before.len() > LIMIT {
+    fn read_regular<T>(
+        path: &Path,
+        before: &fs::Metadata,
+        consume: impl FnOnce(&mut dyn Read) -> Option<T>,
+    ) -> Option<T> {
+        if !before.is_file() {
             return None;
         }
         let file = fs::OpenOptions::new()
@@ -260,15 +283,16 @@ impl OverheadProcess {
         if !opened.is_file() || !Self::same(before, &opened) {
             return None;
         }
-        let mut bytes = Vec::new();
-        (&file).take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > LIMIT
+        // A growing input must not turn a one-shot report into a tail reader.
+        let mut input = (&file).take(opened.len().checked_add(1)?);
+        let result = consume(&mut input)?;
+        if input.limit() != 1
             || !Self::same(&opened, &file.metadata().ok()?)
             || !Self::same(&opened, &fs::metadata(path).ok()?)
         {
             return None;
         }
-        Some(bytes)
+        Some(result)
     }
     fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
         a.dev() == b.dev()

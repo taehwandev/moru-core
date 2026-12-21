@@ -30,6 +30,16 @@ impl OverheadSession {
         roots: &[String],
         window: &[Json],
     ) -> Option<Json> {
+        Self::measure_with(path, roots, window, |visit| {
+            text.split('\n').try_for_each(visit)
+        })
+    }
+    pub(crate) fn measure_with(
+        path: &str,
+        roots: &[String],
+        window: &[Json],
+        feed: impl FnOnce(&mut dyn FnMut(&str) -> Option<()>) -> Option<()>,
+    ) -> Option<Json> {
         if window.len() != 2 {
             return None;
         }
@@ -44,7 +54,7 @@ impl OverheadSession {
             since: Self::window(&window[0])?,
             until: Self::window(&window[1])?,
         };
-        for line in text.split('\n') {
+        feed(&mut |line| {
             let entry = match PythonJson::parse_outcome(line) {
                 ParseOutcome::Value(value) => value,
                 ParseOutcome::Unsupported => return None,
@@ -54,13 +64,14 @@ impl OverheadSession {
                     if !error.ends_with(')') || !error.contains(" (char ") {
                         return None;
                     }
-                    continue;
+                    return Some(());
                 }
             };
             if entry.is_object() {
                 tally.add(&entry)?;
             }
-        }
+            Some(())
+        })?;
         let mut total = 0i64;
         for field in [
             "tok_input",

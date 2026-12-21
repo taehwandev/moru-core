@@ -12,6 +12,7 @@ mod glob;
 use glob::OverheadGlob;
 use std::{
     fs,
+    io::{BufRead, BufReader},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
@@ -59,9 +60,11 @@ impl OverheadCollection {
             {
                 continue;
             }
-            let bytes = OverheadProcess::read_explicit(&path, &metadata)?;
-            let text = OverheadProcess::decoded_text(&bytes);
-            let mut measured = OverheadSession::measure(path.to_str()?, &text, roots, &window)?;
+            let mut measured = OverheadProcess::with_explicit(&path, &metadata, |file| {
+                OverheadSession::measure_with(path.to_str()?, roots, &window, |visit| {
+                    Self::scan(BufReader::new(file), OverheadProcess::BUFFER_LIMIT, visit)
+                })
+            })?;
             result.merge(&mut measured["shared"])?;
             if measured["row"]["assistant_turns"].as_i64()? >= args.min_turns {
                 result
@@ -70,6 +73,41 @@ impl OverheadCollection {
             }
         }
         Some(result)
+    }
+    // Split before lossy decoding so UTF-8 sequences spanning buffers stay intact.
+    // Adjacent CR/LF delimiters create no records, just like blank JSONL lines.
+    fn scan(
+        mut input: impl BufRead,
+        limit: usize,
+        visit: &mut dyn FnMut(&str) -> Option<()>,
+    ) -> Option<()> {
+        let mut pending = Vec::new();
+        loop {
+            let bytes = input.fill_buf().ok()?;
+            if bytes.is_empty() {
+                if !pending.is_empty() {
+                    visit(&String::from_utf8_lossy(&pending))?;
+                }
+                return Some(());
+            }
+            let end = bytes.iter().position(|&b| b == b'\n' || b == b'\r');
+            let len = end.unwrap_or(bytes.len());
+            if pending.len().checked_add(len)? > limit {
+                return None;
+            }
+            if end.is_some() && pending.is_empty() {
+                if len > 0 {
+                    visit(&String::from_utf8_lossy(&bytes[..len]))?;
+                }
+            } else {
+                pending.extend_from_slice(&bytes[..len]);
+                if end.is_some() {
+                    visit(&String::from_utf8_lossy(&pending))?;
+                    pending.clear();
+                }
+            }
+            input.consume(len + usize::from(end.is_some()));
+        }
     }
     fn entries(
         path: &Path,
@@ -120,6 +158,61 @@ impl OverheadCollection {
         }
         Some(())
     }
+}
+
+#[test]
+fn transcript_chunks_preserve_unicode_newlines_and_abort_on_refusal() {
+    let bytes = "기록\r\nx\ry\n마지막".as_bytes();
+    for width in 1..=bytes.len() {
+        let mut rows = Vec::new();
+        OverheadCollection::scan(BufReader::with_capacity(width, bytes), 9, &mut |line| {
+            rows.push(line.to_owned());
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(rows, ["기록", "x", "y", "마지막"]);
+    }
+    let mut seen = Vec::new();
+    let input = BufReader::with_capacity(2, b"a\r\xff\n1234".as_slice());
+    let result = OverheadCollection::scan(input, 3, &mut |line| {
+        seen.push(line.to_owned());
+        Some(())
+    });
+    assert!(result.is_none());
+    assert_eq!(seen, ["a", "\u{fffd}"]);
+    let mut calls = 0;
+    let result = OverheadCollection::scan(b"a\nb".as_slice(), 1, &mut |_| {
+        calls += 1;
+        None
+    });
+    assert!(result.is_none());
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn transcript_changed_while_counting_cannot_publish_a_partial_tally() {
+    use std::io::Write;
+
+    let path = std::env::temp_dir().join(format!("moru-tally-{}.jsonl", std::process::id()));
+    let mut writer = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    writer.write_all(b"{}\n").unwrap();
+    let before = writer.metadata().unwrap();
+    let mut consumed = false;
+    let result = OverheadProcess::with_explicit(&path, &before, |file| {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"{}\n");
+        consumed = true;
+        writer.write_all(b"{}\n").unwrap();
+        Some(1)
+    });
+    fs::remove_file(path).unwrap();
+    assert!(consumed);
+    assert_eq!(result, None);
 }
 
 #[test]
