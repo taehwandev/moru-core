@@ -138,6 +138,45 @@ def _bounded_text_table(texts, budget):
     return base64.b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def _fit_lexical(packet, ranking):
+    empty = {**ranking, "lexical": []}
+    envelope = empty if packet is ranking else {**packet, "ranking": empty}
+    budget = _MEMORY_PACKET_BYTES - len(json.dumps(envelope)) + 2
+    if budget <= 2:
+        return False
+    table = _bounded_text_table([" ".join(parts) for parts in ranking["lexical"]], budget)
+    if table is None:
+        return False
+    ranking["lexical"] = table
+    return True
+
+
+def _pack_ranking(packet, ranking, *, coded):
+    """Try positional metadata before asking Python to sort and recode ids."""
+    search = "lexical" in ranking
+    columns = ("id", "status", "scope", "review_on")
+    packed = []
+    remaining = _MEMORY_PACKET_BYTES
+    for row in ranking["records"]:
+        if (any(type(row.get(key)) is not str for key in columns)
+                or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
+            return False
+        # Bound even the unescaped id text before serializing a long-id listing.
+        remaining -= len(row["id"]) + len(row.get("replaces") or "")
+        if remaining < 0:
+            return False
+        packed.append([*(row[key] for key in columns), row.get("replaces")])
+        if search:
+            packed[-1].append(row["slot"])
+    candidate = {**ranking, "records": packed, "packed": True}
+    envelope = candidate if packet is ranking else {**packet, "ranking": candidate}
+    if len(json.dumps(envelope, allow_nan=False)) > _MEMORY_PACKET_BYTES:
+        if not (coded and search and _fit_lexical(envelope, candidate)):
+            return False
+    ranking.update(candidate)
+    return True
+
+
 def _compact_recall(packet):
     """Share whole lexical tuples. Retain each row and every replacement edge."""
     if not _oversized_ranking(packet):
@@ -151,15 +190,16 @@ def _compact_recall(packet):
                      *(item["path"] for item in row.pop("source_files", ())))
             row["slot"] = table.setdefault(parts, len(table))
         ranking["lexical"] = list(table)
-    if "lexical" not in ranking or len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-        _encode_ordered_ids(rows)
-        if "lexical" in ranking and len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-            empty = {**ranking, "lexical": []}
-            envelope = empty if packet is ranking else {**packet, "ranking": empty}
-            budget = _MEMORY_PACKET_BYTES - len(json.dumps(envelope)) + 2
-            table = _bounded_text_table([" ".join(parts) for parts in ranking["lexical"]], budget)
-            if table is not None:
-                ranking["lexical"] = table
+        if len(json.dumps(packet, allow_nan=False)) <= _MEMORY_PACKET_BYTES:
+            return
+    if _pack_ranking(packet, ranking, coded=False):
+        return
+    _encode_ordered_ids(rows)
+    if len(json.dumps(packet, allow_nan=False)) <= _MEMORY_PACKET_BYTES:
+        return
+    if "lexical" in ranking and _fit_lexical(packet, ranking):
+        return
+    _pack_ranking(packet, ranking, coded=True)
 
 
 class NativeMemory:

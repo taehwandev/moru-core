@@ -16,6 +16,56 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_dense_listing_and_search_skip_python_id_sort_when_original_ids_fit(self):
+        from support.native_probe_transport import NativeProbe
+
+        today = date(2026, 12, 22)
+        rows = [dict(id=f"{i:05}", body="retry", source="s", review_on="2099-01-01",
+                     status="active", scope="other") for i in reversed(range(16000))]
+        for i in range(4):
+            rows[i]["scope"] = "task"
+        rows[2]["replaces"] = rows[0]["id"]
+        rows[3].update(id=rows[2]["id"], status="approved")
+        for request in ("", "retry"):
+            expected = source._recall_reference("task", today, rows, request)
+            self.assertEqual([rows[2],rows[3],rows[1]], expected)
+            with patch.object(NativeProbe, "request", return_value={"indices":[2,3,1]}) as probe, \
+                 patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("id sort")):
+                result = NativeMemory.recall("task", today, rows, request, "", ())
+            self.assertEqual(list(map(id, expected)), list(map(id, result)))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertTrue(packet["packed"])
+            self.assertEqual([rows[2]["id"],"active","task","2099-01-01",rows[0]["id"]]
+                             + ([0] if request else []), packet["records"][2])
+            self.assertEqual([row["id"] for row in rows], [entry[0] for entry in packet["records"]])
+
+    def test_dense_long_ids_preserve_clipped_context_and_malformed_reply_fallback(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(id=str(i)+"한"*24, body="retry", source="s", review_on="2099-01-01",
+                     status="active", scope="other") for i in range(16000)]
+        rows[0].update(status="retired", body="old😀text")
+        rows[7].update(scope="task", replaces=rows[0]["id"])
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(source, "MAX_PREVIOUS_CHARS", 4):
+            expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=[rows[7]])
+            self.assertEqual("old…", json.loads(expected[1][2:])["previously"])
+            with patch.object(NativeProbe, "request", return_value={"candidates":[7],"parent_indices":[0]}) as probe:
+                with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request="retry"))
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                packed = packet["ranking"]["records"]
+                self.assertEqual(packed[0][0], packed[7][4])
+                self.assertNotEqual(rows[7]["id"], packed[7][0])
+                self.assertEqual(["retry","s",""], list(packet["ranking"]["lexical"][packed[7][5]]))
+                probe.reset_mock()
+                probe.return_value = {"candidates":[7],"parent_indices":[True]}
+                self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request="retry"))
+                probe.assert_called_once()
+
     def test_distinct_unicode_search_and_lazy_selection_keep_exact_lexical_text(self):
         import base64
         from support.native_probe_transport import NativeProbe

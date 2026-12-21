@@ -10,7 +10,8 @@ pub(crate) struct MemoryRecall;
 impl MemoryRecall {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
         if operation == "recall" {
-            return Some(json!({"indices":Self::preloaded(payload)?}));
+            let ranking = Self::ranking_packet(payload)?;
+            return Some(json!({"indices":Self::preloaded(&ranking)?}));
         }
         let object = payload.as_object()?;
         if object.get("unicode")?.as_str()? != MemoryTerms::version() {
@@ -23,6 +24,40 @@ impl MemoryRecall {
             }
             _ => None,
         }
+    }
+
+    // Only the two preloaded paths accept positional metadata. Keep store
+    // profiles separate and restore the same rows for predecessor lookup.
+    pub(super) fn ranking_packet(payload: &Value) -> Option<Cow<'_, Value>> {
+        let Some(packed) = payload.get("packed") else {
+            return Some(Cow::Borrowed(payload));
+        };
+        let search = payload.get("lexical").is_some();
+        if !packed.as_bool()? || search == payload.get("sparse").is_some() {
+            return None;
+        }
+        let mut result = payload.clone();
+        result.as_object_mut()?.remove("packed");
+        for row in result.get_mut("records")?.as_array_mut()? {
+            let cells = row.as_array()?;
+            if cells.len() != 5 + usize::from(search) {
+                return None;
+            }
+            let mut fields = serde_json::Map::new();
+            for (key, value) in ["id", "status", "scope", "review_on", "replaces"]
+                .into_iter()
+                .zip(cells)
+            {
+                if key != "replaces" || !value.is_null() {
+                    fields.insert(key.into(), Value::from(value.as_str()?));
+                }
+            }
+            if search {
+                fields.insert("slot".into(), Value::from(cells[5].as_u64()?));
+            }
+            *row = Value::Object(fields);
+        }
+        Some(Cow::Owned(result))
     }
 
     pub(super) fn preloaded(payload: &Value) -> Option<Vec<usize>> {
@@ -353,6 +388,51 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn positional_ranking_keeps_duplicates_replacements_and_context_parent_positions() {
+    let mut listing = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "packed":true,"sparse":true,"context":["",""],"records":[
+            ["old","active","task","2099-01-01",null],
+            ["b","active","task","2099-01-01",null],
+            ["a","approved","task","2099-01-01","old"],
+            ["a","active","task","2099-01-01",null],
+            ["old","retired","task","2099-01-01",null]]});
+    let recall = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(recall(&listing), Some(json!({"indices":[2,3,1]})));
+    assert!(MemoryRecall::rank_payload(&listing).is_none());
+    listing.as_object_mut().unwrap().remove("sparse");
+    listing["lexical"] = json!([["retry", "", ""], ["none", "", ""]]);
+    listing["context"] = json!(["retry", ""]);
+    assert!(recall(&listing).is_none());
+    for (row, slot) in listing["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([0, 1, 1, 0, 0])
+    {
+        row.as_array_mut().unwrap().push(json!(slot));
+    }
+    assert_eq!(recall(&listing), Some(json!({"indices":[2,3]})));
+    let width = json!({"fields":{"id":3,"body":3,"source":3,"review_on":12},"sourced":false});
+    let packet = json!({"ranking":listing, "widths":{"entries":[width],"slots":[0,0,0,0,0]},
+        "limits":{"items":2,"chars":900,"previous":4}});
+    assert_eq!(
+        crate::memory_context::MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[2,3],"parent_indices":[4]}))
+    );
+    for (pointer, bad) in [
+        ("/records/0/0", json!(0)),
+        ("/records/4/4", json!(false)),
+        ("/records/4/5", json!(2)),
+        ("/packed", json!(false)),
+        ("/records/3", json!({})),
+    ] {
+        let mut invalid = listing.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        assert!(recall(&invalid).is_none(), "{pointer}");
+    }
+}
 
 #[test]
 fn shared_search_keeps_last_eligible_score_and_checks_every_slot() {

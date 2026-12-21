@@ -20,7 +20,8 @@ impl MemoryContext {
             if object.len() != 3 {
                 return None;
             }
-            return Self::candidates(ranking, object.get("widths")?, object.get("limits")?);
+            let ranking = MemoryRecall::ranking_packet(ranking)?;
+            return Self::candidates(&ranking, object.get("widths")?, object.get("limits")?);
         }
         let render = object.contains_key("render");
         let evidence = object.contains_key("evidence");
