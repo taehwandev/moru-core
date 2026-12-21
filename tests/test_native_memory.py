@@ -16,6 +16,57 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_oversized_search_shares_only_exact_lexical_inputs(self):
+        today = date(2026, 12, 22)
+        row = dict(id="z", body="한"*500, source="guide", status="active", scope="task",
+                   review_on="2099-01-01", applies_when="재시도", not_when="never",
+                   source_files=[{"path":"docs/retry.md", "blob":"b"*40}])
+        records = [dict(row, id=str(i), scope="other") for i in range(350)]
+        records.extend([dict(row, source_files=[]), row, dict(row, id="a"), dict(row, id="old"),
+                        dict(row, status="retired", replaces="old"), dict(row, review_on=today.isoformat(),
+                        source_files=[]), dict(row, id="b", applies_when="retry", source_files=[])])
+        paths = ("/tmp/docs/retry.md",)
+        expected = source._recall_reference("task", today, records, target_paths=paths)
+        indices = [records.index(r) for r in expected]
+        self.assertIn(350, indices)
+        self.assertNotIn(353, indices)
+        self.assertGreater(len(json.dumps(records)), 1024 * 1024)
+        with patch("support.native_memory.NativeProbe.request", return_value={"indices":indices}) as probe:
+            def recall():
+                return source._recall(Path("."), "task", today=today, records=records, target_paths=paths)
+            with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                self.assertEqual(list(map(id, expected)), list(map(id, recall())))
+            probe.assert_called_once()
+            packet = json.loads(json.dumps(probe.call_args.args[2]))
+            self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+            self.assertEqual(3, len(packet["lexical"]))
+            for record, sent in zip(records, packet["records"]):
+                parts = [record["body"], record["source"], record["applies_when"],
+                         *(f["path"] for f in record["source_files"])]
+                self.assertEqual(parts, packet["lexical"][sent["slot"]])
+                self.assertEqual(record.get("replaces"), sent.get("replaces"))
+                self.assertFalse(set(sent) & {"body", "source", "not_when", "applies_when", "source_files"})
+            for invalid in (None, {"indices":[True]}, {"indices":[0,0]}, {"indices":[len(records)]}):
+                probe.return_value = invalid
+                self.assertEqual(expected, recall())
+
+    def test_large_identifiers_in_listing_and_search_keep_stable_order_and_links(self):
+        today = date(2026, 12, 22)
+        row = dict(body="retry", source="guide", status="active", scope="task", review_on="2099-01-01")
+        records = [dict(row, id=str(i)+"한"*20000) for i in reversed(range(11))]
+        records.append(dict(records[0], status="retired", replaces=records[1]["id"]))
+        for request in ("", "retry"):
+            expected = source._recall_reference("task", today, records, request)
+            indices = [records.index(r) for r in expected]
+            with patch("support.native_memory.NativeProbe.request", return_value={"indices":indices}) as probe:
+                self.assertEqual(expected, NativeMemory.recall("task", today, records, request, "", ()))
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+                sent = packet["records"]
+                self.assertEqual(sent[1]["id"], sent[-1]["replaces"])
+                self.assertEqual(indices, sorted(indices, key=lambda i: sent[i]["id"]))
+                self.assertEqual(bool(request), "lexical" in packet)
+
     def test_large_listing_keeps_indices_and_replacement_edges_without_lexical_text(self):
         item = dict(id="a", body="한"*500, source="guide", status="active", scope="task",
                     review_on="2099-01-01", source_files=[{"path":"p", "blob":"b"*40}])

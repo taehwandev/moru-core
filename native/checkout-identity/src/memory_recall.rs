@@ -10,6 +10,9 @@ pub(crate) struct MemoryRecall;
 impl MemoryRecall {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
         if operation == "recall" {
+            if let Some(table) = payload.get("lexical") {
+                return Some(json!({"indices": Self::shared_search(payload, table)?}));
+            }
             let sparse = payload.get("sparse").is_some();
             return Some(json!({"indices":Self::rank_packet(payload, sparse)?}));
         }
@@ -46,6 +49,69 @@ impl MemoryRecall {
     pub(crate) fn rank_payload(payload: &Value) -> Option<Vec<usize>> {
         // Store profiles must never accept a caller-supplied sparse flag.
         Self::rank_packet(payload, false)
+    }
+
+    fn shared_search(payload: &Value, table: &Value) -> Option<Vec<usize>> {
+        if payload.as_object()?.len() != 6
+            || payload.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
+            return None;
+        }
+        let context = Self::query_text(payload.get("context")?, true)?;
+        if context
+            .chars()
+            .all(crate::python_text::PythonText::whitespace)
+        {
+            return None;
+        }
+        let records = payload.get("records")?.as_array()?;
+        let mut entries = Vec::new();
+        for entry in table.as_array()? {
+            let parts = entry.as_array()?;
+            if parts.len() < 3 {
+                return None;
+            }
+            entries.push(
+                parts
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?,
+            );
+        }
+        let mut slots = Vec::with_capacity(records.len());
+        for record in records {
+            let slot = usize::try_from(record.get("slot")?.as_u64()?).ok()?;
+            if slot >= entries.len()
+                || record.as_object()?.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "id" | "status" | "scope" | "review_on" | "replaces" | "slot"
+                    )
+                })
+            {
+                return None;
+            }
+            slots.push(slot);
+        }
+        let query = MemoryTerms::terms(&context);
+        let mut scores = vec![None; entries.len()];
+        Self::scored(
+            payload.get("scope")?.as_str()?,
+            payload.get("today")?.as_str()?,
+            records,
+            false,
+            |index, cached| {
+                if cached.is_some() {
+                    return cached;
+                }
+                let slot = slots[index];
+                Some(
+                    *scores[slot].get_or_insert_with(|| {
+                        MemoryTerms::score(&entries[slot].join(" "), &query)
+                    }),
+                )
+            },
+        )
     }
 
     fn rank_packet(payload: &Value, sparse: bool) -> Option<Vec<usize>> {
@@ -118,6 +184,28 @@ impl MemoryRecall {
         }
     }
 
+    fn scored(
+        scope: &str,
+        today: &str,
+        records: &[Value],
+        listing: bool,
+        mut score: impl FnMut(usize, Option<usize>) -> Option<usize>,
+    ) -> Option<Vec<usize>> {
+        let mut scores = BTreeMap::new();
+        Self::ordered(scope, today, records, listing, |index, id| {
+            let cached = if listing {
+                Some(0)
+            } else {
+                scores.get(id).copied()
+            };
+            let value = score(index, cached)?;
+            if cached.is_none() {
+                scores.insert(id, value);
+            }
+            Some(value)
+        })
+    }
+
     fn rank_rows(
         scope: &str,
         today: &str,
@@ -125,8 +213,7 @@ impl MemoryRecall {
         listing: bool,
         mut score: impl FnMut(usize, &[&str]) -> Option<usize>,
     ) -> Option<Vec<usize>> {
-        let mut scores = BTreeMap::new();
-        Self::ordered(scope, today, records, listing, |index, id| {
+        Self::scored(scope, today, records, listing, |index, cached| {
             let record = &records[index];
             let fields = [
                 record.get("body")?.as_str()?,
@@ -138,28 +225,21 @@ impl MemoryRecall {
                 None => &[],
             };
             let mut paths = files.iter().map(|file| file.get("path")?.as_str());
-            let cached = if listing {
-                Some(0)
-            } else {
-                scores.get(id).copied()
-            };
             if let Some(value) = cached {
                 // Earlier copies still have to pass the full input profile.
                 paths.try_for_each(|path| path.map(|_| ()))?;
                 return Some(value);
             }
-            let value = if files.is_empty() {
-                score(index, &fields)?
+            if files.is_empty() {
+                score(index, &fields)
             } else {
                 let mut parts = Vec::with_capacity(fields.len() + files.len());
                 parts.extend(fields);
                 for path in paths {
                     parts.push(path?);
                 }
-                score(index, &parts)?
-            };
-            scores.insert(id, value);
-            Some(value)
+                score(index, &parts)
+            }
         })
     }
 
@@ -231,6 +311,47 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn shared_search_keeps_last_eligible_score_and_checks_every_slot() {
+    let row = json!({"id":"z","scope":"task","review_on":"2099-01-01","status":"active","slot":0});
+    let mut packet = json!({"scope":"task", "today":"2026-12-22", "unicode":MemoryTerms::version(),
+        "records":[row,row,row,row,row,row], "context":["", "", "/tmp/docs/retry.md"],
+        "lexical":[["other","guide",""], ["target","guide","", "docs/retry.md"]]});
+    let records = &mut packet["records"];
+    records[1]["slot"] = json!(1);
+    records[2]["id"] = json!("a");
+    records[2]["slot"] = json!(1);
+    records[3]["id"] = json!("old");
+    records[3]["slot"] = json!(1);
+    records[4]["status"] = json!("retired");
+    records[4]["replaces"] = json!("old");
+    records[5]["review_on"] = json!("2026-12-22");
+    let evaluate = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(evaluate(&packet), Some(json!({"indices":[2,0,1]})));
+    assert!(MemoryRecall::rank_payload(&packet).is_none());
+    for bad in [json!(-1), json!(false), json!(2), json!("0")] {
+        let mut invalid = packet.clone();
+        invalid["records"][4]["slot"] = bad;
+        assert!(evaluate(&invalid).is_none());
+    }
+    for bad in [json!(["a", "b"]), json!(["a", "b", null]), json!(false)] {
+        let mut invalid = packet.clone();
+        invalid["lexical"][0] = bad;
+        assert!(evaluate(&invalid).is_none());
+    }
+    for (key, bad) in [
+        ("sparse", json!(true)),
+        ("context", json!(" ")),
+        ("unicode", json!("other")),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[key] = bad;
+        assert!(evaluate(&invalid).is_none());
+    }
+    packet["records"][0]["body"] = json!("mixed");
+    assert!(evaluate(&packet).is_none());
+}
 
 #[test]
 fn only_last_eligible_duplicate_is_scored_but_all_paths_are_checked() {

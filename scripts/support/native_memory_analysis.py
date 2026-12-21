@@ -9,7 +9,8 @@ from json.encoder import encode_basestring
 from datetime import date
 from types import FunctionType
 
-from support.native_memory import NativeMemory, _encode_ordered_ids, _ranking_rows, store_items as _store_items
+from support.native_memory import (NativeMemory, _encode_ordered_ids, _oversized_ranking,
+                                   _ranking_rows, store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
 
@@ -209,30 +210,8 @@ _OUTPUT_FIELDS = ("id", "digest", "body", "source", "applies_when", "not_when")
 def _compact_projection(packet):
     # Compact only copies prepared for sparse ranking or output projection.
     rows = packet["records"]
-    if not rows:
-        return
-    limit = 1024 * 1024
     header = {"unicode": unicodedata.unidata_version, **packet}
-    upper = len(json.dumps({**header, "records": []}))
-    for row in rows:
-        # Fixed ASCII keys, nullable strings and an optional analysis pair.
-        for key, value in row.items():
-            if key == "analysis" and type(value) is dict:
-                upper += 2 + sum(len(k)+10+12*len(v or "") for k, v in value.items())
-            elif value is not None and type(value) is not str:
-                return
-            else:
-                upper += 12*len(value or "")
-            upper += len(key)+10
-        upper += 2
-        if upper > limit:
-            break
-    else:
-        return
-    try:
-        if len(json.dumps(header, allow_nan=False)) <= limit:
-            return
-    except (TypeError, ValueError):
+    if not rows or not _oversized_ranking(header):
         return
     if packet.get("sparse") and not packet.get("output"):
         _encode_ordered_ids(rows)
@@ -245,7 +224,7 @@ def _compact_projection(packet):
             if key in row:
                 row[key] = len(encode_basestring(row[key]))
     packet["widths"] = True
-    if len(json.dumps({**header, "widths": True})) > limit:
+    if len(json.dumps({**header, "widths": True})) > 1024 * 1024:
         widths = [len(encode_basestring(row["id"])) if type(row.get("id")) is str else None
                   for row in rows]
         if _encode_ordered_ids(rows):

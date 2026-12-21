@@ -52,6 +52,54 @@ def _ranking_rows(records, *, listing):
     return rows
 
 
+def _oversized_ranking(packet):
+    """Fast upper bound for projected rows, then exact ASCII JSON length if needed."""
+    rows = packet["records"]
+    limit = 1024 * 1024
+    header = len(json.dumps({**packet, "records": []}))
+    upper = header
+    for row in rows:
+        # The projected keys are ASCII. A scalar uses at most two JSON escapes.
+        for key, value in row.items():
+            if key == "analysis" and type(value) is dict:
+                upper += 2 + sum(len(k) + 10 + 12 * len(v or "") for k, v in value.items())
+            elif key == "source_files":
+                upper += sum(14 + 12 * len(item["path"]) for item in value)
+            elif value is not None and type(value) is not str:
+                return False
+            else:
+                upper += 12 * len(value or "")
+            upper += len(key) + 10
+        upper += 2
+    if upper <= limit:
+        return False
+    size = header
+    try:
+        for i, row in enumerate(rows):
+            size += len(json.dumps(row, allow_nan=False)) + (2 if i else 0)
+            if size > limit:
+                return True
+    except (TypeError, ValueError):
+        return False
+    return False
+
+
+def _compact_recall(packet):
+    """Share whole lexical tuples. Retain each row and every replacement edge."""
+    if not _oversized_ranking(packet):
+        return
+    rows = packet["records"]
+    if not packet.get("sparse"):
+        table = {}
+        for row in rows:
+            parts = (row.pop("body"), row.pop("source"), row.pop("applies_when", ""),
+                     *(item["path"] for item in row.pop("source_files", ())))
+            row["slot"] = table.setdefault(parts, len(table))
+        packet["lexical"] = list(table)
+    if "lexical" not in packet or len(json.dumps(packet, allow_nan=False)) > 1024 * 1024:
+        _encode_ordered_ids(rows)
+
+
 class NativeMemory:
     @staticmethod
     def _source_profile():
@@ -145,6 +193,8 @@ class NativeMemory:
         if listing and rows is not None:
             payload["sparse"] = True
         try:
+            if rows is not None:
+                _compact_recall(payload)
             result = NativeProbe.request("--memory-probe", "recall", payload)
         except (OSError, ValueError, RuntimeError):
             return None
