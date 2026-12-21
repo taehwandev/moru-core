@@ -193,6 +193,54 @@ class ReviewPacketTest(unittest.TestCase):
                 })
                 fallback.assert_called_once_with(old, new, "a/notes.txt", "b/notes.txt", lineterm="")
 
+    def test_large_unicode_diff_uses_equality_ids_and_replays_only_valid_runs(self):
+        prefix = [f"# {i} " + "한😀" * 15 for i in range(2100)]
+        old = [*prefix, "def value():", "    return 1"]
+        new = [*prefix, "def value():", "    return 2"]
+        for rows in (old, new):
+            self.assertLess(len("\n".join(rows).encode()), 256 * 1024)
+        self.assertGreater(len(json.dumps([old, new])), 1024 * 1024)
+        expected = list(packet_module.difflib.unified_diff(old, new, "a/app.py", "b/app.py", lineterm=""))
+        ops = [*expected[:3], [" ", 3], ["-", 1], ["+", 1]]
+        good = {"line_ops": ops, "definitions": [0], "unindexed": False}
+        for reply in (good, None, {"lines": expected}, {"line_ops": ops[:-1]},
+                      {"line_ops": [*ops[:3], [" ", 4]]},
+                      {"line_ops": [*ops[:3], ["+", True]]},
+                      {"line_ops": [*ops, ["-", 1]]}, {"line_ops": [*ops, *ops[2:]]}):
+            with self.subTest(reply=reply is good), patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply) as request, \
+                    patch.object(packet_module.difflib, "unified_diff",
+                                 wraps=packet_module.difflib.unified_diff) as fallback:
+                lines, selection = packet_module._render_diff(old, new, "app.py", [[2101, 2102]])
+                self.assertEqual(lines, expected)
+                self.assertEqual(selection, ([0], False) if reply is good else None)
+                self.assertEqual(fallback.call_count, int(reply is not good))
+                request.assert_called_once()
+                data = request.call_args.args[2]
+                self.assertNotIn("old", data)
+                self.assertLess(len(json.dumps(data)), 1024 * 1024)
+                self.assertEqual(data["definition_spans"], [[2101, 2102]])
+                before, after = data["line_ids"]
+                self.assertEqual(before[:-1], after[:-1])
+                self.assertNotEqual(before[-1], after[-1])
+                self.assertEqual(len(set(before)), len(old))
+
+    def test_range_expansion_checks_empty_sides_and_unchanged_gaps(self):
+        headers = ["--- a/p", "+++ b/p"]
+        base = [str(i) for i in range(15)]
+        changed = ["first", *base[1:-1], "last"]
+        ranges = ["@@ -1,4 +1,4 @@", ["-", 1], ["+", 1], [" ", 3],
+                  "@@ -12,4 +12,4 @@", [" ", 3], ["-", 1], ["+", 1]]
+        for old, new, runs in [
+            ([], ["+한"], ["@@ -0,0 +1 @@", ["+", 1]]),
+            (["-한"], [], ["@@ -1 +0,0 @@", ["-", 1]]),
+            (base, changed, ranges),
+        ]:
+            self.assertEqual(packet_module._expand_line_ops(headers + runs, old, new),
+                             list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm="")))
+        changed[6] = "hidden"
+        self.assertIsNone(packet_module._expand_line_ops(headers + ranges, base, changed))
+
     def test_registered_native_diff_match_python(self):
         env = self.native_packet_environment()
         findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the changes",

@@ -10,8 +10,12 @@ use std::collections::{HashMap, HashSet};
 const CONTEXT: usize = 3;
 
 pub(crate) fn render(request: &Value) -> Option<Value> {
-    let old = lines(&request["old"])?;
-    let new = lines(&request["new"])?;
+    let indexed = request.get("line_ids").is_some();
+    let (old, new) = if indexed {
+        indexed_lines(request)?
+    } else {
+        (lines(&request["old"])?, lines(&request["new"])?)
+    };
     let before = request["before"].as_str()?;
     let after = request["after"].as_str()?;
     let spans = &request["definition_spans"];
@@ -24,15 +28,19 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     if changes.is_empty() {
         return Some(json!({"lines": []}));
     }
-    let mut output = vec![format!("--- {before}"), format!("+++ {after}")];
+    let mut output = vec![
+        json!(format!("--- {before}")),
+        json!(format!("+++ {after}")),
+    ];
     let mut start = 0;
     for end in 1..=changes.len() {
         if end == changes.len() || changes[end].old_start - changes[end - 1].old_end > 2 * CONTEXT {
-            render_hunk(&mut output, &old, &new, &changes[start..end]);
+            render_hunk(&mut output, &old, &new, &changes[start..end], indexed);
             start = end;
         }
     }
-    let mut reply = json!({"lines": output});
+    let mut reply = json!({});
+    reply[if indexed { "line_ops" } else { "lines" }] = Value::Array(output);
     let definition_changes = definitions.map(gaps);
     if let Some((definitions, unindexed)) =
         select_definitions(spans, definition_changes.as_deref().unwrap_or(&changes))
@@ -41,6 +49,28 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
         reply["unindexed"] = json!(unindexed);
     }
     Some(reply)
+}
+
+fn indexed_lines(request: &Value) -> Option<(Vec<&str>, Vec<&str>)> {
+    if request.get("old").is_some() || request.get("new").is_some() {
+        return None;
+    }
+    let [old, new] = request.get("line_ids")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let (old, new) = (lines(old)?, lines(new)?);
+    // Consecutive first occurrences make each equality class unambiguous.
+    let mut next = 0;
+    for &key in old.iter().chain(&new) {
+        let id = key.parse::<usize>().ok()?;
+        if id > next || id.to_string() != key {
+            return None;
+        }
+        if id == next {
+            next += 1;
+        }
+    }
+    Some((old, new))
 }
 
 fn select_definitions(value: &Value, changes: &[Change]) -> Option<(Vec<usize>, bool)> {
@@ -150,43 +180,70 @@ fn range(start: usize, end: usize) -> String {
     }
 }
 
-fn render_hunk(output: &mut Vec<String>, old: &[&str], new: &[&str], changes: &[Change]) {
+fn render_hunk(
+    output: &mut Vec<Value>,
+    old: &[&str],
+    new: &[&str],
+    changes: &[Change],
+    indexed: bool,
+) {
     let first = &changes[0];
     let last = &changes[changes.len() - 1];
     let leading = first.old_start.min(CONTEXT);
     let trailing = (old.len() - last.old_end).min(CONTEXT);
     let old_start = first.old_start - leading;
     let old_end = last.old_end + trailing;
-    output.push(format!(
+    output.push(Value::String(format!(
         "@@ -{} +{} @@",
         range(old_start, old_end),
         range(first.new_start - leading, last.new_end + trailing)
-    ));
+    )));
+    let mut emit = |prefix: &str, rows: &[&str]| {
+        if indexed {
+            if !rows.is_empty() {
+                output.push(json!([prefix, rows.len()]));
+            }
+        } else {
+            output.extend(
+                rows.iter()
+                    .map(|line| Value::String(format!("{prefix}{line}"))),
+            );
+        }
+    };
     let mut cursor = old_start;
     for change in changes {
-        output.extend(
-            old[cursor..change.old_start]
-                .iter()
-                .map(|line| format!(" {line}")),
-        );
-        output.extend(
-            old[change.old_start..change.old_end]
-                .iter()
-                .map(|line| format!("-{line}")),
-        );
-        output.extend(
-            new[change.new_start..change.new_end]
-                .iter()
-                .map(|line| format!("+{line}")),
-        );
+        emit(" ", &old[cursor..change.old_start]);
+        emit("-", &old[change.old_start..change.old_end]);
+        emit("+", &new[change.new_start..change.new_end]);
         cursor = change.old_end;
     }
-    output.extend(old[cursor..old_end].iter().map(|line| format!(" {line}")));
+    emit(" ", &old[cursor..old_end]);
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn indexed_diff_preserves_matching_and_reports_runs_without_source_text() {
+        let mut request = json!({"line_ids":[["0","1","0","2","2","3"],["1","0","1","2","2","4"]],
+            "before":"a","after":"b","definition_spans":[[1,1],[3,4],[6,6]]});
+        assert_eq!(
+            render(&request),
+            Some(json!({
+                "line_ops":["--- a","+++ b","@@ -1,6 +1,6 @@",["+",1],[" ",2],["-",1],
+                            [" ",2],["-",1],["+",1]],
+                "definitions":[0,1,2],"unindexed":false
+            }))
+        );
+        for invalid in [json!("00"), json!("5"), json!(false), json!(-1)] {
+            request["line_ids"][0][0] = invalid;
+            assert!(render(&request).is_none());
+        }
+        request["line_ids"][0][0] = json!("0");
+        request["new"] = json!([]);
+        assert!(render(&request).is_none());
+    }
 
     #[test]
     fn reordered_ties_keep_earliest_old_then_earliest_new_block() {

@@ -12,6 +12,7 @@ import difflib
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -125,13 +126,65 @@ def _source_lines(*texts):
     return [_lines(text) for text in texts]
 
 
-def _render_diff(old, new, rel, spans=None):
-    before, after = f"a/{rel}", f"b/{rel}"
+def _diff_request(old, new, before, after, spans):
     request = {"old": old, "new": new, "before": before, "after": after}
     if spans is not None:
         request["definition_spans"] = spans
+    # The matcher only needs equality. Retain original text locally when
+    # escaping both snapshots would exceed the existing transport budget.
+    if NativeProbe.available() and len(json.dumps(request)) > 1024 * 1024:
+        ids = {}
+        request["line_ids"] = [
+            [ids.setdefault(line, str(len(ids))) for line in request.pop(key)]
+            for key in ("old", "new")
+        ]
+    return request
+
+
+def _expand_line_ops(ops, old, new):
+    if type(ops) is not list or len(ops) < 4:
+        return None
+    lines = ops[:2]
+    left = right = left_end = right_end = 0
+    for op in ops[2:]:
+        if type(op) is str:
+            header = re.fullmatch(r"@@ -([0-9]{1,4})(?:,([0-9]{1,4}))? \+([0-9]{1,4})(?:,([0-9]{1,4}))? @@", op)
+            if not header or (left, right) != (left_end, right_end):
+                return None
+            # Nonempty unified ranges start at one. Empty ones use the preceding line.
+            a, old_count, b, new_count = (int(value) for value in header.groups("1"))
+            a -= int(old_count > 0)
+            b -= int(new_count > 0)
+            if (old_count + new_count == 0 or not left <= a <= len(old) - old_count
+                    or not right <= b <= len(new) - new_count or old[left:a] != new[right:b]):
+                return None
+            left, right, left_end, right_end = a, b, a + old_count, b + new_count
+            lines.append(op)
+            continue
+        if type(op) is not list or len(op) != 2:
+            return None
+        sign, count = op
+        if sign not in (" ", "+", "-") or type(count) is not int or count <= 0:
+            return None
+        i = left + (count if sign != "+" else 0)
+        j = right + (count if sign != "-" else 0)
+        if i > left_end or j > right_end or (sign == " " and old[left:i] != new[right:j]):
+            return None
+        rows = new[right:j] if sign == "+" else old[left:i]
+        lines.extend(sign + line for line in rows)
+        left, right = i, j
+    if (left, right) == (left_end, right_end) and old[left:] == new[right:]:
+        return lines
+    return None
+
+
+def _render_diff(old, new, rel, spans=None):
+    before, after = f"a/{rel}", f"b/{rel}"
+    request = _diff_request(old, new, before, after, spans)
     reply = NativeProbe.request("--review-packet-probe", "unified-diff", request)
     lines = reply.get("lines") if reply is not None else None
+    if "line_ids" in request and reply is not None:
+        lines = _expand_line_ops(reply.get("line_ops"), old, new) if "lines" not in reply else None
     if (isinstance(lines, list) and len(lines) >= 4
             and lines[:2] == [f"--- {before}", f"+++ {after}"]
             and all(isinstance(line, str) for line in lines)):
