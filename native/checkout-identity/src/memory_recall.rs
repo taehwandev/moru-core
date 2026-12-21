@@ -117,6 +117,38 @@ impl MemoryRecall {
         Some(())
     }
 
+    // Each pair uses one-based u16 slots in first-appearance order. Expand
+    // to the existing byte stream so every caller keeps its row validation.
+    fn identifier_stream(encoded: &Value) -> Option<Vec<u8>> {
+        if let Some(text) = encoded.as_str() {
+            return MemoryJson::base64_bytes(text);
+        }
+        if encoded.as_object()?.len() != 2 {
+            return None;
+        }
+        let pool = MemoryJson::base64_bytes(encoded.get("pool")?.as_str()?)?;
+        let refs = MemoryJson::base64_bytes(encoded.get("refs")?.as_str()?)?;
+        if pool.is_empty() || pool.len() % 8 != 0 || refs.len() % 4 != 0 {
+            return None;
+        }
+        let mut seen = 0;
+        let mut stream = Vec::with_capacity(refs.len() / 4 * 9);
+        for pair in refs.chunks_exact(4) {
+            let id = u16::from_be_bytes([pair[0], pair[1]]);
+            let link = u16::from_be_bytes([pair[2], pair[3]]);
+            stream.push(u8::from(link != 0));
+            for slot in [id, link].into_iter().take(1 + usize::from(link != 0)) {
+                let slot = usize::from(slot);
+                if slot == 0 || slot > seen + 1 {
+                    return None;
+                }
+                seen = seen.max(slot);
+                stream.extend_from_slice(pool.get((slot - 1) * 8..slot * 8)?);
+            }
+        }
+        (seen * 8 == pool.len()).then_some(stream)
+    }
+
     pub(super) fn restore_identifiers<'a>(
         encoded: &Value,
         records: impl IntoIterator<Item = &'a mut Value>,
@@ -127,7 +159,7 @@ impl MemoryRecall {
             Some(Value::String(format!("{id:016x}")))
         }
 
-        let bytes = MemoryJson::base64_bytes(encoded.as_str()?)?;
+        let bytes = Self::identifier_stream(encoded)?;
         let mut stream = bytes.as_slice();
         for row in records {
             let cells = row.as_array_mut()?;
@@ -563,6 +595,24 @@ fn binary_ids_keep_zero_links_and_last_parent_without_truncation() {
     let run = |p: &Value| MemoryRecall::evaluate("recall", p);
     assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
     assert!(MemoryRecall::rank_payload(&query).is_none());
+    let pooled = json!({"pool":"AAAAAAAAAAAAAAAAAAAADwAAAAAAAAAHAAAAAAAAAAo",
+                       "refs":"AAEAAAACAAEAAgAAAAEAAAADAAAABAAD"});
+    let mut indexed = query.clone();
+    indexed["id_bytes"] = pooled.clone();
+    assert_eq!(run(&indexed), run(&query));
+    for (key, bad) in [
+        ("pool", json!("AAAAAAAAAAA")),
+        ("pool", json!("AA")),
+        ("refs", json!("AAE")),
+        ("refs", json!("AAAAAA")),
+        ("refs", json!("AAIAAA")),
+        ("refs", json!(true)),
+        ("extra", json!(null)),
+    ] {
+        let mut invalid = indexed.clone();
+        invalid["id_bytes"][key] = bad;
+        assert!(run(&invalid).is_none(), "{key}");
+    }
     query.as_object_mut().unwrap().remove("sparse");
     query["context"] = json!(["retry", ""]);
     query["lexical"] = json!([["retry", "", ""], ["other", "", ""]]);
@@ -571,6 +621,12 @@ fn binary_ids_keep_zero_links_and_last_parent_without_truncation() {
     let width = json!({"fields":{"id":18,"body":3,"source":3,"review_on":12},"sourced":false});
     let packet = json!({"ranking":query, "widths":{"entries":[width],"slots":[0,0,0,0,0,0]},
         "limits":{"items":2,"chars":900,"previous":4}});
+    let mut indexed_context = packet.clone();
+    indexed_context["ranking"]["id_bytes"] = pooled;
+    assert_eq!(
+        crate::memory_context::MemoryContext::evaluate(&indexed_context),
+        crate::memory_context::MemoryContext::evaluate(&packet)
+    );
     assert_eq!(
         crate::memory_context::MemoryContext::evaluate(&packet),
         Some(json!({"candidates":[1,2],"parent_indices":[3]}))

@@ -18,6 +18,30 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_pooled_report_preserves_live_order_and_zero_target_across_inactive_rows(self):
+        from support import native_memory_consolidation as owner
+
+        count = 32000
+        rows = [dict(self.records()[0], id=f"{i:016x}", replaces="0"*16) for i in reversed(range(count))]
+        rows[-1].pop("replaces")
+        rows.insert(1, {"status":"retired"})
+        live = list(reversed(range(2,count+1))) + [0]
+        positions = list(range(count))
+        plan = {"review":{"live":live,"expired":[],"expiring":[]},
+                "relations":{"duplicates":[positions],"shared_sources":[positions],
+                             "findings":[{"index":0,"replacements":positions[1:]}]}}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=plan) as probe:
+            result = source.findings(rows, 2, today=date(2026,12,22))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual({"pool","refs"}, set(packet["id_bytes"]))
+            self.assertEqual("retired", packet["records"][1])
+            self.assertEqual([rows[i]["id"] for i in live[1:]],
+                             result["unfinished_replacements"][0]["replaced_by"])
+
     def test_dense_links_keep_zero_target_and_retired_position_without_id_sort(self):
         import base64
         from support import native_memory_consolidation as owner

@@ -161,19 +161,42 @@ def _share_profiles(packed):
     return list(profiles)
 
 
+def _identifier_pool(rows, original_size):
+    """Intern canonical ids and links together. Slot zero is only for missing links."""
+    slots = {None: 0}
+    refs = bytearray()
+    for cells in rows:
+        for value in (cells[0], cells[2]):
+            slot = slots.setdefault(value, len(slots))
+            if slot > 65535:
+                return None
+            refs.extend(slot.to_bytes(2, "big"))
+    if len(refs) + 8 * (len(slots) - 1) >= original_size:
+        return None
+    pool = b"".join(bytes.fromhex(value) for value in slots if value is not None)
+    return {"pool": base64.b64encode(pool).rstrip(b"=").decode("ascii"),
+            "refs": base64.b64encode(refs).rstrip(b"=").decode("ascii")}
+
+
 def _pack_identifier_column(candidate):
     """Encode canonical store ids losslessly, keeping zero distinct from a missing link."""
     raw = bytearray()
-    for cells in candidate["records"]:
+    rows = candidate["records"]
+    for cells in rows:
         identifier, link = cells[0], cells[2]
         raw.append(link is not None)
         for value in (identifier,) if link is None else (identifier, link):
             if re.fullmatch("[0-9a-f]{16}", value) is None:
                 return False
             raw.extend(bytes.fromhex(value))
-    for cells in candidate["records"]:
+    # Only allocate the dictionary if the old column and the remaining cells
+    # alone would overflow. Noncanonical text still uses the chunk path.
+    pooled = None
+    if (4 * len(raw) + 2) // 3 + len(json.dumps([r[1:2] + r[3:] for r in rows])) > _MEMORY_PACKET_BYTES:
+        pooled = _identifier_pool(rows, len(raw))
+    for cells in rows:
         del cells[2], cells[0]
-    candidate["id_bytes"] = base64.b64encode(raw).rstrip(b"=").decode("ascii")
+    candidate["id_bytes"] = pooled or base64.b64encode(raw).rstrip(b"=").decode("ascii")
     return True
 
 
@@ -214,14 +237,16 @@ def _pack_ranking(packet, ranking, *, coded):
     columns = ("id", "status", "scope", "review_on")
     packed = []
     id_chars = 0
+    canonical_lengths = True
     for row in ranking["records"]:
         if (any(type(row.get(key)) is not str for key in columns)
                 or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
             return False
-        # Two hex digits need 4/3 base64 characters. Four-scalar chunks
-        # need at least three JSON characters, so this bounds both formats.
+        # Only canonical identifiers can share pool entries. Long unrelated
+        # strings still decline before allocating chunk references.
+        canonical_lengths &= len(row["id"]) == 16 and (row.get("replaces") is None or len(row["replaces"]) == 16)
         id_chars += len(row["id"]) + len(row.get("replaces") or "")
-        if (id_chars * 2 + 2) // 3 > _MEMORY_PACKET_BYTES:
+        if not canonical_lengths and (id_chars * 2 + 2) // 3 > _MEMORY_PACKET_BYTES:
             return False
         packed.append([*(row[key] for key in columns), row.get("replaces")])
         if search:

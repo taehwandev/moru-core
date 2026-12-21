@@ -18,6 +18,31 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_pooled_identifiers_keep_the_binding_and_original_output_cost(self):
+        from support import native_memory_analysis as owner
+
+        binding = {"question":"q", "context":"C"}
+        rows = [dict(scope="analysis", status="active", review_on="2099-01-01", body="한",
+                     source="src", id=f"{i:016x}", replaces=f"{i-1:016x}", analysis=binding)
+                for i in range(1, 40001)]
+        rows[-2]["analysis"] = dict(binding, context="c")
+        item, cost = memory._analysis_output_reference(rows[-1])
+        reply = {"indices":[39999], "plans":[[cost,list(item)[:-1]]]}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=reply) as probe:
+            output = []
+            actual, attempted = owner.NativeMemoryAnalysis.shortlist(
+                "analysis", date.today(), rows, binding, output_rows=output)
+            self.assertTrue(attempted)
+            self.assertIs(rows[-1], actual[0])
+            self.assertEqual([{"item":item,"size":cost}], output)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual({"pool","refs"}, set(packet["id_bytes"]))
+            self.assertNotEqual(packet["records"][-1], packet["records"][-2])
+
     def test_dense_output_preserves_each_width_and_fits_both_wire_limits(self):
         from support import native_memory_analysis as owner
 

@@ -16,6 +16,59 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_pooled_chain_preserves_every_link_for_search_listing_and_lazy_selection(self):
+        import base64
+        import struct
+        from support.native_probe_transport import NativeProbe
+
+        today = date(2026,12,22)
+        rows = [dict(id=f"{i:016x}", body="retry", source="guide", scope="task",
+                     status="active", review_on="2099-01-01", replaces=f"{i-1:016x}")
+                for i in range(38000)]
+        rows[0]["replaces"] = None
+        rows.append(dict(rows[-2], body="older", status="retired"))
+        selected = source._recall_reference("task", today, rows, "retry")
+        self.assertEqual([rows[-2]], selected)
+        expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=selected)
+        self.assertEqual("older", json.loads(expected[1][2:])["previously"])
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(NativeProbe, "request") as probe:
+            for query in ("", "retry"):
+                probe.return_value = {"indices":[37999]}
+                self.assertIs(rows[-2], NativeMemory.recall("task", today, rows, query, "", ())[0])
+                probe.return_value = {"candidates":[37999], "parent_indices":[38000]}
+                with patch.object(source, "_recall_reference", side_effect=AssertionError("replay")):
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                self.assertEqual(["recall", "recall-context"], [c.args[1] for c in probe.call_args_list])
+                for call in probe.call_args_list:
+                    packet = call.args[2]
+                    self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+                    table = packet.get("ranking", packet)["id_bytes"]
+                    ids = [None] + [f"{n:016x}" for n, in struct.iter_unpack(">Q", base64.b64decode(table["pool"]+"=="))]
+                    pairs = list(struct.iter_unpack(">HH", base64.b64decode(table["refs"]+"==")))
+                    self.assertEqual(len(rows), len(pairs))
+                    self.assertEqual(len(rows), len(ids))
+                    self.assertEqual([(r["id"], r["replaces"]) for r in rows],
+                                     [(ids[a], ids[b]) for a,b in pairs])
+                probe.reset_mock()
+
+    def test_repeated_links_exceeding_raw_byte_lower_bound_still_use_one_pool(self):
+        from support import native_memory as owner
+
+        row = dict(id="0"*16, replaces="f"*16, body="retry", source="guide",
+                   scope="task", status="active", review_on="2099-01-01")
+        records = [row] * 50000
+        with patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value={"indices":[False]}) as probe:
+            self.assertIsNone(NativeMemory.recall("task", date.today(), records, "", "", ()))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual("AAAAAAAAAAD//////////w", packet["id_bytes"]["pool"])
+        distinct = [[f"{i:016x}", 0, f"{i+32768:016x}"] for i in range(32768)]
+        self.assertIsNone(owner._identifier_pool(distinct, 32768*17))
+
     def test_binary_links_keep_dense_recall_and_lazy_parent_lookup_in_one_request(self):
         import base64
         from support.native_probe_transport import NativeProbe
