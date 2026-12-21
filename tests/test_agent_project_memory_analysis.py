@@ -108,13 +108,38 @@ class AnalysisProjectionTests(unittest.TestCase):
             result = owner.project_output(rows)
             probe.assert_called_once()
             packet = probe.call_args.args[2]
-            self.assertTrue(packet["packed"])
+            self.assertTrue(packet["columns"])
             self.assertLess(len(json.dumps(packet)), 1024*1024)
-            self.assertEqual([30,3,4,5,5,4], packet["records"][0][1:])
+            self.assertEqual([30,3,4,5,5,4], packet["records"][0])
             self.assertEqual({"item":item,"size":size}, result[0])
             self.assertEqual(rows[-1]["id"], result[-1]["item"]["id"])
             plan[0] += 1
             self.assertIsNone(owner.project_output(rows))
+
+    def test_standalone_output_never_ranks_ids_and_keeps_costs_positional_after_overflow(self):
+        from support import native_memory_analysis as owner
+        rows = [dict(id=f"{i:08d}" + "한"*24, digest="d", body="한😀", source="ref",
+                     applies_when="yes", not_when="no") for i in reversed(range(40000))]
+        rows[1].update(id=rows[0]["id"], body='한"')
+        rows[2] = {"id":"", "body":"\x00"}
+        rows[3] = {"body":"\n"}
+        expected = [memory._analysis_output_reference(row) for row in rows[:4]]
+        layouts = [list(expected[i][0])[:-1] for i in (0,2,3)]
+        plans = [[expected[0][1],0]] * len(rows)
+        plans[1:4] = [[expected[i][1],i-1] for i in (1,2,3)]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("unneeded ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value={"plans":{"layouts":layouts,"rows":plans}}) as probe:
+            actual = owner.project_output(rows)
+            probe.assert_called_once()
+            flag, operation, packet = probe.call_args.args
+            self.assertEqual(("--memory-probe","analysis-output"), (flag,operation))
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([[34,3,4,5,5,4], [34,3,5,5,5,4], [2,None,8,None,None,None],
+                              [None,None,4,None,None,None]], packet["records"][:4])
+            self.assertEqual([{"item":item,"size":cost} for item,cost in expected], actual[:4])
+            self.assertEqual(rows[-1]["id"], actual[-1]["item"]["id"])
+            self.assertEqual(len(rows), len(actual))
 
     def test_distinct_large_bindings_keep_case_null_scope_and_durable_replacements(self):
         from support import native_memory_analysis as owner

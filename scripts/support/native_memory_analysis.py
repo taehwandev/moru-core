@@ -231,7 +231,15 @@ def _compact_projection(packet):
     header = {"unicode": unicodedata.unidata_version, **packet}
     if not rows or not _oversized_ranking(header):
         return
-    if packet.get("sparse") and not packet.get("output"):
+    if not packet.get("sparse"):
+        # Already selected. Positions identify these rows, including duplicates.
+        # Only ranking needs identifiers and replacement order.
+        if all(type(value) is str for row in rows for value in row.values()):
+            packet.update(widths=True, columns=True, records=[
+                [len(encode_basestring(row[key])) if key in row else None for key in _OUTPUT_FIELDS]
+                for row in rows])
+        return
+    if not packet.get("output"):
         _encode_ordered_ids(rows)
         if len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
             _compact_bindings(packet)
@@ -262,22 +270,17 @@ def _pack_analysis_rows(packet):
     """Retain every position and replacement, even for rows without analysis."""
     if len(json.dumps({"unicode": unicodedata.unidata_version, **packet})) <= _MEMORY_PACKET_BYTES:
         return
-    listing = packet.get("sparse")
-    if listing and not packet.get("binding_codes"):
+    if not packet.get("binding_codes"):
         return
     packed = []
     for row in packet["records"]:
-        if type(row.get("id")) is not str:
+        if any(type(row.get(key)) is not str for key in ("id", "status", "scope", "review_on")):
             return
-        cells = [row["id"]]
-        if listing:
-            if any(type(row.get(key)) is not str for key in ("status", "scope", "review_on")):
-                return
-            cells.extend((row["status"], row["scope"], row["review_on"], row.get("replaces")))
-            binding = row.get("analysis")
-            if "analysis" in row and type(binding) is not dict:
-                return
-            cells.append(None if binding is None else [binding.get("question"), binding.get("context")])
+        cells = [row["id"], row["status"], row["scope"], row["review_on"], row.get("replaces")]
+        binding = row.get("analysis")
+        if "analysis" in row and type(binding) is not dict:
+            return
+        cells.append(None if binding is None else [binding.get("question"), binding.get("context")])
         if packet.get("widths"):
             if "id_width" not in row:
                 return

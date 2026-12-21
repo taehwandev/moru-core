@@ -13,6 +13,13 @@ const OUTPUT_FIELDS: [&str; 6] = ["id", "digest", "body", "source", "applies_whe
 
 pub(crate) struct MemoryAnalysis;
 
+#[derive(PartialEq)]
+enum Projection {
+    Text,
+    RankedWidths,
+    OutputColumns,
+}
+
 impl MemoryAnalysis {
     pub(crate) fn bound_projection(packet: &mut Value) -> Option<()> {
         if MemoryJson::projection_fits(packet) {
@@ -101,7 +108,7 @@ impl MemoryAnalysis {
     fn unpack(operation: &str, payload: &Value) -> Option<Value> {
         let listing = operation == "analysis-recall";
         let widths = payload.get("widths").is_some();
-        if !payload.get("packed")?.as_bool()? {
+        if !payload.get("packed")?.as_bool()? || payload.get("columns").is_some() {
             return None;
         }
         if listing {
@@ -161,21 +168,30 @@ impl MemoryAnalysis {
     fn output(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         let widths = object.contains_key("widths");
-        if object.len() != 2 + usize::from(widths)
+        let columns = object.contains_key("columns");
+        if object.len() != 2 + usize::from(widths) + usize::from(columns)
+            || (columns && (!widths || !object.get("columns")?.as_bool()?))
             || (widths && !object.get("widths")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
         }
+        let format = if columns {
+            Projection::OutputColumns
+        } else if widths {
+            Projection::RankedWidths
+        } else {
+            Projection::Text
+        };
         let mut packet = json!({});
         packet[if widths { "plans" } else { "rows" }] =
-            Self::projection(object.get("records")?.as_array()?.iter(), widths)?;
+            Self::projection(object.get("records")?.as_array()?.iter(), format)?;
         Self::bound_projection(&mut packet)?;
         (!packet.as_object()?.is_empty()).then_some(packet)
     }
 
     pub(crate) fn project_rows<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
-        Self::projection(records, false)
+        Self::projection(records, Projection::Text)
     }
 
     fn quoted_width(value: &Value) -> Option<usize> {
@@ -190,36 +206,56 @@ impl MemoryAnalysis {
         Some(size)
     }
 
-    fn projection<'a>(records: impl Iterator<Item = &'a Value>, widths: bool) -> Option<Value> {
+    fn projection<'a>(
+        records: impl Iterator<Item = &'a Value>,
+        format: Projection,
+    ) -> Option<Value> {
         let mut projected = Vec::with_capacity(records.size_hint().0);
         for row in records {
-            let row = row.as_object()?;
-            // A compact id still orders and links records, but only the
-            // original quoted character count can charge the display budget.
-            let id_width = if widths && row.contains_key("id_width") {
-                row.get("id")?.as_str()?;
-                Some(row.get("id_width")?)
-            } else {
+            let id_width = if format == Projection::OutputColumns {
+                if row.as_array()?.len() != OUTPUT_FIELDS.len() {
+                    return None;
+                }
                 None
+            } else {
+                let named = row.as_object()?;
+                if format == Projection::RankedWidths && named.contains_key("id_width") {
+                    named.get("id")?.as_str()?;
+                    named.get("id_width")
+                } else {
+                    None
+                }
             };
             let mut item = Map::new();
+            let mut keys = Vec::new();
             // Key quotes, colon-space and separator. Braces replace the final separator.
             let status = json!("candidate_only");
             let mut size = "analysis_status".len() + 6 + Self::quoted_width(&status)?;
-            for key in OUTPUT_FIELDS {
-                if let Some(value) = row.get(key) {
-                    let width = if widths && (key != "id" || id_width.is_some()) {
-                        let raw = if key == "id" { id_width? } else { value };
-                        usize::try_from(raw.as_u64()?).ok().filter(|&n| n >= 2)?
-                    } else {
+            for (index, key) in OUTPUT_FIELDS.into_iter().enumerate() {
+                let (value, quoted) = match format {
+                    Projection::OutputColumns => (row.get(index).filter(|v| !v.is_null()), false),
+                    Projection::RankedWidths if key == "id" => {
+                        (id_width.or(row.get(key)), id_width.is_none())
+                    }
+                    Projection::RankedWidths => (row.get(key), false),
+                    Projection::Text => (row.get(key), true),
+                };
+                if let Some(value) = value {
+                    let width = if quoted {
                         Self::quoted_width(value)?
+                    } else {
+                        usize::try_from(value.as_u64()?).ok().filter(|&n| n >= 2)?
                     };
                     size = size.checked_add(key.len() + 6)?.checked_add(width)?;
-                    item.insert(key.to_owned(), value.clone());
+                    if format == Projection::Text {
+                        item.insert(key.to_owned(), value.clone());
+                    } else {
+                        keys.push(key);
+                    }
                 }
             }
-            if widths {
-                projected.push(json!([size, item.keys().collect::<Vec<_>>()]));
+            if format != Projection::Text {
+                projected.push(json!([size, keys]));
             } else {
                 item.insert("analysis_status".to_owned(), status);
                 let mut entry = json!({"item":null,"size":size});
@@ -287,7 +323,7 @@ impl MemoryAnalysis {
         if output && !result.is_empty() {
             let selected = result.iter().map(|&i| &records[i]);
             if payload.get("widths").is_some() {
-                packet["plans"] = Self::projection(selected, true)?;
+                packet["plans"] = Self::projection(selected, Projection::RankedWidths)?;
                 Self::bound_projection(&mut packet)?;
             } else if let Some(rows) = Self::project_rows(selected) {
                 packet["rows"] = rows;

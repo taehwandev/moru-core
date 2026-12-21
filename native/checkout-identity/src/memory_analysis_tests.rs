@@ -245,6 +245,35 @@ fn compact_analysis_reuses_ordered_fields_for_store_indices_and_output_only() {
 }
 
 #[test]
+fn output_columns_match_original_character_costs_without_ranking_or_ids() {
+    let rows = json!([{"id":"한😀","source":"x"}, {"id":"한😀","body":"\u{0}"},
+                      {"id":""}, {"body":"\n"}, {}]);
+    let projected = MemoryAnalysis::project_rows(rows.as_array().unwrap().iter()).unwrap();
+    let expected = MemoryAnalysis::plans(&projected).unwrap();
+    let input = json!({"unicode":MemoryTerms::version(), "widths":true, "columns":true,
+        "records":[[4,null,null,3,null,null], [4,null,8,null,null,null],
+                   [2,null,null,null,null,null], [null,null,4,null,null,null],
+                   [null,null,null,null,null,null]]});
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-output", p);
+    assert_eq!(run(&input), Some(json!({"plans":expected})));
+    assert!(MemoryAnalysis::evaluate("analysis-recall", &input).is_none());
+    for (path, bad) in [
+        ("/columns", json!(false)),
+        ("/widths", json!(false)),
+        ("/records/1", json!([4])),
+        ("/records/0/0", json!("id")),
+        ("/records/1/2", json!(true)),
+        ("/records/2/0", json!(1)),
+        ("/records/3/2", json!(u64::MAX)),
+        ("/records/4", json!({"id":"x"})),
+    ] {
+        let mut invalid = input.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+}
+
+#[test]
 fn large_width_reply_shares_layouts_without_collapsing_costs_or_row_positions() {
     let mut records = vec![json!(["0", 34, 3, 4, 5, 5, 4]); 18_000];
     records[1][1] = json!(35);
