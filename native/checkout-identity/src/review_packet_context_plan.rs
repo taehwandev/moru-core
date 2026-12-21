@@ -83,6 +83,13 @@ impl ReviewPacketContextPlan {
         Some(json!({"helpers": found}))
     }
 
+    fn target(call: &Value) -> Option<(bool, &str)> {
+        let [member, target] = call.as_array()?.as_slice() else {
+            return None;
+        };
+        Some((member.as_bool()?, target.as_str()?))
+    }
+
     fn direct_helpers<'a>(payload: &'a Value, calls: &'a [Value]) -> Option<Value> {
         let (functions, indexed) = match (payload.get("func_names"), payload.get("func_keys")) {
             (Some(names), None) => (names.as_array()?, false),
@@ -128,14 +135,24 @@ impl ReviewPacketContextPlan {
             available.remove(&key);
             groups.push((key.0, candidates.as_array()?));
         }
+        let table = match payload.get("call_targets") {
+            Some(rows) if indexed => Some(
+                rows.as_array()?
+                    .iter()
+                    .map(Self::target)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Some(_) => return None,
+            None => None,
+        };
         let mut found = Vec::new();
         for (owner, candidates) in groups {
             for call in candidates {
-                let [member, target] = call.as_array()?.as_slice() else {
-                    return None;
+                let (member, target) = match &table {
+                    Some(rows) => *rows.get(usize::try_from(call.as_u64()?).ok()?)?,
+                    None => Self::target(call)?,
                 };
-                let target = target.as_str()?;
-                let scope = match member.as_bool()? {
+                let scope = match member {
                     true if owner == 0 => continue,
                     true => owner,
                     false => 0,
@@ -259,6 +276,28 @@ mod tests {
         let mut mixed = request;
         mixed["func_names"] = json!([]);
         assert!(ReviewPacketContextPlan::plan(&mixed).is_none());
+    }
+
+    #[test]
+    fn shared_targets_resolve_against_each_receiver_in_traversal_order() {
+        let payload = json!({
+            "mode": "helpers",
+            "func_keys": [[1,"run"], [2,"run"], [1,"step"], [2,"step"], [0,"step"], [0,"unused"]],
+            "call_targets": [[true,"step"], [false,"step"], [false,"unused"]],
+            "calls": [[1,[0,1,0,2]], [0,[0,1]], [5,[]]]
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&payload),
+            Some(json!({"helper_slots":[3,4,2]}))
+        );
+        for bad in [json!(-1), json!(3), json!(true), json!([true, "step"])] {
+            let mut broken = payload.clone();
+            broken["calls"][1][1][1] = bad;
+            assert!(ReviewPacketContextPlan::plan(&broken).is_none());
+        }
+        let mut invalid = payload;
+        invalid["call_targets"][2] = json!([0, "unused"]);
+        assert!(ReviewPacketContextPlan::plan(&invalid).is_none());
     }
 
     #[test]

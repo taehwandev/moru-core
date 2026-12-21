@@ -539,6 +539,38 @@ class ReviewPacketTest(unittest.TestCase):
                              [(1, "step"), (0, "shared"), (2, "step")])
             self.assertEqual(payload["calls"][-1], [names.index(changed[2]), []])
 
+    def test_nested_calls_share_target_table_without_sharing_resolved_helpers(self):
+        import agent_review_packet_context as context
+
+        source = ("class C:\n    def step(self): pass\n    def run(self):\n        self.step()\n"
+                  "        def inner():\n            step()\n            def leaf():\n                "
+                  + "step();" * 22000 +
+                  "\nclass D:\n    def step(cls): pass\n    def run(cls): cls.step()\ndef step(): pass\n")
+        self.assertLess(len(source.encode()), 256 * 1024)
+        index = context.ReviewContext.index(source)
+        owners = ["C.run", "C.run.inner", "C.run.inner.leaf", "D.run"]
+        names = [name for name in index if name not in ("C", "D")]
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = context.ReviewContext.helpers(index, owners)
+        self.assertEqual(expected, ["C.step", "step", "D.step"])
+        slots = [names.index(name) for name in expected]
+        for reply in (slots, [names.index("D.run")], [False], [slots[0]] * 2, None):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value={"helper_slots": reply}) as probe,
+                  patch.object(context, "_local_helpers", wraps=context._local_helpers) as fallback):
+                self.assertEqual(context.ReviewContext.helpers(index, owners), expected)
+            self.assertEqual(fallback.call_count, int(reply is not slots))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertEqual(payload["call_targets"], [(True, "step"), (False, "step")])
+            self.assertEqual(payload["calls"], [
+                [names.index("C.run"), [0] + [1] * 22001],
+                [names.index("C.run.inner"), [1] * 22001],
+                [names.index("C.run.inner.leaf"), [1] * 22000],
+                [names.index("D.run"), [0]],
+            ])
+
     def test_oversized_definition_names_use_sorted_slots_and_recover_bad_selections(self):
         import agent_review_packet_context as context
 
