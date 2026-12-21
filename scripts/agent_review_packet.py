@@ -326,7 +326,9 @@ class ReviewPacket:
         targets = [(f"paths[{number}]", rel) for number, rel in enumerate(paths)]
         targets += [(f"contexts[{number}]", rel) for number, (rel, _) in enumerate(specs)]
         head, loaded = _guard_and_load_targets(root, targets)
-        files, fixed, diffs, changed, helpers, extra, seen, selections = [], [], [], [], [], [], set(), {}
+        files, fixed, diffs, sources, selections = [], [], [], [], {}
+        context_files = {rel for rel, _ in specs}
+        context_rows = {}
         for rel in paths:
             entry, current, previous, reason = loaded[rel]
             files.append(dict(entry, role="selected"))
@@ -338,7 +340,9 @@ class ReviewPacket:
                 fixed.append(_omit("diff", rel, "no_changes"))
                 continue
             diff, index, names, unindexed = _changed_context(rel, current, old, new)
-            diffs.append(("diffs", {"path": rel, "base": "HEAD", "lines": diff}, _omit("diff", rel, _TOO_BIG)))
+            diffs.append({"path": rel, "base": "HEAD", "lines": diff})
+            if rel in context_files:
+                context_rows[rel] = (index, new)
             if index is None:
                 fixed.append(_omit("definition", rel, "unsupported_syntax" if rel.endswith(".py") else "unsupported_language"))
                 continue
@@ -346,33 +350,31 @@ class ReviewPacket:
                 fixed.append(_omit('definition', rel, 'outside_indexed_definition'))
             called = _Context.helpers(index, names)
             selections[rel] = [*names, *called]
-            for name, role, bucket in [(n, "changed", changed) for n in names] + [(n, "helper", helpers) for n in called]:
-                seen.add((rel, name))
-                section = _Context.section(rel, name, index[name], new, role)
-                bucket.append(("definitions", section, _omit("definition", rel, _TOO_BIG, name)))
+            for role, selected in (("changed", names), ("helper", called)):
+                sources.extend(_Context.section(rel, name, index[name], new, role) for name in selected)
         for rel, symbol in specs:
             entry, current, _, reason = loaded[rel]
             if all(item["path"] != rel for item in files):
                 files.append(dict(entry, role="context"))
-            index = _Context.index(current) if current is not None else None
+            if rel not in context_rows:
+                context_rows[rel] = (_Context.index(current) if current is not None else None, None)
+            index, rows = context_rows[rel]
             if index is None or symbol not in index:
                 why = reason if current is None else "unsupported_syntax" if index is None else "symbol_not_found"
                 fixed.append(_omit("context", rel, why, symbol))
-            elif (rel, symbol) not in seen:
-                seen.add((rel, symbol))
-                section = _Context.section(rel, symbol, index[symbol], _source_lines(current)[0], "context")
-                extra.append(("contexts", section, _omit("context", rel, _TOO_BIG, symbol)))
+            else:
+                if rows is None:
+                    rows = _source_lines(current)[0]
+                    context_rows[rel] = (index, rows)
+                sources.append(_Context.section(rel, symbol, index[symbol], rows, "context"))
         contracts, gaps = _collect_contracts(root, head, loaded, files, selections)
         fixed += gaps
         finding_items, re_review, finding_omissions = _packet_findings(
-            root, head, loaded, files, findings, {item[1]["path"] for item in diffs}
+            root, head, loaded, files, findings, {item["path"] for item in diffs}
         )
         fixed += finding_omissions
-        groups = {
-            "diffs": diffs, "findings": finding_items, "contexts": extra,
-            "contract_excerpts": contracts,
-            "changed": changed, "helpers": helpers,
-        }
+        groups = {"diffs": diffs, "findings": finding_items, "source_excerpts": sources,
+                  "contract_excerpts": contracts}
         packet = {"schema_version": _SCHEMA_VERSION, "kind": "review_packet", "context_only": True, "no_execution": True,
                   "notice": _NOTICE, "head": head, "max_bytes": max_bytes, "files": files, "diffs": [], "definitions": [],
                   "contexts": [], 'contracts': [], "findings": [], "checks": {"provenance": _RECORDED, "items": recorded},
@@ -383,9 +385,7 @@ class ReviewPacket:
         try:
             result = _Assembly.build_native(packet, groups, fixed, render_output=render_output)
             if result is None:
-                groups = {**groups, "contracts": [
-                    ("contracts", s, _omit("contract", s["path"], _TOO_BIG, s["symbol"]))
-                    for s in _group_contract_sections(contracts)]}
+                groups = _fallback_groups(diffs, finding_items, sources, contracts)
                 pending = _Assembly.prioritize(groups, fixed)
                 result = _Assembly.build(packet, pending, fixed, ReviewPacket.render)
             if render_output and isinstance(result, dict):
@@ -404,6 +404,27 @@ class ReviewPacket:
                 return reply["text"]
         return json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1, allow_nan=False) + "\n"
 
+
+
+def _fallback_groups(diffs, findings, sources, contracts):
+    groups = {
+        "diffs": [("diffs", d, _omit("diff", d["path"], _TOO_BIG)) for d in diffs],
+        "findings": [("findings", f, _omit("finding", f["file"], _TOO_BIG, f["id"])) for f in findings],
+        "contracts": [("contracts", s, _omit("contract", s["path"], _TOO_BIG, s["symbol"]))
+                      for s in _group_contract_sections(contracts)],
+        "changed": [], "helpers": [], "contexts": [],
+    }
+    seen = set()
+    for section in sources:
+        key = section["path"], section["symbol"]
+        role = section["role"]
+        if role == "context" and key in seen:
+            continue
+        seen.add(key)
+        target = {"changed": "changed", "helper": "helpers", "context": "contexts"}[role]
+        kind = "context" if role == "context" else "definition"
+        groups[target].append((kind + "s", section, _omit(kind, key[0], _TOO_BIG, key[1])))
+    return groups
 
 
 def _collect_contracts(root, head, loaded, files, selections):
@@ -492,8 +513,7 @@ def _packet_findings(root, head, loaded, files, raw_findings, diff_paths):
     if len(raw_findings) > _MAX_CHECKS:
         omissions.append({"kind": "finding", "path": "", "reason": "finding_count_budget",
                           "count": len(raw_findings) - _MAX_CHECKS})
-    pending = [("findings", entry, _omit("finding", entry["file"], _TOO_BIG, entry["id"])) for entry in entries]
-    return pending, summary, omissions
+    return entries, summary, omissions
 
 
 def _read_bounded_json(path_str: str):

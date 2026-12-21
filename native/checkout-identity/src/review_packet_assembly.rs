@@ -150,6 +150,7 @@ impl ReviewPacketAssembly {
         }
         let mut fixed = input.get("fixed")?.as_array()?.clone();
         if let Some(groups) = input.get_mut("groups") {
+            prepare_evidence(groups)?;
             let fields = groups.as_object_mut()?;
             if let Some(rows) = fields.remove("contract_excerpts") {
                 if fields.contains_key("contracts") {
@@ -206,6 +207,49 @@ impl ReviewPacketAssembly {
             Some(json!({"packet": packet}))
         }
     }
+}
+
+// A legacy caller supplies six groups of prepared triples. New callers send
+// admitted bodies in source order, with explicit contexts after definitions.
+fn prepare_evidence(groups: &mut Value) -> Option<()> {
+    if groups.get("source_excerpts").is_none() {
+        return Some(());
+    }
+    if groups.as_object()?.len() != 4 || groups.get("contract_excerpts").is_none() {
+        return None;
+    }
+    for (bucket, kind, file) in [("diffs", "diff", "path"), ("findings", "finding", "file")] {
+        for row in groups.get_mut(bucket)?.as_array_mut()? {
+            let mut omission = json!({"kind":kind, "path":row.get(file)?.as_str()?,
+                "reason":"exceeds_max_bytes"});
+            if bucket == "findings" {
+                omission["symbol"] = json!(row.get("id")?.as_str()?);
+            }
+            *row = Value::Array(vec![json!(bucket), row.take(), omission]);
+        }
+    }
+    let mut excerpts = groups.as_object_mut()?.remove("source_excerpts")?;
+    let (mut changed, mut helpers, mut contexts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen = HashSet::new();
+    for row in excerpts.as_array_mut()? {
+        let path = row.get("path")?.as_str()?;
+        let symbol = row.get("symbol")?.as_str()?;
+        let first = seen.insert((path.to_owned(), symbol.to_owned()));
+        let (target, kind, bucket) = match row.get("role")?.as_str()? {
+            "changed" => (&mut changed, "definition", "definitions"),
+            "helper" => (&mut helpers, "definition", "definitions"),
+            "context" if !first => continue,
+            "context" => (&mut contexts, "context", "contexts"),
+            _ => return None,
+        };
+        let omission =
+            json!({"kind":kind, "path":path, "symbol":symbol, "reason":"exceeds_max_bytes"});
+        target.push(Value::Array(vec![json!(bucket), row.take(), omission]));
+    }
+    groups["changed"] = Value::Array(changed);
+    groups["helpers"] = Value::Array(helpers);
+    groups["contexts"] = Value::Array(contexts);
+    Some(())
 }
 
 fn prioritize<'a>(input: &'a Value, fixed: &mut Vec<Value>) -> Option<Vec<Section<'a>>> {
@@ -345,6 +389,35 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_drops_only_covered_contexts_and_builds_omissions_before_priority() {
+        let mut groups = json!({
+            "contract_excerpts": [],
+            "diffs": [{"path":"app"}],
+            "findings": [{"file":"review", "id":"f1", "state":"open"}],
+            "source_excerpts": [
+                {"path":"app", "symbol":"a", "role":"changed"},
+                {"path":"app", "symbol":"b", "role":"helper"},
+                {"path":"app", "symbol":"b", "role":"context"},
+                {"path":"other", "symbol":"b", "role":"context"}
+            ]
+        });
+        let mut invalid = groups.clone();
+        invalid["source_excerpts"][0]["role"] = json!("unknown");
+        assert!(prepare_evidence(&mut invalid).is_none());
+        prepare_evidence(&mut groups).unwrap();
+        assert_eq!(groups["contexts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            groups["contexts"][0][2],
+            json!({"kind":"context", "symbol":"b",
+            "path":"other","reason":"exceeds_max_bytes"})
+        );
+        assert_eq!(groups["changed"][0][0], "definitions");
+        assert_eq!(groups["helpers"][0][2]["kind"], "definition");
+        assert_eq!(groups["findings"][0][2]["symbol"], "f1");
+        assert!(groups["diffs"][0][2].get("symbol").is_none());
+    }
 
     #[test]
     fn prioritize_before_counting_and_keep_stable_omissions() {

@@ -33,8 +33,9 @@ class AssemblyTests(unittest.TestCase):
                     return None
                 calls.append(protocol)
                 self.assertNotIn("pending", payload)
-                self.assertEqual(len(payload["groups"]["changed"]), 130)
-                self.assertEqual(payload["groups"]["findings"][0][1]["id"], "check")
+                self.assertEqual([row["role"] for row in payload["groups"]["source_excerpts"]],
+                                 ["changed"] * 130 + ["context"])
+                self.assertEqual(payload["groups"]["findings"][0]["id"], "check")
                 self.assertFalse(any(o["reason"] == "section_count_budget" for o in payload["fixed"]))
                 return reply
 
@@ -50,6 +51,30 @@ class AssemblyTests(unittest.TestCase):
                  for index, state in enumerate(("resolved", "open", "resolved", "stale"))]
         groups = dict(diffs=[], findings=items, contexts=[], contracts=[], changed=[], helpers=[])
         self.assertEqual([row[2]["symbol"] for row in ReviewAssembly.prioritize(groups, [])], [1, 3, 0, 2])
+
+    def test_explicit_contexts_share_selected_source_and_skip_changed_and_helper_duplicates(self):
+        options = dict(contexts=["app.py:Service.run", "app.py:helper", "app.py:unrelated",
+                                 "fixtures.py:Fixture.make", "fixtures.py:Fixture"])
+        with patch.object(NativeProbe, "request", return_value=None):
+            expected = ReviewPacket.build(self.root, ["app.py"], **options)
+        self.assertEqual([s["symbol"] for s in expected["contexts"]], ["unrelated", "Fixture.make", "Fixture"])
+        self.assertEqual([s["role"] for s in expected["definitions"]], ["changed", "helper", "helper"])
+        for reply in ({"packet": expected}, None, {"packet": {"schema_version": 0}}):
+            def respond(_, action, payload):
+                if action == "assemble":
+                    groups = payload["groups"]
+                    self.assertEqual(groups["diffs"], expected["diffs"])
+                    self.assertEqual([s["symbol"] for s in groups["source_excerpts"][3:]],
+                                     [s.split(":")[1] for s in options["contexts"]])
+                    return reply
+                return None
+
+            with (patch.object(NativeProbe, "request", side_effect=respond) as request,
+                  patch("agent_review_packet._fallback_groups", wraps=fixture.packet_module._fallback_groups) as fallback):
+                actual = ReviewPacket.build(self.root, ["app.py"], **options)
+            self.assertEqual(actual, expected)
+            self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+            self.assertEqual(sum(c.args[1] == "normalize-lines" for c in request.call_args_list), 2)
 
     def test_added_source_is_not_repeated_when_whole_diff_is_kept(self):
         self.write('new.py', 'def new():\n    return "single-source-marker"\n')
