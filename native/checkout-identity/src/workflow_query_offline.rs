@@ -52,7 +52,7 @@ fn markdown_scores(deferred: &Value, bases: &[Value]) -> Option<Vec<(String, i64
             return None;
         }
         let index = usize::try_from(row.get(0)?.as_u64()?).ok()?;
-        texts.push(doc.get("markdown")?.as_str()?);
+        texts.push(doc.get("markdown")?);
         metadata.push((
             doc.get("description")?.as_str()?,
             bases.get(index)?.as_i64()?,
@@ -199,6 +199,28 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn sparse_runs_score_after_frontmatter_and_keep_the_last_heading() {
+        let prefix = "한".repeat(2000);
+        let mut input = json!({
+            "ordered_scores":[0,4], "facet_slots":[], "limit":1,
+            "deferred":{"raw":[["x"],2],"expanded":[[],1],
+                "fields":[[0,{"description":"","markdown":{"segments":[
+                    format!("---\n{prefix}"), format!("# X\n---\n{prefix}"), "# Late\n## X"
+                ]}}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({
+                "ranked":[[0,[]]], "scores":[4], "titles":["Late"]
+            })
+        );
+        for invalid in [json!([]), json!(["# X", false]), json!([null]), json!("x")] {
+            input["deferred"]["fields"][0][1]["markdown"]["segments"] = invalid;
+            assert!(super::select(input.clone()).is_none());
+        }
     }
 
     #[test]

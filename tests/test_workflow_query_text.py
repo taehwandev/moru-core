@@ -71,7 +71,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             root = Path(directory)
             paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
             for _, path in paths:
-                path.write_text("# X\n" + "y" * (128 * 1024))
+                path.write_text("# X\n#### " + "y" * (128 * 1024))
             stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
             stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
             stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
@@ -81,6 +81,56 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             self.assertEqual([(r["path"], r["score"]) for r in rows], [(n, 6) for n, _ in paths])
             fields = probe.call_args.args[2]["deferred"]["fields"]
             self.assertEqual([i for i, row in fields if isinstance(row, dict)], [0])
+
+    def test_contiguous_body_uses_only_the_remaining_rank_budget(self):
+        import workflow_search as search
+
+        text = "# X\n" + "y" * (128 * 1024)
+        rows = [({"path": str(i), "description": "", "score": 0}, text) for i in range(3)]
+        deferred = {}
+        self.assertEqual(len(list(search._scored_offline_rows(rows, [], [], deferred))), 3)
+        self.assertEqual(deferred[0], text)
+        for i in (1, 2):
+            self.assertEqual(deferred[i], {"segments": ["# X\n" + "y" * 2000]})
+        self.assertIsNone(search._rank_markdown(text, 2000))
+        self.assertIsNone(search._rank_markdown("## " + text, 2000))
+        self.assertIsNone(search._rank_markdown("## " + "x" * 3000, 3000))
+
+    def test_oversized_plain_runs_preserve_frontmatter_and_late_headers_at_selection(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            long_run = "한" * (search._OFFLINE_BATCH_CHARS + 1)
+            texts = [
+                "---\n" + long_run + "\n# X\n\u001c---\u2003\n\n" + long_run + "\n# Late\n## X",
+                "X" + long_run + "\n## X\n# B\n# X",
+                "---\n" + long_run + "\n# X",
+            ]
+            for (_, path), source in zip(paths, texts):
+                path.write_text(source, encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
+            args = (root, ["x"], [], [], {"c.md": 1}, 3)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in expected], [("B", 6), ("Late", 4), ("", 1)])
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            valid = {"ranked": [[1, []], [0, []], [2, []]], "scores": [4, 6, 1], "titles": ["Late", "B", ""]}
+            for reply in (valid, None, {**valid, "titles": ["partial"]}):
+                with patch.object(search.NativeProbe, "request", side_effect=[
+                    {"scored": [None] * 3}, {"selected": reply},
+                ]) as probe, patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as recover:
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+                self.assertEqual(recover.call_count, 0 if reply is valid else 3)
+                self.assertEqual([call.args[1] for call in probe.call_args_list],
+                                 ["extract-offline-files", "select-offline"])
+                payload = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                for i, row in payload["deferred"]["fields"]:
+                    restored = "\n".join(row["markdown"]["segments"])
+                    self.assertEqual(search._python_offline_fields(restored), search._python_offline_fields(texts[i]))
 
     def test_python_read_text_scores_in_place_without_replaying_the_batch(self):
         import workflow_search as search

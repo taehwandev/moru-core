@@ -12,8 +12,20 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
         .as_array()?
         .iter()
         .map(|text| {
-            text.as_str()
-                .map(|s| Value::Array(Vec::from(extract(s).map(Value::String))))
+            let row = if let Some(source) = text.as_str() {
+                extract([source])
+            } else {
+                let parts = text.get("segments")?.as_array()?;
+                if text.as_object()?.len() != 1 || parts.is_empty() {
+                    return None;
+                }
+                let segments = parts
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?;
+                extract(segments)
+            };
+            Some(Value::Array(Vec::from(row.map(Value::String))))
         })
         .collect::<Option<Vec<_>>>()?;
     let count = fields.len();
@@ -27,14 +39,17 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
     }
 }
 
-fn extract(text: &str) -> [String; 3] {
+fn extract<'a>(segments: impl IntoIterator<Item = &'a str>) -> [String; 3] {
     let mut title = "";
     let mut headings = Vec::new();
     let mut body = String::new();
     let mut remaining = 2000;
     let mut first_body = true;
     let mut frontmatter = false;
-    for (index, line) in text.split('\n').enumerate() {
+    // A boundary resumes at the start of a line. Keep the same title,
+    // frontmatter state and body budget throughout all retained spans.
+    let lines = segments.into_iter().flat_map(|part| part.split('\n'));
+    for (index, line) in lines.enumerate() {
         if index == 0 && strip(line) == "---" {
             frontmatter = true;
         } else if frontmatter {
@@ -97,13 +112,13 @@ mod tests {
             "\u{1c}---\u{1f}\n# metadata\n---\n# \u{2003}\n# Title\n## Heading\n# Body\n{}",
             "한".repeat(2000)
         );
-        let [title, headings, body] = extract(&text);
+        let [title, headings, body] = extract([text.as_str()]);
         assert_eq!(title, "Title");
         assert_eq!(headings, "Heading");
         assert_eq!(body, format!("# Body {}", "한".repeat(1993)));
-        assert_eq!(extract("---\n# hidden"), ["", "", ""]);
+        assert_eq!(extract(["---\n# hidden"]), ["", "", ""]);
         let late = format!("\n{}\n## late\n# Last", "한".repeat(2000));
-        let [title, headings, body] = extract(&late);
+        let [title, headings, body] = extract([late.as_str()]);
         assert_eq!((title.as_str(), headings.as_str()), ("Last", "late"));
         assert_eq!(body, format!(" {}", "한".repeat(1999)));
     }

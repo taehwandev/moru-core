@@ -33,6 +33,7 @@ _CONCERN_RANK_BASE = 80
 _CONCERN_RANK_STEP = 5
 _OFFLINE_BATCH_CHARS = 256 * 1024
 _OFFLINE_EXTRACT_CHARS = 32 * 1024
+_OFFLINE_BODY_CHARS = 2000
 _OFFLINE_READ_DOCS = 16
 _SEARCH_PRUNED_DIRECTORIES = frozenset({
     *PRUNED_DIRECTORIES,
@@ -270,7 +271,7 @@ def _legacy_search_docs(
                 for index, names in selected
             ]
         for index, fields in deferred.items():
-            if isinstance(fields, str):
+            if isinstance(fields, (str, dict)):
                 fields = _recover_markdown(scored[index], fields)
             scored[index]["score"] += _offline_field_score(fields, raw_terms, expanded_terms)
     facets = [(name, paths.union(CONCERNS.get(name, ()))) for name, paths in facets]
@@ -311,7 +312,7 @@ def _offline_rank_payload(scored, facets, limit):
 
 def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms):
     payload = _offline_rank_payload(scored, facets, limit)
-    documents = [i for i, fields in deferred.items() if isinstance(fields, str)]
+    documents = [i for i, fields in deferred.items() if isinstance(fields, (str, dict))]
     if deferred:
         if "ordered_scores" not in payload:
             return None
@@ -321,7 +322,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
             **_offline_terms(raw_terms, expanded_terms),
             "fields": [
                 (i, {"markdown": fields, "description": scored[i]["description"]}
-                 if isinstance(fields, str) else [s.lower() for s in fields])
+                 if isinstance(fields, (str, dict)) else [s.lower() for s in fields])
                 for i, fields in deferred.items()
             ],
         }
@@ -501,10 +502,37 @@ def _python_offline_fields(text):
             headings.append(line.lstrip("#").strip())
         else:
             body_lines.append(line)
-    return title, " ".join(headings), " ".join(body_lines)[:2000]
+    return title, " ".join(headings), " ".join(body_lines)[:_OFFLINE_BODY_CHARS]
+
+
+def _rank_markdown(text, budget):
+    if len(text) <= budget and (text.isascii() or len(text) <= _OFFLINE_EXTRACT_CHARS):
+        return text, len(text)
+    # Preserve every possible structural line verbatim. Within each ordinary
+    # run a newline contributes one body space, so after a full body prefix
+    # no remaining character in that run can affect extraction. The Rust
+    # reader decides frontmatter, title and heading roles across segments.
+    start, end, cost = 0, _OFFLINE_BODY_CHARS, 0
+    segments = []
+    if budget >= _OFFLINE_BODY_CHARS:
+        for marker in re.finditer(r"(?m)^(?:#|[^\S\n]*---)[^\n]*", text):
+            if marker.start() > end + 1:
+                cost += end - start + 4
+                if cost > budget:
+                    return None
+                segments.append(text[start:end])
+                start = marker.start()
+            end = marker.end() + 1 + _OFFLINE_BODY_CHARS
+        cost += min(end, len(text)) - start + 4
+        if cost <= budget and cost < len(text):
+            segments.append(text[start:end])
+            return {"segments": segments}, cost
+    return (text, len(text)) if len(text) <= budget else None
 
 
 def _recover_markdown(item, text):
+    if isinstance(text, dict):
+        text = "\n".join(text["segments"])
     title, headings, body = _python_offline_fields(text)
     item["title"] = title
     return item["description"], title, headings, body
@@ -517,15 +545,18 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     seen_final = False
     for index, (item, fields) in enumerate(rows):
         if isinstance(fields, str):
-            cost = len(fields) + len(item["description"]) + 32
-            if deferred is not None and held + size + cost <= _OFFLINE_BATCH_CHARS:
+            overhead = len(item["description"]) + 32
+            budget = _OFFLINE_BATCH_CHARS - held - size - overhead
+            prepared = _rank_markdown(fields, budget) if deferred is not None else None
+            if prepared is not None:
                 # Flush older slots first to keep ordinal and budget accounting.
                 if batch:
                     yield from _hold_for_ranking(batch, index, deferred)
                     batch = []
-                held += size + cost
+                document, cost = prepared
+                held += size + overhead + cost
                 size = 0
-                deferred[index] = fields
+                deferred[index] = document
                 seen_final = True
                 yield item
                 continue
