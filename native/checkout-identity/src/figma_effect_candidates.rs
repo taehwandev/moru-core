@@ -17,7 +17,7 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
     let mut positions = HashMap::new();
     let mut groups: Vec<Candidate> = Vec::new();
     let mut source_bytes = 0;
-    for node in nodes {
+    for (node, weight) in Paint::observations(nodes)? {
         node.as_object()?;
         let effects = Paint::items(&node["effects"])?;
         if effects.is_empty() {
@@ -43,7 +43,7 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
                 });
             }
             let group = &mut groups[index];
-            group.count += 1;
+            group.count += weight;
             if !source.is_empty() && group.sources.len() < 5 && !group.sources.contains(&source) {
                 source_bytes += source.len();
                 if source_bytes > 1024 * 1024 {
@@ -70,4 +70,48 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
             })
             .collect(),
     )
+}
+
+#[test]
+fn repeated_effects_preserve_ties_multiplicity_and_sample_limits() {
+    use serde_json::json;
+    let mut templates = Vec::new();
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        templates.push(
+            json!({"name":name,"effects":[{"type":"LAYER_BLUR","radius":2},
+            {"type":"LAYER_BLUR","radius":2},{"type":"HIDDEN","visible":false}]}),
+        );
+    }
+    templates.push(json!({"name":"g","effects":[{"type":"BACKGROUND_BLUR"}]}));
+    let mut order = vec![0usize, 1, 0, 2, 3, 4, 5];
+    order.extend([6; 14]);
+    let expanded: Vec<_> = order
+        .iter()
+        .map(|i| Value::from(templates[*i].clone()))
+        .collect();
+    let packet = Value::from(json!(["paint-templates", templates, order]));
+    let render = |nodes: &[Value]| {
+        PythonJson::render(&Value::Array(summarize(nodes).unwrap()), false, false).unwrap()
+    };
+    assert_eq!(render(packet.as_array().unwrap()), render(&expanded));
+}
+
+#[test]
+fn invalid_templates_never_drop_or_reorder_effects() {
+    use serde_json::json;
+    for order in [
+        json!([1, 0, 0]),
+        json!([0, 0, 0]),
+        json!([0, 1, 2]),
+        json!([0, 1, true]),
+        json!([0, 1, -1]),
+        json!([0, 1, 0.0]),
+        json!(vec![0; 32001]),
+    ] {
+        let packet = Value::from(json!(["paint-templates", [{}, {}], order]));
+        assert!(summarize(packet.as_array().unwrap()).is_none());
+    }
+    let invalid = Value::from(json!(["paint-templates",[{"effects":[
+        {"type":"DROP_SHADOW","offset":null}]}],[0,0]]));
+    assert!(summarize(invalid.as_array().unwrap()).is_none());
 }

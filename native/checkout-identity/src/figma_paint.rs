@@ -116,6 +116,39 @@ fn gradient(paint: &Value, kind: &str) -> Option<Value> {
 pub(super) struct Paint;
 
 impl Paint {
+    /// Identical nodes contribute new counts but no new sources or bindings.
+    /// First-use order is the tie breaker for every candidate distribution.
+    pub(super) fn observations(nodes: &[Value]) -> Option<impl Iterator<Item = (&Value, usize)>> {
+        let mut weights = Vec::<usize>::new();
+        let rows = if let [Value::String(tag), Value::Array(templates), Value::Array(order)] = nodes
+        {
+            if tag != "paint-templates" || order.len() > 32000 || templates.len() >= order.len() {
+                return None;
+            }
+            for slot in order {
+                let Value::Number(Number::Integer(text)) = slot else {
+                    return None;
+                };
+                let index = text.parse::<usize>().ok()?;
+                if index == weights.len() && index < templates.len() {
+                    weights.push(0);
+                }
+                *weights.get_mut(index)? += 1;
+            }
+            if weights.len() != templates.len() || templates.iter().any(|node| !node.is_object()) {
+                return None;
+            }
+            templates.as_slice()
+        } else {
+            nodes
+        };
+        Some(
+            rows.iter()
+                .enumerate()
+                .map(move |(i, node)| (node, weights.get(i).copied().unwrap_or(1))),
+        )
+    }
+
     pub(super) fn items(value: &Value) -> Option<&[Value]> {
         if !PythonJson::truthy(value) {
             return Some(&[]);

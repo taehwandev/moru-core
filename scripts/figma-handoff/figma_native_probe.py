@@ -236,10 +236,38 @@ def _inventory_text(rows):
     return _summary_text({"templates": templates, "order": order, "ids": ids})
 
 
+def _paint_templates(nodes):
+    """Share identical ordered JSON, including names and numeric types."""
+    if type(nodes) is not list or not nodes or len(nodes) > 32000:
+        return None
+    templates, slots, order = [], {}, []
+    remaining = 1024 * 1024
+    for node in nodes:
+        if type(node) is not dict:
+            return None
+        signature = _summary_text(node)
+        if signature is None:
+            return None
+        index = slots.setdefault(signature, len(templates))
+        if index == len(templates):
+            remaining -= len(signature)
+            if remaining < 0:
+                return None
+            templates.append(node)
+        order.append(index)
+    if len(templates) == len(nodes):
+        return None
+    # Older readers require every node to be an object and decline this tag.
+    return ["paint-templates", templates, order]
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
     kind, payload = value
+    if kind == "effects":
+        batch = _paint_templates(payload)
+        return _summary_text([kind, batch]) if batch is not None else None
     if kind == "prototype-links":
         if type(payload) is not list or len(payload) != 4:
             return None
