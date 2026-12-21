@@ -287,6 +287,7 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.assertIsNone(_layout_sources(docs, paths, rows, rendered))
 
     def test_combined_layout_inventory_and_invalid_receipts(self) -> None:
+        from copy import deepcopy
         import figma_layout_analysis as layout
         from figma_visibility_analysis import _build_inventory_reference
 
@@ -295,9 +296,13 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         rows = layout._summarize_layout_nodes_reference(docs)
         inventory = _build_inventory_reference(rows)
         reply = {"layout_nodes_json": json.dumps(rows), "inventory_json": json.dumps(inventory)}
-        with patch.object(layout, "_probe", return_value=reply) as probe:
+        projected = deepcopy(docs)
+        del projected[0]["children"][0]["children"][0]["characters"]
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}), patch.object(
+                layout, "_probe", return_value=reply) as probe:
             self.assertEqual((rows, inventory), layout.LayoutAnalysis.layout_inventory(docs))
-            probe.assert_called_once_with("figma-layout-nodes", {"documents": docs}, layout.__file__)
+            probe.assert_called_once_with("figma-layout-nodes", {"documents": projected}, layout.__file__)
+            self.assertEqual(self.instance["children"][0]["characters"], "Hello")
         for invalid in (None, {"layout_nodes_json": "[]"}, dict(reply, inventory_json="{"),
                         dict(reply, inventory_json=json.dumps(dict(inventory, excludedNodes=[])))):
             with patch.object(layout, "_probe", side_effect=[invalid, None]), patch(

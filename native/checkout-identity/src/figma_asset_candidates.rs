@@ -109,13 +109,41 @@ fn candidate(node: &Value) -> Option<Option<Value>> {
     Some(Some(Value::Object(out)))
 }
 
+fn screen_documents(packet: &Value) -> Option<Value> {
+    let [keys, forest] = packet.as_array()?.as_slice() else {
+        return None;
+    };
+    let keys = keys.as_array()?;
+    let roots = super::layout_nodes::forest::restore(forest)?;
+    if keys.len() != roots.len() {
+        return None;
+    }
+    let mut documents = Object::new();
+    for (key, root) in keys.iter().zip(roots) {
+        let key = key.as_str()?;
+        if documents.contains_key(key) || !root.is_object() {
+            return None;
+        }
+        documents.insert(key.into(), root);
+    }
+    Some(Value::Object(documents))
+}
+
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     if text.len() > 1024 * 1024 {
         return None;
     }
     let input = PythonJson::parse(text)?;
+    let restored;
     let (nodes, provenance) = match &input {
         Value::Array(nodes) => (nodes, None),
+        Value::Object(fields) if fields.len() == 3 && fields.contains_key("document_forest") => {
+            restored = screen_documents(fields.get("document_forest")?)?;
+            (
+                fields.get("nodes")?.as_array()?,
+                Some((&restored, fields.get("component_labels")?)),
+            )
+        }
         Value::Object(fields) if fields.len() == 3 => (
             fields.get("nodes")?.as_array()?,
             Some((fields.get("documents")?, fields.get("component_labels")?)),
@@ -140,6 +168,27 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         reply["inventory_json"] = serde_json::Value::String(groups);
     }
     Some(reply)
+}
+
+#[test]
+fn forest_keys_exclude_screens_and_keep_first_seen_parent() {
+    use serde_json::json;
+    let mut request = json!({
+        "nodes":[{"id":"3:1","type":"VECTOR"}],
+        "component_labels":{"9:1":"First"},
+        "documents":{"1:1":{"id":"1-1","children":[{"id":"2:1","componentId":"9-1",
+            "children":[{"id":"3-1"}]}]},"4:1":{"id":"3:1"}}
+    });
+    let expected = summarize(&request.to_string()).unwrap();
+    request.as_object_mut().unwrap().remove("documents");
+    request["document_forest"] = json!([["1:1","4:1"],{"roots":2,"preorder":[
+        [1,{"id":"1-1"}],[1,{"id":"2:1","componentId":"9-1"}],
+        [0,{"id":"3-1"}],[0,{"id":"3:1"}]]}]);
+    assert_eq!(summarize(&request.to_string()).unwrap(), expected);
+    for keys in [json!(["1:1"]), json!(["1:1", "1:1"]), json!([true, "4:1"])] {
+        request["document_forest"][0] = keys;
+        assert!(summarize(&request.to_string()).is_none());
+    }
 }
 
 #[test]

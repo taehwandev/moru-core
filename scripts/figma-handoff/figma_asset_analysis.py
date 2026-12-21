@@ -125,17 +125,20 @@ def _summarize_asset_candidates(nodes: list[dict[str, Any]]) -> list[dict[str, A
     return _summarize_asset_candidates_reference(nodes) if assets is None else assets
 
 
-def _ancestry_document(node: Any) -> Any:
-    if type(node) is not dict:
-        return node
-    projected = {key: node[key] for key in _ANCESTRY_FIELDS if key in node}
-    if "children" in node:
-        children = node["children"]
-        projected["children"] = (
-            [_ancestry_document(child) for child in children if isinstance(child, dict)]
-            if type(children) is list else children
-        )
-    return projected
+def _ancestry_payload(documents):
+    from figma_layout_analysis import _layout_documents
+
+    if len(documents) > 32000 or any(type(key) is not str for key in documents):
+        return None
+    roots = list(documents.values())
+    projected = _layout_documents(roots, fields=_ANCESTRY_FIELDS)
+    if projected is roots:
+        return None
+    if type(projected) is dict:
+        # Fetched screen keys can differ from root IDs. They exclude render
+        # fallbacks but do not change which duplicate wins the ancestry walk.
+        return {"document_forest": [list(documents), projected]}
+    return {"documents": dict(zip(documents, projected))}
 
 
 def _candidate_batches(nodes: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -165,12 +168,11 @@ def _native_asset_candidates(
         return _candidate_batches(projected), None
     if len(nodes) > 32000:
         return None, None
-    try:
-        ancestry = {key: _ancestry_document(node) for key, node in documents.items()}
-    except RecursionError:
+    ancestry = _ancestry_payload(documents)
+    if ancestry is None:
         return None, None
     receipt = _probe("figma-asset-candidates", {
-        "nodes": projected, "documents": ancestry, "component_labels": component_labels or {},
+        "nodes": projected, **ancestry, "component_labels": component_labels or {},
     }, __file__)
     if type(receipt) is not dict or set(receipt) not in ({"assets_json"}, {"assets_json", "inventory_json"}):
         return None, None
