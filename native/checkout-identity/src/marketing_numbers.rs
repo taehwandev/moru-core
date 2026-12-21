@@ -132,11 +132,20 @@ impl NumericRuns {
         let count = payload.get("fields")?.as_array()?.len();
         let mut slots = claim_slots(count, verified.len())?;
         let mut groups = None;
-        let claims = if payload["version"] == 6 {
-            slots = slots.checked_sub(count)?;
+        let by_field = payload["version"] == 7;
+        let claims = if payload["version"] == 6 || by_field {
+            let references = if by_field {
+                count.checked_mul(3)?
+            } else {
+                count
+            };
+            slots = slots.checked_sub(references)?;
             let templates = input.get("templates")?.as_array()?;
             let order = input.get("order")?.as_array()?;
-            if input.as_object()?.len() != 2 || order.len() != count || templates.len() >= count {
+            if input.as_object()?.len() != 2
+                || order.len() != references
+                || templates.len() >= references
+            {
                 return None;
             }
             groups = Some(claim_groups(order, templates.len())?);
@@ -156,11 +165,39 @@ impl NumericRuns {
         // charge on the expanded occurrences, including wide grouped numbers.
         let mut result = check_claim_tokens(&rows, verified, true, true, slots)?;
         if let Some(groups) = groups {
-            result["groups"] = json!(groups);
+            if by_field {
+                let plan = rejected_fields(&groups, result["rejected"].as_array()?, count)?;
+                result["rejected_fields"] = json!(plan);
+            } else {
+                result["groups"] = json!(groups);
+            }
         }
         result["widths"] = json!(widths);
         Some(result)
     }
+}
+
+// Restore headline, subhead and CTA order without expanding the rejected
+// token list once per occurrence of a shared field.
+fn rejected_fields(
+    groups: &[Vec<usize>],
+    rejected: &[Value],
+    count: usize,
+) -> Option<Vec<Vec<usize>>> {
+    let mut fields = vec![[None; 3]; count];
+    for (slot, positions) in groups.iter().enumerate() {
+        if !rejected.get(slot)?.as_array()?.is_empty() {
+            for &index in positions {
+                fields.get_mut(index / 3)?[index % 3] = Some(slot);
+            }
+        }
+    }
+    Some(
+        fields
+            .into_iter()
+            .map(|row| row.into_iter().flatten().collect())
+            .collect(),
+    )
 }
 
 fn claim_groups(order: &[Value], size: usize) -> Option<Vec<Vec<usize>>> {
@@ -179,6 +216,35 @@ fn claim_groups(order: &[Value], size: usize) -> Option<Vec<Vec<usize>>> {
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn field_rejections_preserve_order_repeats_and_distinct_variant_masks() {
+        let op = "marketing-copy-claims";
+        let mut data = json!({"version":7,"verified":["١٢٣٤"],
+            "claims":{"templates":[["7"],["١,٢٣٤","8"],["١,٢٣٤"]],"order":[0,1,0,2,1,0]},
+            "fields":[[1,1,-1,-1,-1,-1,-1,-1],[1,1,0,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe(op, &data).unwrap(),
+            json!({
+                "issues":[0,4],"widths":[[1],[5,1],[5]],"rejected":[[0],[1],[]],
+                "rejected_fields":[[0,1,0],[1,0]]
+            })
+        );
+        for order in [
+            json!([0, 1]),
+            json!([0, 1, 0, 2, 1, false]),
+            json!([0, 1, 0, 1, 1, 0]),
+            json!([0, 2, 1, 2, 1, 0]),
+        ] {
+            let mut bad = data.clone();
+            bad["claims"]["order"] = order;
+            assert!(probe(op, &bad).is_none());
+        }
+        data["verified"] = json!(vec!["7"; 4342]);
+        assert!(probe(op, &data).is_some());
+        data["verified"] = json!(vec!["7"; 4343]);
+        assert!(probe(op, &data).is_none());
+    }
 
     #[test]
     fn template_groups_keep_masks_separate_and_charge_positions_before_segmentation() {

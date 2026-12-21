@@ -19,7 +19,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
         ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
         ("marketing-funnel-stage", Some(version)) if version == 4 => 3,
-        ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=6)) => 4,
+        ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=7)) => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 6 || version == 7 => {
@@ -110,7 +110,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=6)) => {
+        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=7)) => {
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=COPY_ROWS).contains(&rows.len()) {
                 return None;
@@ -137,11 +137,12 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 issues.push(mask);
             }
             if payload["version"] != 2 {
-                if payload["version"] != 6 && payload.get("claims")?.as_array()?.len() != rows.len()
+                if !matches!(payload["version"].as_u64(), Some(6 | 7))
+                    && payload.get("claims")?.as_array()?.len() != rows.len()
                 {
                     return None;
                 }
-                let mut result = if matches!(payload["version"].as_u64(), Some(5 | 6)) {
+                let mut result = if matches!(payload["version"].as_u64(), Some(5..=7)) {
                     NumericRuns::check_copy(payload)?
                 } else {
                     copy_claims(payload)?

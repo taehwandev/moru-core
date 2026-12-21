@@ -903,6 +903,49 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(check(variants, ledger + ["5"] * 3637), expected)
             send.assert_not_called()
 
+    def test_shared_fields_keep_distinct_headlines_rejections_and_mask_order(self):
+        variants = [dict(headline=f"private {i + 10}", subhead="١,٢٣٤ 7 7 " * 12,
+                         cta="Go 5" if i % 2 == 0 else "Go 9") for i in range(128)]
+        variants[1]["headline"] += " gate-batch"
+        ledger = ["١٢٣٤", "5"]
+        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
+        self.assertEqual(expected[1]["issues"], ["forbidden_internal_jargon:gate-batch",
+                         "unverified_number:11"] + ["unverified_number:7"] * 24 + ["unverified_number:9"])
+        templates = [["10"], ["١,٢٣٤", "7", "7"] * 12, ["5"], ["11"], ["9"]]
+        templates.extend([[str(i + 10)] for i in range(2, 128)])
+        order = [0, 1, 2, 3, 1, 4]
+        for i in range(2, 128):
+            order.extend([i + 3, 1, 4 if i % 2 else 2])
+        bad = [[0], [i for i in range(36) if i % 3], []] + [[0] for _ in templates[3:]]
+        rejected_fields = [[slot for slot in order[i:i + 3] if bad[slot]] for i in range(0, len(order), 3)]
+        plan = dict(issues=[0, 4] + [0] * 126, rejected=bad, rejected_fields=rejected_fields,
+                    widths=[[len(n) for n in row] for row in templates])
+        check = self.mod._validate_copy_batch
+        with (patch.object(self.mod.NativeProbe, "request", return_value=plan) as send,
+              patch.object(self.mod, "_numeric_runs", wraps=self.mod._numeric_runs) as scan,
+              patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("fallback"))):
+            actual = check(variants, ledger)
+            self.assertEqual(actual, expected)
+            self.assertIs(actual[1]["variant"], variants[1])
+            self.assertEqual(scan.call_count, 128 + 1 + 2)
+            send.assert_called_once()
+            packet = send.call_args.args[-1]
+            self.assertEqual(packet["version"], 7)
+            self.assertEqual(packet["claims"], dict(templates=templates, order=order))
+            self.assertNotIn("private", str(packet))
+            self.assertNotIn("gate-batch", str(packet))
+        for first in ([1, 0], [0], [0, True], [0, 1, 2], [0, -1]):
+            broken = dict(plan, rejected_fields=[first, *rejected_fields[1:]])
+            with patch.object(self.mod.NativeProbe, "request", return_value=broken):
+                self.assertEqual(check(variants, ledger), expected)
+        # 384 references plus 166 distinct run entries in the 3840-slot frame.
+        with patch.object(self.mod.NativeProbe, "request", return_value=plan) as send:
+            self.assertEqual(check(variants, ledger + ["5"] * 3288), expected)
+            send.assert_called_once()
+            send.reset_mock()
+            self.assertEqual(check(variants, ledger + ["5"] * 3289), expected)
+            send.assert_not_called()
+
     def test_group_separators_use_spare_slots_without_widening_ledger(self):
         wide = "١٢" + ",٣٤٥" * 10
         variant = {"headline": wide + " 7", "cta": "Try"}

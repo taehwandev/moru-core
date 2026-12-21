@@ -253,18 +253,22 @@ def _is_bounded_number(value: Any) -> bool:
     return type(value) is str and 0 < len(value) <= 32 and all(char.isdecimal() or char == "." for char in value)
 
 
-def _shared_claims(claims, slots):
-    # One reference per variant. Share exact numeric spelling only, before
+def _shared_claims(claims, slots, *, by_field=False):
+    # One reference per variant or field. Share exact numeric spelling only, before
     # Rust segments punctuation and checks membership against the ledger.
     if slots <= len(claims):
         return None
-    templates, indices, order = [], {}, []
-    for row in claims:
+    templates, indices, order, first = [], {}, [], []
+    reused = False
+    for position, row in enumerate(claims):
         slot = indices.setdefault(tuple(row), len(templates))
         if slot == len(templates):
             templates.append(row)
+            first.append(position)
+        elif not by_field or (row and first[slot] // 3 != position // 3):
+            reused = True
         order.append(slot)
-    if len(templates) >= len(order) or not _runs_fit(templates, slots - len(order)):
+    if not reused or not _runs_fit(templates, slots - len(order)):
         return None
     return {"templates": templates, "order": order}
 
@@ -283,6 +287,31 @@ def _claim_positions(order, groups, count):
             positions[index] = slot
             last = index
     return positions if None not in positions else None
+
+
+def _copy_runs(fields):
+    # Spaces between fields are word boundaries. Extract a repeated field
+    # once and retain its position in both the ordinary and shared layouts.
+    cache, parts, claims = {}, [], []
+    for row in fields:
+        combined = []
+        for part in row:
+            if part not in cache:
+                cache[part] = _numeric_runs(part)
+            parts.append(cache[part])
+            combined.extend(cache[part])
+        claims.append(combined)
+    return claims, parts
+
+
+def _field_rejections(plan, order, rejected):
+    if type(plan) is not list or len(plan) * 3 != len(order):
+        return False
+    for start, slots in zip(range(0, len(order), 3), plan):
+        if (type(slots) is not list or len(slots) > 3 or any(type(i) is not int for i in slots)
+                or slots != [i for i in order[start:start + 3] if rejected[i]]):
+            return False
+    return True
 
 
 def _validate_copy_batch(variants, allowed_numbers):
@@ -312,38 +341,46 @@ def _validate_copy_batch(variants, allowed_numbers):
                         *(lowered.find(term) for term in DEFAULT_FORBIDDEN_JARGON)])
     labels = ["missing_headline", "missing_cta",
               *(f"forbidden_internal_jargon:{term}" for term in DEFAULT_FORBIDDEN_JARGON)]
-    claims = [_numeric_runs(" ".join(row)) for row in fields]
+    claims, parts = _copy_runs(fields)
     payload = {"version": 2, "fields": signals}
     # Only numeric tokens and field signals cross the boundary.
     # Share unused claim space with larger ledgers without growing the frame.
     count = sum(map(len, claims))
     positions = range(len(variants))
     shared = None
+    by_field = False
     # Each additional row consumes eight field signals from the shared budget.
     capacity = 4352 - 8 * max(0, len(fields) - 64)
     if count:
         slots = min(4096, capacity - len(allowed_numbers))
         if count > slots or not _runs_fit(claims, slots):
             shared = _shared_claims(claims, slots)
+            if shared is None and len(fields) > 1 and slots > len(parts):
+                shared = _shared_claims(parts, slots, by_field=True)
+                by_field = True
             if shared is None:
                 return [_local_copy_variant(v, allowed_numbers) for v in variants]
-            slots -= len(variants)
+            slots -= len(shared["order"])
             claims = shared["templates"]
         # Only strings can equal normalized claims. Mask impossible matches
         # without dropping their slots or disclosing unrelated ledger text.
         ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
         punctuated = any("." in n or "," in n for row in claims for n in row)
         version = 5 if punctuated else (4 if None in ledger else 3)
-        payload.update(version=6 if shared else version, claims=shared or claims, verified=ledger)
+        if shared:
+            version = 7 if by_field else 6
+        payload.update(version=version, claims=shared or claims, verified=ledger)
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
-    if shared:
+    if by_field:
+        keys.add("rejected_fields")
+    elif shared:
         keys.add("groups")
         groups = reply.get("groups") if type(reply) is dict else None
         positions = _claim_positions(shared["order"], groups, len(claims))
         if positions is None:
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
-    if payload["version"] in (5, 6):
+    if payload["version"] in (5, 6, 7):
         keys.add("widths")
         widths = reply.get("widths") if type(reply) is dict else None
         if type(widths) is not list or len(widths) != len(claims):
@@ -369,11 +406,17 @@ def _validate_copy_batch(variants, allowed_numbers):
                 and row == [i for i, token in enumerate(numbers) if token.replace(",", "") not in verified]
                 for row, numbers in zip(rows, claims)
             ):
+                if by_field:
+                    plan = reply["rejected_fields"]
+                    if not _field_rejections(plan, shared["order"], rows):
+                        return [_local_copy_variant(v, allowed_numbers) for v in variants]
+                else:
+                    plan = ((slot,) for slot in positions)
                 results = []
-                for variant, mask, slot in zip(variants, masks, positions):
-                    numbers, indices = claims[slot], rows[slot]
+                for variant, mask, rejected in zip(variants, masks, plan):
                     issues = [label for i, label in enumerate(labels) if mask & (1 << i)]
-                    issues.extend(f"unverified_number:{numbers[i]}" for i in indices)
+                    for slot in rejected:
+                        issues.extend(f"unverified_number:{claims[slot][i]}" for i in rows[slot])
                     results.append({"valid": not issues, "issues": issues, "variant": variant})
                 return results
     return [_local_copy_variant(v, allowed_numbers) for v in variants]
