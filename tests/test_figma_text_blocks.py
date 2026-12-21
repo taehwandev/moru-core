@@ -14,6 +14,50 @@ from figma_summary import _summary_text_rows
 
 
 class RepeatedTextTests(unittest.TestCase):
+    def test_cross_node_blocks_share_boundaries_without_sharing_fonts_or_text(self):
+        ids = [0] * 126 + [1] * 4 + [0] * 126 + [2]
+        nodes = [dict(type="TEXT", id=f"2-{i}", characters="x" * 126 + "한🙂글!" + "y" * 126 + str(i % 10),
+                      characterStyleOverrides=ids, style={"fontSize": i + 10},
+                      styleOverrideTable={"1": {"fontWeight": 600}, "2": {"fontWeight": 700}})
+                 for i in range(130)]
+        expected = layout._summarize_text_runs_reference(nodes)
+        styles = color._summarize_text_styles_reference(nodes)
+        self.assertEqual(len(expected), 260)
+        self.assertEqual(expected[-2]["text"], "한🙂글!")
+        self.assertEqual(expected[-2]["resolvedStyle"]["fontSize"], 139)
+        self.assertIsNone(bridge._blocked_text(nodes))
+        self.assertIsNone(bridge._run_templates(nodes))
+
+        def reply(command, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            blocks = []
+            for i, node in enumerate(packet["blockedNodes"]):
+                row = node["characterStyleOverrides"]
+                self.assertEqual(len(row["shared"]), 3 if not i else 0)
+                blocks.extend(row["shared"])
+                self.assertEqual(row["order"], [0, 1, 2])
+                node["characterStyleOverrides"] = [key for slot in row["order"] for key in blocks[slot]]
+            self.assertEqual(packet["blockedNodes"], nodes)
+            result = {"rows_json": json.dumps(expected)}
+            if command[-1] == "figma-text-styles":
+                result = {"rows_json": json.dumps(styles), "runs_json": json.dumps(expected)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(_summary_text_rows(nodes), (styles, expected))
+            self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 125, b"", b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+            self.assertEqual(run.call_count, 3)
+        self.assertIs(nodes[-1]["characterStyleOverrides"], ids)
+        for bad in ([True] * 257, [1] * 256, [-1] * 257):
+            nodes[-1] = dict(nodes[-1], characterStyleOverrides=bad)
+            self.assertIsNone(bridge._blocked_text(nodes, shared=True))
+
     def test_shared_run_ranges_keep_each_node_id_name_and_unicode_slice(self):
         plain = [0] * 64
         accent = [0, 1, 1] + [0] * 61

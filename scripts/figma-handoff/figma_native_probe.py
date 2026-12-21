@@ -398,44 +398,59 @@ def _validation_visibility(rest, rows, sections, remaining):
     return _summary_text([rest, rows, sections]) or _validation_geometry(rest, rows, sections, remaining)
 
 
-def _blocked_text(value):
+def _blocked_text(value, *, shared=False):
     """Intern fixed-width ID blocks, leaving actual style boundaries to Rust."""
     width = 128  # Must match BLOCK_WIDTH in figma_text_run_projection.rs.
     nodes = value.get("nodes") if type(value) is dict else value
-    if type(nodes) is not list or len(nodes) > 32000:
+    if type(nodes) is not list or len(nodes) > 32000 or (shared and len(nodes) < 2):
         return None
     projected = []
     remaining = 1024 * 1024
     changed = False
+    indices = {}
+    unique_left = 32000
     for node in nodes:
         if type(node) is not dict:
             return None
         ids = node.get("characterStyleOverrides")
         if isinstance(ids, dict):
             return None
-        if type(ids) is not list or len(ids) < 2 * width:
+        if (type(ids) is not list or not ids or (not shared and len(ids) < 2 * width)
+                or (shared and type(node.get("styleOverrideTable")) is not dict)):
             projected.append(node)
             continue
         text = node.get("characters")
         remaining -= len(ids)
         if remaining < 0 or type(text) is not str or len(ids) != len(text):
             return None
-        indices, blocks, order = {}, [], []
+        if not shared:
+            indices = {}
+            unique_left = 32000
+        prior = len(indices)
+        blocks, order = [], []
         for start in range(0, len(ids), width):
             chunk = ids[start:start + width]
             if any(type(key) is not int or not 0 <= key <= 0xffffffff for key in chunk):
                 return None
-            index = indices.setdefault(tuple(chunk), len(blocks))
-            if index == len(blocks):
-                if len(blocks) * width + len(chunk) > 32000:
+            index = indices.setdefault(tuple(chunk), len(indices))
+            if index == prior + len(blocks):
+                unique_left -= len(chunk)
+                if unique_left < 0:
                     return None
                 blocks.append(chunk)
+            elif index < prior:
+                changed = True
             order.append(index)
-        if len(order) == len(blocks):
+        if shared:
+            # A later node may refer to blocks even when this one has no repeats.
+            packet = {"shared": blocks, "order": order}
+        elif len(order) == len(blocks):
             projected.append(node)
             continue
-        changed = True
-        projected.append({**node, "characterStyleOverrides": {"blocks": blocks, "order": order}})
+        else:
+            changed = True
+            packet = {"blocks": blocks, "order": order}
+        projected.append({**node, "characterStyleOverrides": packet})
     # Old paired and standalone readers both decline this envelope.
     return _summary_text({"blockedNodes": projected}) if changed else None
 
@@ -1138,14 +1153,16 @@ def request(operation, value, source_file):
             text = _paint_text(value)
         if text is None and operation == "figma-bundle-projection":
             text = _compact_bundle_text(value)
-        if text is None and (operation == "figma-text-runs" or (
-                operation == "figma-text-styles" and type(value) is dict)):
+        with_runs = operation == "figma-text-runs" or (operation == "figma-text-styles" and type(value) is dict)
+        if text is None and with_runs:
             text = _blocked_text(value)
         if text is None and operation == "figma-text-styles":
             text = _style_text(value)
         if text is None and operation == "figma-text-runs":
             batch = _run_templates(value)
             text = _summary_text(batch) if batch else None
+        if text is None and with_runs:
+            text = _blocked_text(value, shared=True)
         if text is None:
             return None
         payload = {"text": text}

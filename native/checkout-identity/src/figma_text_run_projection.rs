@@ -12,55 +12,89 @@ fn integer(value: &Value) -> Option<u32> {
     text.parse().ok()
 }
 
-fn blocks(value: &Value, length: usize) -> Option<Vec<&[Value]>> {
-    let table = value["blocks"].as_array()?;
+struct Block<'a> {
+    width: usize,
+    starts: Vec<(usize, &'a Value)>,
+}
+
+fn blocks<'a>(
+    value: &'a Value,
+    length: usize,
+    shared: &mut Vec<Block<'a>>,
+    emit: impl FnMut(usize, usize, &'a Value) -> Option<()>,
+) -> Option<()> {
     let order = value["order"].as_array()?;
-    if value.as_object()?.len() != 2
-        || table.len() >= order.len()
-        || order.len() != length.div_ceil(BLOCK_WIDTH)
-    {
+    if value.as_object()?.len() != 2 || length == 0 || order.len() != length.div_ceil(BLOCK_WIDTH) {
         return None;
     }
-    let mut seen = 0;
-    let mut slices = Vec::new();
-    for (position, index) in order.iter().enumerate() {
-        let index = integer(index)? as usize;
-        let chunk = table.get(index)?.as_array()?;
-        if index > seen || chunk.len() != (length - BLOCK_WIDTH * position).min(BLOCK_WIDTH) {
+    let mut local = Vec::new();
+    let (table, cache) = if let Some(defs) = value.get("shared") {
+        (defs.as_array()?, shared)
+    } else {
+        let table = value["blocks"].as_array()?;
+        if table.len() >= order.len() {
             return None;
         }
-        if index == seen {
+        (table, &mut local)
+    };
+    // Each node supplies only newly encountered blocks, in first-use order.
+    // Cache change points, never text or styles from the defining node.
+    let mut defs = table.iter();
+    let mut slots = Vec::with_capacity(order.len());
+    for (position, index) in order.iter().enumerate() {
+        let index = integer(index)? as usize;
+        let width = (length - BLOCK_WIDTH * position).min(BLOCK_WIDTH);
+        if index == cache.len() {
+            let chunk = defs.next()?.as_array()?;
+            if chunk.len() != width {
+                return None;
+            }
             for key in chunk {
                 integer(key)?;
             }
-            seen += 1;
+            let mut starts = Vec::new();
+            segments(chunk.iter().enumerate(), width, |start, _, key| {
+                starts.push((start, key));
+                Some(())
+            })?;
+            cache.push(Block { width, starts });
         }
-        slices.push(chunk.as_slice());
+        if cache.get(index)?.width != width {
+            return None;
+        }
+        slots.push(index);
     }
-    (seen == table.len()).then_some(slices)
+    if defs.next().is_some() {
+        return None;
+    }
+    let cache = cache.as_slice();
+    let entries = slots.into_iter().enumerate().flat_map(|(position, index)| {
+        cache[index]
+            .starts
+            .iter()
+            .map(move |&(start, key)| (position * BLOCK_WIDTH + start, key))
+    });
+    segments(entries, length, emit)
 }
 
 fn segments<'a>(
-    chunks: &[&'a [Value]],
-    limit: usize,
+    mut entries: impl Iterator<Item = (usize, &'a Value)>,
+    end: usize,
     mut emit: impl FnMut(usize, usize, &'a Value) -> Option<()>,
 ) -> Option<()> {
     // Consecutive blocks can share a style across their boundary.
-    let mut entries = chunks.iter().copied().flatten().enumerate();
     let Some((_, mut current)) = entries.next() else {
         return Some(());
     };
     let mut start = 0;
-    let mut length = 1;
     for (i, next) in entries {
-        length = i + 1;
         if !same(current, next)? {
             emit(start, i, current)?;
             current = next;
             start = i;
         }
     }
-    emit(start, length.min(limit), current)
+    emit(start, end, current)
 }
 
 fn repeated(nodes: &[Value]) -> Option<String> {
@@ -87,7 +121,7 @@ fn repeated(nodes: &[Value]) -> Option<String> {
                 integer(key)?;
             }
             let mut ranges = Vec::new();
-            segments(&[ids.as_slice()], ids.len(), |start, end, key| {
+            segments(ids.iter().enumerate(), ids.len(), |start, end, key| {
                 ranges.push((start, end, key));
                 Some(())
             })?;
@@ -118,6 +152,8 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
         return repeated(nodes);
     }
     let empty = Object::new();
+    let mut shared = Vec::new();
+    let mut remaining = super::LIMIT;
     let mut out = String::from("[");
     for node in nodes {
         node.as_object()?;
@@ -128,27 +164,15 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
             continue;
         };
         let ids = &node["characterStyleOverrides"];
-        let single;
-        let expanded;
-        let chunks: &[&[Value]] = match ids {
-            Value::Array(ids) => {
-                single = [ids.as_slice()];
-                &single
-            }
-            Value::Object(_) if blocked => {
-                expanded = blocks(ids, node["characters"].as_str()?.chars().count())?;
-                &expanded
-            }
-            _ => continue,
-        };
-        if chunks.iter().all(|chunk| chunk.is_empty()) {
+        let compressed = blocked && ids.is_object();
+        if !compressed && !ids.as_array().is_some_and(|items| !items.is_empty()) {
             continue;
         }
         let characters = node
             .get("characters")
             .map(PythonJson::string)
             .unwrap_or_default();
-        if characters.is_empty() {
+        if !compressed && characters.is_empty() {
             continue;
         }
         let boundaries: Vec<_> = characters.char_indices().map(|(i, _)| i).collect();
@@ -159,9 +183,16 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
             base: node["style"].as_object().unwrap_or(&empty),
             table,
         };
-        segments(chunks, runs.boundaries.len(), |start, end, key| {
-            runs.append(&mut out, start, end, key)
-        })?;
+        let length = runs.boundaries.len();
+        let emit = |start, end, key: &Value| runs.append(&mut out, start, end, key);
+        if compressed {
+            node["characters"].as_str()?;
+            remaining = remaining.checked_sub(length)?;
+            blocks(ids, length, &mut shared, emit)?;
+        } else {
+            let keys = ids.as_array()?;
+            segments(keys.iter().enumerate(), length.min(keys.len()), emit)?;
+        }
     }
     out.push(']');
     Some(out)
@@ -171,6 +202,44 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
 mod tests {
     use super::super::summarize;
     use serde_json::json;
+
+    #[test]
+    fn shared_change_points_join_only_within_each_node() {
+        let first = vec![1; 128];
+        let mut second = vec![0; 128];
+        second[..2].fill(1);
+        let mut ids = [first.clone(), second.clone()].concat();
+        let mut a = json!({"type":"TEXT","id":"1-2","characters":"한".repeat(256),
+            "style":{"fontSize":12},"styleOverrideTable":{"1":{"fontWeight":600}},
+            "characterStyleOverrides":ids});
+        ids.push(1);
+        let mut b = json!({"type":"TEXT","id":"3-4","characters":"🙂".repeat(257),
+            "style":{"fontSize":20},"styleOverrideTable":{"1":{"fontWeight":800}},
+            "characterStyleOverrides":ids});
+        let raw = json!([a, b]);
+        let expected = summarize(&raw.to_string()).unwrap();
+        let paired = super::super::super::text_styles::summarize;
+        let styles = paired(&json!({"nodes":raw}).to_string()).unwrap();
+        a["characterStyleOverrides"] = json!({"shared":[first,second],"order":[0,1]});
+        b["characterStyleOverrides"] = json!({"shared":[[1]],"order":[0,1,2]});
+        let packet = json!({"blockedNodes":[a,b]}).to_string();
+        assert_eq!(summarize(&packet).unwrap(), expected);
+        assert_eq!(paired(&packet).unwrap(), styles);
+        let rows: serde_json::Value =
+            serde_json::from_str(expected["rows_json"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["range"], json!({"start":0,"end":130}));
+        for invalid in [
+            json!({"shared":[],"order":[0,1,0]}),
+            json!({"shared":[[1]],"order":[0,1,3]}),
+            json!({"shared":[[1],[1]],"order":[0,1,2]}),
+            json!({"shared":[[true]],"order":[0,1,2]}),
+            json!({"shared":[],"order":[0,1,2]}),
+        ] {
+            b["characterStyleOverrides"] = invalid;
+            assert!(summarize(&json!({"blockedNodes":[a,b]}).to_string()).is_none());
+        }
+    }
 
     #[test]
     fn repeated_ranges_bind_to_each_nodes_characters_and_metadata() {
