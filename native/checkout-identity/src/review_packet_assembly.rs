@@ -499,19 +499,23 @@ fn normalize_lines(input: Value) -> Option<Value> {
             )
         })
         .collect::<Option<_>>()?;
+    let mut rows = json!(lines);
     let mut reply = json!({});
     if let Some(change) = input
         .get("change")
-        .and_then(|request| normalized_change(&lines, request))
+        .and_then(|request| normalized_change(&mut rows, request))
     {
         reply["change"] = change;
     }
-    reply["lines"] = json!(lines);
+    reply["lines"] = rows;
     Some(reply)
 }
 
-fn normalized_change(lines: &[Vec<String>], request: &Value) -> Option<Value> {
-    let [old, new] = lines else { return None };
+fn normalized_change(lines: &mut Value, request: &Value) -> Option<Value> {
+    let [old, new] = lines.as_array()?.as_slice() else {
+        return None;
+    };
+    let (old, new) = (old.as_array()?, new.as_array()?);
     if old == new || request.as_object()?.len() != 3 {
         return None;
     }
@@ -522,7 +526,12 @@ fn normalized_change(lines: &[Vec<String>], request: &Value) -> Option<Value> {
     });
     if old.len().max(new.len()) > 4096 {
         if !old.is_empty() && !new.is_empty() {
-            return None;
+            // Lend the normalized rows to the linear matcher. Always return
+            // them to Python, including when alignment cannot be proved.
+            diff["aligned_lines"] = lines.take();
+            let result = review_packet_diff::render(&diff);
+            *lines = diff["aligned_lines"].take();
+            return result;
         }
         diff["whole_file"] = json!([old.len(), new.len()]);
     } else {
@@ -530,11 +539,11 @@ fn normalized_change(lines: &[Vec<String>], request: &Value) -> Option<Value> {
         // snapshots. The diff engine shares equality classes across both sides.
         let mut ids = HashMap::new();
         let mut sides = Vec::new();
-        for side in lines {
+        for side in [old, new] {
             let mut keys = Vec::with_capacity(side.len());
             for line in side {
                 let next = ids.len();
-                keys.push(ids.entry(line.as_str()).or_insert(next).to_string());
+                keys.push(ids.entry(line.as_str()?).or_insert(next).to_string());
             }
             sides.push(keys);
         }
@@ -580,6 +589,37 @@ mod tests {
         );
         input["texts"] = json!(["a", false]);
         assert!(normalize_lines(input).is_none());
+    }
+
+    #[test]
+    fn large_popular_runs_need_a_unique_display_anchor_and_keep_rows_on_decline() {
+        let repeated = "    # same\n".repeat(4096);
+        let review = |left: &str, right: &str| {
+            let input = json!({"texts":[
+                format!("def run():\r\n    return 0\n{repeated}{left}"),
+                format!("def run():\n    return 1\n{repeated}{right}")],
+                "change":{"before":"a/p","after":"b/p","definition_spans":[[1,2]]}});
+            normalize_lines(input).unwrap()
+        };
+        let accepted = review("# anchor", "# anchor");
+        assert_eq!(
+            accepted["change"],
+            json!({
+                "line_ops":["--- a/p","+++ b/p","@@ -1,5 +1,5 @@",[" ",1],["-",1],["+",1],[" ",3]],
+                "definitions":[0],"unindexed":false
+            })
+        );
+        assert_eq!(accepted["lines"][0][4098], "# anchor");
+        for (a, b) in [
+            ("", ""),
+            ("# a\n# b", "# b\n# a"),
+            ("# a\n# a\n# b", "# a\n# a\n# b"),
+        ] {
+            let declined = review(a, b);
+            assert!(declined.get("change").is_none());
+            assert_eq!(declined["lines"][1][1], "    return 1");
+            assert_eq!(declined["lines"][0][4097], "    # same");
+        }
     }
 
     #[test]

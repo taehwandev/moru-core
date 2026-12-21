@@ -278,6 +278,31 @@ class ReviewPacketTest(unittest.TestCase):
             if reply is valid:
                 probe.assert_called_once()
 
+    def test_large_aligned_popular_lines_share_normalization_or_recover_unchanged_rows(self):
+        tail = ["    # same"] * 128 + [f"# anchor {i}" for i in range(4000)]
+        old = ["def run():", "    return 0", *tail]
+        new = ["def run():", "    return 1", *tail]
+        args = ("p.py", "\r\n".join(old), "\n".join(new))
+        diff = list(packet_module.difflib.unified_diff(old, new, "a/p.py", "b/p.py", lineterm=""))
+        ops = [*diff[:3], [" ", 1], ["-", 1], ["+", 1], [" ", 3]]
+        valid = {"line_ops": ops, "definitions": [0], "unindexed": False}
+        for reply in (valid, None, {**valid, "definitions": [True]}, {**valid, "line_ops": ops[:-1]}):
+            def request(_, action, payload):
+                if action == "normalize-lines":
+                    self.assertEqual(payload["change"]["definition_spans"], [(1, 2)])
+                    return {"lines": [old, new], "change": reply}
+                return None
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=request) as probe,
+                  patch.object(packet_module, "_changed_context", wraps=packet_module._changed_context) as fallback):
+                rows, (actual, _, names, outside), combined = packet_module._packet_change(*args)
+            self.assertEqual((rows, actual, names, outside), (new, diff, ["run"], False))
+            self.assertEqual(combined, reply is valid)
+            self.assertEqual(fallback.call_count, int(reply is not valid))
+            if combined:
+                probe.assert_called_once()
+
     def test_ambiguous_old_lines_bypass_ordered_plan(self):
         old = ["same", "same", *map(str, range(4100))]
         new = old[1:]

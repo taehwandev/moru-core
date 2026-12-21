@@ -12,6 +12,9 @@ const CONTEXT: usize = 3;
 type Blocks = Vec<(usize, usize, usize)>;
 
 pub(crate) fn render(request: &Value) -> Option<Value> {
+    if let Some(rows) = request.get("aligned_lines") {
+        return aligned_diff(request, rows);
+    }
     if let Some(positions) = request.get("old_positions") {
         return ordered_diff(request, positions);
     }
@@ -92,7 +95,12 @@ fn ordered_diff(request: &Value, positions: &Value) -> Option<Value> {
         }
         blocks.push((i, j, 1));
     }
-    let changes = block_gaps(blocks, old, rows.len());
+    render_aligned(request, old, rows.len(), blocks)
+}
+
+fn render_aligned(request: &Value, old: usize, new: usize, blocks: Blocks) -> Option<Value> {
+    let spans = request.get("definition_spans")?;
+    let changes = block_gaps(blocks, old, new);
     let mut reply = hunks(request, old, &changes, None)?;
     let (selected, outside) = select_definitions(spans, &changes)?;
     reply["definitions"] = json!(selected);
@@ -313,28 +321,80 @@ fn matching_blocks(
             return Some((matches, None));
         }
     } else if overlap && need_definitions {
-        // No match can cross a line absent from the opposite snapshot.
-        // With identical runs on both sides the earliest longest run pairs
-        // with its counterpart, even on ties. Both subranges inherit that proof.
-        let left = shared_runs(old, |line| indices.contains_key(line));
-        let right = shared_runs(new, |line| previous.contains(line));
-        if left.len() == right.len()
-            && left
-                .iter()
-                .zip(&right)
-                .all(|(a, b)| old[a.clone()] == new[b.clone()])
-        {
-            let blocks = left
-                .into_iter()
-                .zip(right)
-                .map(|(a, b)| (a.start, b.start, a.len()))
-                .collect();
+        if let Some(blocks) = aligned_blocks(old, new, &indices, &previous) {
             // Popular lines can still produce a different display diff.
             let (display, _) = CompletionProcess::review_line_blocks(old, new, false)?;
             return Some((display, Some(blocks)));
         }
     }
     CompletionProcess::review_line_blocks(old, new, need_definitions)
+}
+
+// No match can cross a line absent from the opposite snapshot. With
+// identical runs the earliest longest run pairs with its counterpart,
+// even on ties. Both subranges inherit that proof.
+fn aligned_blocks(
+    old: &[&str],
+    new: &[&str],
+    indices: &HashMap<&str, usize>,
+    previous: &HashSet<&str>,
+) -> Option<Blocks> {
+    let left = shared_runs(old, |line| indices.contains_key(line));
+    let right = shared_runs(new, |line| previous.contains(line));
+    if left.len() != right.len() {
+        return None;
+    }
+    left.into_iter()
+        .zip(right)
+        .map(|(a, b)| (old[a.clone()] == new[b.clone()]).then_some((a.start, b.start, a.len())))
+        .collect()
+}
+
+fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
+    let [old, new] = rows.as_array()?.as_slice() else {
+        return None;
+    };
+    let (old, new) = (old.as_array()?, new.as_array()?);
+    if request.as_object()?.len() != 4
+        || old.is_empty()
+        || new.is_empty()
+        || old.len().max(new.len()) > 256 * 1024
+        || request.get("definition_spans")?.as_array()?.len() > new.len()
+    {
+        return None;
+    }
+    let old = old.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    let new = new.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    let previous = old.iter().copied().collect::<HashSet<_>>();
+    let mut counts = HashMap::new();
+    for &line in &new {
+        *counts.entry(line).or_insert(0usize) += 1;
+    }
+    let blocks = aligned_blocks(&old, &new, &counts, &previous)?;
+    // Autojunk removes popular rows as seeds. If any shared row is
+    // popular, require every remaining seed to be unique and each run
+    // to contain one. The seed can then extend across the full run.
+    let threshold = new.len() / 100 + 1;
+    if new.len() >= 200
+        && counts
+            .iter()
+            .any(|(&line, &n)| n > threshold && previous.contains(line))
+    {
+        for &(_, start, width) in &blocks {
+            let mut anchored = false;
+            for &line in &new[start..start + width] {
+                match counts[line] {
+                    1 => anchored = true,
+                    n if n > threshold => (),
+                    _ => return None,
+                }
+            }
+            if !anchored {
+                return None;
+            }
+        }
+    }
+    render_aligned(request, old.len(), new.len(), blocks)
 }
 
 fn shared_runs(lines: &[&str], shared: impl Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
