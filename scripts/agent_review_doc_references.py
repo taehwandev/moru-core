@@ -289,10 +289,12 @@ def _native_documents(project: Path, paths: list[str], selected: list[bool]):
 
 
 def _header_values(text: str, spans: object) -> dict[str, str] | None:
-    # Native byte offsets are string offsets only for the admitted ASCII header.
+    # Validate character offsets against the last actual assignment in the same read.
     if type(spans) is list and len(spans) == len(REQUIRED_FRONTMATTER_KEYS) and text.startswith("---\n"):
         end = text.find("\n---\n", 4)
-        if end >= 4 and text[:end].isascii() and not re.search(r"[\v\f\r\x1c-\x1e]", text[:end]):
+        if end >= 4:
+            # Preserve offsets while recognizing the same boundaries as str.splitlines().
+            header = re.sub(r"[\v\f\r\x1c-\x1e\x85\u2028\u2029]", "\n", text[:end + 1])
             values = {}
             for key, span in zip(REQUIRED_FRONTMATTER_KEYS, spans):
                 if (type(span) is not list or len(span) != 2 or any(type(n) is not int for n in span)
@@ -301,10 +303,10 @@ def _header_values(text: str, spans: object) -> dict[str, str] | None:
                 start, stop = span
                 # The final assignment wins. A missing slot or ambiguous key
                 # prefix falls through to the parser on this same text.
-                line = text.rfind("\n" + key, 3, end) + 1
+                line = header.rfind("\n" + key, 3, end) + 1
                 if not line:
                     break
-                entry = FRONTMATTER_ENTRY.match(text[line:text.index("\n", line)])
+                entry = FRONTMATTER_ENTRY.match(header[line:header.index("\n", line)])
                 if not entry or entry.group(1) != key:
                     break
                 raw = entry.group(2)

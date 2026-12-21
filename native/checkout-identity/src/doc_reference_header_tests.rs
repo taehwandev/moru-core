@@ -32,9 +32,14 @@ impl Drop for Fixture {
 }
 
 fn fields(text: &str) -> [Option<&str>; 3] {
+    let offsets: Vec<_> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect();
     header_spans(text)
         .unwrap()
-        .map(|v| v.map(|(a, b)| &text[a..b]))
+        .map(|v| v.map(|(a, b)| &text[offsets[a]..offsets[b]]))
 }
 
 #[test]
@@ -68,10 +73,30 @@ fn only_an_anchored_and_newline_terminated_envelope_counts() {
 }
 
 #[test]
-fn non_ascii_header_or_extra_line_separator_uses_python_but_body_is_unrestricted() {
-    assert_eq!(header_spans("---\ntype: 한글\n---\n"), None);
-    assert_eq!(header_spans("---\nx:\x1cstatus: stable\n---\n"), None);
+fn offsets_follow_python_characters_and_unicode_line_boundaries() {
+    for sep in [
+        '\n', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ] {
+        let text = format!("---\ntitle: 🧪한글e\u{301}\nstatus: stable{sep}status\u{2003}:\x1f'검토중'\u{a0}\nkeyflow_id: sys_x\ntype: planning\n---\n");
+        assert_eq!(
+            fields(&text),
+            [Some("sys_x"), Some("검토중"), Some("planning")]
+        );
+    }
     assert_eq!(header_spans(&format!("{DOC}한글")), header_spans(DOC));
+}
+
+#[test]
+fn batch_character_offsets_follow_normalization_and_header_mask() {
+    let f = Fixture::new();
+    fs::write(
+        f.0.join("a.md"),
+        "---\r\ntitle: 가🧪\rstatus: stable\r\n---\r",
+    )
+    .unwrap();
+    let request = json!({"root":f.0, "paths":["a.md","a.md"],"headers":[true,false]});
+    let result = project(request, true).unwrap();
+    assert_eq!(result["headers"], json!([[null, [22, 28], null], null]));
 }
 
 #[test]

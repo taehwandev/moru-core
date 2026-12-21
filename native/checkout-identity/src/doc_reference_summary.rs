@@ -1,8 +1,9 @@
 //! owner: bounded changed Markdown reads for link and frontmatter validation.
-//! allowed imports: stdlib, libc and JSON. forbidden imports: writes, Git and gates.
+//! allowed imports: Python text compatibility, stdlib, libc and JSON. forbidden imports: writes, Git and gates.
 //! callers/tests: agent_review_doc_references.py; test_agent_review_doc_references.py.
 //! verification: confined reads with Python fallback for unsupported inputs and errors.
 
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::{
     ffi::CString,
@@ -67,34 +68,36 @@ pub(crate) fn project(input: Value, batch: bool) -> Option<Value> {
     Some(result)
 }
 
-// Return only spans into the text already needed by the link checker. Python
-// handles other whitespace and Unicode splitlines semantics on the same read.
+// Read normalizes CRLF. Every remaining splitlines separator occupies one
+// Python string position, including separators encoded with multiple bytes.
 fn header_spans(text: &str) -> Option<[Option<(usize, usize)>; 3]> {
     let (header, _) = text.strip_prefix("---\n")?.split_once("\n---\n")?;
-    if !header.is_ascii()
-        || header
-            .bytes()
-            .any(|b| b.is_ascii_control() && !matches!(b, b'\n' | b'\t'))
-    {
+    if header.contains("\r\n") {
         return None;
     }
     let mut fields = [None; 3];
     let mut start = 4;
-    for line in header.split('\n') {
-        let end = start + line.len();
+    for line in PythonText::splitlines(header) {
+        let end = start + line.chars().count();
         start = end + 1;
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        let field = match name.trim_end() {
+        let field = match name.trim_end_matches(PythonText::whitespace) {
             "keyflow_id" => 0,
             "status" => 1,
             "type" => 2,
             _ => continue,
         };
-        let value = value.trim_start().trim_start_matches(['"', '\'']);
-        let offset = end - value.len();
-        let length = value.trim_end().trim_end_matches(['"', '\'']).len();
+        let value = value
+            .trim_start_matches(PythonText::whitespace)
+            .trim_start_matches(['"', '\'']);
+        let offset = end - value.chars().count();
+        let length = value
+            .trim_end_matches(PythonText::whitespace)
+            .trim_end_matches(['"', '\''])
+            .chars()
+            .count();
         fields[field] = Some((offset, offset + length));
     }
     Some(fields)

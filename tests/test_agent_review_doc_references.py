@@ -134,6 +134,25 @@ class DocReferenceCheckTests(unittest.TestCase):
         start = text.index("stable")
         self.assertEqual(self._header_report(text, [start, start + 6], fallback=False), [])
 
+    def test_unicode_header_offsets_count_characters_and_honor_splitlines(self):
+        for separator in ("\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=repr(separator)):
+                text = FRONTMATTER.replace("keyflow_id", "title: 🧪한글e\u0301\nkeyflow_id").replace(
+                    "stable", f"invalid{separator}status\u2003:\x1f'stable'\xa0")
+                start = text.index("stable")
+                self.assertEqual(self._header_report(text, [start, start + 6], fallback=False), [])
+                # A stale byte offset must not pass as a character span.
+                offset = len(text[:start].encode())
+                self.assertEqual(self._header_report(text, [offset, offset + 6], fallback=True), [])
+
+    def test_later_unicode_assignment_cannot_be_hidden_by_a_valid_earlier_span(self):
+        text = FRONTMATTER.replace("stable", "stable\u2028status:\u2003'검토중'")
+        earlier = text.index("stable")
+        later = text.index("검토중")
+        failures = self._header_report(text, [earlier, earlier + 6], fallback=True)
+        self.assertIn("card.md (status: '검토중'", failures[0])
+        self.assertEqual(self._header_report(text, [later, later + 3], fallback=False), failures)
+
     def test_a_backtick_path_that_resolves_nowhere_fails(self) -> None:
         changed = self.write("workflows/skills/b.md", "See `common/skills/gone/SKILL.md`.\n")
 
