@@ -175,6 +175,8 @@ def _preflight_arguments(args: argparse.Namespace) -> list[str]:
         ("--approval-record", getattr(args, "approval_record", "")),
         ("--runtime-session-id", getattr(args, "runtime_session_id", "")),
         ("--runtime", getattr(args, "runtime", "")),
+        # Start validated this claim; preflight records it so a named discard can find it.
+        ("--owner-message-evidence", getattr(args, "owner_message_evidence", "")),
     ):
         if value:
             command.extend([option, value])

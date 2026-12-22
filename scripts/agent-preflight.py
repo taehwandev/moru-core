@@ -282,6 +282,11 @@ def build_parser(moru_root: Path) -> argparse.ArgumentParser:
         help="explicit runtime name for CLI session binding when no session env var is set",
     )
     parser.add_argument(
+        "--owner-message-evidence",
+        default="",
+        help="owner message claim (session_id, message_id or timestamp, quote) that start already validated",
+    )
+    parser.add_argument(
         "--continuation-scope",
         default="",
         help=(
@@ -440,12 +445,19 @@ def _enforce_worker_environment(args: argparse.Namespace) -> None:
 
 
 def request_intake(args: argparse.Namespace) -> dict[str, Any]:
-    return {
+    intake = {
         "request": args.request or "",
         "continuation_scope": getattr(args, "continuation_scope", "") or "",
         "request_classified": args.request_classified,
         "classification_evidence": args.classification_evidence or "",
     }
+    owner_message = getattr(args, "owner_message_evidence", "") or ""
+    if owner_message:
+        # Only the parsed claim is kept; the retirement gate verifies its provenance.
+        from agent_checkout_owner_message import parse_owner_message
+
+        intake["owner_message"] = parse_owner_message(owner_message)
+    return intake
 
 
 def parse_route_payload(route_result: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
