@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import agent_project_memory as source
 from native_pretool_support import environment, prepare
+from support.native_memory import NativeMemory
 from support.native_memory_capture import NativeMemoryCapture
 from support.native_probe_transport import NativeProbe
 from support.native_memory_analysis import NativeMemoryAnalysis
@@ -51,6 +52,94 @@ class CaptureInputContractTests(unittest.TestCase):
                  patch.object(NativeProbe,"request",return_value=result) as probe:
                 self.assertEqual(expected,source._capture_inputs(*values))
                 self.assertEqual(1,probe.call_count)
+
+
+class CaptureSourceBatchTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        self.records = self.project / "records"
+        self.paths = ("src/한 글.py", "src/b.py", "c.py", "d.py")
+        self.files = [{"path": path, "blob": char * size}
+                      for path, char, size in zip(self.paths, "abcd", (40, 64, 40, 64))]
+
+    def capture(self, paths, request, **options):
+        with patch.object(source, "store_dir", return_value=self.records), \
+             patch.object(source, "user_store_write_error", return_value=None), \
+             patch.object(NativeProbe, "available", return_value=False), \
+             patch.object(NativeMemory, "_source_profile", return_value=True), \
+             patch.object(NativeProbe, "request", side_effect=request):
+            return source._capture(self.project, body=" body ", source="note", scope="task",
+                                   review_on="2099-01-01", source_paths=paths, **options)
+
+    def test_capture_writes_ordered_pairs_and_never_replays_a_completed_prefix(self):
+        for count in (2, 4):
+            calls = []
+            def request(flag, operation, packet):
+                self.assertEqual(("--memory-probe", "blob"), (flag, operation))
+                self.assertIs(packet["tracked"], True)
+                self.assertEqual(str(self.project), packet["root"])
+                offset = len(calls) * 2
+                self.assertEqual(list(self.paths[offset:offset+2]), packet["paths"])
+                calls.append(packet)
+                return {"sources": [{"blob": f["blob"], "path": f["path"]} for f in self.files[offset:offset+2]]}
+            paths = self.paths if count == 4 else self.paths[:2] * 2
+            row = self.capture(paths, request)
+            self.assertEqual(count // 2, len(calls))
+            self.assertEqual(self.files[:count], row["source_files"])
+            self.assertEqual(["path", "blob"], list(row["source_files"][0]))
+            self.assertEqual(source._digest(row), row["digest"])
+            self.assertEqual(row, source.json.loads((self.records / (row["id"] + ".json")).read_text()))
+
+    def test_partial_decline_continues_at_first_unresolved_source(self):
+        calls = []
+        def request(flag, operation, packet):
+            calls.append(packet.get("path"))
+            if "paths" in packet:
+                return {"sources": self.files[:1], "declined": True}
+            return {"blob": self.files[self.paths.index(packet["path"])]["blob"]}
+        row = self.capture(self.paths, request)
+        self.assertEqual([None, *self.paths[1:]], calls)
+        self.assertEqual(self.files, row["source_files"])
+
+    def test_bad_packets_cannot_supply_missing_or_crossed_evidence(self):
+        for reply in (None, {"sources": []}, {"sources": self.files[:1]}, {"sources": self.files[1::-1]},
+                      {"sources": [dict(self.files[0], blob="A"*40)], "declined": True},
+                      {"sources": self.files[:2], "declined": True}, {"invalid": 1},
+                      {"sources": self.files[:2], "extra": True}, {"decode_error": [True]}):
+            paths = []
+            def request(flag, operation, packet):
+                if "paths" in packet:
+                    return reply
+                paths.append(packet["path"])
+                return {"blob": "e"*40}
+            with self.subTest(reply=reply):
+                row = self.capture(self.paths[:2], request)
+                self.assertEqual(list(self.paths[:2]), paths)
+                self.assertEqual(["e"*40]*2, [f["blob"] for f in row["source_files"]])
+
+    def test_first_failure_precedes_invalid_analysis_and_prevents_write(self):
+        for response, error in (({"invalid": True}, ValueError), ({"decode_error": [255]}, UnicodeDecodeError)):
+            calls = []
+            def request(flag, operation, packet):
+                calls.append(packet["paths"])
+                return response
+            with self.subTest(response=response), self.assertRaises(error) as caught:
+                self.capture(self.paths, request, analysis_question="missing context")
+            if error is ValueError:
+                self.assertIn("readable tracked", str(caught.exception))
+            self.assertEqual([list(self.paths[:2])], calls)
+            self.assertFalse(self.records.exists())
+
+    def test_custom_blob_and_over_limit_preserve_original_admission(self):
+        with patch.object(NativeMemory, "blob", return_value={"blob": "f"*40}) as single:
+            with self.assertRaisesRegex(ValueError, "at most 4"):
+                self.capture(self.paths + self.paths[:1], AssertionError)
+            single.assert_not_called()
+            row = self.capture(self.paths, AssertionError)
+        self.assertEqual(4, single.call_count)
+        self.assertEqual(["f"*40]*4, [f["blob"] for f in row["source_files"]])
 
 
 class NativeMemoryCaptureTests(unittest.TestCase):

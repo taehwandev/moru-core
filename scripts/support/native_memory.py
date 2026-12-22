@@ -468,6 +468,49 @@ class NativeMemory:
         return False
 
 
+_BLOB_BINDING = (NativeMemory.blob, NativeMemory.blob.__code__, NativeMemory.blob.__defaults__, {})
+
+
+def _tracked_pair(project, paths):
+    if (type(paths) is not tuple or len(paths) != 2 or not all(type(p) is str for p in paths)
+            or paths[0] == paths[1] or type(project) is not type(Path()) or not project.is_absolute()
+            or not NativeMemory._source_profile()):
+        return None
+    try:
+        if project.resolve() != project:
+            return None
+        result = NativeProbe.request("--memory-probe", "blob", {
+            "unicode": unicodedata.unidata_version, "root": str(project), "paths": list(paths),
+            "tracked": True, "stdin_eof": True, "encoding": "utf-8",
+        })
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if type(result) is not dict:
+        return None
+    if set(result) == {"decode_error"}:
+        raw = result["decode_error"]
+        if type(raw) is list and all(type(b) is int and 0 <= b <= 255 for b in raw):
+            bytes(raw).decode("utf-8")
+        return None
+    if set(result) == {"invalid"} and result["invalid"] is True:
+        return result
+    rows = result.get("sources")
+    if type(rows) is not list or not (
+        (set(result) == {"sources"} and len(rows) == 2)
+        or (set(result) == {"sources", "declined"} and result["declined"] is True and len(rows) < 2)
+    ):
+        return None
+    files = []
+    for path, row in zip(paths, rows):
+        if (type(row) is not dict or set(row) != {"path", "blob"}
+                or type(row["path"]) is not str or row["path"] != path
+                or type(row["blob"]) is not str or len(row["blob"]) not in (40, 64)
+                or any(c not in "0123456789abcdef" for c in row["blob"])):
+            return None
+        files.append({"path": path, "blob": row["blob"]})
+    return {"sources": files}
+
+
 def _history_rows(rows, fields):
     if type(rows) is not list or not 1 <= len(rows) <= 20 or type(fields) not in (tuple, list):
         return False

@@ -309,6 +309,37 @@ def _retire(project: Path, record_id: str, *, replaced_by: str = "") -> dict[str
     return record
 
 
+def _capture_sources(project, source_paths):
+    if len(source_paths) > MAX_SOURCE_FILES:
+        raise ValueError(f"at most {MAX_SOURCE_FILES} source paths are allowed")
+    paths = tuple(dict.fromkeys(source_paths))
+    files = []
+    error = "source path must name a readable tracked repository-relative file without symlinks"
+    if (type(source_paths) is tuple and 2 <= len(paths) <= 4
+            and all(type(path) is str for path in source_paths)):
+        from support.native_memory import NativeMemory, _BLOB_BINDING, _tracked_pair
+        for start in range(0, len(paths) - 1, 2):
+            pair = paths[start:start + 2]
+            if (not _context_bound(NativeMemory.blob, _BLOB_BINDING)
+                    or not all(_context_bound(globals().get(k), v) for k, v in _CAPTURE_SOURCE_BINDINGS.items())
+                    or not all(map(_valid_source_path, pair))):
+                break
+            result = _tracked_pair(project, pair)
+            if result is None:
+                break
+            if "invalid" in result:
+                raise ValueError(error)
+            files.extend(result["sources"])
+            if len(result["sources"]) < 2:
+                break
+    for path in paths[len(files):]:
+        blob = _source_blob(project, path, tracked=True)
+        if not blob:
+            raise ValueError(error)
+        files.append({"path": path, "blob": blob})
+    return files
+
+
 def _capture(project: Path, *, body: str, source: str, scope: str, review_on: str,
              replaces: str = "", source_paths: tuple[str, ...] = (),
              applies_when: str = "", not_when: str = "",
@@ -330,14 +361,7 @@ def _capture(project: Path, *, body: str, source: str, scope: str, review_on: st
         body, source, conditions = _capture_inputs(body,source,scope,review_on,applies_when,not_when)
     if replaces:
         _existing(project, replaces)
-    if len(source_paths) > MAX_SOURCE_FILES:
-        raise ValueError(f"at most {MAX_SOURCE_FILES} source paths are allowed")
-    source_files = []
-    for path in dict.fromkeys(source_paths):
-        blob = _source_blob(project, path, tracked=True)
-        if not blob:
-            raise ValueError("source path must name a readable tracked repository-relative file without symlinks")
-        source_files.append({"path": path, "blob": blob})
+    source_files = _capture_sources(project, source_paths)
     if fused_analysis and _capture_analysis_profile():
         if analysis_packet is None:
             analysis = _analysis_binding_reference(analysis_question,analysis_context)
@@ -844,6 +868,8 @@ _STORE_SCAN_BINDING = _context_binding(scan_records)
 _CONTEXT_DATE = date
 _CAPTURE_INPUTS_BINDING = _context_binding(_capture_inputs_reference)
 _CAPTURE_SHA256 = hashlib.sha256
+_CAPTURE_SOURCE_BINDINGS = {name: _context_binding(globals()[name]) for name in
+                            ("_source_blob", "_valid_source_path")}
 _CAPTURE_DIGEST_BINDINGS = {name:_context_binding(globals()[name]) for name in
     ("_digest","_capture_inputs","_capture_inputs_reference","_analysis_binding")}
 _CAPTURE_ANALYSIS_BINDINGS = {name:_context_binding(globals()[name]) for name in

@@ -25,12 +25,44 @@ impl MemorySource {
             return None;
         }
         let root = Path::new(payload.get("root")?.as_str()?);
-        let path = payload.get("path")?.as_str()?;
         let tracked = payload.get("tracked")?.as_bool()?;
         if !root.is_absolute() || MemoryFiles::descriptor(root)? {
             return None;
         }
-        Self::blob(root, path, tracked)
+        if let Some(paths) = payload.get("paths") {
+            if !tracked {
+                return None;
+            }
+            return Self::capture_pair(paths, |path| Self::blob(root, path, true));
+        }
+        Self::blob(root, payload.get("path")?.as_str()?, tracked)
+    }
+
+    // Each tracked path needs two Git reads, each with a two-second timeout.
+    // Two paths fit the existing ten-second transport without speculative reads.
+    fn capture_pair(paths: &Value, mut read: impl FnMut(&str) -> Option<Value>) -> Option<Value> {
+        let [first, second] = paths.as_array()?.as_slice() else {
+            return None;
+        };
+        let (first, second) = (first.as_str()?, second.as_str()?);
+        if first == second {
+            return None;
+        }
+        let mut sources = Vec::new();
+        for path in [first, second] {
+            let Some(result) = read(path) else {
+                return Some(json!({"sources":sources,"declined":true}));
+            };
+            if result.get("decode_error").is_some() {
+                return Some(result);
+            }
+            let blob = result.get("blob")?.as_str()?;
+            if blob.is_empty() {
+                return Some(json!({"invalid":true}));
+            }
+            sources.push(json!({"path":path,"blob":blob}));
+        }
+        Some(json!({"sources":sources}))
     }
     fn blob(root: &Path, path: &str, tracked: bool) -> Option<Value> {
         if !Self::valid_path(path) {
@@ -52,7 +84,7 @@ impl MemorySource {
                         Some(json!({"blob":""}))
                     }
                     _ => None, // Preserve Python's loop/uncertain-resolution errors.
-                }
+                };
             }
         };
         // Match strict resolve equality: reject both final and ancestor links.
@@ -114,5 +146,59 @@ impl MemorySource {
             && blob
                 .bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracked_capture_orders_blobs_and_preserves_the_read_prefix() {
+        let paths = json!(["한 글", "b"]);
+        let first = json!({"path":"한 글","blob":"a".repeat(40)});
+        let second = json!({"path":"b","blob":"b".repeat(64)});
+        for (last, expected) in [
+            (
+                Some(json!({"blob":second["blob"]})),
+                json!({"sources":[first,second]}),
+            ),
+            (None, json!({"sources":[first],"declined":true})),
+            (Some(json!({"blob":""})), json!({"invalid":true})),
+            (
+                Some(json!({"decode_error":[255]})),
+                json!({"decode_error":[255]}),
+            ),
+        ] {
+            let mut seen = Vec::new();
+            let result = MemorySource::capture_pair(&paths, |path| {
+                seen.push(path.to_owned());
+                if path == "b" {
+                    last.clone()
+                } else {
+                    Some(json!({"blob":first["blob"]}))
+                }
+            });
+            assert_eq!(result, Some(expected));
+            assert_eq!(seen, ["한 글", "b"]);
+        }
+    }
+
+    #[test]
+    fn tracked_capture_rejects_bad_pairs_and_stops_on_the_first_failure() {
+        for paths in [
+            json!([]),
+            json!(["a"]),
+            json!(["a", "b", "c"]),
+            json!(["a", "a"]),
+            json!(["a", 1]),
+        ] {
+            assert!(MemorySource::capture_pair(&paths, |_| panic!("unexpected read")).is_none());
+        }
+        let result = MemorySource::capture_pair(&json!(["a", "b"]), |path| {
+            assert_eq!(path, "a");
+            Some(json!({"blob":""}))
+        });
+        assert_eq!(result, Some(json!({"invalid":true})));
     }
 }
