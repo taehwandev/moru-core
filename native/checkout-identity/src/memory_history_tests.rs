@@ -75,6 +75,54 @@ fn dense_schema_masks_validate_hidden_rows_and_project_in_requested_order() {
 }
 
 #[test]
+fn reciprocal_targets_preserve_forks_explicit_overrides_and_schema_order() {
+    // Rows one and three both replace two, but only one has a reciprocal link.
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":2,
+        "binary":true,"bits":true,"positional":true,"width":[0,3,1,1],"columns":"CwAJ",
+        "fields":[10,11],"schemas":[[11],[10]],"forward":[[1,4]]});
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0],[1]]}))
+    );
+    packet["columns"] = json!("CQAJ");
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[2,1],"fields":[[0],[1]]}))
+    );
+    packet["forward"] = json!([[2, 4]]);
+    assert_eq!(run(&packet), Some(json!({"indices":[1],"fields":[[1]]})));
+    packet["columns"] = json!("CwAJ");
+    packet["forward"] = json!([[1, 3]]);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[2,1],"fields":[[0],[1]]}))
+    );
+    for (key, value) in [
+        ("forward", json!(null)),
+        ("forward", json!([[2, 3]])),
+        ("forward", json!([[1, 0]])),
+        ("forward", json!([[1, 10]])),
+        ("forward", json!([[0, 1]])),
+        ("forward", json!([[4, 1]])),
+        ("forward", json!([[1, 2], [1, 3]])),
+        ("forward", json!([[3, 2], [1, 3]])),
+        ("forward", json!([[1, true]])),
+        ("forward", json!([[1, 2, 3]])),
+        ("columns", json!("CwAL")), // Two markers for the same target.
+        ("columns", json!("AwAJ")), // Marker on an absent link.
+        ("columns", json!("EwAJ")), // Marker on a dangling link.
+        ("columns", json!("KwAJ")), // High padding bit.
+        ("width", json!([0, 3, 2, 1])),
+        ("width", json!([0, 1, 1, 1])),
+    ] {
+        let mut bad = packet.clone();
+        bad[key] = value;
+        assert!(run(&bad).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn positional_rows_restore_one_based_ids_before_walking_links() {
     // Row one replaces two. Row two links to one, then to a dangling three.
     let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":2,

@@ -340,6 +340,59 @@ impl MemoryHistory {
         }
     }
 
+    fn forward_targets(
+        payload: &Value,
+        positional: bool,
+        rows: std::slice::ChunksExact<'_, u8>,
+        widths: &[usize; 4],
+    ) -> Option<Vec<u64>> {
+        let Some(explicit) = payload.get("forward") else {
+            if positional
+                && widths[1..3]
+                    .iter()
+                    .any(|&n| n > 0 && rows.len() as u128 >= 1u128 << n)
+            {
+                return None;
+            }
+            return Some(Vec::new());
+        };
+        // The third column is a flag on a backward edge. Set the inverse
+        // target only for that exact edge, never for every claimant in a fork.
+        if !positional
+            || widths[1] == 0
+            || widths[2] != 1
+            || rows.len() as u128 >= 1u128 << widths[1]
+        {
+            return None;
+        }
+        let mut forward = vec![0; rows.len()];
+        let mut previous = 0;
+        for pair in explicit.as_array()? {
+            let [slot, target] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            let slot = usize::try_from(slot.as_u64()?).ok()?;
+            let target = target.as_u64()?;
+            if slot <= previous || target == 0 || target > 3 * rows.len() as u64 {
+                return None;
+            }
+            *forward.get_mut(slot - 1)? = target;
+            previous = slot;
+        }
+        for (index, row) in rows.enumerate() {
+            let [_, prior, flag, _] = Self::dense_cells(row, widths, true, true)?;
+            if flag == 1 {
+                let slot = usize::try_from(prior).ok()?.checked_sub(1)?;
+                let target = forward.get_mut(slot)?;
+                if *target != 0 {
+                    return None;
+                }
+                *target = index as u64 + 1;
+            }
+        }
+        Some(forward)
+    }
+
     fn dense(payload: &Value) -> Option<Value> {
         let fields = payload.get("fields");
         let text = payload.get("columns")?.as_str()?;
@@ -362,6 +415,7 @@ impl MemoryHistory {
             != 4 + usize::from(binary)
                 + usize::from(bits)
                 + usize::from(positional)
+                + usize::from(payload.get("forward").is_some())
                 + 2 * usize::from(fields.is_some())
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
@@ -397,13 +451,7 @@ impl MemoryHistory {
         if !rows.remainder().is_empty() {
             return None;
         }
-        if positional
-            && widths[1..3]
-                .iter()
-                .any(|&n| n > 0 && rows.len() as u128 >= 1u128 << n)
-        {
-            return None;
-        }
+        let forward = Self::forward_targets(payload, positional, rows.clone(), &widths)?;
         let maximum = u64::try_from(rows.len()).ok()?.checked_mul(3)?;
         // Check all schema references, but retain only the at most twenty
         // positions requested after traversal. Zero width implies slot zero.
@@ -413,6 +461,7 @@ impl MemoryHistory {
         };
         let links = rows.enumerate().map(|(index, row)| {
             let [id, prior, next, schema] = cells(row)?;
+            let next = forward.get(index).copied().unwrap_or(next);
             // Only the unique nonempty profile uses implicit identifiers.
             // Out-of-range link symbols remain distinct dangling targets.
             let id = if positional { index as u64 + 1 } else { id };
