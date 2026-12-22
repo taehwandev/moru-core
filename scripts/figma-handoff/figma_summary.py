@@ -7,7 +7,7 @@ from typing import Any
 from figma_asset_analysis import AssetAnalysis, _native_asset_candidates, _split_asset_context
 from figma_color_analysis import ColorAnalysis
 from figma_component_analysis import ComponentAnalysis
-from figma_interaction_analysis import _restore_interactions, summarize_flow_interactions
+from figma_interaction_analysis import _interaction_plan, _restore_interactions, summarize_flow_interactions
 from figma_layout_analysis import LayoutAnalysis
 from figma_native_probe import bundle_projection, request as _probe
 from figma_style_parse import StyleParser
@@ -273,8 +273,23 @@ def _flow_links(nodes, edges, names, rendered):
     if not sources and not edges:
         return [], []
     native = bundle_projection("prototype-links", [sources, edges, names, list(rendered)], __file__)
-    if type(native) is list and len(native) == 3 and native[0] in ("prototype-selection", "prototype-indexed"):
-        rows = _restore_interactions(native[1], sources) if native[0] == "prototype-indexed" else native[1]
+    if type(native) is list and len(native) == 3 and native[0] in (
+            "prototype-selection", "prototype-indexed", "prototype-plan"):
+        rows = native[1]
+        if native[0] == "prototype-indexed":
+            rows = _restore_interactions(rows, sources)
+        elif native[0] == "prototype-plan":
+            rows = _interaction_plan(rows, sources)
+            # Unprojected requests may include malformed triggers. The
+            # reference visitor substitutes an empty object for these.
+            if rows is not None and any(
+                type(group.get("trigger", {})) is not dict
+                for node in sources for group in node.get("interactions", [])
+            ):
+                rows = None
+            if rows is not None:
+                for row in rows:
+                    row["toName"] = ""
         linked, visible = _selected_links(rows, native[2], edges, names)
     else:
         linked, visible = native if type(native) is list and len(native) == 2 else (None, None)

@@ -34,19 +34,37 @@ pub(super) fn compute(text: &str) -> Option<String> {
             };
             prototype_selection::selection(sources, ids, &string_set(rendered)?)?
         }
-        mode @ ("flow-links" | "prototype-links") => {
+        "prototype-links" => {
+            let [sources, edges, names, rendered] = data.as_array()?.as_slice() else {
+                return None;
+            };
+            let names = names.as_object()?;
+            sources.as_array()?;
+            if let Some(result) = literal_prototype(sources, edges, names, rendered) {
+                return Some(result);
+            }
+            let ids = edges
+                .as_array()?
+                .iter()
+                .map(|edge| {
+                    let source = edge
+                        .as_object()?
+                        .get("fromNodeId")
+                        .map_or(Some(""), Value::as_str)?;
+                    Some(string(source))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            prototype_selection::selection(sources, &Value::Array(ids), &string_set(rendered)?)?
+        }
+        "flow-links" => {
             let [interactions, edges, names, rendered] = data.as_array()?.as_slice() else {
                 return None;
             };
             let names = names.as_object()?;
             vec![
-                if mode == "prototype-links" {
-                    super::super::prototype_interactions::links::resolve(interactions, names)
-                } else {
-                    link_rows(interactions, names, None)
-                }
-                .map(Value::Array)
-                .unwrap_or(Value::Null),
+                link_rows(interactions, names, None)
+                    .map(Value::Array)
+                    .unwrap_or(Value::Null),
                 link_rows(edges, names, Some(rendered))
                     .map(Value::Array)
                     .unwrap_or(Value::Null),
@@ -64,6 +82,31 @@ pub(super) fn compute(text: &str) -> Option<String> {
 
 fn string(value: &str) -> Value {
     Value::String(value.to_owned())
+}
+
+fn literal_prototype(
+    sources: &Value,
+    edges: &Value,
+    names: &Object,
+    rendered: &Value,
+) -> Option<String> {
+    // Bound label copies before allocating the expanded edge list. The full
+    // receipt also charges metadata, normalized actions and JSON escaping.
+    let mut remaining = 1024usize * 1024;
+    for row in edges.as_array()? {
+        if let Some(label) = row["toNodeId"].as_str().and_then(|id| names.get(id)) {
+            remaining = remaining.checked_sub(label.as_str()?.len())?;
+        }
+    }
+    let actions = super::super::prototype_interactions::links::resolve(sources, Some(names), 0)?;
+    let visible = Value::Array(link_rows(edges, names, Some(rendered))?);
+    let text = Py::render(&Value::Array(vec![actions, visible]), false, false)?;
+    // Compact JSON has no literal control bytes, so quoting at most doubles it.
+    if text.len() * 2 + r#"{"result_json":""}"#.len() <= 1024 * 1024 - 64 {
+        return Some(text);
+    }
+    let bytes = serde_json::to_vec(&serde_json::json!({"result_json": &text})).ok()?;
+    (bytes.len() <= 1024 * 1024 - 64).then_some(text)
 }
 
 fn index(value: usize) -> Value {
@@ -317,6 +360,37 @@ fn referenced_styles(data: &Value) -> Option<Vec<Value>> {
 mod tests {
     use super::compute;
     use serde_json::Value;
+
+    #[test]
+    fn direct_prototype_projection_does_not_expand_shared_labels_or_triggers() {
+        use serde_json::json;
+        let small = json!(["prototype-links",[[{"id":"1-2","transitionNodeID":"3-4"}],
+            [{"fromNodeId":"1-2","toNodeId":"3:4"}],{"3:4":"Next"},["1:2"]]]);
+        let direct: Value = serde_json::from_str(&compute(&small.to_string()).unwrap()).unwrap();
+        assert_eq!(direct[0][0]["toName"], "Next");
+        assert_eq!(direct[1][0]["toName"], "Next");
+        let actions: Vec<_> = (0..3000)
+            .map(|n| json!({"destinationId":"3-4","tag":n}))
+            .collect();
+        let nodes = json!([{"id":"1-2","name":"Go","interactions":[{
+            "trigger":{"type":"CLICK","metadata":"x".repeat(1024)}, "actions":actions}]}]);
+        let edges = vec![json!({"fromNodeId":"1-2","toNodeId":"3:4"}); 2048];
+        let request = json!(["prototype-links",[nodes, edges, {"3:4":"z".repeat(768)}, ["1:2"]]]);
+        let output = compute(&request.to_string()).unwrap();
+        assert!(output.len() < 1024 * 1024 - 64);
+        let rows: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(rows[0], "prototype-plan");
+        let actions: Value = serde_json::from_str(rows[1].as_str().unwrap()).unwrap();
+        assert_eq!(actions[0].as_array().unwrap().len(), 1);
+        assert_eq!(actions[0][0]["toNodeId"], "3:4");
+        assert_eq!(actions[1][2999], json!([[0, 1, 3000], 0]));
+        assert_eq!(rows[2], "1".repeat(2048));
+        let packed = json!(["prototype-selection",[{"indexed":request[1][0]},
+            vec!["1-2";2048],["1:2"]]]);
+        let compact: Value = serde_json::from_str(&compute(&packed.to_string()).unwrap()).unwrap();
+        assert_eq!(rows, compact);
+        assert!(compute(r#"["prototype-links",[[],[{"fromNodeId":1}],{},[]]]"#).is_none());
+    }
 
     #[test]
     fn offline_bundle_projections_preserve_winners_and_order() {

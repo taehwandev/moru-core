@@ -3,7 +3,7 @@
 //! callers/tests: bundle projection and offline selection fixtures;
 //! verification: repeated sources, label restoration and malformed selections.
 use super::super::super::prototype_interactions::links::resolve;
-use super::{Object, Target, Value};
+use super::{Target, Value};
 use std::collections::{HashMap, HashSet};
 
 fn indexed_mask(ids: &Value, rendered: &HashSet<&str>) -> Option<String> {
@@ -47,17 +47,15 @@ pub(super) fn selection(
         literal_mask(ids.as_array()?, rendered)?
     };
     // A large interaction expansion may decline independently of visibility.
-    let rows = resolve(sources, &Object::new());
-    let tag = if sources.get("indexed").is_some() {
+    let rows = resolve(sources, None, mask.len()).unwrap_or(Value::Null);
+    let tag = if matches!(rows, Value::String(_)) {
+        "prototype-plan"
+    } else if sources.get("indexed").is_some() {
         "prototype-indexed"
     } else {
         "prototype-selection"
     };
-    Some(vec![
-        Value::String(tag.into()),
-        rows.map(Value::Array).unwrap_or(Value::Null),
-        Value::String(mask),
-    ])
+    Some(vec![Value::String(tag.into()), rows, Value::String(mask)])
 }
 
 fn literal_mask(ids: &[Value], rendered: &HashSet<&str>) -> Option<String> {

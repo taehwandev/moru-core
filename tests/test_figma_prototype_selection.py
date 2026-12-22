@@ -14,6 +14,65 @@ from figma_interaction_analysis import _summarize_flow_interactions_reference
 
 
 class PrototypeSelectionTests(unittest.TestCase):
+    def test_small_input_with_amplified_actions_and_labels_uses_one_receipt(self):
+        trigger = {"type": "CLICK", "metadata": "x" * 1024}
+        actions = [{"destinationId": "3-4", "tag": i} for i in range(3000)]
+        nodes = [{"id": "1-2", "name": "Go", "interactions": [{"trigger": trigger, "actions": actions}]}]
+        edges = [{"fromNodeId": "1-2", "toNodeId": "3:4"}] * 2048
+        names = {"3:4": "z" * 768}
+        args = nodes, edges, names, {"1:2"}
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = summary._flow_links(*args)
+        self.assertTrue(all(len(json.dumps(rows)) > 1024 * 1024 for rows in expected))
+        fields = {k: v for k, v in expected[0][0].items()
+                  if k not in ("rawTrigger", "rawAction", "fromName", "toName")}
+        refs = [[[0, 1, n + 1], 0] for n in range(len(actions))]
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-projection")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertEqual(json.loads(text), ["prototype-links", [nodes, edges, names, ["1:2"]]])
+            rows = ["prototype-plan", json.dumps([[fields], refs]), "1" * len(edges)]
+            result = {"result_json": json.dumps(rows)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            self.assertLess(len(body), 1024 * 1024 - 64)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(summary, "normalize_node_id", side_effect=AssertionError("edge replay")), \
+             patch.object(summary, "summarize_flow_interactions", side_effect=AssertionError("action replay")):
+            actual = summary._flow_links(*args)
+        run.assert_called_once()
+        self.assertTrue(actual == expected)
+        self.assertEqual(list(actual[0][0]), list(expected[0][0]))
+        self.assertIs(actual[0][-1]["rawAction"], actions[-1])
+        self.assertIs(actual[0][-1]["rawTrigger"], trigger)
+        self.assertIsNot(actual[0][0]["transition"], actual[0][1]["transition"])
+        self.assertIs(actual[1][-1]["toName"], names["3:4"])
+
+    def test_invalid_action_plan_keeps_valid_edge_mask_and_vice_versa(self):
+        slots = [[0, 1, 1], [0, 1, 2], [0, 2, 0]]
+        templates = [{k: v for k, v in row.items() if k not in ("rawTrigger", "rawAction", "fromName", "toName")}
+                     for row in self.rows]
+        refs = [[slot, i] for i, slot in enumerate(slots)]
+        with patch.object(summary, "bundle_projection",
+                          return_value=["prototype-plan", json.dumps([templates, refs]), "100"]), \
+             patch.object(summary, "summarize_flow_interactions", side_effect=AssertionError("lost actions")):
+            self.assertEqual(summary._flow_links(*self.args), self.expected)
+        for bad in (None, "?", json.dumps([templates, refs[::-1]]), json.dumps([templates, refs[:-1]]),
+                    json.dumps([templates, [[slots[0], False], *refs[1:]]])):
+            with patch.object(summary, "bundle_projection", return_value=["prototype-plan", bad, "101"]), \
+                 patch.object(summary, "normalize_node_id", side_effect=AssertionError("lost mask")), \
+                 patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(summary._flow_links(*self.args), self.expected)
+        self.nodes[0]["interactions"][0]["trigger"] = None
+        with patch.object(summary, "bundle_projection",
+                          return_value=["prototype-plan", json.dumps([templates, refs]), "101"]), \
+             patch.object(summary, "normalize_node_id", side_effect=AssertionError("lost mask")), \
+             patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            self.assertEqual(summary._flow_links(*self.args), self.expected)
+
     def test_dense_edges_keep_aliases_and_restore_actions_without_replaying_visibility(self):
         action = {"destinationId": "3-4", "private": "raw action"}
         nodes = [{"id": "1-2", "name": "Open", "interactions": [{"actions": [action]}]}]
