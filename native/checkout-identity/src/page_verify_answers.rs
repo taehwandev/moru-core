@@ -12,8 +12,27 @@ use std::collections::HashSet;
 mod stream;
 use stream::AnswerArray;
 
+fn answer_body(payload: &Value) -> Option<&str> {
+    let answer = payload.get("answer")?;
+    let Some(table) = answer.get("claim_table") else {
+        return AnswerArray::answer_text(payload);
+    };
+    let text = answer.get("definitions")?.as_str()?;
+    let table = table.as_array()?;
+    if payload["kind"] != "checklist-indexed"
+        || answer.as_object()?.len() != 2
+        || text.len() > 1024 * 1024
+        || table.is_empty()
+        || table.len() >= payload.get("order")?.as_array()?.len()
+        || !table.iter().all(Value::is_string)
+    {
+        return None;
+    }
+    Some(text)
+}
+
 pub(super) fn probe(payload: &Value) -> Option<Value> {
-    let answer = AnswerArray::answer_text(payload)?;
+    let answer = answer_body(payload)?;
     let ids = payload.get("ids")?.as_array()?;
     if ids.is_empty() || ids.len() > 4096 {
         return None;
@@ -72,13 +91,16 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     };
     let fields = payload.as_object()?.len() - usize::from(expanded) - usize::from(sparse);
     let result = match (payload.get("kind")?.as_str()?, fields) {
-        ("checklist", 3) => checklist(ids, block, None),
+        ("checklist", 3) => checklist(ids, block, None, None),
         ("checklist-menu", 6) => checklist_menu(payload, ids, block, None),
         ("checklist-indexed", 7) if block == answer => {
             let order = payload.get("order")?.as_array()?;
             let mut plan = checklist_menu(payload, ids, block, Some(order))?;
             if payload["answer"].is_object() {
                 plan["processed"] = json!(order.len());
+            }
+            if let Some(table) = payload["answer"].get("claim_table") {
+                plan["claim_count"] = json!(table.as_array()?.len());
             }
             Some(plan)
         }
@@ -216,7 +238,11 @@ fn plan_code(ids: &[Value], unique: &[Value], screens: &[Value], block: &str) ->
     (serde_json::to_vec(&reply).ok()?.len() <= 400_000).then_some(reply)
 }
 
-fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<String, Value>>> {
+fn indexed_items(
+    block: &str,
+    order: &[Value],
+    table: Option<&[Value]>,
+) -> Option<Vec<serde_json::Map<String, Value>>> {
     if !(1..=4096).contains(&order.len()) {
         return None;
     }
@@ -224,11 +250,37 @@ fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<Str
     // Validate every definition, including those first used past item ten.
     let mut slots = Vec::new();
     let input = AnswerArray(block);
-    let mut budget = input.retained_budget();
+    let mut budget = if table.is_some() {
+        Some(65_536usize)
+    } else {
+        input.retained_budget()
+    };
+    let mut expanded = (1024 * 1024usize).checked_sub(block.len())?;
+    let (mut next_claim, mut uses) = (0usize, 0usize);
     let mut kept = 0;
-    input.visit(|row| {
+    input.visit(|mut row| {
         if slots.len() >= order.len() {
             return None;
+        }
+        // Restore just this definition, including those beyond the display
+        // limit. A bad evidence list in the tail must still decline the plan.
+        if let Some(table) = table {
+            if !row.is_null() && !row.is_object() {
+                return None;
+            }
+            if let Some(slot) = row.get_mut("claim") {
+                let index = usize::try_from(slot.as_u64()?).ok()?;
+                if index > next_claim {
+                    return None;
+                }
+                next_claim += usize::from(index == next_claim);
+                uses += 1;
+                let claim = table.get(index)?;
+                expanded = expanded
+                    .checked_add(index.to_string().len())?
+                    .checked_sub(serde_json::to_vec(claim).ok()?.len())?;
+                *slot = claim.clone();
+            }
         }
         let mut item = page_verify_offline::DerivedItems::new(Original);
         item.push(&row)?;
@@ -244,6 +296,9 @@ fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<Str
         slots.push(slot);
         Some(())
     })?;
+    if table.is_some_and(|claims| next_claim != claims.len() || uses <= next_claim) {
+        return None;
+    }
     let mut derived = Vec::new();
     let mut next = 0;
     let mut remaining = 400_000usize;
@@ -264,9 +319,14 @@ fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<Str
     (next == slots.len()).then_some(derived)
 }
 
-fn checklist(ids: &[Value], block: &str, order: Option<&[Value]>) -> Option<Value> {
+fn checklist(
+    ids: &[Value],
+    block: &str,
+    order: Option<&[Value]>,
+    table: Option<&[Value]>,
+) -> Option<Value> {
     let derived = if let Some(order) = order {
-        indexed_items(block, order)?
+        indexed_items(block, order, table)?
     } else {
         let mut items = page_verify_offline::DerivedItems::new(Original);
         AnswerArray(block).visit(|row| items.push(&row))?;
@@ -296,7 +356,11 @@ fn checklist_menu(
     if claims.len() != ids.len() || !claims.iter().all(Value::is_string) {
         return None;
     }
-    let mut plan = checklist(ids, block, order)?;
+    let table = payload["answer"]
+        .get("claim_table")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice);
+    let mut plan = checklist(ids, block, order, table)?;
     // Only the retained generic claims count towards coverage. A derived
     // replacement can discard the sole mention of a pointer or pitch.
     let mut parts = Vec::new();

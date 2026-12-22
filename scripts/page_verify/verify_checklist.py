@@ -214,22 +214,63 @@ def _indexed_checklist(raw: list) -> tuple[str | dict[str, str], list[int]] | No
     return ({"stream": text} if len(text) > 65_536 else text), order
 
 
+def _share_checklist_claims(payload, text):
+    # A definition may fit in UTF-8 while the transport escapes each character
+    # to six or twelve bytes. Leave every fitting legacy request alone.
+    size = len(json.dumps({**payload, "answer": {"stream": ""}}))
+    for start in range(0, len(text), 16384):
+        size += len(json.dumps(text[start:start + 16384])) - 2
+        if size > 1024 * 1024:
+            break
+    else:
+        return None
+    try:
+        rows = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    slots = {}
+    uses = 0
+    for row in rows:
+        if row is None or "claim" not in row:
+            continue
+        claim = row["claim"]
+        if type(claim) is not str:
+            return None
+        row["claim"] = slots.setdefault(claim, len(slots))
+        uses += 1
+    if uses <= len(slots):
+        return None
+    try:
+        definitions = json.dumps(rows, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (ValueError, RecursionError):
+        return None
+    return {"definitions": definitions, "claim_table": list(slots)}
+
+
 def _native_checklist(request: str, answer: str | dict[str, str], *,
                       order: list[int] | None = None) -> list[dict] | None:
     data = {"answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS]}
     if type(request) is str and len(request) <= 65_536:
         mode = ({"kind": "checklist-menu"} if order is None else
                 {"kind": "checklist-indexed", "order": order})
-        plan = NativeProbe.request("--completion-probe", "page-verify-answers", {
+        payload = {
             **data, **mode, "request": request, "rules": _menu_rules(),
             "claims": [item["claim"] for item in GENERIC_ITEMS],
-        })
+        }
+        shared = _share_checklist_claims(payload, answer["stream"]) if type(answer) is dict and order else None
+        if shared is not None:
+            payload["answer"] = shared
+        plan = NativeProbe.request("--completion-probe", "page-verify-answers", payload)
         expected = {"generic", "derived", "flags"}
         if type(answer) is dict:
             if (order is None or type(plan) is not dict or type(plan.get("processed")) is not int
                     or plan["processed"] != len(order)):
                 return None
             expected.add("processed")
+            if shared is not None:
+                if type(plan.get("claim_count")) is not int or plan["claim_count"] != len(shared["claim_table"]):
+                    return None
+                expected.add("claim_count")
         if type(plan) is dict and set(plan) == expected:
             flags = plan["flags"]
             if type(flags) is list and len(flags) == len(MENU_ITEMS) and all(type(f) is bool for f in flags):

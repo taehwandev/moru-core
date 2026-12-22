@@ -141,6 +141,46 @@ fn streamed_definitions_bound_retained_rows_and_validate_the_unused_tail() {
 }
 
 #[test]
+fn shared_claims_are_charged_and_all_definitions_are_checked() {
+    let mut data = input("hover");
+    let mut rows = (0..800)
+        .map(|i| {
+            json!({"id":format!("step-{i}"),"claim":i%2,
+        "evidence":{"text":0,"code":1}})
+        })
+        .collect::<Vec<_>>();
+    rows[0]["id"] = json!("Loads Clean");
+    data["kind"] = json!("checklist-indexed");
+    data["order"] = json!((0..800).collect::<Vec<_>>());
+    data["answer"] = json!({"claim_table":[format!("{}pitch","눈".repeat(300)), "🙂".repeat(250)],
+        "definitions":json!(rows).to_string()});
+    let plan = probe(&data).unwrap();
+    assert_eq!(plan["claim_count"], 2);
+    assert_eq!(plan["processed"], 800);
+    assert_eq!(plan["generic"], json!([1]));
+    assert_eq!(plan["derived"][0]["claim"], "눈".repeat(300));
+    assert_eq!(plan["derived"][1]["evidence"], json!(["text", "code"]));
+    assert_eq!(plan["flags"], json!([true, false]));
+    for bad in [json!(true), json!(2), json!(-1), json!("0")] {
+        rows[799]["claim"] = bad;
+        data["answer"]["definitions"] = json!(json!(rows).to_string());
+        assert!(probe(&data).is_none());
+    }
+    rows[799]["claim"] = json!(1);
+    rows[799]["evidence"] = json!([[]]);
+    data["answer"]["definitions"] = json!(json!(rows).to_string());
+    assert!(probe(&data).is_none());
+    rows[799]["evidence"] = json!([]);
+    rows[0]["claim"] = json!(1);
+    data["answer"]["definitions"] = json!(json!(rows).to_string());
+    assert!(probe(&data).is_none());
+    rows[0]["claim"] = json!(0);
+    data["answer"]["definitions"] = json!(json!(rows).to_string());
+    data["answer"]["claim_table"][1] = json!("x".repeat(3000));
+    assert!(probe(&data).is_none());
+}
+
+#[test]
 fn dense_checklist_counts_valid_rows_but_validates_the_tail() {
     let mut data = input("hover");
     let mut rows = vec![Value::Null; 1500];

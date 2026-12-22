@@ -8,6 +8,52 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_distinct_checklist_ids_share_claims_after_ascii_transport_overflow(self):
+        import verify_checklist
+        claims = ["눈" * 300 + "pitch", "🙂" * 250]
+        rows = [dict(id="Loads Clean" if i == 0 else f"step-{i}", claim=claims[i % 2],
+                     evidence={"text": 0, "code": 1}, unused="private") for i in range(800)]
+        raw = [None, rows[0], *rows]
+        answer = json.dumps(raw, ensure_ascii=False)
+        legacy, order = verify_checklist._indexed_checklist(raw)
+        self.assertGreater(len(json.dumps(legacy)), 1024 * 1024)
+        with patch.object(verify.NativeProbe, "available", return_value=False), \
+             patch.object(verify.NativeProbe, "request", return_value=None):
+            expected = verify.derive_checklist("hover", ask=Mock(return_value=answer))
+        self.assertEqual(expected[-1]["source"], "menu")
+        self.assertEqual(expected[2]["evidence"], ["text", "code"])
+        self.assertEqual(expected[2:4], [expected[2]] * 2)
+        good = dict(processed=len(raw), claim_count=2, flags=[True, False],
+                    generic=[1, 2], derived=expected[2:-1])
+        for plan in (good, dict(good, claim_count=True), dict(good, claim_count=1),
+                     dict(good, processed=len(rows)), {k: v for k, v in good.items() if k != "claim_count"}, None):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "available", return_value=True), \
+                 patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                              plan if op == "page-verify-answers" else None) as send, \
+                 patch.object(verify_checklist, "_clean_reference", wraps=verify_checklist._clean_reference) as local:
+                self.assertEqual(verify.derive_checklist("hover", ask=ask), expected)
+                ask.assert_called_once()
+                self.assertEqual(local.call_count, int(plan is not good))
+                wire = send.call_args_list[0].args[2]
+                self.assertLess(len(json.dumps(wire)), 1024 * 1024)
+                self.assertNotIn("private", json.dumps(wire))
+                self.assertEqual(wire["order"], order)
+                self.assertEqual(wire["answer"]["claim_table"], claims)
+                definitions = json.loads(wire["answer"]["definitions"])
+                for row in definitions[1:]:
+                    row["claim"] = claims[row["claim"]]
+                self.assertEqual(definitions, json.loads(legacy["stream"]))
+                if plan is good:
+                    send.assert_called_once()
+        rows[-1]["evidence"] = [[]]
+        ask = Mock(return_value=json.dumps(raw, ensure_ascii=False))
+        with patch.object(verify.NativeProbe, "available", return_value=True), \
+             patch.object(verify.NativeProbe, "request", return_value=None) as send, self.assertRaises(TypeError):
+            verify.derive_checklist("hover", ask=ask)
+        ask.assert_called_once()
+        self.assertEqual(json.loads(send.call_args.args[2]["answer"]["definitions"])[-1]["evidence"], [[]])
+
     def test_joint_code_plan_grounds_repeated_answers_and_binds_distinct_visual_reasons(self):
         items = [dict(id=str(i), evidence=["code"], claim="private") for i in range(2048)]
         screens = [dict(row, verdict="pass", reason=f"{i:04}:" + "화" * 620) for i, row in enumerate(items[:-1])]
