@@ -321,6 +321,22 @@ def _binding_request(size, request):
     return (cost, compact) if cost < size else (size, request)
 
 
+def _declared_owners(request):
+    # A conditional function can appear in all three columns. Borrow just
+    # the spelling, once per column. Bare integers still name nested owners.
+    facts = request['local_bindings']
+    slots = {name: i for i, name in enumerate(facts['defined'])}
+
+    def refs(values):
+        available = slots.copy()
+        return [[available.pop(name)] if name in available else name for name in values]
+
+    key = 'scope_keys' if 'scope_keys' in request else 'scope_names'
+    packed = dict(request, local_bindings=dict(facts, stored=refs(facts['stored'])))
+    packed[key] = refs(request[key])
+    return len(json.dumps(packed)), packed
+
+
 def _plan_batches(requests):
     # Match the transport's ASCII JSON encoding including wrapper and commas.
     wrapper = len(json.dumps({'batch': []}))
@@ -336,6 +352,8 @@ def _plan_batches(requests):
             size, row = _import_request(row)
         if size > _PROBE_BYTES:
             size, row = _binding_request(size, row)
+        if size > _PROBE_BYTES:
+            size, row = _declared_owners(row)
         if size > _PROBE_BYTES:
             return []
         if batch and used + 2 + size > _PROBE_BYTES:

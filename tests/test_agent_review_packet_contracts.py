@@ -419,6 +419,45 @@ class ContractTests(unittest.TestCase):
                 patch.object(fixture.NativeProbe, 'request', side_effect=AssertionError):
             self.assertEqual(contracts.ReviewContracts.collect(self.root, 'app.py', text, ['run'], None), ([], []))
 
+    def test_conditional_owners_share_names_without_reading_hidden_imports(self):
+        import agent_review_packet_contracts as contracts
+        from agent_review_packet_context import ReviewContext
+
+        modules = {'api.py': 'def fetch(): pass\n', 'hidden.py': 'def blocked(): pass\n'}
+        for path, body in modules.items():
+            self.write(path, body)
+        names = ['한' * 350 + str(i) for i in range(200)]
+        source = ('from api import fetch\nfrom hidden import blocked\nLIMIT=3\nif flag:\n'
+                  + ''.join(f'    def {name}(): return blocked()\n' for name in names)
+                  + 'def use(): return fetch()\nclass Box:\n    def run(self): return LIMIT\n')
+        self.assertLess(len(source.encode()), 256 * 1024)
+        selected = [*names, 'use', 'Box.run']
+        self.assertTrue(set(selected).issubset(ReviewContext.index(source)))
+        args = self.root, 'app.py', source, selected
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args, modules.__getitem__)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['fetch', 'LIMIT'])
+        plan = {'actions': [dict(kind='imported', path='api.py', symbol='fetch'),
+                            dict(kind='local', path='app.py', symbol='LIMIT')], 'omissions': []}
+        for reply in (plan, None, {'actions': [False], 'omissions': []}):
+            reads = []
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(contracts.ReviewContracts, '_reference',
+                               wraps=contracts.ReviewContracts._reference) as local):
+                actual = contracts.ReviewContracts.collect(*args, lambda rel: reads.append(rel) or modules[rel])
+            self.assertEqual(actual, expected)
+            self.assertEqual(reads, ['api.py'])
+            probe.assert_called_once()
+            self.assertEqual(local.call_count, int(reply is not plan))
+            request = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(request)), contracts._PROBE_BYTES)
+            facts = request['local_bindings']
+            self.assertEqual([facts['defined'][i] for i, in facts['stored']], names)
+            owners = request.get('scope_names', request.get('scope_keys'))
+            self.assertEqual(owners[:len(names)], facts['stored'])
+            self.assertEqual(len(request['scopes']), len(selected))
+
     def test_large_qualified_owners_keep_duplicate_collision_and_method_identity(self):
         import agent_review_packet_contracts as contracts
 

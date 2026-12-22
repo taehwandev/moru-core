@@ -60,8 +60,10 @@ impl<'a> LocalBindings<'a> {
         if owners.len() != payload.get("scopes")?.as_array()?.len() {
             return None;
         }
+        let mut borrowed = HashSet::new();
         for (i, owner) in owners.iter().enumerate() {
-            let excluded = if let Some(name) = owner.as_str() {
+            let excluded = if owner.is_string() || owner.is_array() {
+                let name = Self::declaration_name(facts, owner, &mut borrowed)?;
                 if !bindings.index.contains(name) {
                     return None;
                 }
@@ -92,12 +94,37 @@ impl<'a> LocalBindings<'a> {
         (!repeated.is_empty()).then_some(repeated)
     }
 
+    // A one-element array borrows a literal declaration. The caller
+    // still applies all ordinary store, duplicate and visibility checks.
+    fn declaration_name(
+        facts: &'a Value,
+        entry: &'a Value,
+        borrowed: &mut HashSet<usize>,
+    ) -> Option<&'a str> {
+        if let Some(name) = entry.as_str() {
+            return Some(name);
+        }
+        let [slot] = entry.as_array()?.as_slice() else {
+            return None;
+        };
+        let i = usize::try_from(slot.as_u64()?).ok()?;
+        if !borrowed.insert(i) {
+            return None;
+        }
+        facts.get("defined")?.get(i)?.as_str()
+    }
+
     fn declarations(facts: &'a Value) -> Option<(Self, HashSet<&'a str>)> {
         let mut bindings = Self::default();
         let mut blocked = Self::names(facts.get("imports")?)?;
+        let mut borrowed = HashSet::new();
         for group in ["defined", "assigned", "stored"] {
             for entry in facts.get(group)?.as_array()? {
-                let name = entry.as_str()?;
+                let name = if group == "stored" {
+                    Self::declaration_name(facts, entry, &mut borrowed)?
+                } else {
+                    entry.as_str()?
+                };
                 // Conditional stores also block imported actions when there
                 // was no direct declaration for the name.
                 if !bindings.index.insert(name) || group == "stored" {
@@ -656,6 +683,46 @@ impl ReviewPacketContractsPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_stores_block_referenced_owners_without_aliasing_nested_slots() {
+        let mut input = json!({
+            "root":"/","rel":"app.py","imports":{},
+            "local_bindings":{"defined":["conditional","use","dup","dup"],"nested":[0],
+                "assigned":["A","B","C"],"stored":[[0]],"imports":[]},
+            "scope_keys":[[0],[1],[2],0],
+            "scopes":[
+                {"bindings":[], "loads":[["A",""]]},
+                {"bindings":[], "loads":[["B",""]]},
+                {"bindings":[], "loads":[["A",""]]},
+                {"bindings":[], "loads":[["C",""]]}
+            ]
+        });
+        let plan = ReviewPacketContractsPlan::plan(&input).unwrap();
+        assert_eq!(
+            plan["actions"],
+            json!([
+                {"kind":"local","path":"app.py","symbol":"B"},
+                {"kind":"local","path":"app.py","symbol":"C"}
+            ])
+        );
+        for bad in [
+            json!([false]),
+            json!([-1]),
+            json!([4]),
+            json!([]),
+            json!([1, 2]),
+            json!([1]),
+        ] {
+            input["scope_keys"][0] = bad;
+            assert!(ReviewPacketContractsPlan::plan(&input).is_none());
+        }
+        input["scope_keys"][0] = json!([0]);
+        for bad in [json!([0]), json!([[4]]), json!([[0], [0]]), json!([[[0]]])] {
+            input["local_bindings"]["stored"] = bad;
+            assert!(ReviewPacketContractsPlan::plan(&input).is_none());
+        }
+    }
 
     #[test]
     fn nested_owners_preserve_exact_collisions_and_first_visible_loads() {
