@@ -39,6 +39,23 @@ def _source_groups(pairs, blobs, *, analysis_budget=False):
     return groups if probes >= 2 or (analysis_budget and first_uncached) else []
 
 
+def _cli_groups(pairs, start, blobs):
+    # Plain rows have no status to compare. Keep at most four source
+    # positions, even when the gaps between them are large.
+    positions = []
+    for index in range(start, len(pairs)):
+        files = pairs[index][0].get("source_files", [])
+        if type(files) is list and not files:
+            if index == start:
+                break
+            continue
+        positions.append(index)
+        if len(positions) == 4 or not NativeMemoryStatus._files(files):
+            break
+    groups = _source_groups((pairs[i] for i in positions), blobs) if len(positions) > 1 else []
+    return positions[:len(groups)], groups
+
+
 def analysis_charge(size, used, limit):
     charge = size + (2 if used > 2 else 0)
     return None if used + charge > limit else charge
@@ -119,25 +136,20 @@ class NativeMemoryStatus:
 
     @staticmethod
     def attach_sources(project, pairs, status, trusted):
-        """Batch up to four CLI rows, retaining the positions of plain records."""
-        output, blobs = [], {}
-        while len(output) < len(pairs):
-            start = len(output)
-            groups = _source_groups(pairs[start:start + 4], blobs) if trusted else []
-            batch = None
-            if len(groups) > 1:
-                batch = NativeMemoryStatus._request(project, [files for files in groups if files], blobs)
-                # A legacy probe can still handle individual rows.
-                if batch is None:
-                    trusted = False
-            evidence_rows = iter(batch) if batch is not None else None
-            for offset in range(len(groups) or 1):
-                record, previous = pairs[start + offset]
-                if evidence_rows is None:
-                    evidence = status(project, record, blobs)
-                else:
-                    evidence = next(evidence_rows) if groups[offset] else {}
-                output.append({**record, **previous, **evidence})
+        """Bind source evidence to original CLI positions, including repeated paths."""
+        output, blobs, pending = [], {}, {}
+        for index, (record, previous) in enumerate(pairs):
+            if trusted and not pending:
+                positions, groups = _cli_groups(pairs, index, blobs)
+                if groups:
+                    batch = NativeMemoryStatus._request(project, groups, blobs)
+                    if batch is None:
+                        trusted = False
+                    else:
+                        pending = dict(zip(positions, batch))
+            # A gap inside a verified window is an ordinary unsourced row.
+            evidence = pending.pop(index, {}) if pending else status(project, record, blobs)
+            output.append({**record, **previous, **evidence})
         return output
 
     @staticmethod

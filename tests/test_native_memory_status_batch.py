@@ -271,6 +271,47 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.run_cli(None)
         self.assertFalse(any("sizes" in packet for packet in self.calls))
 
+    def test_sparse_cli_compares_shared_evidence_once_across_long_plain_gaps(self):
+        gap = [[] for _ in range(1000)]
+        self.groups = gap + [[self.a]] + gap + [[dict(self.a, blob="c"*40)]] + gap + [[self.b]] + gap
+        expected = self.run_cli(None, admitted=False)
+        changed = {"source_status":"changed", "unverified_sources":["a"],
+                   "warning":"Source evidence changed — verify before use"}
+        reply = {"blobs":self.hashes, "result":[self.unchanged, changed, self.warning]}
+        with patch.object(memory, "_source_checks", side_effect=AssertionError("Python comparison")):
+            self.assertEqual(expected, self.run_cli(reply))
+        packet, = self.calls
+        self.assertEqual([1,1,1], packet["sizes"])
+        self.assertEqual(["a","a","b"], [f["path"] for f in packet["files"]])
+        self.assertNotIn("prior", str(packet))
+        self.assertEqual([], self.reads)
+        self.assertEqual(expected, self.run_cli({"blobs":{"a":self.a["blob"]}, "result":None}))
+        self.assertEqual(["b"], self.reads)
+        self.assertEqual(expected, self.run_cli(dict(reply, result=reply["result"][::-1])))
+        self.assertEqual(["a","b"], self.reads)
+        with patch.object(memory, "_source_status", return_value={"custom":True}) as custom:
+            result = self.run_cli(reply)
+            self.assertEqual(len(result), custom.call_count)
+            self.assertTrue(all(r["custom"] for r in result))
+            self.assertFalse(self.calls)
+
+    def test_sparse_cli_stops_before_crossing_the_four_path_limit(self):
+        self.hashes = {key:key*40 for key in "abcdef"}
+        self.groups = []
+        for paths in ("ab","cd","ae","f"):
+            self.groups.extend([[]]*7)
+            self.groups.append([dict(path=p,blob=self.hashes[p]) for p in paths])
+        expected = self.run_cli(None, admitted=False)
+
+        def reply(packet):
+            return {"blobs":{f["path"]:f["blob"] for f in packet["files"] if f["path"] not in packet["blobs"]},
+                    "result":[self.unchanged]*len(packet["sizes"])}
+
+        self.assertEqual(expected, self.run_cli(reply))
+        self.assertEqual([], self.reads)
+        self.assertEqual([[2,2],[2,1]], [p["sizes"] for p in self.calls])
+        self.assertEqual({"a":self.hashes["a"]}, self.calls[1]["blobs"])
+
     def test_decline_and_malformed_replies_retain_reference_path(self):
         expected = self.run_cli(None, admitted=False)
         for bad in (None, {}, {"blobs": self.hashes, "result": [self.unchanged]},
