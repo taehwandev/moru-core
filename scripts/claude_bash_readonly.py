@@ -1315,6 +1315,11 @@ def _declared_read_indices(tokens: list[str], offset: int, cwd: Path | None = No
         # HQ owners run Moru's lead CLI by its path in the shared checkout; running it reads that script. Its writes
         # go to `--project` (the lead inbox, sub-run records), which stays judged as a write target.
         return [offset, offset + 1]
+    shell_run_index = _shell_run_cli_script_index(tokens, cwd)
+    if shell_run_index is not None:
+        # Running Moru's trusted shell-run supervisor reads that script;
+        # --project, wrapped operands after --, and redirections stay governed.
+        return [offset, offset + shell_run_index]
     if _is_cleanup_script_invocation(tokens, cwd):
         # Executing the installed script reads it. Its checkout and evidence
         # operands, as well as any shell redirections, remain governed.
@@ -1489,6 +1494,34 @@ def _is_hq_lead_cli(tokens: list[str]) -> bool:
     except (OSError, ValueError):
         return False
     return _is_trusted_moru_script(script, "agent_sub_run.py")
+
+
+_SHELL_RUN_HELP_ARGS = (
+    ["--help"],
+    ["-h"],
+    ["start", "--help"],
+    ["start", "-h"],
+    ["run", "--help"],
+    ["run", "-h"],
+    ["step", "--help"],
+    ["step", "-h"],
+    ["stop", "--help"],
+    ["stop", "-h"],
+)
+
+
+def _shell_run_cli_script_index(tokens: list[str], cwd: Path | None = None) -> int | None:
+    """Index of trusted `scripts/agent_shell_run.py` in `tokens`, or None."""
+
+    if len(tokens) < 2 or not _python_interpreter(tokens[0]):
+        return None
+    script_index = 2 if tokens[1:2] == ["-B"] else 1
+    if len(tokens) <= script_index:
+        return None
+    script = Path(tokens[script_index]).expanduser()
+    if not script.is_absolute():
+        script = (cwd or Path.cwd()) / script
+    return script_index if _is_trusted_moru_script(script, "agent_shell_run.py") else None
 
 
 def _is_moru_control_cli(tokens: list[str]) -> bool:
@@ -1711,6 +1744,9 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
     if not command:
         return "mutating"
     if command[2:] in (["--help"], ["start", "--help"]) and _is_hq_lead_cli(command):
+        return "read_only"
+    shell_run_index = _shell_run_cli_script_index(command, cwd)
+    if shell_run_index is not None and command[shell_run_index + 1:] in _SHELL_RUN_HELP_ARGS:
         return "read_only"
     figma_effect = figma_command_effect(command, cwd)
     if figma_effect is not None:

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -161,3 +162,156 @@ class ShellRunTests(unittest.TestCase):
             self.assertNotIn("alias", result.stdout)
             self.assertNotIn("private text", result.stdout)
             self.assertEqual(before, (root / "old/status.json").read_bytes())
+
+    def test_stop_cli_records_child_metadata_terminates_gracefully_and_enforces_ownership(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            project = base / "project"
+            project.mkdir()
+            marker = base / "sigterm-received"
+            child_script = (
+                "import pathlib, signal, sys, time; "
+                f"signal.signal(signal.SIGTERM, lambda *_: (pathlib.Path({str(marker)!r}).write_text('term'), sys.exit(0))); "
+                "time.sleep(30)"
+            )
+            env_own = {**os.environ, "MORU_HQ_ATTEMPT_RUN_ID": "hq-own", "MORU_LAUNCHER_BACKEND": "python"}
+            argv = [sys.executable, runner.__file__, "run", "--project", str(project),
+                    "--name", "graceful", "--", sys.executable, "-c", child_script]
+            with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, env=env_own) as worker:
+                try:
+                    folder = Path(worker.stdout.readline().split(" · ", 1)[1].strip())
+                    status_path = folder / "status.json"
+                    status = {}
+                    for _ in range(50):
+                        status = json.loads(status_path.read_text(encoding="utf-8"))
+                        if status.get("state") == "running" and "childPid" in status:
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual("running", status["state"])
+                    self.assertIsInstance(status["childPid"], int)
+                    self.assertGreater(status["childPid"], 0)
+                    self.assertEqual(status["childPid"], status["pgid"])
+                    self.assertIs(True, status["controlSupported"])
+                    self.assertEqual("hq-own", status["hqRunId"])
+
+                    # Negative control 1: raw PID is rejected.
+                    raw_pid = subprocess.run(
+                        [sys.executable, runner.__file__, "stop", "--project", str(project),
+                         "--id", str(status["childPid"])],
+                        capture_output=True, text=True, env=env_own, timeout=10,
+                    )
+                    self.assertNotEqual(0, raw_pid.returncode)
+                    self.assertFalse((folder / "control.json").exists())
+
+                    # Negative control 2: different or missing MORU_HQ_ATTEMPT_RUN_ID is rejected.
+                    for bad_env in (
+                        {**env_own, "MORU_HQ_ATTEMPT_RUN_ID": "hq-other"},
+                        {k: v for k, v in env_own.items() if k != "MORU_HQ_ATTEMPT_RUN_ID"},
+                    ):
+                        wrong = subprocess.run(
+                            [sys.executable, runner.__file__, "stop", "--project", str(project),
+                             "--id", folder.name, "--wait", "2"],
+                            capture_output=True, text=True, env=bad_env, timeout=10,
+                        )
+                        self.assertNotEqual(0, wrong.returncode)
+                        self.assertFalse((folder / "control.json").exists())
+
+                    # Negative control 3: symlink escape under .moru/shell-runs/ is rejected.
+                    escaped = base / "escaped"
+                    escaped.mkdir()
+                    (escaped / "status.json").write_text(json.dumps({
+                        "state": "running", "hqRunId": "hq-own", "controlSupported": True,
+                    }), encoding="utf-8")
+                    link_id = "f" * 32
+                    os.symlink(escaped, project / ".moru" / "shell-runs" / link_id)
+                    sym = subprocess.run(
+                        [sys.executable, runner.__file__, "stop", "--project", str(project),
+                         "--id", link_id, "--wait", "1"],
+                        capture_output=True, text=True, env=env_own, timeout=10,
+                    )
+                    self.assertNotEqual(0, sym.returncode)
+                    self.assertFalse((escaped / "control.json").exists())
+
+                    # Authorized stop succeeds gracefully via SIGTERM.
+                    stopped = subprocess.run(
+                        [sys.executable, runner.__file__, "stop", "--project", str(project),
+                         "--id", folder.name, "--wait", "5"],
+                        capture_output=True, text=True, env=env_own, timeout=10,
+                    )
+                    self.assertEqual(0, stopped.returncode, stopped.stderr)
+                    payload = json.loads(stopped.stdout)
+                    self.assertEqual("stopped", payload["state"])
+                    self.assertTrue(payload["stopRequested"])
+                    self.assertEqual(130, worker.wait(timeout=10))
+                    self.assertEqual("term", marker.read_text(encoding="utf-8"))
+                    final = json.loads(status_path.read_text(encoding="utf-8"))
+                    self.assertEqual("stopped", final["state"])
+                    self.assertEqual(130, final["exitCode"])
+                finally:
+                    if worker.poll() is None:
+                        worker.kill()
+
+    def test_stop_falls_back_to_sigkill_when_child_ignores_sigterm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            child_script = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+            env = {**os.environ, "MORU_HQ_ATTEMPT_RUN_ID": "hq-stubborn", "MORU_LAUNCHER_BACKEND": "python"}
+            argv = [sys.executable, runner.__file__, "run", "--project", str(project),
+                    "--name", "stubborn", "--", sys.executable, "-c", child_script]
+            with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, env=env) as worker:
+                try:
+                    folder = Path(worker.stdout.readline().split(" · ", 1)[1].strip())
+                    status_path = folder / "status.json"
+                    for _ in range(50):
+                        if json.loads(status_path.read_text(encoding="utf-8")).get("state") == "running":
+                            break
+                        time.sleep(0.05)
+                    stopped = subprocess.run(
+                        [sys.executable, runner.__file__, "stop", "--project", str(project),
+                         "--id", folder.name, "--wait", "8"],
+                        capture_output=True, text=True, env=env, timeout=15,
+                    )
+                    self.assertEqual(0, stopped.returncode, stopped.stderr)
+                    self.assertEqual("stopped", json.loads(stopped.stdout)["state"])
+                    self.assertEqual(130, worker.wait(timeout=10))
+                finally:
+                    if worker.poll() is None:
+                        worker.kill()
+
+    def test_stop_ends_a_descendant_that_ignores_sigterm_after_its_leader_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            pid_file = project / "descendant"
+            grandchild = (
+                "import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(30)"
+            )
+            leader = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {grandchild!r}])"
+            env = {**os.environ, "MORU_HQ_ATTEMPT_RUN_ID": "hq-tree", "MORU_LAUNCHER_BACKEND": "python"}
+            argv = [sys.executable, runner.__file__, "run", "--project", str(project),
+                    "--name", "tree", "--", sys.executable, "-c", leader]
+            with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, env=env) as worker:
+                try:
+                    folder = Path(worker.stdout.readline().split(" · ", 1)[1].strip())
+                    deadline = time.monotonic() + 20
+                    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    descendant = int(pid_file.read_text())
+                    stopped = subprocess.run(
+                        [sys.executable, runner.__file__, "stop", "--project", str(project),
+                         "--id", folder.name, "--wait", "15"],
+                        capture_output=True, text=True, env=env, timeout=30,
+                    )
+                    self.assertEqual(0, stopped.returncode, stopped.stderr)
+                    deadline = time.monotonic() + 5
+                    alive = True
+                    while alive and time.monotonic() < deadline:
+                        try:
+                            os.kill(descendant, 0)
+                            time.sleep(0.05)
+                        except ProcessLookupError:
+                            alive = False
+                    self.assertFalse(alive, "descendant outlived the stopped run")
+                finally:
+                    if worker.poll() is None:
+                        worker.kill()

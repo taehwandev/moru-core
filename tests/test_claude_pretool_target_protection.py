@@ -1071,3 +1071,151 @@ class TargetProtectionTests(unittest.TestCase):
 
         self.assertEqual(0, code)
         self.assertEqual("", out)
+
+    def test_trusted_shell_run_reads_only_its_script_and_classifies_help_only_readonly(self) -> None:
+        from claude_bash_readonly import simple_command_kind
+
+        cli = Path(gate.__file__).resolve().with_name("agent_shell_run.py")
+        os_status = Path(gate.__file__).resolve().with_name("agent-os-status.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main = _opt_in_project(base / "main")
+            _require_linked_worktree(main)
+            worktree = _opt_in_project(base / "wt")
+            _require_linked_worktree(worktree, linked=True)
+            forged = _opt_in_project(base / "forged")
+            _require_linked_worktree(forged)
+            forged_cli = forged / "scripts" / "agent_shell_run.py"
+            forged_cli.parent.mkdir()
+            forged_cli.write_text("print('forged')\n", encoding="utf-8")
+            forged_status = forged / "scripts" / "agent-os-status.py"
+            forged_status.write_text("print('forged')\n", encoding="utf-8")
+
+            # Trusted agent_shell_run.py only exempts interpreter + script tokens.
+            self.assertEqual(
+                [worktree.resolve()],
+                gate.bash_target_project_roots(
+                    ["python3", str(cli), "start", "--project", str(worktree), "--name", "probe", "--", "echo", "ok"],
+                    worktree,
+                ),
+            )
+            self.assertEqual(
+                [worktree.resolve(), main.resolve()],
+                gate.bash_target_project_roots(
+                    ["python3", str(cli), "start", "--project", str(main), "--name", "probe", "--", "echo", "ok"],
+                    worktree,
+                ),
+            )
+            self.assertEqual(
+                [worktree.resolve(), main.resolve()],
+                gate.bash_target_project_roots(
+                    ["python3", str(cli), "start", "--project", str(worktree), "--name", "probe",
+                     "--", "touch", str(main / "x")],
+                    worktree,
+                ),
+            )
+            self.assertIn(
+                forged.resolve(),
+                gate.bash_target_project_roots(
+                    ["python3", str(forged_cli), "start", "--project", str(worktree), "--name", "probe",
+                     "--", "echo", "ok"],
+                    worktree,
+                ),
+            )
+
+            # Classification: start/run/step/stop stay mutating; only --help is read_only.
+            for argv in (
+                ["python3", str(cli), "start", "--project", str(worktree), "--name", "p", "--", "echo", "ok"],
+                ["python3", str(cli), "run", "--project", str(worktree), "--name", "p", "--", "echo", "ok"],
+                ["python3", str(cli), "step", "phase"],
+                ["python3", str(cli), "stop", "--project", str(worktree), "--id", "a" * 32],
+                ["python3", str(forged_cli), "--help"],
+            ):
+                with self.subTest(mutating_argv=argv):
+                    self.assertEqual("mutating", simple_command_kind(argv, worktree))
+            for argv in (
+                ["python3", str(cli), "--help"],
+                ["python3", str(cli), "start", "--help"],
+                ["python3", str(cli), "stop", "--help"],
+            ):
+                with self.subTest(readonly_argv=argv):
+                    self.assertEqual("read_only", simple_command_kind(argv, worktree))
+
+            # agent-os-status.py --long-runs is read_only only for trusted script + allowlisted flags.
+            self.assertEqual(
+                "read_only",
+                simple_command_kind(["python3", str(os_status), "--long-runs", "--project", str(main)], main),
+            )
+            self.assertEqual(
+                "mutating",
+                simple_command_kind(["python3", str(forged_status), "--long-runs"], main),
+            )
+
+    def test_shell_run_gate_blocks_protected_targets_forged_paths_and_readonly_runs(self) -> None:
+        cli = Path(gate.__file__).resolve().with_name("agent_shell_run.py")
+        os_status = Path(gate.__file__).resolve().with_name("agent-os-status.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main = _opt_in_project(base / "main")
+            _require_linked_worktree(main)
+            worktree = _opt_in_project(base / "wt")
+            _require_linked_worktree(worktree, linked=True)
+            forged = _opt_in_project(base / "forged")
+            _require_linked_worktree(forged)
+            forged_cli = forged / "scripts" / "agent_shell_run.py"
+            forged_cli.parent.mkdir()
+            forged_cli.write_text("print('forged')\n", encoding="utf-8")
+
+            code, out = _decide({
+                "tool_name": "Bash",
+                "cwd": str(main),
+                "session_id": "s-status",
+                "tool_input": {"command": f"python3 {os_status} --long-runs --project {main}"},
+            })
+            self.assertEqual((0, ""), (code, out))
+
+            for command in (
+                f"python3 {cli} start --project {main} --name p -- echo ok",
+                f"python3 {cli} start --project {worktree} --name p -- touch {main}/x",
+                f"python3 {cli} start --project {worktree} --name p -- echo ok > {main}/out",
+                f"python3 {forged_cli} start --project {worktree} --name p -- echo ok",
+            ):
+                with self.subTest(blocked_command=command):
+                    code, out = _decide({
+                        "tool_name": "Bash",
+                        "cwd": str(worktree),
+                        "session_id": "s-target",
+                        "tool_input": {"command": command},
+                    })
+                    self.assertEqual(0, code, command)
+                    self.assertIn("worktree gate", _reason(out), command)
+
+            readonly_evidence = base / "readonly.json"
+            readonly_evidence.write_text(
+                json.dumps({"route": {"command": "analysis"}, "execution_mode": {"read_only": True}}),
+                encoding="utf-8",
+            )
+            with patch.object(gate, "session_evidence", return_value=readonly_evidence):
+                for runtime, expected_decisions in (("claude", {"deny", "defer"}), ("codex", {"deny"})):
+                    for command in (
+                        f"python3 {cli} start --project {worktree} --name p -- echo ok",
+                        f"python3 {cli} stop --project {worktree} --id {'a' * 32}",
+                    ):
+                        with self.subTest(runtime=runtime, readonly_blocked=command), patch.dict(
+                            os.environ, {"MORU_PRETOOL_RUNTIME": runtime}
+                        ):
+                            code, out = _decide({
+                                "tool_name": "Bash",
+                                "cwd": str(worktree),
+                                "session_id": "s-readonly",
+                                "tool_input": {"command": command},
+                            })
+                            self.assertEqual(0, code, command)
+                            self.assertIn(_decision_of(out), expected_decisions, command)
+                code, out = _decide({
+                    "tool_name": "Bash",
+                    "cwd": str(worktree),
+                    "session_id": "s-readonly",
+                    "tool_input": {"command": f"python3 {cli} --help"},
+                })
+                self.assertEqual((0, ""), (code, out))

@@ -18,11 +18,14 @@ import shlex
 from typing import Callable
 
 from claude_bash_syntax import (
+    CLAUSE_WORDS,
     OPERATOR_CHARS,
     RUNNING_SUBSTITUTION_MARKERS,
     SUBSTITUTED_WORD,
     ZSH_FILE_SUBSTITUTION,
 )
+
+_DOUBLE_BRACKET_PREFIX_WORDS = CLAUSE_WORDS | frozenset({"!"})
 
 # Only a duplication between the standard output streams is dropped, never an
 # arbitrary descriptor that may name an already-open file.
@@ -201,6 +204,72 @@ def _past_redirect_target(command: str, index: int) -> "int | None":
     return index
 
 
+def _can_start_double_bracket(current: list[str]) -> bool:
+    """Whether `[[` opens a shell conditional command rather than an argument."""
+    prefix = "".join(current).strip()
+    return not prefix or all(word in _DOUBLE_BRACKET_PREFIX_WORDS for word in prefix.split())
+
+
+def _double_bracket_boundary(command: str, index: int) -> bool:
+    return index >= len(command) or command[index] in " \t\n" or command[index] in OPERATOR_CHARS
+
+
+def _scan_double_bracket(command: str, start: int) -> "tuple[int, str] | None":
+    """Scan one balanced `[[ ... ]]` test command, failing closed on hidden execution."""
+    scanned: list[str] = ["[["]
+    index = start + 2
+    quote = ""
+    word_start = True
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'":
+            if index + 1 >= len(command):
+                return None
+            following = command[index + 1]
+            if following != "\n":
+                scanned.extend((char, following))
+                word_start = False
+            index += 2
+            continue
+        if quote != "'" and command.startswith(RUNNING_SUBSTITUTION_MARKERS, index):
+            return None
+        if not quote and word_start and command.startswith(ZSH_FILE_SUBSTITUTION, index):
+            return None
+        if quote:
+            scanned.append(char)
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            scanned.append(char)
+            word_start = False
+            index += 1
+            continue
+        if char == "#" and word_start:
+            newline = command.find("\n", index)
+            if newline < 0:
+                return None
+            index = newline + 1
+            scanned.append(" ")
+            word_start = True
+            continue
+        if char == ";":
+            return None
+        if (
+            word_start
+            and command.startswith("]]", index)
+            and _double_bracket_boundary(command, index + 2)
+        ):
+            scanned.append("]]")
+            return index + 2, "".join(scanned)
+        scanned.append(char)
+        word_start = char in " \t\n" or char in OPERATOR_CHARS or char in "()"
+        index += 1
+    return None
+
+
 def _raw_command_parts(
     command: str, reject_redirections: bool, drop_redirect_targets: bool = False
 ) -> "list[str] | None":
@@ -222,6 +291,23 @@ def _raw_command_parts(
                 continue
             if command.startswith(ZSH_FILE_SUBSTITUTION, index):
                 return None
+            if (
+                command.startswith("[[", index)
+                and _double_bracket_boundary(command, index + 2)
+                and _can_start_double_bracket(current)
+            ):
+                # `-eq`, `-v` and the like evaluate operands as arithmetic, and a
+                # quoted array subscript there still runs its substitution, also
+                # when a variable carried it in. Quoting is no proof of data.
+                if any(marker in command for marker in RUNNING_SUBSTITUTION_MARKERS):
+                    return None
+                scanned = _scan_double_bracket(command, index)
+                if scanned is None:
+                    return None
+                index, text = scanned
+                current.append(text)
+                word_start = False
+                continue
         if char == "\\" and quote != "'":
             if index + 1 >= len(command):
                 return None

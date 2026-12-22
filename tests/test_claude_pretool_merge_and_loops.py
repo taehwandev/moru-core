@@ -240,6 +240,99 @@ class LoopBodiesAreReadTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertIn("hides the program", _reason(out))
 
+    def test_balanced_double_bracket_conditionals_are_read_and_unsafe_forms_stay_held(self) -> None:
+        from claude_bash_raw_lines import raw_command_segments
+        from claude_pretool_gate import publication_hold
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _project(Path(tmp))
+            allowed = (
+                'if [[ "$A" == "1" && "$B" == "2" ]]; then echo ok; fi',
+                'if ! [[ -f /tmp/missing ]]; then echo missing; '
+                'elif [[ "$A" == "1" || "$B" == "2" ]]; then echo ok; else echo other; fi',
+                'while [[ "$i" -lt 3 ]]; do echo "$i"; done',
+                'until [[ -f /tmp/ready ]]; do sleep 1; done',
+                '[[ "$A" == "1" && "$B" == "2" ]] && echo ok',
+            )
+            for command in allowed:
+                with self.subTest(allowed=command):
+                    self.assertEqual("", publication_hold(command), command)
+                    _code, out = _run(project, command)
+                    self.assertNotIn("still open", out, command)
+
+            raw_none = (
+                'if [[ "$(git push)" == "ok" ]]; then echo ok; fi',
+                'if [[ "`git push`" == "ok" ]]; then echo ok; fi',
+                'if [[ -f <(git push) ]]; then echo ok; fi',
+                'if [[ -f >(git push) ]]; then echo ok; fi',
+                'if [[ -f =(git push) ]]; then echo ok; fi',
+                'if [[ -f x; git push ]]; then echo ok; fi',
+                '[[ -f x && git push',
+                # Arithmetic operands run a quoted substitution in a subscript.
+                "[[ 'a[$(git push)]' -eq 0 ]]",
+                "[[ 'a[`git push`]' -gt 0 ]]",
+                "[[ -v 'a[$(git push)]' ]]",
+                '[[ "a[\\$(git push)]" -eq 0 ]]',
+                "x='a[$(git push)]'; [[ $x -eq 0 ]]",
+            )
+            for command in raw_none:
+                with self.subTest(raw_none=command):
+                    self.assertIsNone(raw_command_segments(command), command)
+                    self.assertNotEqual("", publication_hold(command), command)
+
+            blocked = (
+                ('if [[ "$A" == "1" && "$B" == "2" ]]; then git push; fi', "publishes"),
+                ('if [[ "$(git push)" == "ok" ]]', "publishes"),
+                ('if [[ "$A" == "1" ]]; then "$cmd"; fi', "unreadable"),
+                ('[[ -f x && git push', "unreadable"),
+                ('echo [[ foo && git push', "publishes"),
+                ('echo [[ foo && git push ]]', "publishes"),
+                ('eval "$cmd"', "unreadable"),
+                ("env -S 'git push'", "unreadable"),
+            )
+            for command, expected_hold in blocked:
+                with self.subTest(blocked=command):
+                    self.assertEqual(expected_hold, publication_hold(command), command)
+                    code, out = _run(project, command)
+                    self.assertEqual(0, code, command)
+                    self.assertIn("still open", _reason(out), command)
+
+    def test_shell_run_wrapper_recursively_judges_wrapped_command(self) -> None:
+        from claude_pretool_gate import publication_hold
+
+        runner = ROOT / "scripts" / "agent_shell_run.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _project(Path(tmp))
+            for command in (
+                f"python3 {runner} start --project {project} --name probe -- echo ok",
+                f"python3 {runner} run --project {project} --name probe -- echo ok",
+                f"python3 {runner} stop --project {project} --id {'a' * 32}",
+            ):
+                with self.subTest(allowed=command):
+                    self.assertEqual("", publication_hold(command), command)
+                    _code, out = _run(project, command)
+                    self.assertNotIn("still open", out, command)
+
+            for command, expected in (
+                (f"python3 {runner} start --project {project} --name pub -- git push", "publishes"),
+                (f"python3 {runner} run --project {project} --name pub -- git push", "publishes"),
+                (f"python3 {runner} start --project {project} --name pub -- eval \"$cmd\"", "unreadable"),
+                (f"python3 {runner} start --project {project} --name pub -- env -S 'git push'", "unreadable"),
+            ):
+                with self.subTest(blocked=command):
+                    self.assertEqual(expected, publication_hold(command), command)
+                    code, out = _run(project, command)
+                    self.assertEqual(0, code, command)
+                    self.assertIn("still open", _reason(out), command)
+
+            for unreadable in (
+                f"python3 {runner} start --project {project} --name pub --unknown x -- echo ok",
+                f"python3 {runner} start --project {project} --name pub --",
+                f"python3 {runner} start --project {project} --name pub",
+            ):
+                with self.subTest(unreadable=unreadable):
+                    self.assertEqual("unreadable", publication_hold(unreadable), unreadable)
+
 
 if __name__ == "__main__":
     unittest.main()

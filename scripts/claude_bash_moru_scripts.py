@@ -17,7 +17,7 @@ from support.stable_launcher import stable_root_pointer_path
 
 STRUCTURE_CHECK_FLAGS = frozenset({"-h", "--help", "--json"})
 STRUCTURE_CHECK_VALUED = frozenset({"--project", "--review-path"})
-OS_STATUS_FLAGS = frozenset({"-h", "--help", "--validate", "--efficiency-trends", "--all-projects"})
+OS_STATUS_FLAGS = frozenset({"-h", "--help", "--validate", "--efficiency-trends", "--all-projects", "--long-runs"})
 OS_STATUS_VALUED = frozenset({"--project", "--workspace-root", "--month", "--spill-db", "--codex-db"})
 WORKFLOW_SUBCOMMAND_GRAMMARS: dict[
     str,

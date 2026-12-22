@@ -37,6 +37,7 @@ from claude_command_effect import github_pr_merge, github_publication, vercel_de
 from claude_worktree_gate import project_publication_kind
 
 PUBLICATION_LEAVES_THIS_MACHINE = frozenset({"push", "tag"})
+_SHELL_RUN_VALUED_OPTIONS = frozenset({"--project", "--name", "--timeout", "--quota-exit-code"})
 
 # What an unreadable line must carry before an open run holds it: a word a
 # publication is spelled with, or a construct that names its program only at
@@ -149,6 +150,58 @@ def publication_hold(
     return verdict
 
 
+def _shell_run_args(command: list[str]) -> "list[str] | None":
+    """Arguments to `agent_shell_run.py`, or None if this is another program."""
+
+    head = Path(command[0]).name
+    if head == "agent_shell_run.py":
+        return command[1:]
+    if head.startswith("python"):
+        index = 1
+        while index < len(command) and command[index] in {"-B", "-u"}:
+            index += 1
+        if index < len(command) and Path(command[index]).name == "agent_shell_run.py":
+            return command[index + 1:]
+    return None
+
+
+def _shell_run_wrapped_command(arguments: list[str]) -> "tuple[list[str] | None, bool]":
+    """Extract the wrapped command behind `agent_shell_run.py start/run`."""
+
+    if not arguments:
+        return None, True
+    if arguments[0] in {"-h", "--help"}:
+        return (None, True) if len(arguments) == 1 else (None, False)
+    if arguments[0] in {"step", "stop"}:
+        return None, True
+    if arguments[0] not in {"start", "run"}:
+        return None, False
+    rest = arguments[1:]
+    if rest in (["-h"], ["--help"]):
+        return None, True
+    index = 0
+    while index < len(rest):
+        token = rest[index]
+        if token == "--":
+            wrapped = rest[index + 1:]
+            return (wrapped, True) if wrapped else (None, False)
+        if token.startswith("-"):
+            name, has_eq, value = token.partition("=")
+            if name not in _SHELL_RUN_VALUED_OPTIONS:
+                return None, False
+            if has_eq:
+                if not value:
+                    return None, False
+                index += 1
+            else:
+                if index + 1 >= len(rest) or rest[index + 1].startswith("-"):
+                    return None, False
+                index += 2
+            continue
+        return rest[index:], True
+    return None, False
+
+
 def _segment_hold(
     tokens: list[str],
     depth: int,
@@ -157,6 +210,8 @@ def _segment_hold(
 ) -> str:
     """One simple command: what it publishes, or that its program is hidden."""
 
+    if depth >= 3:
+        return "unreadable"
     command = command_behind_wrappers(tokens)
     if command is None:
         return "" if xargs_runs_local_program(tokens) else "unreadable"
@@ -178,6 +233,9 @@ def _segment_hold(
             len(command) == 2 or command[2] == "in"
         )
         return "" if plain else "unreadable"
+    if head == "[[":
+        balanced = len(command) >= 3 and command[-1] == "]]" and "]]" not in command[1:-1]
+        return "" if balanced else "unreadable"
     # Checked on what the reader returned, so `! (git push)` is seen as the
     # construct it is rather than as a command called `!`.
     if head in SHELL_STRUCTURE_WORDS or head[0] in "({":
@@ -194,6 +252,16 @@ def _segment_hold(
         return (
             publication_hold(payload, depth + 1, root, cwd)
             if payload is not None
+            else ""
+        )
+    shell_run_args = _shell_run_args(command)
+    if shell_run_args is not None:
+        wrapped, readable = _shell_run_wrapped_command(shell_run_args)
+        if not readable:
+            return "unreadable"
+        return (
+            _segment_hold(wrapped, depth + 1, root, cwd)
+            if wrapped is not None
             else ""
         )
     program = Path(command[0]).name

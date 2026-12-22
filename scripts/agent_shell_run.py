@@ -8,6 +8,7 @@ verification: real command exits, heartbeat, phases, timeout and notification.
 """
 
 import argparse
+import json
 import os
 import re
 import signal
@@ -22,6 +23,33 @@ from agent_state_lock import state_lock
 from agent_sub_run import _now, _read, _safe_dir, _write_atomic
 
 HEARTBEAT_SECONDS = 15
+CONTROL_POLL_SECONDS = 0.25
+TERMINATE_GRACE_SECONDS = 2.0
+SHELL_RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def _current_hq_run_id():
+    return os.environ.get("MORU_HQ_ATTEMPT_RUN_ID") or None
+
+
+def _stop_requested(control_path):
+    if control_path.is_symlink():
+        return False
+    control = _read(control_path)
+    return bool(control and control.get("schema") == 1 and control.get("action") == "stop")
+
+
+def _terminate_group(child, pgid):
+    if child.poll() is not None:
+        return
+    with suppress(ProcessLookupError):
+        os.killpg(pgid, signal.SIGTERM)
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=TERMINATE_GRACE_SECONDS)
+    # A leader that exits on SIGTERM can leave descendants that ignored it.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    child.wait()
 
 
 def label(value):
@@ -39,6 +67,9 @@ def update(path, **fields):
 
 
 def execute(args, path, log):
+    control_path = path.with_name("control.json")
+    if _stop_requested(control_path):
+        return "stopped", 130
     deadline = time.monotonic() + args.timeout if args.timeout else None
     env = {**os.environ, "MORU_SHELL_RUN_DIR": str(path.parent)}
     try:
@@ -48,13 +79,16 @@ def execute(args, path, log):
         print(f"[moru] launch failed (errno={error.errno})", file=log, flush=True)
         return "failed", 127 if isinstance(error, FileNotFoundError) else 126
     try:
-        update(path, state="running")
+        pgid = os.getpgid(child.pid)
+    except ProcessLookupError:
+        pgid = child.pid
+    try:
+        update(path, state="running", childPid=child.pid, pgid=pgid, controlSupported=True)
         next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
         while True:
-            control = _read(path.with_name("control.json")) if os.environ.get("MORU_HQ_ATTEMPT_RUN_ID") else None
-            if control and control.get("schema") == 1 and control.get("action") == "stop":
+            if _stop_requested(control_path):
                 return "stopped", 130
-            wait = 1 if os.environ.get("MORU_HQ_ATTEMPT_RUN_ID") else HEARTBEAT_SECONDS
+            wait = CONTROL_POLL_SECONDS
             if deadline is not None:
                 wait = min(wait, max(0, deadline - time.monotonic()))
             try:
@@ -69,10 +103,7 @@ def execute(args, path, log):
                     update(path)
                     next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
     finally:
-        if child.returncode is None:
-            with suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+        _terminate_group(child, pgid)
 
 
 def run(args, notifier=None):
@@ -82,7 +113,7 @@ def run(args, notifier=None):
     with os.fdopen(os.open(folder / "output.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
         _write_atomic(path, {"name": args.name, "state": "starting", "startedAt": now, "updatedAt": now,
                              "log": "output.log", "ownerPid": os.getpid(),
-                             "hqRunId": os.environ.get("MORU_HQ_ATTEMPT_RUN_ID")})
+                             "hqRunId": _current_hq_run_id(), "controlSupported": True})
         print(f"{args.name} · {folder}", flush=True)
         try:
             state, code = execute(args, path, log)
@@ -95,6 +126,59 @@ def run(args, notifier=None):
             with suppress(OSError):
                 notifier(path)
         return code
+
+
+def _validated_run_folder(project, shell_id):
+    if not SHELL_RUN_ID_RE.fullmatch(shell_id):
+        raise ValueError("invalid tracked shell run id")
+    project_root = project.resolve(strict=True)
+    moru_dir = project_root / ".moru"
+    if moru_dir.is_symlink() or not moru_dir.is_dir() or moru_dir.resolve() != moru_dir:
+        raise ValueError("project shell-runs directory is missing or invalid")
+    runs_root = moru_dir / "shell-runs"
+    if runs_root.is_symlink() or not runs_root.is_dir() or runs_root.resolve() != runs_root:
+        raise ValueError("project shell-runs directory is missing or invalid")
+    folder = runs_root / shell_id
+    if (folder.is_symlink() or not folder.is_dir()
+            or folder.resolve() != folder or folder.resolve().parent != runs_root):
+        raise ValueError("tracked shell run path is missing or escapes project shell-runs")
+    return folder
+
+
+def stop_run(project, shell_id, wait=10.0):
+    folder = _validated_run_folder(project, shell_id)
+    status_path = folder / "status.json"
+    control_path = folder / "control.json"
+    if status_path.is_symlink() or control_path.is_symlink():
+        raise ValueError("tracked shell run state file must not be a symlink")
+    status = _read(status_path)
+    if not isinstance(status, dict):
+        raise ValueError("tracked shell run status is missing or unreadable")
+    recorded_hq = status.get("hqRunId")
+    if recorded_hq is not None and not isinstance(recorded_hq, str):
+        raise ValueError("tracked shell run has invalid HQ run ownership")
+    if (recorded_hq or None) != _current_hq_run_id():
+        raise ValueError("tracked shell run belongs to a different HQ run")
+    state = status.get("state")
+    if state not in ("starting", "running"):
+        return {"id": shell_id, "state": state, "exitCode": status.get("exitCode"),
+                "stopRequested": False, "alreadyFinished": True}
+    if status.get("controlSupported") is not True:
+        raise ValueError("tracked shell run does not support control stop")
+    _write_atomic(control_path, {"schema": 1, "action": "stop", "requestedAt": _now()})
+    if wait <= 0:
+        return {"id": shell_id, "state": state, "stopRequested": True}
+    deadline = time.monotonic() + wait
+    current = status
+    while True:
+        current = _read(status_path) or current
+        if current.get("state") not in ("starting", "running"):
+            return {"id": shell_id, "state": current.get("state"),
+                    "exitCode": current.get("exitCode"), "stopRequested": True}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("timed out waiting for tracked shell run to stop")
+        time.sleep(min(0.1, remaining))
 
 
 def start_detached():
@@ -142,15 +226,25 @@ def main():
     start.add_argument("--quota-exit-code", type=int, metavar="CODE", help="child-specific quota stop code (1..255)")
     start.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARG ...]")
     commands.add_parser("step", help="publish a public phase from the wrapped process").add_argument("name", type=label)
+    stop = commands.add_parser("stop", help="request graceful stop of a tracked shell run")
+    stop.add_argument("--project", type=Path, default=Path.cwd(), help="project status directory root")
+    stop.add_argument("--id", required=True, dest="shell_id", help="32-hex tracked shell run id")
+    stop.add_argument("--wait", type=float, default=10.0, metavar="SECONDS",
+                      help="seconds to wait for the run to stop (0 to return immediately)")
     args = parser.parse_args()
     try:
         if args.action == "step":
             folder = Path(os.environ.get("MORU_SHELL_RUN_DIR", ""))
-            if (not re.fullmatch("[0-9a-f]{32}", folder.name)
+            if (not SHELL_RUN_ID_RE.fullmatch(folder.name)
                     or folder.parent.parts[-2:] != (".moru", "shell-runs") or folder.resolve() != folder):
                 parser.error("step must run inside a wrapped command")
             execute_native(["step", str(folder), args.name])
             update(folder / "status.json", phase=args.name)
+            return 0
+        if args.action == "stop":
+            if args.wait < 0:
+                parser.error("wait must be non-negative")
+            print(json.dumps(stop_run(args.project, args.shell_id, wait=args.wait), sort_keys=True))
             return 0
         if args.command[:1] == ["--"]:
             args.command = args.command[1:]

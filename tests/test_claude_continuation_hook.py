@@ -320,6 +320,19 @@ class ClaudeMutationAdapterTests(unittest.TestCase):
             self.assertIsNotNone(write_to(state / "runs" / "agent-delegation-plan.json"))
             self.assertIsNotNone(write_to(state / "agent-delegation-plan.json.bak"))
             self.assertIsNotNone(write_to(state / "gate-ledger.json"))
+            for protected_state in (
+                state / "server-3040-demo" / "receipt.json",
+                state / "shell-runs" / ("a" * 32) / "status.json",
+                state / "shell-runs" / ("a" * 32) / "control.json",
+            ):
+                with self.subTest(protected_state=protected_state):
+                    reason = write_to(protected_state)
+                    self.assertIsNotNone(reason)
+                    self.assertIn("refuses mutations inside project state", reason or "")
+                    with patch.dict("os.environ", {"MORU_CLAUDE_GATE": "1"}, clear=True), \
+                            patch("sys.stdout", new_callable=io.StringIO) as output:
+                        gate.decide({**payload, "tool_input": {"file_path": str(protected_state)}})
+                    self.assertIn('"permissionDecision": "deny"', output.getvalue())
 
     def test_failed_noop_tool_clears_pending_without_claiming_a_changed_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
