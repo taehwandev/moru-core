@@ -6,24 +6,7 @@
 use super::strings;
 use serde_json::Value;
 
-pub(super) fn rows(payload: &Value) -> Option<(&[Value], Option<&[Value]>)> {
-    let (timeline, failures) = match (
-        payload.get("facts"),
-        payload.get("timeline"),
-        payload.get("failure_sets"),
-    ) {
-        (Some(rows), None, None) => {
-            let rows = rows.as_array()?;
-            return rows
-                .iter()
-                .all(|row| row.get("failure_set").is_none())
-                .then_some((rows, None));
-        }
-        (None, Some(rows), Some(sets)) if payload.get("target").is_some() => {
-            (rows.as_array()?, sets.as_array()?)
-        }
-        _ => return None,
-    };
+pub(super) fn validate(rows: &[Value], failures: &[Value], coverage: bool) -> Option<()> {
     for failure in failures {
         let ids = strings(failure.get("failed_ids")?)?;
         if failure.as_object()?.len() != 3
@@ -36,15 +19,17 @@ pub(super) fn rows(payload: &Value) -> Option<(&[Value], Option<&[Value]>)> {
         }
         strings(failure.get("selectors")?)?;
     }
-    for row in timeline.iter().filter(|row| !row.is_null()) {
-        if ["failed_ids", "ids_complete", "selectors"]
-            .iter()
-            .any(|k| row.get(*k).is_some())
+    for row in rows.iter().filter(|row| !row.is_null()) {
+        let success = row.get("successful")?.as_bool()?;
+        if !(success && coverage)
+            && ["failed_ids", "ids_complete", "selectors"]
+                .iter()
+                .any(|k| row.get(*k).is_some())
         {
             return None;
         }
         let slot = row.get("failure_set");
-        if row.get("successful")?.as_bool()? {
+        if success {
             if slot.is_some() {
                 return None;
             }
@@ -52,13 +37,55 @@ pub(super) fn rows(payload: &Value) -> Option<(&[Value], Option<&[Value]>)> {
             return None;
         }
     }
-    Some((timeline, Some(failures)))
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::VerificationCoverage;
     use serde_json::{json, Value};
+
+    #[test]
+    fn repeated_failure_revokes_a_new_witness_after_each_rerun() {
+        let passed = json!({"id":"first","inputs_sha256":"s","pattern":"*","pending":false,
+                            "test_directory":"tests","successful":true,"selectors":[],"pass_set":0});
+        let failure = json!({"id":"failure","inputs_sha256":"s","pattern":"*","pending":false,
+                             "test_directory":"tests","successful":false,"failure_set":0});
+        let mut rerun = passed.clone();
+        rerun["id"] = json!("second");
+        let mut latest = rerun.clone();
+        latest["id"] = json!("last");
+        latest["selectors"] = json!(["a"]);
+        let mut payload = json!({
+            "test_directory":"tests","selectors":["a","b"],"pass_sets":[[["a.test","b.test"],[]]],
+            "failure_sets":[{"ids_complete":true,"failed_ids":["unittest.loader._FailedTest.a"],"selectors":["b"]}],
+            "indexed_facts":[passed,null,passed,failure,rerun,failure,latest]
+        });
+        let expected = json!({"coverage":[["b","second"],["a","last"]]});
+        assert_eq!(
+            VerificationCoverage::collect(&payload),
+            Some(expected.clone())
+        );
+        payload["indexed_facts"].as_array_mut().unwrap().reverse();
+        assert_eq!(VerificationCoverage::selection(&payload), Some(expected));
+        payload["failure_sets"][0]["ids_complete"] = json!(false);
+        assert_eq!(
+            VerificationCoverage::selection(&payload),
+            Some(json!({"coverage":[["a","last"]]}))
+        );
+        for (i, key, value) in [
+            (0, "failure_set", json!(0)),
+            (1, "failure_set", json!(1)),
+            (1, "failed_ids", json!([])),
+            (1, "selectors", json!(["a"])),
+        ] {
+            let mut bad = payload.clone();
+            bad["indexed_facts"][i][key] = value;
+            assert!(VerificationCoverage::selection(&bad).is_none());
+        }
+        payload.as_object_mut().unwrap().remove("failure_sets");
+        assert!(VerificationCoverage::selection(&payload).is_none());
+    }
 
     #[test]
     fn pairing_and_directory_filter_precede_shared_overlap() {

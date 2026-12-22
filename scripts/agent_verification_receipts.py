@@ -257,18 +257,25 @@ def covered_executions(facts, selectors, test_directory):
 
 
 def _coverage_payload(request):
-    """Intern repeated successful lists only for oversized admitted histories."""
+    """Intern repeated observation lists only for oversized admitted histories."""
     facts = request['facts']
     successes = [row for row in facts if type(row) is dict and row.get('successful') is True]
-    if len(successes) < 2:
+    failures = [row for row in facts if type(row) is dict and row.get('successful') is False]
+    if len(successes) < 2 and len(failures) < 2:
         return request
-    chars = 0
-    for row in successes:
-        for field in ('passed_ids', 'passed_selectors'):
+    chars = failure_chars = 0
+    for row in successes + failures:
+        fields = ('passed_ids', 'passed_selectors') if row['successful'] else ('failed_ids', 'selectors')
+        if not row['successful'] and type(row.get('ids_complete')) is not bool:
+            return request
+        for field in fields:
             values = row.get(field)
             if type(values) is not list or not all(type(v) is str for v in values):
                 return request
-            chars += sum(map(len, values))
+            size = sum(map(len, values))
+            chars += size
+            if not row['successful']:
+                failure_chars += size
     # The default encoder uses at most two escaped UTF-16 units per scalar.
     # Avoid a second serialization for ordinary small observations.
     if chars * 12 < 1024 * 1024:
@@ -286,13 +293,23 @@ def _coverage_payload(request):
                 sets.append([ids, labels])
             row['pass_set'] = slots[key]
         indexed.append(row)
-    if len(sets) == len(successes):
-        return request
     # An older engine must decline. Keep the original rows for local
     # validation, including resets, paired starts and intervening failures.
     payload = request.copy()
     del payload['facts']
-    return dict(payload, indexed_facts=indexed, pass_sets=sets)
+    payload.update(indexed_facts=indexed, pass_sets=sets)
+    repeated = len(sets) < len(successes)
+    if len(failures) < 2 or (repeated and failure_chars <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024):
+        return payload if repeated else request
+    # Index complete and incomplete failures separately. A successful
+    # rerun between equal failures must still be revoked at its own position.
+    copies = []
+    for i, row in enumerate(indexed):
+        if type(row) is dict and row.get('successful') is False:
+            indexed[i] = row.copy()
+            copies.append(indexed[i])
+    payload['failure_sets'] = _index_failures(copies)
+    return payload if repeated or len(payload['failure_sets']) < len(copies) else request
 
 
 def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_newest=False):
@@ -394,6 +411,12 @@ def _timeline_payload(facts, target):
     chars = sum(sum(map(len, row[k])) for row in failures for k in ('failed_ids', 'selectors'))
     if chars * 12 < 1024 * 1024 or (chars <= 1024 * 1024 and len(json.dumps(rows)) <= 1024 * 1024):
         return payload
+    # Omit facts so a reader without shared failures must decline.
+    return {'timeline': rows, 'failure_sets': _index_failures(failures), 'target': target}
+
+
+def _index_failures(failures):
+    """Replace failure inputs on private row copies, never admitted facts."""
     slots, sets = {}, []
     for row in failures:
         ids, complete, labels = row.pop('failed_ids'), row.pop('ids_complete'), row.pop('selectors')
@@ -402,8 +425,7 @@ def _timeline_payload(facts, target):
             slots[key] = len(sets)
             sets.append(dict(failed_ids=ids, ids_complete=complete, selectors=labels))
         row['failure_set'] = slots[key]
-    # Omit facts so a reader without shared failures must decline.
-    return {'timeline': rows, 'failure_sets': sets, 'target': target}
+    return sets
 
 
 def _timeline(rows, preflight, reuse, *, live, target=None):

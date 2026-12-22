@@ -267,6 +267,52 @@ class ExecutionReceiptTests(unittest.TestCase):
                     decoded.append(row)
                 self.assertEqual(decoded, original)
 
+    def test_repeated_failures_preserve_reset_scope_and_later_success_order(self):
+        import agent_verification_receipts as receipts
+
+        ids = ['a.Case.test_' + '대' * 50 + str(i) for i in range(350)]
+        def row(n, passed=False, **kw):
+            return dict(dict(id=f'{n:032x}', inputs_sha256='a' * 64, pattern='test*.py',
+                             test_directory='tests', selectors=['a', 'b'], pending=False,
+                             successful=passed, passed_ids=['a.Case', 'b.Case'] if passed else [],
+                             passed_selectors=[], failed_ids=[] if passed else ids.copy(),
+                             ids_complete=True), **kw)
+
+        rows = [row(1, True), None, row(2, True), *(row(i) for i in range(3, 14)),
+                row(14, True), row(15), row(16, True, selectors=['a']),
+                row(17, ids_complete=False, test_directory='elsewhere')]
+        original = json.dumps(rows)
+        self.assertGreater(len(original), 1024 * 1024)
+        selectors = ['a', 'b']
+        expected = {'b': rows[-4]['id'], 'a': rows[-2]['id']}
+        self.assertEqual(list(receipts._local_coverage(rows, selectors, 'tests').items()),
+                         list(expected.items()))
+        valid = [list(pair) for pair in expected.items()]
+        for pairs in (valid, valid[::-1], valid[:1], [valid[0], ['a', rows[-4]['id']]], None):
+            reply = None if pairs is None else {'coverage': pairs}
+            with (patch.object(receipts.NativeProbe, 'available', return_value=True),
+                  patch.object(receipts.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as fallback):
+                result = receipts.covered_executions(rows, selectors, 'tests')
+                self.assertEqual(list(result.items()), list(expected.items()))
+                self.assertEqual(receipts._selection_verdict(list(enumerate(reversed(rows))), selectors, 'tests'),
+                                 dict(ok=True, reason='observed_verification_verified',
+                                      execution_ids=list(expected.values())))
+            self.assertEqual(fallback.call_count, 0 if pairs is valid else 2)
+            self.assertEqual(json.dumps(rows), original)
+            for call in probe.call_args_list:
+                payload = call.args[2]
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                self.assertNotIn('facts', payload)
+                self.assertEqual(len(payload['pass_sets']), 1)
+                self.assertEqual(len(payload['failure_sets']), 2)
+                for item in payload['indexed_facts']:
+                    if item and not item['successful']:
+                        self.assertNotIn('failed_ids', item)
+                        failure = payload['failure_sets'][item['failure_set']]
+                        self.assertEqual(failure['failed_ids'], ids)
+                        self.assertEqual(failure['ids_complete'], item['test_directory'] == 'tests')
+
     def test_selection_pairs_and_covers_in_one_probe_after_admission(self):
         from agent_verification_receipts import NativeProbe, _local_coverage
         f = self.fixture()

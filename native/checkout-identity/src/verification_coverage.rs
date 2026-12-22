@@ -69,7 +69,25 @@ impl VerificationCoverage {
     }
 
     pub(super) fn pair_timeline(payload: &Value) -> Option<Value> {
-        let (facts, failures) = timeline::rows(payload)?;
+        let (facts, failures) = match (
+            payload.get("facts"),
+            payload.get("timeline"),
+            payload.get("failure_sets"),
+        ) {
+            (Some(rows), None, None) => {
+                let rows = rows.as_array()?;
+                if rows.iter().any(|r| r.get("failure_set").is_some()) {
+                    return None;
+                }
+                (rows.as_slice(), None)
+            }
+            (None, Some(rows), Some(sets)) if payload.get("target").is_some() => {
+                let (rows, sets) = (rows.as_array()?, sets.as_array()?);
+                timeline::validate(rows, sets, false)?;
+                (rows.as_slice(), Some(sets))
+            }
+            _ => return None,
+        };
         let positions = Self::paired_positions(facts)?;
         if let Some(target) = payload.get("target") {
             let selectors = strings(&target["selectors"])?;
@@ -175,11 +193,26 @@ impl VerificationCoverage {
         )
     }
 
+    // Share only the immutable affected selectors. Each occurrence
+    // must revoke the witnesses live at its own position.
+    fn failed_scopes(payload: &Value) -> Option<Vec<Vec<&str>>> {
+        let Some(sets) = payload.get("failure_sets") else {
+            return Some(Vec::new());
+        };
+        let failures = sets.as_array()?;
+        timeline::validate(payload.get("indexed_facts")?.as_array()?, failures, true)?;
+        failures
+            .iter()
+            .map(|row| affected_selectors(row, strings(&row["selectors"])?))
+            .collect()
+    }
+
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
         let selectors = strings(&payload["selectors"])?;
         let directory = payload["test_directory"].as_str()?;
         let wanted: HashSet<_> = selectors.iter().copied().collect();
         let shared = pass_sets::hits(payload, &wanted)?;
+        let failures = Self::failed_scopes(payload)?;
         let mut covered: Vec<(&str, &str)> = Vec::new();
         let mut positions: HashMap<&str, usize> = HashMap::new();
         for fact in facts {
@@ -187,8 +220,8 @@ impl VerificationCoverage {
                 covered.clear();
                 positions.clear();
             } else if fact["test_directory"].as_str()? == directory {
-                let requested = strings(&fact["selectors"])?;
                 if fact["successful"].as_bool()? {
+                    let requested = strings(&fact["selectors"])?;
                     let id = fact["id"].as_str()?;
                     let local;
                     let hits = if let Some(slot) = fact.get("pass_set") {
@@ -221,7 +254,13 @@ impl VerificationCoverage {
                         }
                     }
                 } else {
-                    let affected = affected_selectors(fact, requested)?;
+                    let local;
+                    let affected = if let Some(slot) = fact.get("failure_set") {
+                        failures.get(usize::try_from(slot.as_u64()?).ok()?)?
+                    } else {
+                        local = affected_selectors(fact, strings(&fact["selectors"])?)?;
+                        &local
+                    };
                     // Even with no live witness, malformed evidence must still decline above.
                     if covered.is_empty() {
                         continue;
@@ -229,9 +268,9 @@ impl VerificationCoverage {
                     if affected.is_empty() {
                         covered.clear();
                     } else if covered.len() <= 4 || affected.len() <= 4 {
-                        covered.retain(|(selector, _)| !direct_overlap(&[*selector], &affected));
+                        covered.retain(|(selector, _)| !direct_overlap(&[*selector], affected));
                     } else {
-                        let failed = failure_labels(&wanted, &affected);
+                        let failed = failure_labels(&wanted, affected);
                         covered.retain(|(selector, _)| !failed.contains(*selector));
                     }
                     if covered.len() != positions.len() {
