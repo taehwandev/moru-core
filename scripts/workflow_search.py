@@ -980,6 +980,25 @@ def _index_field_parts(payload, query, pool):
         for field in pool
     ]
     query["field_chunks"] = list(chunks)
+    if len(json.dumps(payload)) <= 1024 * 1024:
+        return
+    # Even unique chunks can share their Unicode scalars. Two printable
+    # ASCII positions preserve every boundary in the already lowered field.
+    # Objects make an older reader decline instead of scoring the codes.
+    alphabet, packed = {}, []
+    for field in pool:
+        order = bytearray()
+        for char in field:
+            if char not in alphabet:
+                high, low = divmod(len(alphabet), 95)
+                if high >= 95:
+                    return
+                alphabet[char] = bytes((32 + high, 32 + low))
+            order.extend(alphabet[char])
+        packed.append({"order": order.decode("ascii")})
+    del query["field_chunks"]
+    query["field_alphabet"] = "".join(alphabet)
+    query["field_pool"] = packed
 
 
 def _valid_score_mask(value, fields):

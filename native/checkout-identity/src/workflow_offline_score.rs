@@ -6,6 +6,9 @@
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
+#[path = "workflow_offline_scalars.rs"]
+mod scalars;
+
 const DESCRIPTION_POINTS: i64 = 4;
 
 fn normalized(field: &Value, matching_unicode: bool) -> Option<Cow<'_, str>> {
@@ -86,13 +89,24 @@ impl<'a> OfflineScore<'a> {
             // The caller lowercases each whole field before interning it.
             // Match terms once per distinct string, independent of its column.
             scorer.pooled = Some(scorer.pool_scores(pool.as_array()?, payload)?);
-        } else if payload.get("field_words").is_some() || payload.get("field_chunks").is_some() {
+        } else if payload.get("field_words").is_some()
+            || payload.get("field_chunks").is_some()
+            || payload.get("field_alphabet").is_some()
+        {
             return None;
         }
         Some(scorer)
     }
 
     fn pool_scores(&self, pool: &[Value], payload: &Value) -> Option<Vec<i64>> {
+        if let Some(alphabet) = payload.get("field_alphabet") {
+            if payload.get("field_words").is_some() || payload.get("field_chunks").is_some() {
+                return None;
+            }
+            return scalars::scores(alphabet.as_str()?, pool, |text| {
+                self.weighted(0, &[(text, 1)])
+            });
+        }
         let (table, separator) = match (payload.get("field_words"), payload.get("field_chunks")) {
             (Some(words), None) => (words, " "),
             (None, Some(chunks)) => (chunks, ""),

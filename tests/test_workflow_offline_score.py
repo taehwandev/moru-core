@@ -8,6 +8,57 @@ import workflow_search as search
 
 
 class OfflineFieldPoolTests(unittest.TestCase):
+    def test_distinct_chunks_recover_exact_lowered_fields_and_signed_order(self):
+        # Each 64-character chunk is unique. A query spans the boundary.
+        fields = [("", "ΟΣ", "A  B", "".join(
+            f"시작{i:03}{j:02}" + chr(0xac00 + i) * 55 + "끝😀" for j in range(31)) + "İ")
+                  for i in range(100)]
+        self.assertLess(sum(sum(map(len, row)) + 32 for row in fields), search._OFFLINE_BATCH_CHARS)
+        chunks = {row[3][j:j + 64] for row in fields for j in range(0, len(row[3]), 64)}
+        self.assertGreater(len(json.dumps(list(chunks))), 1024 * 1024)
+        raw, expanded = ["ος", "끝😀시작"], ["😀i̇", "a  b"]
+        scores = [search._offline_field_score(row, raw, expanded) - 1 for row in fields]
+        self.assertEqual(scores, [10] * len(fields))
+        for deferred in (False, True):
+            for mode in ("ok", "declined", "malformed"):
+                rows = [({"path": f"{i:03}", "score": -1}, row) for i, row in enumerate(fields)]
+                if deferred:
+                    rows.append(({"path": "last", "score": 0}, None))
+
+                def respond(_, operation, payload):
+                    if not deferred and operation == "select-offline":
+                        return None
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    query = payload["deferred"] if deferred else payload
+                    self.assertFalse({"field_words", "field_chunks"} & query.keys())
+                    alphabet = query["field_alphabet"]
+                    self.assertGreater(len(alphabet), 95)
+                    decoded = []
+                    for field in query["field_pool"]:
+                        codes = field["order"]
+                        self.assertEqual(len(codes) % 2, 0)
+                        decoded.append("".join(alphabet[(ord(a)-32)*95 + ord(b)-32]
+                                               for a, b in zip(codes[::2], codes[1::2])))
+                    refs = query["fields" if deferred else "rows"]
+                    self.assertEqual([[decoded[i] for i in slots] for _, slots in refs],
+                                     [[s.lower() for s in row] for row in fields])
+                    if mode == "declined":
+                        return None
+                    result = {"scores": scores if mode == "ok" else [1] * 99 + [False]}
+                    if deferred:
+                        result["ranked"] = [[0, []], [1, []]]
+                        return {"selected": result}
+                    return result
+
+                with (patch.object(search, "_legacy_search_rows", return_value=rows),
+                      patch.object(search.NativeProbe, "available", return_value=True),
+                      patch.object(search.NativeProbe, "request", side_effect=respond) as probe,
+                      patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as local):
+                    result = search._legacy_search_docs(Path("."), raw, expanded, [], {}, -98)
+                self.assertEqual([(r["path"], r["score"]) for r in result], [("000", 10), ("001", 10)])
+                self.assertEqual(local.call_count, 0 if mode == "ok" else len(fields))
+                self.assertEqual(probe.call_count, 1 if deferred else 2)
+
     def test_continuous_fields_preserve_spanning_terms_and_recover_atomically(self):
         body = "한😀" * 950
         fields = [("", "ΟΣ", "A  B", f"{i:03}{body}İ") for i in range(80)]
