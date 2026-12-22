@@ -299,7 +299,10 @@ impl MemoryConsolidation {
         if !MemoryJson::projection_fits(&report) {
             let mut packet = json!({});
             packet["linked_report"] = Self::linked_report(report)?;
-            return MemoryJson::projection_fits(&packet).then_some(packet);
+            if MemoryJson::projection_fits(&packet) {
+                return Some(packet);
+            }
+            return Self::decision_templates(packet);
         }
         if render {
             if let Some(text) = MemoryJson::command_output(&report) {
@@ -314,6 +317,48 @@ impl MemoryConsolidation {
         let mut packet = json!({});
         packet["report"] = report;
         Some(packet)
+    }
+
+    // Group links remove repeated IDs, but each decision still carries its
+    // full fields. Share exact field sets without merging identities or links.
+    fn decision_templates(mut packet: Value) -> Option<Value> {
+        let mut slots = BTreeMap::new();
+        let mut templates = Vec::new();
+        let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        let mut encode = |row: &mut Value| -> Option<()> {
+            let mut entry = vec![row.get_mut("id")?.take()];
+            let links = row.get_mut("replaced_by").map(Value::take);
+            row.as_object_mut()?
+                .retain(|key, _| !matches!(key.as_str(), "id" | "replaced_by"));
+            let fields = serde_json::to_string(row).ok()?;
+            let size = fields.len();
+            let index = *slots.entry(fields).or_insert(templates.len());
+            if index == templates.len() {
+                remaining = remaining.checked_sub(size)?;
+                templates.push(row.take());
+            }
+            entry.push(Value::from(index));
+            entry.extend(links);
+            *row = Value::Array(entry);
+            Some(())
+        };
+        let report = packet.get_mut("linked_report")?;
+        for key in ["expired", "expiring", "unfinished_replacements"] {
+            for entry in report.get_mut(key)?.as_array_mut()? {
+                encode(entry)?;
+            }
+        }
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            for group in report.get_mut(key)?.as_array_mut()? {
+                for entry in group.get_mut("records")?.as_array_mut()? {
+                    if !entry.is_string() {
+                        encode(entry)?;
+                    }
+                }
+            }
+        }
+        packet["templates"] = Value::Array(templates);
+        MemoryJson::projection_fits(&packet).then_some(packet)
     }
 
     fn linked_report(mut report: Value) -> Option<Value> {

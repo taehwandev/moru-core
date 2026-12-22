@@ -21,6 +21,63 @@ TODAY = date(2026, 10, 7)
 
 
 class ConsolidateTests(unittest.TestCase):
+    def test_store_templates_preserve_all_buckets_and_avoid_a_second_scan(self):
+        from agent_project_memory_consolidate import _read_report, findings
+        from support.native_probe_transport import NativeProbe
+        rows = [dict(id=f"{i:016x}", status="active", scope="task", body="한"*490,
+                     source="guide", review_on=TODAY.isoformat(), applies_when="here", not_when="later")
+                for i in range(640)]
+        rows[-2]["review_on"] = (TODAY + timedelta(days=1)).isoformat()
+        rows[-1].update(replaces=rows[0]["id"], review_on="2099-01-01")
+        with mock.patch.object(NativeProbe, "available", return_value=False), \
+             mock.patch.object(NativeProbe, "request", return_value=None):
+            expected = findings(rows, 2, today=TODAY)
+
+        def wire(result):
+            raw = json.dumps({"schema_version":1, "result":result}, ensure_ascii=False, separators=(",", ":"))
+            return NativeProbe._result(raw.encode())
+
+        def fields(row):
+            return {k:v for k,v in row.items() if k not in ("id", "replaced_by")}
+
+        linked = dict(expected)
+        for key in ("duplicate_groups", "shared_source_groups"):
+            linked[key] = [dict(group, records=list(group["ids"])) for group in expected[key]]
+        linked["duplicate_groups"][0]["records"][-1] = expected["duplicate_groups"][0]["records"][-1]
+        self.assertIsNone(wire({"linked_report":linked}))
+        templates = []
+        for i, key in enumerate(("expired", "expiring", "unfinished_replacements")):
+            templates.append(fields(linked[key][0]))
+            linked[key] = [[r["id"], i] + ([r["replaced_by"]] if i == 2 else []) for r in linked[key]]
+        group = linked["duplicate_groups"][0]
+        templates.append(fields(group["records"][-1]))
+        group["records"][-1] = [rows[-1]["id"], 3]
+        reply = wire({"linked_report":linked, "templates":templates})
+        self.assertIsNotNone(reply)
+        for render in (False, True):
+            with mock.patch("support.native_memory.store_profile", return_value=reply) as probe, \
+                 mock.patch("support.native_memory.NativeMemory.files", side_effect=AssertionError("second scan")):
+                actual = _read_report(self.project, TODAY, expected["within_days"], render=render)
+            probe.assert_called_once()
+            self.assertEqual(json.dumps(expected), json.dumps(actual))
+            actual["expired"][0]["body"] = "changed"
+            self.assertEqual(expected["expired"][1], actual["expired"][1])
+            self.assertEqual(expected["duplicate_groups"], actual["duplicate_groups"])
+
+    def test_broken_store_templates_fall_back_atomically(self):
+        row = dict(scope="task", body="one", source="guide", review_on=TODAY.isoformat(), reason="due")
+        a, b = "a"*16, "b"*16
+        empty = self.report()
+        packet = {"linked_report":dict(empty, expired=[[a,0],[b,0]]), "templates":[row]}
+        for records in ([[a,0],[b,True]], [[a,0],[b,-1]], [[a,0],[b,1]], [[a,0],[b,0,[]]], [[a,0],None]):
+            invalid = dict(packet, linked_report=dict(empty, expired=records))
+            with mock.patch("support.native_memory.store_profile", return_value=invalid):
+                self.assertEqual(empty, self.report())
+        for table in (None, [], [row,row], [row,dict(row, body="unused")],
+                      [dict(row, id=a)], [dict(row, extra=1)], [dict(row, body="a"*501)]):
+            with mock.patch("support.native_memory.store_profile", return_value=dict(packet, templates=table)):
+                self.assertEqual(empty, self.report())
+
     def test_large_linked_report_crosses_transport_once_and_keeps_separate_entries(self):
         from agent_project_memory_consolidate import findings
         from support.native_probe_transport import NativeProbe

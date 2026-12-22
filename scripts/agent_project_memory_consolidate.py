@@ -427,6 +427,54 @@ def _store_buckets(report):
     return True
 
 
+def _restore_decisions(report, templates):
+    """Expand complete entries before validating backward links and group IDs."""
+    if type(templates) is not list or not templates:
+        return None
+    limits = {"scope":41, "body":500, "source":200, "review_on":10,
+              "applies_when":160, "not_when":160, "reason":160}
+    unique = set()
+    for fields in templates:
+        if (type(fields) is not dict or not {"scope","body","source","review_on"} <= fields.keys()
+                or any(k not in limits or type(v) is not str or not 1 <= len(v) <= limits[k]
+                       for k,v in fields.items())):
+            return None
+        unique.add(frozenset(fields.items()))
+    if len(unique) != len(templates):
+        return None
+    used = 0
+
+    def restore(entry, replacement=False):
+        nonlocal used
+        if type(entry) is not list or len(entry) != (3 if replacement else 2):
+            raise ValueError
+        identifier, slot = entry[:2]
+        if (type(identifier) is not str or type(slot) is not int
+                or not 0 <= slot < len(templates) or slot > used):
+            raise ValueError
+        if slot == used:
+            used += 1
+        row = {"id":identifier, **templates[slot]}
+        if replacement:
+            row["replaced_by"] = entry[2]
+        return row
+
+    expanded = dict(report)
+    try:
+        for key in ("expired", "expiring", "unfinished_replacements"):
+            expanded[key] = [restore(entry, key == "unfinished_replacements") for entry in report[key]]
+        for key in ("duplicate_groups", "shared_source_groups"):
+            expanded[key] = []
+            for group in report[key]:
+                if type(group) is not dict or type(group.get("records")) is not list:
+                    return None
+                members = [entry if type(entry) is str else restore(entry) for entry in group["records"]]
+                expanded[key].append(dict(group, records=members))
+    except ValueError:
+        return None
+    return expanded if used == len(templates) else None
+
+
 def _read_report(project, today, within_days, *, render):
     if ((today is None or type(today) is _NATIVE_DATE) and type(within_days) is int and 0 <= within_days
             and date is _NATIVE_DATE and timedelta is _NATIVE_DELTA
@@ -453,7 +501,7 @@ def _read_report(project, today, within_days, *, render):
                         text = candidate
                     except (ValueError, RecursionError):
                         pass
-            if type(result) is dict and set(result) in ({"report"}, {"linked_report"}):
+            if type(result) is dict and set(result) in ({"report"}, {"linked_report"}, {"linked_report","templates"}):
                 linked = "linked_report" in result
                 report = result["linked_report" if linked else "report"]
                 buckets = ("expired", "expiring", "duplicate_groups", "shared_source_groups",
@@ -462,7 +510,9 @@ def _read_report(project, today, within_days, *, render):
                         and type(report.get("within_days")) is int and report["within_days"] == within_days
                         and type(report.get("unreadable")) is int and report["unreadable"] >= 0
                         and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)):
-                    if linked:
+                    if "templates" in result:
+                        report = _restore_decisions(report, result["templates"])
+                    if linked and report is not None:
                         from support.native_memory_consolidation import _expand_groups
                         report = _expand_groups(report)
                     if report is not None and _store_buckets(report):
