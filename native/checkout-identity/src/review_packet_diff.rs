@@ -362,16 +362,26 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
         return None;
     };
     let (old, new) = (old.as_array()?, new.as_array()?);
-    if request.as_object()?.len() != 4
+    let spans = request.get("definition_spans");
+    if request.as_object()?.len() != 3 + usize::from(spans.is_some())
         || old.is_empty()
         || new.is_empty()
         || old.len().max(new.len()) > 256 * 1024
-        || request.get("definition_spans")?.as_array()?.len() > new.len()
     {
         return None;
     }
     let old = old.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
     let new = new.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    // With no syntax index only the display matcher is needed. It can
+    // handle reordered and repeated lines within its existing work budget.
+    let Some(spans) = spans else {
+        let (blocks, _) = matching_blocks(&old, &new, false, false)?;
+        let changes = block_gaps(blocks, old.len(), new.len());
+        return hunks(request, old.len(), &changes, None);
+    };
+    if spans.as_array()?.len() > new.len() {
+        return None;
+    }
     let previous = old.iter().copied().collect::<HashSet<_>>();
     let mut counts = HashMap::new();
     for &line in &new {

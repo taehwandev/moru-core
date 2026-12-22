@@ -516,17 +516,20 @@ fn normalized_change(lines: &mut Value, request: &Value) -> Option<Value> {
         return None;
     };
     let (old, new) = (old.as_array()?, new.as_array()?);
-    if old == new || request.as_object()?.len() != 3 {
+    let spans = request.get("definition_spans");
+    if old == new || request.as_object()?.len() != 2 + usize::from(spans.is_some()) {
         return None;
     }
     let mut diff = json!({
         "before": request.get("before")?.as_str()?,
         "after": request.get("after")?.as_str()?,
-        "definition_spans": request.get("definition_spans")?.as_array()?,
     });
-    if old.len().max(new.len()) > 4096 {
+    if let Some(spans) = spans {
+        diff["definition_spans"] = Value::Array(spans.as_array()?.clone());
+    }
+    if spans.is_none() || old.len().max(new.len()) > 4096 {
         if !old.is_empty() && !new.is_empty() {
-            // Lend the normalized rows to the linear matcher. Always return
+            // Lend the normalized rows to the bounded matcher. Always return
             // them to Python, including when alignment cannot be proved.
             diff["aligned_lines"] = lines.take();
             let result = review_packet_diff::render(&diff);
@@ -565,6 +568,35 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_only_changes_keep_autojunk_and_do_not_invent_definitions() {
+        let repeated = "same\r".repeat(4100);
+        let mut input = json!({
+            "texts":[format!("old\r{repeated}"), format!("new\r{repeated}")],
+            "change":{"before":"a/n","after":"b/n"}
+        });
+        let value = normalize_lines(input.clone()).unwrap();
+        assert_eq!(
+            value["change"],
+            json!({
+                "line_ops":["--- a/n","+++ b/n","@@ -1,4101 +1,4101 @@",["-",4101],["+",4101]]
+            })
+        );
+        assert_eq!(value["lines"][1][4100], "same");
+        input["texts"] = json!(["", "한글\r\n😀"]);
+        assert_eq!(
+            normalize_lines(input.clone()).unwrap()["change"],
+            json!({
+                "line_ops":["--- a/n","+++ b/n","@@ -0,0 +1,2 @@",["+",2]]
+            })
+        );
+        input["change"]["other"] = json!(false);
+        assert_eq!(
+            normalize_lines(input),
+            Some(json!({"lines":[[],["한글","😀"]]}))
+        );
+    }
 
     #[test]
     fn normalized_snapshots_share_line_ids_and_definition_changes() {

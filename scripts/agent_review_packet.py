@@ -239,20 +239,24 @@ def _definition_inputs(rel, current):
 
 def _packet_change(rel, previous, current):
     prepared = change = None
-    if rel.endswith(".py") and previous != current and NativeProbe.available():
+    if previous != current and NativeProbe.available():
+        change = {"before": f"a/{rel}", "after": f"b/{rel}"}
         prepared = _definition_inputs(rel, current)
         index, symbols, spans = prepared
         if spans is not None:
-            change = {"before": f"a/{rel}", "after": f"b/{rel}", "definition_spans": spans}
+            change["definition_spans"] = spans
     (old, new), reply = _normalized_rows((previous or "", current or ""), change)
     if old == new:
         return None
     if change is not None and isinstance(reply, dict) and "lines" not in reply:
         diff = _expand_line_ops(reply.get("line_ops"), old, new)
-        selection = _definition_selection(reply, spans)
-        if diff and diff[:2] == [f"--- a/{rel}", f"+++ b/{rel}"] and selection is not None:
-            selected, unindexed = selection
-            return new, (diff, index, [symbols[i] for i in selected], unindexed), True
+        if diff and diff[:2] == [f"--- a/{rel}", f"+++ b/{rel}"]:
+            if index is None and set(reply) == {"line_ops"}:
+                # Display-only diffs do not enable Python contract resolution.
+                return new, (diff, None, [], False), False
+            if spans is not None and (selection := _definition_selection(reply, spans)) is not None:
+                selected, unindexed = selection
+                return new, (diff, index, [symbols[i] for i in selected], unindexed), True
     # Older normalizers return just the line arrays. Reuse them and the
     # syntax index for the independent diff, without a second normalization.
     return new, _changed_context(rel, current, old, new, prepared), False
