@@ -17,6 +17,7 @@ import re
 import stat
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 from agent_review_findings import collect_packet_findings
@@ -231,6 +232,21 @@ def _normalized_rows(texts, change):
     return [_lines(text) for text in texts], None
 
 
+def _alignment_labels(old, new):
+    # Uppercase terminates each base-26 label. Assign the shortest labels
+    # to frequent rows, even if they first appear after a long unique header.
+    counts = Counter(old)
+    counts.update(new)
+    labels = {}
+    for i, (line, _) in enumerate(counts.most_common()):
+        label = chr(65 + i % 26)
+        while i >= 26:
+            i //= 26
+            label = chr(97 + i % 26) + label
+        labels[line] = label
+    return [{"labels": "".join(map(labels.__getitem__, rows))} for rows in (old, new)]
+
+
 def _diff_request(old, new, before, after, spans):
     request = {"old": old, "new": new, "before": before, "after": after}
     if spans is not None:
@@ -267,6 +283,8 @@ def _diff_request(old, new, before, after, spans):
             sides = [[codes[line] for line in rows] for rows in (old, new)]
         del request["old"], request["new"]
         request["aligned_lines"] = sides
+        if len(names) > 95 and len(json.dumps(request)) > _MAX_BYTES:
+            request["aligned_lines"] = _alignment_labels(old, new)
         return request
     if spans is not None:
         # Try exact shared runs before the full repeated-line match.

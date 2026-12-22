@@ -515,6 +515,28 @@ fn alignment_rows(side: &Value) -> Option<Vec<&str>> {
         }
         return Some((0..codes.len()).map(|i| &codes[i..i + 1]).collect());
     }
+    if let Some(fields) = side.as_object() {
+        if fields.len() != 1 {
+            return None;
+        }
+        // Borrow one equality class per occurrence. Five base-26 digits
+        // suffice even when both admitted snapshots have disjoint rows.
+        let labels = fields.get("labels")?.as_str()?;
+        let mut rows = Vec::new();
+        let mut start = 0;
+        for (i, byte) in labels.bytes().enumerate() {
+            if i - start >= 5 || rows.len() >= limit {
+                return None;
+            }
+            if byte.is_ascii_uppercase() {
+                rows.push(&labels[start..=i]);
+                start = i + 1;
+            } else if !byte.is_ascii_lowercase() {
+                return None;
+            }
+        }
+        return (start == labels.len()).then_some(rows);
+    }
     let rows = side.as_array()?;
     if rows.len() > limit {
         return None;
@@ -529,6 +551,7 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
     let spans = request.get("definition_spans");
     if request.as_object()?.len() != 3 + usize::from(spans.is_some())
         || old.is_string() != new.is_string()
+        || old.is_object() != new.is_object()
     {
         return None;
     }
@@ -684,6 +707,26 @@ fn render_hunk(output: &mut Vec<Value>, old_len: usize, changes: &[Change], sour
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn variable_labels_keep_full_tokens_and_reject_unfinished_or_mixed_sides() {
+        let mut request = json!({"before":"a","after":"b","definition_spans":[[1,3]],
+            "aligned_lines":[["A","bA","ccA"],["A","bA","A"]]});
+        let expected = render(&request).unwrap();
+        request["aligned_lines"] = json!([{"labels":"AbAccA"},{"labels":"AbAA"}]);
+        assert_eq!(render(&request).unwrap(), expected);
+        for bad in [
+            json!({"labels":"Ab"}),
+            json!({"labels":"bbbbbA"}),
+            json!({"labels":"Aé"}),
+            json!({"labels":"A","other":1}),
+            json!({"labels":"A".repeat(256 * 1024 + 1)}),
+            json!(["A"]),
+        ] {
+            request["aligned_lines"][0] = bad;
+            assert!(render(&request).is_none());
+        }
+    }
 
     #[test]
     fn encoded_sides_retain_display_filtering_and_exact_definition_gaps() {

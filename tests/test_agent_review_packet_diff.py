@@ -12,6 +12,32 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_interleaved_short_rows_use_shared_labels_before_recovering_invalid_hunks(self):
+        import re
+
+        head = [str(i) for i in range(120)]
+        old, new = (head + ["", "x"] * 60000 + [tail] for tail in ("old", "new"))
+        self.assertLess(len("\r".join(old)), packet._MAX_SOURCE_BYTES)
+        diff = list(difflib.unified_diff(old, new, "a/p", "b/p", lineterm=""))
+        ops = [*diff[:3], [" ", 3], ["-", 1], ["+", 1]]
+        for reply in ({"line_ops": ops}, {"line_ops": ops[:-1]}, None):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(difflib, "unified_diff", wraps=difflib.unified_diff) as local):
+                result = packet._render_diff(old, new, "p")
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), packet._MAX_BYTES)
+            labels = {}
+            for rows, side in zip((old, new), payload["aligned_lines"]):
+                tokens = re.findall("[a-z]{0,4}[A-Z]", side["labels"])
+                self.assertEqual("".join(tokens), side["labels"])
+                self.assertEqual([labels.setdefault(line, code)
+                                  for line, code in zip(rows, tokens)], tokens)
+                self.assertEqual(len(rows), len(tokens))
+            self.assertEqual(len(set(labels.values())), len(set(old + new)))
+            self.assertEqual(result, (diff, None))
+            self.assertEqual(local.called, not reply or reply["line_ops"] != ops)
+
     def test_alignment_after_plain_normalization_keeps_popular_tail_out_of_definitions(self):
         old, new = (["def work():", "    return " + n] + ["# same"] * 5000 for n in ("1", "2"))
         diff = list(difflib.unified_diff(old, new, "a/p.py", "b/p.py", lineterm=""))
