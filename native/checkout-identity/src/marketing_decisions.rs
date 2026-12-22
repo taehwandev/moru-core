@@ -36,6 +36,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         ("marketing-funnel-stage", Some(version)) if version == 5 => 5,
         ("marketing-funnel-stage", Some(version)) if version == 6 => 6,
+        ("marketing-funnel-stage", Some(version)) if version == 7 => 7,
         // Admit the version and its exact envelope together. Dispatch below
         // only chooses the representation within this checked version set.
         ("marketing-copy-claims", Some(version)) => match version.as_u64()? {
@@ -308,7 +309,7 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         payload.get("paid")?;
         return observations::project(payload.get("observations")?, stages);
     }
-    if payload["version"] == 6 {
+    if matches!(payload["version"].as_u64(), Some(6 | 7)) {
         return dual_funnel::project(payload, counts, stages);
     }
     if payload["version"] == 4 {

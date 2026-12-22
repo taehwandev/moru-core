@@ -767,6 +767,56 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                              round((1024 + int(tail.get("activation_click", 0))) /
                                    (2 * sum(range(512)) + int(tail.get("landing_view", 0))), 6))
 
+    def test_joint_cohorts_merge_raw_views_but_keep_independent_experiments(self):
+        from functools import partial
+
+        variants = [dict(landing_view=0, paid_converted=i % 2, variant_id=i, headline="local only")
+                    for i in range(1024)]
+        variants.insert(10, dict(landing_view=118, activation_click=3, variant_id=1024))
+        def run():
+            fallback = partial(self.mod.compute_thompson_allocation, draws=5)
+            with patch.object(self.mod, "_DRAWS", 5), \
+                 patch.object(self.mod, "compute_thompson_allocation", fallback):
+                return self.mod.split_dual_lane_traffic(10, 0.9, variants)
+
+        with patch.object(self.mod.NativeProbe, "available", return_value=False), \
+             patch.object(self.mod.NativeProbe, "request", return_value=None):
+            expected = run()
+        self.assertEqual(expected["unfiltered_illusion"]["apparent_activation_cvr"], 0.023438)
+        self.assertGreater(len({v["thompson_traffic_share"] for v in expected["human_lane_variants"]}), 1)
+        apparent = dict(rows=1025, totals=[3, 128], rate="0.023438")
+        traffic = dict(bots=9, humans=1, stages=[6, 2, 0], apparent=apparent)
+        zero = ["0.0000"] * 4
+        reply = dict(traffic=traffic, beta=[[1, 2], [1, 2], [4, 116]], stages=[0] * 3, explore=True,
+                     rates=[zero, zero[:3] + ["1.0000"], ["0.0000", "0.0254", "0.0000", "0.0000"]])
+        bad = [dict(reply, explore=False), dict(reply, rates=reply["rates"][::-1]),
+               dict(reply, traffic=dict(traffic, apparent=dict(apparent, rows=3))),
+               dict(reply, traffic=dict(traffic, apparent=dict(apparent, totals=[3, 1152]))),
+               dict(reply, beta=[[1, 2]] * 3), None]
+        for result in [reply, *bad]:
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", side_effect=lambda *args:
+                              result if args[-1].get("version") == 7 else None) as send:
+                self.assertTrue(run() == expected)
+                packet = send.call_args_list[0].args[-1]
+                self.assertEqual(packet, dict(version=7, traffic=10, share="0.9", paid=[0, 1, 0],
+                                              observations=[[0, 0, 512], [0, 0, 512], [118, 3, 1]],
+                                              counts=[[1, 0, 0, 0], [1, 0, 0, 0], [118, 0, 3, 0]],
+                                              thresholds=[[0.25, 0.28, 0.4]] * 3))
+                if result is reply:
+                    send.assert_called_once()
+                else:
+                    self.assertEqual(send.call_args_list[1].args[1], "marketing-bot-score")
+
+    def test_joint_cohorts_preserve_unique_limit_and_numeric_guards(self):
+        rows = [dict(landing_view=1, paid_converted=i) for i in range(512)]
+        for tail in (dict(paid_converted=512, landing_view=1), dict(landing_view=-1),
+                     dict(activation_click=True), dict(landing_view=2**53)):
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
+                self.assertIsNone(self.mod._dual_funnel(2, 0.5, rows + [tail], "saas"))
+                send.assert_not_called()
+
     def test_dual_funnel_uses_one_numeric_frame_and_recovers_from_stale_lanes(self):
         variants = [dict(landing_view=18, value_engaged=5, activation_click=1,
                          account_connected=0, paid_converted=-1, headline="private"),

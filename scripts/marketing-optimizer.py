@@ -172,20 +172,28 @@ def _funnel_stages(
     return [None] * len(measurements), None, None
 
 
-def _repeated_funnel(variants, pairs, archetype):
-    """Share numeric projections only. Every original slot still takes its own draw."""
-    if type(variants) not in (list, tuple) or len(pairs) > 2**53 or type(archetype) is not str:
+def _experiment_groups(variants, pairs, archetype):
+    """Retain raw trial counts separately from the minimum denominator of one."""
+    if (type(variants) not in (list, tuple) or not 0 < len(variants) <= 2**53 or type(archetype) is not str
+            or (pairs is not None and len(pairs) != len(variants))):
         return None
     index, positions, representatives, measurements, observations = {}, [], [], [], []
     fields = ("landing_view", "value_engaged", "activation_click", "account_connected", "paid_converted")
-    for variant, (trials, hits) in zip(variants, pairs):
+    for i, variant in enumerate(variants):
         if (type(variant) is not dict or type(variant.get("archetype")) not in (str, type(None))
-                or max(abs(trials), abs(hits)) >= 2**53
                 or any(type(variant.get(k, 0)) is not int or abs(variant.get(k, 0)) > 2**53 for k in fields)):
+            return None
+        if pairs is None:
+            trials, hits = variant.get("landing_view", 0), variant.get("activation_click", 0)
+            if trials < 0 or hits < 0 or (not trials and len(variants) <= 512):
+                return None
+        else:
+            trials, hits = pairs[i]
+        if max(abs(trials), abs(hits)) >= 2**53:
             return None
         counts, floors = _funnel_measurement(variant, variant.get("archetype") or archetype)
         key = (trials, hits, tuple(counts), tuple(floors), variant.get("paid_converted", 0))
-        slot = index.setdefault(key, len(index))
+        slot = index.setdefault(key, len(index)) if len(variants) > 512 else i
         if slot == len(observations):
             if slot >= 512:
                 return None
@@ -194,6 +202,20 @@ def _repeated_funnel(variants, pairs, archetype):
             measurements.append((counts, floors))
         observations[slot][2] += 1
         positions.append(slot)
+    return observations, positions, representatives, measurements
+
+
+def _experiment_plan(reply, measurements, rates, positions):
+    # Expand in input order before any random draw, including repeated groups.
+    return (reply["explore"], *([values[i] for i in positions]
+                                for values in (reply["beta"], measurements, reply["stages"], rates)))
+
+
+def _repeated_funnel(variants, pairs, archetype):
+    grouped = _experiment_groups(variants, pairs, archetype)
+    if grouped is None:
+        return None
+    observations, positions, representatives, measurements = grouped
 
     counts, thresholds = zip(*measurements)
     reply, rates = _funnel_request({"version": 5, "observations": observations,
@@ -202,8 +224,7 @@ def _repeated_funnel(variants, pairs, archetype):
             or type(reply["population"]) is not int or reply["population"] != len(pairs)
             or not _valid_experiment(reply, observations, measurements, len(pairs))):
         return None
-    return (reply["explore"], *([values[i] for i in positions]
-                                for values in (reply["beta"], measurements, reply["stages"], rates)))
+    return _experiment_plan(reply, measurements, rates, positions)
 
 
 def _valid_experiment(reply, observations, measurements, population):
@@ -333,39 +354,33 @@ def _allocate(variants, archetype, success_key, trial_key, draws, seed, min_expl
 
 def _dual_funnel(raw, share, variants, archetype):
     if (type(raw) is not int or not 0 <= raw <= 2**53 or type(share) is not float or not math.isfinite(share)
-            or type(variants) not in (tuple, list) or not 0 < len(variants) <= 512
-            or type(archetype) is not str or not NativeProbe.available()):
+            or not NativeProbe.available()):
         return None
-    fields = ("landing_view", "value_engaged", "activation_click", "account_connected", "paid_converted")
-    measured, groups = [], []
-    for row in variants:
-        if (type(row) is not dict or type(row.get("archetype")) not in (str, type(None))
-                or any(type(row.get(k, 0)) is not int or abs(row.get(k, 0)) > 2**53 for k in fields)):
-            return None
-        # The experiment floors views at one. Traffic must count the original views.
-        views, clicks = row.get("landing_view", 0), row.get("activation_click", 0)
-        if not 0 < views < 2**53 or not 0 <= clicks < 2**53:
-            return None
-        groups.append([views, clicks, 1])
-        measured.append(_funnel_measurement(row, row.get("archetype") or archetype))
+    grouped = _experiment_groups(variants, None, archetype)
+    if grouped is None:
+        return None
+    groups, positions, representatives, measured = grouped
     counts, floors = zip(*measured)
-    result, rates = _funnel_request({"version": 6, "traffic": raw, "share": repr(share),
-                                     "counts": list(counts), "thresholds": list(floors)}, variants)
+    payload = {"version": 6, "traffic": raw, "share": repr(share),
+               "counts": list(counts), "thresholds": list(floors)}
+    if len(variants) > 512:
+        payload.update(version=7, observations=groups)
+    result, rates = _funnel_request(payload, representatives)
     if (rates is None or type(result) is not dict or set(result) != {"traffic", "beta", "stages", "explore"}
-            or not _valid_experiment(result, groups, measured, len(groups))):
+            or not _valid_experiment(result, groups, measured, len(variants))):
         return None
     traffic = result["traffic"]
     if type(traffic) is not dict or set(traffic) != {"bots", "humans", "stages", "apparent"}:
         return None
     clamped = min(0.9999, max(0.0, share))
     bots, humans, stages = traffic["bots"], traffic["humans"], traffic["stages"]
-    rate = _grouped_rate(raw, {"rows": len(groups), "groups": groups}, traffic["apparent"])
+    rate = _grouped_rate(raw, {"rows": len(variants), "groups": groups}, traffic["apparent"])
     if (rate is None or not _rounded_count_matches(raw * clamped, bots) or bots > raw
             or type(humans) is not int or humans != max(1, raw - bots)
             or type(stages) is not list or len(stages) != 3
             or not all(_rounded_count_matches(bots * f, n) for f, n in zip((0.68, 0.24, 0.012), stages))):
         return None
-    plan = result["explore"], result["beta"], measured, result["stages"], rates
+    plan = _experiment_plan(result, measured, rates, positions)
     enriched = _allocate(variants, archetype, "activation_click", "landing_view", _DRAWS, _SEED, _EXPLORE_FLOOR, plan)
     return _traffic_report(raw, clamped, bots, humans, stages, rate, enriched)
 
