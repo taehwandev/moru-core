@@ -8,6 +8,55 @@ import workflow_search as search
 
 
 class OfflineFieldPoolTests(unittest.TestCase):
+    def test_indexed_copies_share_one_expansion_with_independent_metadata(self):
+        headings = "".join(f"## h{i}\n" for i in range(128))
+        valid = {"ranked": [[3, []], [1, []], [2, []]], "scores": [6, 15, 8, 17], "titles": ["X"]}
+        for prefix in ("## A\n### B\n" * 60000, headings * 740, "## A\n" * 120000):
+            text = "---\n# hidden\n---\n" + prefix + "# X\n"
+            self.assertGreater(2 * len(text), 1024 * 1024)
+            for reply in (valid, None, dict(valid, titles=["X", "wrong"])):
+                rows = [({"path": str(i), "title": "", "description": "X" if i % 2 else "", "score": i},
+                         text.encode().decode()) for i in range(4)]
+                with (patch.object(search, "_legacy_search_rows", return_value=rows),
+                      patch.object(search.NativeProbe, "available", return_value=True),
+                      patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe,
+                      patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as local,
+                      patch.object(search, "_rank_markdown", wraps=search._rank_markdown) as encode):
+                    result = search._legacy_search_docs(Path("."), ["x", "hidden"], [], [], {}, -1)
+                self.assertEqual([(r["path"], r["title"], r["score"]) for r in result],
+                                 [("3", "X", 17), ("1", "X", 15), ("2", "X", 8)])
+                self.assertEqual(local.call_count, 0 if reply is valid else 4)
+                self.assertEqual(encode.call_count, 1)
+                probe.assert_called_once()
+                query = probe.call_args.args[2]["deferred"]
+                self.assertEqual(len(query["document_pool"]), 1)
+                self.assertEqual(query["field_pool"], ["", "x"])
+                self.assertEqual(query["fields"], [(i, {"document": 0, "description": i % 2}) for i in range(4)])
+                self.assertLess(len(json.dumps(query)), search._OFFLINE_BATCH_CHARS)
+                self.assertTrue(all(call.args == (text,) for call in local.call_args_list))
+
+    def test_indexed_copy_rechecks_text_and_charges_per_row_overhead(self):
+        text = "## A\n" * 60000 + "# X\n"
+        other = text[:-2] + "Y\n"
+        doc, cost = search._rank_markdown(text, search._OFFLINE_BATCH_CHARS)
+        for copy, terms, remaining, shared in [
+                (text, ["x"], 33, True), (other, ["x"], 33, False),
+                (text, ["x"], 32, False), (text, [""], 33, False)]:
+            deferred = {}
+            rows = [({"path": "a", "description": "", "score": 0}, text),
+                    ({"path": "b", "description": "X", "score": 1}, copy)]
+            with (patch.object(search, "hash", return_value=42, create=True),
+                  patch.object(search, "_OFFLINE_BATCH_CHARS", cost + 32 + remaining),
+                  patch.object(search.NativeProbe, "available", return_value=True),
+                  patch.object(search.NativeProbe, "request", return_value=None)):
+                list(search._scored_offline_rows(rows, terms, [], deferred))
+            self.assertEqual(deferred[0], doc)
+            self.assertEqual(1 in deferred, shared)
+            if shared:
+                self.assertIs(deferred[1]["shared"], deferred[0])
+            else:
+                self.assertEqual(rows[1][0]["title"], copy[-2])
+
     def test_distinct_chunks_recover_exact_lowered_fields_and_signed_order(self):
         # Each 64-character chunk is unique. A query spans the boundary.
         fields = [("", "ΟΣ", "A  B", "".join(

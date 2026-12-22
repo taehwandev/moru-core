@@ -803,7 +803,7 @@ def _markdown_source(document):
     return document.get("shared", document) if isinstance(document, dict) else document
 
 
-def _recover_markdown(item, text):
+def _markdown_text(text):
     def indexed_lines(document):
         if "blocks" in document:
             for slot in document["sequence"]:
@@ -822,8 +822,12 @@ def _recover_markdown(item, text):
 
     text = _markdown_source(text)
     if isinstance(text, dict):
-        text = "\n".join(text["segments"] if "segments" in text else indexed_lines(text))
-    title, headings, body = _python_offline_fields(text)
+        return "\n".join(text["segments"] if "segments" in text else indexed_lines(text))
+    return text
+
+
+def _recover_markdown(item, text):
+    title, headings, body = _python_offline_fields(_markdown_text(text))
     item["title"] = title
     return item["description"], title, headings, body
 
@@ -837,6 +841,7 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     native = NativeProbe.available()
     batch = []
     retained = {}
+    indexed = {}
     # Empty terms match even the blank description in a pooled document.
     # Keep the original per-description representation in that case.
     shareable = deferred is not None and "" not in raw_terms and "" not in expanded_terms
@@ -851,7 +856,15 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
         if isinstance(fields, str):
             overhead = len(item["description"]) + 32
             budget = _OFFLINE_BATCH_CHARS - held - size - overhead
-            prepared = _rank_markdown(fields, budget) if deferred is not None else None
+            # Keep only the bounded index. A hash finds a candidate, never
+            # proves equality. Segments omit text and cannot be witnesses.
+            candidate = None
+            if indexed and budget >= 0 and len(fields) <= 1024 * 1024:
+                candidate = indexed.get((len(fields), hash(fields)))
+            if candidate is not None and _markdown_text(candidate) == fields:
+                prepared = ({"shared": candidate}, 0)
+            else:
+                prepared = _rank_markdown(fields, budget) if deferred is not None else None
             # Only full sources already retained for ranking can cover a later
             # copy. The row still pays for its own description and ordinal.
             if prepared is None and retained and budget >= 0 and fields in retained:
@@ -864,6 +877,8 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
                 document, cost = prepared
                 if shareable and isinstance(document, str):
                     retained.setdefault(document, document)
+                elif shareable and ("lines" in document or "blocks" in document):
+                    indexed.setdefault((len(fields), hash(fields)), document)
                 held += size + overhead + cost
                 size = 0
                 deferred[index] = document
@@ -927,9 +942,11 @@ def _pool_large_fields(payload, *, shared=False):
             source = fields["markdown"]
             if isinstance(source, dict) and "blocks" in source:
                 source = ("blocks", tuple(source["blocks"]), tuple(source["sequence"]))
+            elif isinstance(source, dict) and "segments" in source:
+                source = tuple(source["segments"])
             elif isinstance(source, dict):
-                source = (tuple(source["segments"]) if "segments" in source
-                          else (tuple(source["lines"]), tuple(source["order"])))
+                order = source["order"]
+                source = (tuple(source["lines"]), order if isinstance(order, str) else tuple(order))
             identity = (source, fields["description"])
             slot = document_ids.setdefault(identity, len(documents))
             if slot == len(documents):

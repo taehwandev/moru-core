@@ -620,6 +620,30 @@ mod tests {
     }
 
     #[test]
+    fn copies_charge_one_indexed_expansion_and_apply_independent_metadata() {
+        let markdown = json!({"lines":["## A","### B","# X",""],
+                              "order":format!("{}\"#"," !".repeat(60000))});
+        let mut input = json!({
+            "ordered_scores":[0,1,2,3], "facet_slots":[], "limit":-1,
+            "deferred":{"raw":[["x"],2], "expanded":[[],1], "field_pool":["","x"],
+                "document_pool":[{"markdown":markdown,"description":""}],
+                "fields":[[0,{"document":0,"description":0}], [1,{"document":0,"description":1}],
+                          [2,{"document":0,"description":0}], [3,{"document":0,"description":1}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"ranked":[[3,[]],[1,[]],[2,[]]], "scores":[6,15,8,17], "titles":["X"]})
+        );
+        // A second physical entry must still consume its full expansion.
+        input["deferred"]["document_pool"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"markdown":markdown,"description":""}));
+        input["deferred"]["fields"][3][1]["document"] = json!(1);
+        assert!(super::select(input).is_none());
+    }
+
+    #[test]
     fn pooled_markdown_reuses_scores_but_keeps_row_boosts_and_unique_titles() {
         let input = json!({
             "ordered_scores":[-1,2,3,2], "facet_slots":[], "limit":4,
