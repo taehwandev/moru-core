@@ -180,6 +180,32 @@ def _bound_finding(entry, raw, snapshots, observations, claim_bytes, compact):
             and type(entry.get("line")) is int and type(entry.get("claim")) is str)
 
 
+def _finding_input(raw):
+    # Transport only the fields read by normalize_one. Preserve full text
+    # for identity hashing and all reference values for local rebinding.
+    if type(raw) is not dict:
+        return raw
+    fields = ('id', 'finding_id', 'file', 'line', 'symbol', 'severity', 'claim',
+              'claimed_state', 'resolution', 'state', 'status', 'source_sha256',
+              'original_sha256', 'source_binding', 'reproducible', 'requires_verification', 'verification')
+    row = {key: raw[key] for key in fields if key in raw}
+    binding = row.get('source_binding')
+    if type(binding) is dict:
+        row['source_binding'] = {key: binding[key] for key in ('original_sha256',) if key in binding}
+    verification = row.get('verification')
+    if type(verification) is dict:
+        keys = ('kind', 'outcome', 'file', 'finding_id', 'selector', 'receipt_ref', 'execution_id',
+                'exit_code', 'tests_run', 'executed', 'source_sha256')
+        row['verification'] = {key: verification[key] for key in keys if key in verification}
+        for stage in ('before_fail', 'after_pass'):
+            if stage in verification:
+                ref = verification[stage]
+                # Even an empty stage is significant to the resolution check.
+                row['verification'][stage] = ({key: ref[key] for key in keys if key in ref}
+                                              if type(ref) is dict else ref)
+    return row
+
+
 def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations,
                                packet_paths):
     if (
@@ -190,7 +216,7 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
     ):
         return None
     payload = {
-        "raw_findings": list(raw_findings),
+        "raw_findings": [_finding_input(row) for row in raw_findings[:max_findings]],
         "claim_bytes": claim_bytes,
         "max_findings": max_findings,
         "compact": bool(compact),

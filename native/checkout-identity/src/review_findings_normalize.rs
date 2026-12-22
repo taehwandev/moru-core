@@ -331,6 +331,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projected_claims_keep_full_id_input_and_empty_receipt_stages() {
+        let payload = json!({
+            "raw_findings":[{"file":"p","claim":"한글first"},{"file":"p","claim":"한글second"},
+                {"finding_id":"F","resolution":"fixed","file":"p","requires_verification":true,
+                    "source_binding":{"original_sha256":"a".repeat(64)},
+                    "verification":{"before_fail":{},"after_pass":{"execution_id":"known"}}}],
+            "claim_bytes":6,"max_findings":50,"compact":true,
+            "source_snapshots":{"p":{"sha256":"b".repeat(64)}},
+            "observations":{"F":{"after_pass":{"ok":true,"successful":true,"id":"known"}}}
+        });
+        let result = normalize_batch(&payload).unwrap();
+        let rows = &result["findings"];
+        assert_ne!(rows[0]["id"], rows[1]["id"]);
+        assert_eq!(rows[0]["claim"], rows[1]["claim"]);
+        assert_eq!(rows[2]["state"], "reopened");
+        assert_eq!(rows[2]["verification"]["before_fail"], json!({}));
+        let mut full = payload;
+        full["raw_findings"][0]["extra"] = json!("provider attachment");
+        full["raw_findings"][2]["source_binding"]["status"] = json!("unchanged");
+        full["raw_findings"][2]["verification"]["before_fail"]["log"] = json!("ignored");
+        assert_eq!(normalize_batch(&full), Some(result));
+    }
+
+    #[test]
     fn packet_summary_uses_only_admitted_paths_and_defers_receipts() {
         let mut payload = json!({
             "raw_findings": [

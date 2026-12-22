@@ -92,6 +92,47 @@ class ReviewFindingsTests(unittest.TestCase):
 
 
 class PacketProjectionTests(unittest.TestCase):
+    def test_large_finding_metadata_preserves_full_claim_ids_and_nested_references(self):
+        import json
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        opaque = "한" * 70000
+        before = dict(kind="test", outcome="fail", file="app.py", finding_id="F",
+                      source_sha256=A, selector="test_x", receipt_ref="before",
+                      execution_id="c" * 32, exit_code=1, tests_run=1, executed=1)
+        after = dict(before, source_sha256=B, outcome="pass", receipt_ref="after",
+                     execution_id="d" * 32, exit_code=0)
+        raw = [dict(claim="한글" + suffix, file="app.py", line=9, symbol="f", extra=opaque)
+               for suffix in ("first", "second")]
+        raw.append(dict(finding_id="F", resolution="fixed", requires_verification=True,
+                        severity="high", file="app.py", source_binding=dict(original_sha256=A, extra=opaque),
+                        verification=dict(before_fail=dict(before, log=opaque), after_pass=dict(after, log=opaque))))
+        observed = {"F": {"before_fail": dict(ok=True, successful=False, id="c" * 32),
+                          "after_pass": dict(ok=True, successful=True, id="d" * 32, tests_run=1)}}
+        self.assertGreater(len(json.dumps(raw)), 1024 * 1024)
+        args = dict(claim_bytes=6, source_snapshots=SNAPSHOTS, observations=observed, compact=True)
+        with patch.object(subject.NativeProbe, "available", return_value=False):
+            expected = subject.normalize_findings(raw, **args)
+        self.assertEqual(expected[0]["claim"], expected[1]["claim"])
+        self.assertNotEqual(expected[0]["id"], expected[1]["id"])
+        self.assertEqual(expected[-1]["state"], "resolved")
+        false = [*expected[:2], dict(expected[-1], verification={"after_pass": {}})]
+        for rows in (expected, false, None):
+            with (patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", return_value={"findings": rows}) as probe,
+                  patch.object(subject, "_normalize", wraps=subject._normalize) as local):
+                self.assertEqual(subject.normalize_findings(raw, **args), expected)
+            self.assertEqual(local.call_count, 1 if rows is expected else 4 if rows is false else 3)
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            first, second, closed = payload["raw_findings"]
+            self.assertEqual((first["claim"], second["claim"]), ("한글first", "한글second"))
+            self.assertEqual(closed["verification"], {"before_fail": before, "after_pass": after})
+            self.assertEqual(closed["source_binding"], {"original_sha256": A})
+            self.assertEqual(payload["observations"], observed)
+        self.assertIs(raw[-1]["verification"]["after_pass"]["log"], opaque)
+
     def test_observed_packet_binds_full_local_facts_without_transferring_test_lists(self):
         import json
         from unittest.mock import patch
