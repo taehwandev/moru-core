@@ -128,13 +128,18 @@ def _shared_line_pool(request, lookup):
             if isinstance(section["lines"], list):
                 yield from section["lines"]
 
-    # Scalar diff slots are literals. A source line can name the earlier
-    # identical text with one context or insertion prefix, never a deletion.
+    # Runs and first-use dictionaries name the same literal diff slots as
+    # the original order. Never interpret a repeat count as a line slot.
     diffs = set()
-    for slot in slots("diffs"):
-        if type(slot) is not int:
+    for entry in slots("diffs"):
+        if type(entry) is int:
+            diffs.add(entry)
+        elif isinstance(entry, list):
+            diffs.add(entry[0])
+        elif isinstance(entry, dict):
+            diffs.update(entry["slots"])
+        else:
             return request
-        diffs.add(slot)
     sources = set(slots("source_excerpts")) - diffs
     shared = pool.copy()
     for slot in sorted(diffs):

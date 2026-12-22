@@ -6,7 +6,7 @@
 use serde_json::Value;
 use std::collections::HashSet;
 
-fn slots(bucket: &Value) -> Option<HashSet<usize>> {
+fn slots(bucket: &Value, diff: bool) -> Option<HashSet<usize>> {
     let mut result = HashSet::new();
     for row in bucket.as_array()? {
         let lines = row.get("lines")?;
@@ -14,16 +14,30 @@ fn slots(bucket: &Value) -> Option<HashSet<usize>> {
             // The caller checks whole-section size proofs separately.
             continue;
         }
-        for slot in lines.as_array()? {
-            result.insert(usize::try_from(slot.as_u64()?).ok()?);
+        for entry in lines.as_array()? {
+            // Inventory just the literal slots. The parent checks every
+            // count and every first-use dictionary before any omission.
+            let entries = if diff && entry.is_object() {
+                entry.get("slots")?.as_array()?.as_slice()
+            } else if diff && entry.is_array() {
+                let [slot, _count] = entry.as_array()?.as_slice() else {
+                    return None;
+                };
+                std::slice::from_ref(slot)
+            } else {
+                std::slice::from_ref(entry)
+            };
+            for slot in entries {
+                result.insert(usize::try_from(slot.as_u64()?).ok()?);
+            }
         }
     }
     Some(result)
 }
 
 pub(super) fn validate(groups: &Value, pool: &[Value]) -> Option<()> {
-    let diffs = slots(groups.get("diffs")?)?;
-    let sources = slots(groups.get("source_excerpts")?)?;
+    let diffs = slots(groups.get("diffs")?, true)?;
+    let sources = slots(groups.get("source_excerpts")?, false)?;
     let mut borrowed = HashSet::new();
     for (slot, row) in pool.iter().enumerate() {
         if row.is_string() {
@@ -94,6 +108,24 @@ mod tests {
         let mut bad = input.clone();
         bad["bounded_groups"]["diffs"][0]["lines"] = json!([0, 1, 3]);
         assert!(ReviewPacketAssembly::build(bad).is_none());
+        let mut runs = input.clone();
+        runs["bounded_groups"]["diffs"][0]["lines"] = json!([[0,3],{"slots":[2,3],"order":" ! !"}]);
+        let mut flat = input.clone();
+        flat["bounded_groups"]["diffs"][0]["lines"] = json!([0, 0, 0, 2, 3, 2, 3]);
+        let result = ReviewPacketAssembly::build(flat).unwrap();
+        assert_eq!(ReviewPacketAssembly::build(runs.clone()), Some(result));
+        for invalid in [
+            json!([[0, 3], 2]),
+            json!([[0, 2], 2, 3]),
+            json!([[0,3],{"slots":[2,3],"order":" "}]),
+            json!([[0,3],{"slots":[2,3,4],"order":" !\""}]),
+            json!([[0, 3], [4, 3], 2, 3]),
+            json!([[0,3],{"slots":[2,false],"order":" !"},3]),
+        ] {
+            let mut bad = runs.clone();
+            bad["bounded_groups"]["diffs"][0]["lines"] = invalid;
+            assert!(ReviewPacketAssembly::build(bad).is_none());
+        }
         let mut mixed = input;
         mixed["line_pool"] = json!([]);
         assert!(ReviewPacketAssembly::build(mixed).is_none());

@@ -396,6 +396,56 @@ class AssemblyTests(unittest.TestCase):
                                  (self.root / source["path"]).read_text().splitlines())
                 self.assertTrue(all(pool[i] in diff["lines"] for i in source["lines"]))
 
+    def test_modified_source_shares_literals_used_by_runs_and_interleaved_segments(self):
+        paths = ["first.py", "second.py", "third.py"]
+        for path in paths:
+            self.write(path, "def work():\n    return 0\n")
+        fixture.git(self.root, "add", *paths)
+        fixture.git(self.root, "commit", "-qm", "baseline without repeated comments")
+        for path in paths:
+            body = "    # repeat\n" * 8 + "    # left\n    # right\n" * 90
+            self.write(path, "def work():\n" + body + f"    return '{path}{'x' * 180000}'\n")
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request", return_value=None)):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=800000)
+        self.assertEqual([d["path"] for d in expected["diffs"]], paths)
+        self.assertEqual([d["path"] for d in expected["definitions"]], paths[:1])
+        self.assertEqual([d["path"] for d in expected["omissions"]], paths[1:])
+        for reply in ({"packet": expected}, None, {"packet": {}}):
+            seen = []
+
+            def respond(_, operation, payload):
+                if operation == "assemble":
+                    seen.append(json.loads(json.dumps(payload)))
+                    return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=800000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+            request, = seen
+            self.assertLess(len(json.dumps(request)), 1024 * 1024)
+            pool = request["shared_line_pool"]
+            groups = request["bounded_groups"]
+            for diff, source, ref in zip(groups["diffs"], groups["source_excerpts"], expected["diffs"]):
+                self.assertTrue(any(isinstance(v, list) for v in diff["lines"]))
+                self.assertTrue(any(isinstance(v, dict) for v in diff["lines"]))
+                ordered = []
+                for token in diff["lines"]:
+                    if isinstance(token, list):
+                        ordered.extend([token[0]] * token[1])
+                    elif isinstance(token, dict):
+                        ordered.extend(token["slots"][ord(c) - 32] for c in token["order"])
+                    else:
+                        ordered.append(token)
+                self.assertEqual([pool[i] for i in ordered], ref["lines"])
+                borrowed = [pool[i] for i in source["lines"]]
+                self.assertTrue(set(borrowed).issubset(ordered))
+                self.assertEqual([pool[i][1:] for i in borrowed],
+                                 (self.root / source["path"]).read_text().splitlines())
+
     def test_large_packet_render_preserves_unicode_types_and_canonical_bytes(self):
         packet = {"schema_version": 1, "z": "한😀" * 60000, "a": [{"q": True, "b": 42}]}
         expected = json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
