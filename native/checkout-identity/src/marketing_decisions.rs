@@ -7,6 +7,8 @@ use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "marketing_funnel_rates.rs"]
+mod funnel_rates;
 #[path = "marketing_numbers.rs"]
 mod numbers;
 use numbers::NumericRuns;
@@ -17,8 +19,13 @@ const COPY_ROWS: usize = 512;
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
         ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
-        ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
-        ("marketing-funnel-stage", Some(version)) if version == 4 => 3,
+        ("marketing-funnel-stage", None) => {
+            2 + usize::from(payload.get("allocation").is_some())
+                + usize::from(payload.get("paid").is_some())
+        }
+        ("marketing-funnel-stage", Some(version)) if version == 4 => {
+            3 + usize::from(payload.get("paid").is_some())
+        }
         ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=7)) => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
@@ -32,7 +39,13 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         return None;
     }
     match operation {
-        "marketing-funnel-stage" => funnel_stage_projection(payload),
+        "marketing-funnel-stage" => {
+            let mut result = funnel_stage_projection(payload)?;
+            if let Some(paid) = payload.get("paid") {
+                result["rates"] = funnel_rates::project(payload.get("counts")?, paid)?;
+            }
+            Some(result)
+        }
         "marketing-bot-score" if payload.get("traffic").is_some() => {
             let raw = payload.get("traffic")?.as_u64()?;
             let estimate = payload.get("share");

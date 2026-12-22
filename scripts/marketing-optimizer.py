@@ -99,8 +99,49 @@ def _stage_diagnosis(counts: List[int], thresholds: List[float], stage: Optional
     return ("healthy_funnel", "Stage conversion ratios meet archetype benchmarks; scale traffic on winning keywords.")
 
 
-def _funnel_stages(measurements: List[Tuple[List[int], List[float]]], wins: List[int],
-                   draws: int, minimum: Optional[float]) -> Tuple[List[Optional[int]], Optional[List[float]]]:
+def _conversion_rates(rows, counts, paid):
+    if type(rows) is not list or len(rows) != len(counts) or len(paid) != len(counts):
+        return None
+    rates = []
+    for row, (views, *events), purchases in zip(rows, counts, paid):
+        if type(row) is not list or len(row) != 4:
+            return None
+        for text, n in zip(row, (*events, purchases)):
+            if (type(text) is not str or not re.fullmatch(r"-?(?:0|[1-9][0-9]{0,15})\.[0-9]{4}", text)
+                    or text.startswith("-") != (n < 0)):
+                return None
+            # Check the half-unit interval by cross multiplication. Division
+            # can shift its doubled distance by at most 10000*abs(n)*2**-52.
+            # Only near an endpoint do we need the actual binary quotient.
+            units = int(text.replace(".", ""))
+            gap = 2 * abs(n * 10000 - units * views) - views
+            if abs(gap) * 2**52 <= 10000 * abs(n):
+                num, den = (n / views).as_integer_ratio()
+                gap = 2 * abs(num * 10000 - units * den) - den
+            if gap > 0 or (gap == 0 and units % 2):
+                return None
+        rates.append(list(map(float, row)))
+    return rates
+
+
+def _funnel_request(payload, variants):
+    if ("counts" in payload and type(variants) in (tuple, list)
+            and all(type(row) is dict for row in variants)):
+        paid = [row.get("paid_converted", 0) for row in variants]
+        if all(type(n) is int and abs(n) <= 2**53 for n in paid):
+            payload["paid"] = paid
+    reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", payload)
+    if "paid" in payload and type(reply) is dict and "rates" in reply:
+        reply = reply.copy()
+        rates = _conversion_rates(reply.pop("rates"), payload["counts"], payload["paid"])
+        return reply, rates
+    return reply, None
+
+
+def _funnel_stages(
+    measurements: List[Tuple[List[int], List[float]]], wins: List[int],
+    draws: int, minimum: Optional[float], variants: Sequence[Dict[str, Any]],
+) -> Tuple[List[Optional[int]], Optional[List[float]], Optional[List[List[float]]]]:
     if (0 < len(measurements) <= 512 and NativeProbe.available()
             and all(abs(count) <= 2**53 for counts, _ in measurements for count in counts)):
         counts, thresholds = zip(*measurements)
@@ -108,20 +149,20 @@ def _funnel_stages(measurements: List[Tuple[List[int], List[float]]], wins: List
         if (type(minimum) is float and 0 <= minimum <= 1 and len(wins) > 1
                 and type(draws) is int and 0 < draws <= 2**53):
             payload["allocation"] = [wins, draws, repr(minimum)]
-        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", payload)
+        reply, rates = _funnel_request(payload, variants)
         keys = {"stages", "weights"} if "allocation" in payload else {"stages"}
         stages = reply.get("stages") if type(reply) is dict and set(reply) == keys else None
         if (type(stages) is list and len(stages) == len(measurements)
                 and all(type(stage) is int and 0 <= stage <= 3 for stage in stages)):
             if "allocation" not in payload:
-                return stages, None
+                return stages, None, rates
             weights = reply["weights"]
             floor = min(minimum, 1.0 / len(wins))
             if (type(weights) is list and len(weights) == len(wins)
                     and all(type(w) is float and w >= floor and w >= n / draws
                             and w in (floor, n / draws) for w, n in zip(weights, wins))):
-                return stages, weights
-    return [None] * len(measurements), None
+                return stages, weights, rates
+    return [None] * len(measurements), None, None
 
 
 def compute_thompson_allocation(
@@ -141,7 +182,7 @@ def compute_thompson_allocation(
              for row in variants] if draws > 0 else []
     explore = None
     parameters = None
-    measured = stages = None
+    measured = stages = rates = None
     if (0 < len(pairs) <= 512 and NativeProbe.available()
             and all(abs(n) < 2**53 for pair in pairs for n in pair)):
         payload = {"version": 3, "observations": [list(pair) for pair in pairs]}
@@ -152,7 +193,7 @@ def compute_thompson_allocation(
             counts, thresholds = zip(*measured)
             if all(abs(n) <= 2**53 for row in counts for n in row):
                 payload = {"version": 4, "counts": list(counts), "thresholds": list(thresholds)}
-        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", payload)
+        reply, rates = _funnel_request(payload, variants)
         keys = {"beta", "explore", "stages"} if payload["version"] == 4 else {"beta", "explore"}
         rows = (reply["beta"] if type(reply) is dict and set(reply) == keys
                 and type(reply["explore"]) is bool
@@ -186,7 +227,7 @@ def compute_thompson_allocation(
     if measured is None:
         measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
     if stages is None:
-        stages, adjusted = _funnel_stages(measured, wins, draws, min_explore_floor if explore else None)
+        stages, adjusted, rates = _funnel_stages(measured, wins, draws, min_explore_floor if explore else None, variants)
     if explore:
         if adjusted is None:
             floor = min(min_explore_floor, 1.0 / len(variants))
@@ -199,15 +240,19 @@ def compute_thompson_allocation(
 
     enriched: List[Dict[str, Any]] = []
     for row, share, (counts, thresholds), stage in zip(variants, shares, measured, stages):
-        views, engaged, activated, connected = counts
-        paid = int(row.get("paid_converted", 0))
+        if rates is None:
+            views, *events = counts
+            paid = int(row.get("paid_converted", 0))
+            values = [round(n / views, 4) for n in (*events, paid)]
+        else:
+            values = rates[len(enriched)]
         code, advice = _stage_diagnosis(counts, thresholds, stage)
         enriched.append({
             **row,
-            "engaged_rate": round(engaged / views, 4),
-            "activation_cvr": round(activated / views, 4),
-            "account_cvr": round(connected / views, 4),
-            "paid_cvr": round(paid / views, 4),
+            "engaged_rate": values[0],
+            "activation_cvr": values[1],
+            "account_cvr": values[2],
+            "paid_cvr": values[3],
             "thompson_traffic_share": share,
             "bottleneck_code": code,
             "optimization_action": advice,

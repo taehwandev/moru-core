@@ -423,12 +423,83 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 1 if reply is valid else 2)
             measurements = {
                 "counts": [[200, 60, 25, 15], [200, 60, 25, 15]],
+                "paid": [0, 0],
                 "thresholds": [[self.mod.ARCHETYPES[variant["archetype"]]["thresholds"][key]
                                 for key in ("engaged", "activated", "connected")] for variant in variants],
             }
             self.assertEqual(probe.call_args_list[0].args[2], {"version": 4, **measurements})
             if reply is not valid:
                 probe.assert_called_with("--completion-probe", "marketing-funnel-stage", measurements)
+
+    def test_funnel_rate_batch_preserves_ties_and_negative_zero_without_extra_requests(self):
+        variants = [
+            dict(landing_view=128, value_engaged=4, activation_click=12, account_connected=130,
+                 paid_converted=-4, private_notes="keep local"),
+            dict(landing_view=100000, value_engaged=1, activation_click=2, account_connected=3,
+                 paid_converted=-1),
+        ]
+        def allocate():
+            return self.mod.compute_thompson_allocation(variants, draws=20, seed=27)
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = json.dumps(allocate())
+        self.assertIn('"paid_cvr": -0.0', expected)
+        rates = [["0.0312", "0.0938", "1.0156", "-0.0312"], ["0.0000"] * 3 + ["-0.0000"]]
+        legacy = {"stages": [0, 0], "beta": [[13, 117], [3, 99999]], "explore": False}
+        for rows in (rates, rates[::-1], rates[:1], [rates[0], ["0.0000"] * 4],
+                     [["0.0313", *rates[0][1:]], rates[1]], [["0.0312", True], rates[1]],
+                     [[True, *rates[0][1:]], rates[1]], [["nan", *rates[0][1:]], rates[1]], None):
+            reply = dict(legacy, rates=rows)
+            with (self.subTest(rows=rows), patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(self.mod, "round", create=True, wraps=round) as rounding):
+                self.assertEqual(json.dumps(allocate()), expected)
+                probe.assert_called_once()
+                self.assertEqual(probe.call_args.args[-1]["paid"], [-4, -1])
+                self.assertNotIn("keep local", str(probe.call_args))
+                self.assertEqual(rounding.call_count, 2 if rows is rates else 10)
+                self.assertIs(reply["rates"], rows)
+
+    def test_funnel_rate_exploration_and_noninteger_paid_fallback(self):
+        variants = [dict(landing_view=0, paid_converted=1), dict(landing_view=200, activation_click=200)]
+        def allocate():
+            return self.mod.compute_thompson_allocation(variants, draws=10, min_explore_floor=0.9)
+        for paid in (1, "1", 2**53 + 1):
+            variants[0]["paid_converted"] = paid
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = allocate()
+            projection = {"stages": [0, 0], "weights": [0.5, 1.0]}
+            if paid == 1:
+                projection["rates"] = [["0.0000"] * 3 + ["1.0000"], ["0.0000", "1.0000", "0.0000", "0.0000"]]
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", side_effect=[
+                      {"beta": [[1, 2], [201, 1]], "explore": True}, projection]) as probe,
+                  patch.object(self.mod, "round", create=True, wraps=round) as rounding):
+                self.assertEqual(allocate(), expected)
+                self.assertEqual(probe.call_count, 2)
+                self.assertNotIn("paid", probe.call_args_list[0].args[-1])
+                self.assertEqual("paid" in probe.call_args.args[-1], paid == 1)
+                self.assertEqual(rounding.call_count, 2 if paid == 1 else 10)
+
+    def test_funnel_cli_restores_all_rates_in_demo_order(self):
+        def run():
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(self.mod.main(["funnel", "--demo", "--archetype", "saas"]), 0)
+            return json.loads(output.getvalue())
+
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = run()
+        fields = ("engaged_rate", "activation_cvr", "account_cvr", "paid_cvr")
+        rates = [[f"{v[field]:.4f}" for field in fields] for v in expected]
+        reply = dict(stages=[0, 3, 3], beta=[[23, 399], [85, 327], [69, 313]],
+                     explore=False, rates=rates)
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe,
+              patch.object(self.mod, "round", create=True, wraps=round) as rounding):
+            self.assertEqual(run(), expected)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[-1]["paid"], [2, 15, 12])
+            self.assertEqual(rounding.call_count, 3)
 
     def test_posterior_projection_custom_keys_and_invalid_replies(self):
         variants = [{"n": n, "k": k} for n, k in [(0, -1), (4, 9), (5, 2)]]
