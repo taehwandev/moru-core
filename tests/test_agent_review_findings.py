@@ -92,6 +92,37 @@ class ReviewFindingsTests(unittest.TestCase):
 
 
 class PacketProjectionTests(unittest.TestCase):
+    def test_utf8_batch_keeps_whole_claim_id_and_declines_invalid_bindings(self):
+        import base64
+        import json
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        raw = [dict(file="app.py", line=7, claim="한😀" * 3000 + str(i)) for i in range(29)]
+        raw.append("한😀" * 3000 + "plain")
+        self.assertGreater(len(json.dumps(raw)), 1024 * 1024)
+        args = dict(claim_bytes=8, source_snapshots=SNAPSHOTS)
+        with patch.object(subject.NativeProbe, "available", return_value=False):
+            expected = subject.normalize_findings(raw, **args)
+        self.assertEqual({entry["claim"] for entry in expected}, {"한😀"})
+        self.assertEqual(len({entry["id"] for entry in expected}), len(raw))
+        altered = [dict(expected[0], file="wrong.py"), *expected[1:]]
+        for reply in (expected, altered, expected[:-1], None):
+            with (patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", return_value={"findings": reply}) as probe,
+                  patch.object(subject, "_normalize", wraps=subject._normalize) as local):
+                self.assertEqual(subject.normalize_findings(raw, **args), expected)
+            self.assertEqual(local.call_count, 0 if reply is expected else len(raw))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertNotIn("raw_findings", payload)
+            self.assertEqual(json.loads(base64.b64decode(payload["raw_findings_b64"] + "==")), raw)
+        with (patch.object(subject.NativeProbe, "available", return_value=True),
+              patch.object(subject.NativeProbe, "request", return_value=None) as probe):
+            oversized = ["한😀" * 120000]
+            self.assertEqual(subject.normalize_findings(oversized, **args)[0]["claim"], "한😀")
+            self.assertEqual(probe.call_args.args[2]["raw_findings"], oversized)
+
     def test_large_finding_metadata_preserves_full_claim_ids_and_nested_references(self):
         import json
         from unittest.mock import patch

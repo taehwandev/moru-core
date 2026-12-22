@@ -1,5 +1,5 @@
 //! owner: review finding batch normalization, deterministic ID hashing, and source binding.
-//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review_findings_resolve, review_finding_context.
+//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review resolution, context and packet transport.
 //! forbidden imports: filesystem, git/process execution, network, and gate mutation.
 //! callers/tests: scripts/agent_review_findings.py and tests/test_agent_review_findings.py.
 //! verification: deterministic IDs, UTF-8 byte truncation, observed-only closure, and inline tests.
@@ -275,7 +275,15 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
     if map.len() != 6 + usize::from(packet_paths.is_some()) {
         return None;
     }
-    let raw = map.get("raw_findings")?.as_array()?;
+    let decoded;
+    let raw = match (map.get("raw_findings"), map.get("raw_findings_b64")) {
+        (Some(rows), None) => rows.as_array()?,
+        (None, Some(encoded)) => {
+            decoded = crate::review_packet_assembly::ReviewPacketAssembly::decode_rows(encoded)?;
+            &decoded
+        }
+        _ => return None,
+    };
     let claim_bytes = usize::try_from(map.get("claim_bytes")?.as_u64()?).ok()?;
     let max_findings = usize::try_from(map.get("max_findings")?.as_u64()?).ok()?;
     let compact = map.get("compact")?.as_bool()?;
@@ -329,6 +337,34 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_batch_ids_use_full_claims_before_rendering() {
+        let mut payload = json!({
+            "raw_findings_b64":"WyLtlZzwn5iAYSIsIu2VnPCfmIBiIl0",
+            "claim_bytes":8,"max_findings":50,"compact":false,
+            "source_snapshots":{},"observations":{}
+        });
+        let result = normalize_batch(&payload).unwrap();
+        let rows = &result["findings"];
+        assert_eq!(rows[0]["claim"], "한😀");
+        assert_eq!(rows[0]["claim"], rows[1]["claim"]);
+        assert_ne!(rows[0]["id"], rows[1]["id"]);
+        payload["raw_findings"] = json!(["한😀a", "한😀b"]);
+        assert!(normalize_batch(&payload).is_none());
+        payload.as_object_mut().unwrap().remove("raw_findings_b64");
+        assert_eq!(normalize_batch(&payload), Some(result));
+        payload.as_object_mut().unwrap().remove("raw_findings");
+        payload["raw_findings_b64"] = json!("WyLtlZzwn5iAYSIsIu2VnPCfmIBhIl0");
+        assert_eq!(
+            normalize_batch(&payload),
+            Some(json!({"error":"duplicate finding identity"}))
+        );
+        for bad in ["e30", "WzFd", "W10=", "/w", "AA"] {
+            payload["raw_findings_b64"] = json!(bad);
+            assert!(normalize_batch(&payload).is_none());
+        }
+    }
 
     #[test]
     fn projected_claims_keep_full_id_input_and_empty_receipt_stages() {

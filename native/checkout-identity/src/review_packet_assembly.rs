@@ -40,6 +40,13 @@ struct Section<'a> {
 pub(crate) struct ReviewPacketAssembly;
 
 impl ReviewPacketAssembly {
+    // Both review consumers validate the row schema after the same
+    // bounded, canonical UTF-8 transport step.
+    pub(crate) fn decode_rows(encoded: &Value) -> Option<Vec<Value>> {
+        let raw = decode_review_text(encoded.as_str()?, MAX_MESSAGE)?;
+        serde_json::from_str(&raw).ok()
+    }
+
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         if args.len() != 2
             || !matches!(
@@ -407,8 +414,7 @@ fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
             }
             // The same one-hop validation below runs before grouping and
             // omission, including every numeric source reference.
-            let raw = decode_review_text(encoded.as_str()?, MAX_MESSAGE)?;
-            serde_json::from_str::<Value>(&raw).ok()?
+            Value::Array(ReviewPacketAssembly::decode_rows(encoded)?)
         } else {
             input.get_mut("shared_line_pool")?.take()
         };

@@ -1,6 +1,6 @@
 """Stable finding context and resolution backed by canonical local observations.
 
-Owner: ReviewFindings; allowed imports: stdlib and read-only ExecutionReceipts;
+Owner: ReviewFindings; allowed imports: stdlib, review transport and read-only ExecutionReceipts;
 forbidden: source/test execution, writes, providers and whole-task gate mutation.
 Callers/tests: ReviewPacket, worker normalization; test_agent_review_findings
 and test_agent_verification_receipts cover false claims and real executions.
@@ -206,6 +206,27 @@ def _finding_input(raw):
     return row
 
 
+def _pack_unicode_claims(payload):
+    # Preserve the full claim for stable identity before display truncation.
+    # Leave ordinary records and unsupported Python values on the old path.
+    rows = payload["raw_findings"]
+    claims = [row.get("claim") if type(row) is dict else row for row in rows]
+    chars = sum(len(s) for s in claims if type(s) is str and not s.isascii())
+    if chars * 12 < 1024 * 1024:
+        return
+    from agent_review_packet_assembly import _encoded_json, _fits_transport
+
+    try:
+        if _fits_transport(payload):
+            return
+        encoded = _encoded_json(rows)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return
+    if encoded is not None:
+        del payload["raw_findings"]
+        payload["raw_findings_b64"] = encoded
+
+
 def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations,
                                packet_paths):
     if (
@@ -225,6 +246,7 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
     }
     if packet_paths is not None:
         payload["packet_changed_paths"] = sorted(path for path in payload["source_snapshots"] if path in packet_paths)
+    _pack_unicode_claims(payload)
     reply = NativeProbe.request("--completion-probe", "review-findings-normalize", payload)
     if type(reply) is not dict:
         return None
