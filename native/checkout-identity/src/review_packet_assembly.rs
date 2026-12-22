@@ -395,12 +395,23 @@ fn too_wide(lines: &Value, limit: usize) -> Option<bool> {
 
 fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
     let bounded = input.get("bounded_groups").is_some();
-    let shared = input.get("shared_line_pool").is_some();
+    let encoded_shared = input.get("shared_line_pool_b64");
+    let shared = encoded_shared.is_some() || input.get("shared_line_pool").is_some();
     if shared {
         if !bounded || input.get("line_pool").is_some() || input.get("line_pool_b64").is_some() {
             return None;
         }
-        let pool = input.get_mut("shared_line_pool")?.take();
+        let pool = if let Some(encoded) = encoded_shared {
+            if input.get("shared_line_pool").is_some() {
+                return None;
+            }
+            // The same one-hop validation below runs before grouping and
+            // omission, including every numeric source reference.
+            let raw = decode_review_text(encoded.as_str()?, MAX_MESSAGE)?;
+            serde_json::from_str::<Value>(&raw).ok()?
+        } else {
+            input.get_mut("shared_line_pool")?.take()
+        };
         input["line_pool"] = pool;
     }
     if let Some(encoded) = input.get("line_pool_b64") {
@@ -843,6 +854,35 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoded_shared_rows_require_one_valid_diff_parent_and_one_pool() {
+        let mut input = json!({
+            "bounded_groups":{"diffs":[{"path":"p","lines":[0]}],"contract_excerpts":[],
+                "source_excerpts":[{"path":"p","role":"changed","symbol":"f","lines":[1]}],
+                "findings":[]},
+            "shared_line_pool_b64":"WyIr7ZWc8J+YgCIsMF0"
+        });
+        let mut restored = input.clone();
+        assert!(prepare_groups(&mut restored, 2048).is_some());
+        assert_eq!(restored["line_pool"], json!(["+한😀", 0]));
+        for key in ["line_pool", "shared_line_pool", "line_pool_b64", "groups"] {
+            let mut mixed = input.clone();
+            mixed[key] = json!([]);
+            assert!(prepare_groups(&mut mixed, 2048).is_none());
+        }
+        // Padding, self-reference, deletion, boolean and nested arrays.
+        for bad in [
+            "WyIr7ZWc8J+YgCIsMF0=",
+            "WyIr7ZWc8J+YgCIsMV0",
+            "WyIt7ZWc8J+YgCIsMF0",
+            "WyIr7ZWc8J+YgCIsZmFsc2Vd",
+            "W1siKyJdLDBd",
+        ] {
+            input["shared_line_pool_b64"] = json!(bad);
+            assert!(prepare_groups(&mut input.clone(), 2048).is_none());
+        }
+    }
 
     #[test]
     fn compact_render_uses_canonical_order_and_rejects_invalid_packets() {

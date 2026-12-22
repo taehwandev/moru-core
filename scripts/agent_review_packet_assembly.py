@@ -124,9 +124,11 @@ def _contract_bodies(groups):
 
 
 def _shared_line_pool(request, lookup):
-    pool = request.get("line_pool")
-    if not pool or _fits_transport(request):
+    if not lookup or _fits_transport(request):
         return request
+    # A compact pool by itself can fit while its groups overflow. Reuse
+    # the original slot order instead of parsing our own encoded bytes.
+    pool = request.get("line_pool") or list(lookup)
     groups = request["bounded_groups"]
 
     def slots(bucket):
@@ -156,8 +158,14 @@ def _shared_line_pool(request, lookup):
                 shared[source] = slot
                 sources.remove(source)
     if shared != pool:
-        del request["line_pool"]
+        request.pop("line_pool", None)
+        request.pop("line_pool_b64", None)
         request["shared_line_pool"] = shared
+        if not _fits_transport(request):
+            encoded = _encoded_json(shared)
+            if encoded is not None:
+                del request["shared_line_pool"]
+                request["shared_line_pool_b64"] = encoded
     return request
 
 
