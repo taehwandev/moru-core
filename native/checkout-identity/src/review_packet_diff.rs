@@ -505,21 +505,37 @@ fn first_window(source: &[&str], pattern: &[&str]) -> Option<usize> {
     None
 }
 
+fn alignment_rows(side: &Value) -> Option<Vec<&str>> {
+    // One printable ASCII byte identifies a row across both sides. The
+    // original normalized-line ceiling applies before allocating offsets.
+    let limit = 256 * 1024;
+    if let Some(codes) = side.as_str() {
+        if codes.len() > limit || !codes.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+            return None;
+        }
+        return Some((0..codes.len()).map(|i| &codes[i..i + 1]).collect());
+    }
+    let rows = side.as_array()?;
+    if rows.len() > limit {
+        return None;
+    }
+    rows.iter().map(Value::as_str).collect()
+}
+
 fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
     let [old, new] = rows.as_array()?.as_slice() else {
         return None;
     };
-    let (old, new) = (old.as_array()?, new.as_array()?);
     let spans = request.get("definition_spans");
     if request.as_object()?.len() != 3 + usize::from(spans.is_some())
-        || old.is_empty()
-        || new.is_empty()
-        || old.len().max(new.len()) > 256 * 1024
+        || old.is_string() != new.is_string()
     {
         return None;
     }
-    let old = old.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
-    let new = new.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    let (old, new) = (alignment_rows(old)?, alignment_rows(new)?);
+    if old.is_empty() || new.is_empty() {
+        return None;
+    }
     // With no syntax index only the display matcher is needed. It can
     // handle reordered and repeated lines within its existing work budget.
     let Some(spans) = spans else {
@@ -668,6 +684,40 @@ fn render_hunk(output: &mut Vec<Value>, old_len: usize, changes: &[Change], sour
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn encoded_sides_retain_display_filtering_and_exact_definition_gaps() {
+        let tail = " ".repeat(5000);
+        let mut request = json!({"before":"a","after":"b","definition_spans":[[1,2]],
+            "aligned_lines":[format!("AB{tail}"),format!("AC{tail}")]});
+        let result = render(&request).unwrap();
+        assert_eq!(result["definitions"], json!([0]));
+        assert_eq!(result["unindexed"], false);
+        assert_eq!(
+            result["line_ops"],
+            json!([
+                "--- a",
+                "+++ b",
+                "@@ -1,5002 +1,5002 @@",
+                [" ", 1],
+                ["-", 5001],
+                ["+", 5001]
+            ])
+        );
+        request.as_object_mut().unwrap().remove("definition_spans");
+        assert_eq!(render(&request).unwrap()["line_ops"], result["line_ops"]);
+        for bad in [
+            json!(""),
+            json!("é"),
+            json!("\n"),
+            json!(["A"]),
+            json!(false),
+            json!("X".repeat(256 * 1024 + 1)),
+        ] {
+            request["aligned_lines"][0] = bad;
+            assert!(render(&request).is_none());
+        }
+    }
 
     #[test]
     fn whole_file_uses_one_run_and_lexical_ties_even_with_nested_intervals() {

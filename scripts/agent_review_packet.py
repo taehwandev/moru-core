@@ -240,17 +240,34 @@ def _diff_request(old, new, before, after, spans):
     if (not old or not new) and max(len(old), len(new)) > 4096:
         request["whole_file"] = [len(request.pop("old")), len(request.pop("new"))]
         return request
-    if spans is not None and max(len(old), len(new)) > 4096 and NativeProbe.available():
-        # Null means an insertion. A repeated old line has no unique position,
-        # so decline when it occurs on both sides instead of guessing a match.
-        positions = {}
-        for i, line in enumerate(old):
-            positions[line] = i if line not in positions else -1
-        shared = [positions.get(line) for line in new]
-        if -1 in shared:
-            return None
-        return {"before": before, "after": after, "definition_spans": spans,
-                "old_positions": [len(old), shared]}
+    if max(len(old), len(new)) > 4096 and NativeProbe.available():
+        if spans is not None:
+            positions = {}
+            for i, line in enumerate(old):
+                positions[line] = i if line not in positions else -1
+            shared = [positions.get(line) for line in new]
+            previous = -1
+            for position in shared:
+                if position is not None:
+                    if position <= previous:
+                        break
+                    previous = position
+            else:
+                return {"before": before, "after": after, "definition_spans": spans,
+                        "old_positions": [len(old), shared]}
+        # Plain normalization or a declined combined hunk can still use
+        # the bounded aligner. Send equality classes, never guessed matches.
+        names = dict.fromkeys(old)
+        names.update(dict.fromkeys(new))
+        if len(names) <= 95:
+            codes = {line: chr(32 + i) for i, line in enumerate(names)}
+            sides = ["".join(map(codes.__getitem__, rows)) for rows in (old, new)]
+        else:
+            codes = {line: str(i) for i, line in enumerate(names)}
+            sides = [[codes[line] for line in rows] for rows in (old, new)]
+        del request["old"], request["new"]
+        request["aligned_lines"] = sides
+        return request
     if spans is not None:
         # Try exact shared runs before the full repeated-line match.
         # The display diff still uses SequenceMatcher's popularity filter.
@@ -309,7 +326,7 @@ def _render_diff(old, new, rel, spans=None):
     request = _diff_request(old, new, before, after, spans)
     reply = NativeProbe.request("--review-packet-probe", "unified-diff", request) if request else None
     lines = reply.get("lines") if reply is not None else None
-    if reply is not None and ("line_ids" in request or "whole_file" in request or "old_positions" in request):
+    if reply is not None and any(key in request for key in ("line_ids", "whole_file", "old_positions", "aligned_lines")):
         lines = _expand_line_ops(reply.get("line_ops"), old, new) if "lines" not in reply else None
     if (isinstance(lines, list) and len(lines) >= 4
             and lines[:2] == [f"--- {before}", f"+++ {after}"]

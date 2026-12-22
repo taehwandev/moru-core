@@ -12,6 +12,52 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_alignment_after_plain_normalization_keeps_popular_tail_out_of_definitions(self):
+        old, new = (["def work():", "    return " + n] + ["# same"] * 5000 for n in ("1", "2"))
+        diff = list(difflib.unified_diff(old, new, "a/p.py", "b/p.py", lineterm=""))
+        valid = {"line_ops": [*diff[:3], [" ", 1], ["-", 5001], ["+", 5001]],
+                 "definitions": [0], "unindexed": False}
+        for change in (valid, dict(valid, line_ops=valid["line_ops"][:-1]), None):
+            def respond(_, operation, payload):
+                if operation == "normalize-lines":
+                    return {"lines": [old, new]}
+                if operation == "unified-diff":
+                    left, right = payload["aligned_lines"]
+                    self.assertIsInstance(left, str)
+                    self.assertEqual(left[2:], right[2:])
+                    self.assertNotEqual(left[1], right[1])
+                    self.assertEqual(payload["definition_spans"], [(1, 2)])
+                    return change
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(packet._Context, "changed_defs",
+                               return_value=(["work"], False)) as fallback,
+                  patch.object(difflib, "unified_diff", wraps=difflib.unified_diff) as local):
+                rows, (actual, _, names, gap), combined = packet._packet_change(
+                    "p.py", "\r".join(old), "\r".join(new))
+            self.assertEqual((actual, rows, names, gap, combined), (diff, new, ["work"], False, False))
+            self.assertEqual((fallback.called, local.called), (change is not valid,) * 2)
+
+    def test_display_only_alignment_and_reordered_unique_rows_keep_legacy_recovery(self):
+        for tail, spans in (([""] * 130000, None), ([str(i) for i in range(4999)], [])):
+            old = tail + ["old"]
+            new = tail + ["new"] if spans is None else [*tail[1:], tail[0], "new"]
+            diff = list(difflib.unified_diff(old, new, "a/p", "b/p", lineterm=""))
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=None) as probe):
+                self.assertEqual(packet._render_diff(old, new, "p", spans), (diff, None))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            a, b = payload["aligned_lines"]
+            if spans is None:
+                self.assertNotIn("definition_spans", payload)
+                self.assertEqual(a[:-1], b[:-1])
+            else:
+                self.assertEqual(a[0], b[-2])
+                self.assertEqual(a[1:-1], b[:-2])
+            self.assertNotEqual(a[-1], b[-1])
+
     def test_moved_singletons_preserve_definition_edges_around_repeated_comments(self):
         from itertools import groupby
 
