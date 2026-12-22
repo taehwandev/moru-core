@@ -5,9 +5,16 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 pub(super) fn candidates(mut payload: Value) -> Option<Vec<usize>> {
-    if ["directories", "entries", "ignored_entries", "filenames"]
-        .iter()
-        .any(|key| payload.get(*key).is_some())
+    if [
+        "directories",
+        "entries",
+        "ignored_entries",
+        "filenames",
+        "entry_groups",
+        "ignored_groups",
+    ]
+    .iter()
+    .any(|key| payload.get(*key).is_some())
     {
         return directory_order(payload);
     }
@@ -37,6 +44,20 @@ fn admitted(path: &str, excluded: &HashSet<String>) -> bool {
     !path.starts_with("scripts/") && !path.split('/').any(|part| excluded.contains(part))
 }
 
+fn grouped_slots(value: Value) -> Option<Vec<(usize, usize)>> {
+    let groups: Vec<(usize, Vec<usize>)> = serde_json::from_value(value).ok()?;
+    let mut rows = Vec::new();
+    for (dir, names) in groups {
+        if names.is_empty() {
+            return None;
+        }
+        // One pair per transmitted name. Do not expand paths or allocate
+        // from directory IDs. Preserve duplicate and nonadjacent runs.
+        rows.extend(names.into_iter().map(|name| (dir, name)));
+    }
+    Some(rows)
+}
+
 fn directory_order(payload: Value) -> Option<Vec<usize>> {
     let Value::Object(mut data) = payload else {
         return None;
@@ -55,9 +76,20 @@ fn directory_order(payload: Value) -> Option<Vec<usize>> {
     let allowed: Vec<_> = dirs.iter().map(|dir| admitted(dir, &pruned)).collect();
     if let Some(names) = filenames {
         let names: Vec<String> = serde_json::from_value(names).ok()?;
-        let rows: Vec<(usize, usize)> = serde_json::from_value(data.remove("entries")?).ok()?;
-        let ignored: HashSet<(usize, usize)> =
-            serde_json::from_value(data.remove("ignored_entries")?).ok()?;
+        let (rows, ignored): (Vec<_>, HashSet<_>) =
+            if let Some(groups) = data.remove("entry_groups") {
+                (
+                    grouped_slots(groups)?,
+                    grouped_slots(data.remove("ignored_groups")?)?
+                        .into_iter()
+                        .collect(),
+                )
+            } else {
+                (
+                    serde_json::from_value(data.remove("entries")?).ok()?,
+                    serde_json::from_value(data.remove("ignored_entries")?).ok()?,
+                )
+            };
         if names.iter().collect::<HashSet<_>>().len() != names.len()
             || names
                 .iter()
@@ -122,6 +154,35 @@ fn sort_paths<'a>(
             .cmp(dirs[j].bytes().chain(right.bytes()))
     });
     order
+}
+
+#[test]
+fn directory_runs_restore_global_ordinals_before_exclusions_and_sorting() {
+    use serde_json::json;
+    let input = json!({
+        "directories":["a/","a/b/","scripts/","","z/","x/.wikimap/"],
+        "filenames":["b~.md","b.md","한.md","a.md",".."],
+        "entry_groups":[[0,[0,1,2]],[1,[2]],[2,[2]],[3,[3]],[4,[2]],[0,[1,4]],[5,[2]]],
+        "ignored_groups":[[0,[2]],[4,[1]]], "pruned":["..",".wikimap"]
+    });
+    assert_eq!(candidates(input.clone()), Some(vec![5, 1, 7, 3, 0, 6]));
+    for (key, bad) in [
+        ("entry_groups", json!([[0, []]])),
+        ("entry_groups", json!([[0, [false]]])),
+        ("entry_groups", json!([[2, [5]]])),
+        ("entry_groups", json!([[6, [0]]])),
+        ("ignored_groups", json!([[0, [5]]])),
+        ("ignored_groups", json!([[true, [1]]])),
+        ("entries", json!([])),
+    ] {
+        let mut value = input.clone();
+        value[key] = bad;
+        assert!(candidates(value).is_none());
+    }
+    let mut mixed = input;
+    mixed.as_object_mut().unwrap().remove("ignored_groups");
+    mixed["ignored_entries"] = json!([]);
+    assert!(candidates(mixed).is_none());
 }
 
 #[test]

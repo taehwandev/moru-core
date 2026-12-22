@@ -245,6 +245,22 @@ def _candidate_payload(paths, ignored, pruned):
     packed["entries"] = indexed(entries)
     packed["ignored_entries"] = indexed(exclusions)
     packed["filenames"] = list(filenames)
+    # Even [0, 0] plus its separator costs eight bytes. Prefer the
+    # original dictionaries when they fit. An individual slot needs three.
+    count = len(entries) + len(exclusions)
+    if 3 * count > 1024 * 1024 or (8 * count <= 1024 * 1024 and len(json.dumps(packed)) <= 1024 * 1024):
+        return packed
+
+    # Walk order may return to a directory. Coalesce only adjacent
+    # candidates, but group the unordered Git exclusions by directory.
+    packed["entry_groups"] = [
+        (d, [slot for _, slot in rows])
+        for d, rows in groupby(packed.pop("entries"), key=lambda pair: pair[0])
+    ]
+    blocked = {}
+    for d, slot in packed.pop("ignored_entries"):
+        blocked.setdefault(d, []).append(slot)
+    packed["ignored_groups"] = list(blocked.items())
     return packed
 
 

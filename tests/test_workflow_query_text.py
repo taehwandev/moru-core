@@ -940,6 +940,42 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 self.assertEqual([dirs[i] + files[j] for i, j in data["entries"]], names)
                 self.assertEqual({dirs[i] + files[j] for i, j in data["ignored_entries"]}, ignored)
 
+    def test_candidate_directory_runs_keep_duplicates_and_filter_only_exact_pairs(self):
+        import workflow_search as search
+
+        root = Path("/fixture")
+        names = [f"d{d}/문서_{i}.md" for d in reversed(range(1400)) for i in range(64)]
+        names += [names[1], "scripts/a.md", "pkg/.wikimap/b.md", "a/b.md", "a/b/c.md", "a/b~.md"]
+        ignored = set(names[::5]) | {"unseen/other.md"}
+        paths = [root / name for name in names]
+        order = sorted((i for i, name in enumerate(names)
+                        if name not in ignored and not search._is_excluded_search_doc(name)),
+                       key=names.__getitem__)
+        expected = [(names[i], paths[i]) for i in order]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(search, "iter_project_files", return_value=paths))
+            stack.enter_context(patch.object(search, "git_ignored", return_value=ignored))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            original = search._is_excluded_search_doc
+            for reply in (order, None, order[::-1], order[:-1] + [0]):
+                def local(name):
+                    if reply is order:
+                        raise AssertionError("candidate replay")
+                    return original(name)
+
+                with (patch.object(search, "_is_excluded_search_doc", local),
+                      patch.object(search.NativeProbe, "request", return_value={"order": reply}) as probe):
+                    self.assertEqual(search._searchable_markdown_paths(root), expected)
+                probe.assert_called_once()
+                data = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(data)), 1024 * 1024)
+                self.assertNotIn("entries", data)
+                dirs, files = data["directories"], data["filenames"]
+                actual = [dirs[d] + files[f] for d, group in data["entry_groups"] for f in group]
+                excluded = {dirs[d] + files[f] for d, group in data["ignored_groups"] for f in group}
+                self.assertEqual(actual, names)
+                self.assertEqual(excluded, ignored)
+
     def test_ascii_score_transport_and_declined_batch(self):
         import workflow_search as search
 
