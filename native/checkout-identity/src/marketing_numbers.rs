@@ -133,7 +133,22 @@ impl NumericRuns {
         let mut slots = claim_slots(count, verified.len())?;
         let mut groups = None;
         let by_field = payload["version"] == 7;
-        let claims = if payload["version"] == 6 || by_field {
+        let by_part = payload["version"] == 8;
+        let claims = if by_part {
+            let parts = input.get("parts")?.as_array()?;
+            if count < 2
+                || input.as_object()?.len() != 1
+                || parts.len() != count + 2
+                || (parts.first()?.as_array()?.is_empty() && parts.last()?.as_array()?.is_empty())
+            {
+                return None;
+            }
+            // One direct middle per variant. Both shared references are
+            // charged even if only the prefix or only the suffix is present.
+            slots = slots.checked_sub(2 * count)?;
+            groups = Some(part_groups(count));
+            parts
+        } else if payload["version"] == 6 || by_field {
             let references = if by_field {
                 count.checked_mul(3)?
             } else {
@@ -165,7 +180,7 @@ impl NumericRuns {
         // charge on the expanded occurrences, including wide grouped numbers.
         let mut result = check_claim_tokens(&rows, verified, true, true, slots)?;
         if let Some(groups) = groups {
-            if by_field {
+            if by_field || by_part {
                 let plan = rejected_fields(&groups, result["rejected"].as_array()?, count)?;
                 result["rejected_fields"] = json!(plan);
             } else {
@@ -177,7 +192,15 @@ impl NumericRuns {
     }
 }
 
-// Restore headline, subhead and CTA order without expanding the rejected
+fn part_groups(count: usize) -> Vec<Vec<usize>> {
+    let mut groups = Vec::with_capacity(count + 2);
+    groups.push((0..count).map(|i| 3 * i).collect());
+    groups.extend((0..count).map(|i| vec![3 * i + 1]));
+    groups.push((0..count).map(|i| 3 * i + 2).collect());
+    groups
+}
+
+// Restore field or prefix/middle/suffix order without expanding the rejected
 // token list once per occurrence of a shared field.
 fn rejected_fields(
     groups: &[Vec<usize>],
@@ -216,6 +239,34 @@ fn claim_groups(order: &[Value], size: usize) -> Option<Vec<Vec<usize>>> {
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn shared_ends_segment_once_and_bind_rejections_in_message_order() {
+        let op = "marketing-copy-claims";
+        let mut data = json!({"version":8, "verified":["١٢٣٤","5"],
+            "claims":{"parts":[["١,٢٣٤","7"],["5"],["1.2.3"],["7"]]},
+            "fields":[[1,1,-1,-1,-1,-1,-1,-1],[1,0,-1,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe(op, &data).unwrap(),
+            json!({
+                "issues":[0,2],"widths":[[5,1],[1],[3,1],[1]],
+                "rejected":[[1],[],[0,1],[0]],"rejected_fields":[[0,3],[0,2,3]]
+            })
+        );
+        data["verified"] = json!(vec!["5"; 4342]);
+        assert!(probe(op, &data).is_some());
+        data["verified"] = json!(vec!["5"; 4343]);
+        assert!(probe(op, &data).is_none());
+        data["verified"] = json!([]);
+        for bad in [
+            json!([[], ["1"], ["2"], []]),
+            json!([["1"], ["2"], []]),
+            json!([["1"], [true], [], []]),
+        ] {
+            data["claims"]["parts"] = bad;
+            assert!(probe(op, &data).is_none());
+        }
+    }
 
     #[test]
     fn field_rejections_preserve_order_repeats_and_distinct_variant_masks() {

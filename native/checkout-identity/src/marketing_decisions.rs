@@ -113,7 +113,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=7)) => {
+        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=8)) => {
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=COPY_ROWS).contains(&rows.len()) {
                 return None;
@@ -140,12 +140,12 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 issues.push(mask);
             }
             if payload["version"] != 2 {
-                if !matches!(payload["version"].as_u64(), Some(6 | 7))
+                if !matches!(payload["version"].as_u64(), Some(6..=8))
                     && payload.get("claims")?.as_array()?.len() != rows.len()
                 {
                     return None;
                 }
-                let mut result = if matches!(payload["version"].as_u64(), Some(5..=7)) {
+                let mut result = if matches!(payload["version"].as_u64(), Some(5..=8)) {
                     NumericRuns::check_copy(payload)?
                 } else {
                     copy_claims(payload)?

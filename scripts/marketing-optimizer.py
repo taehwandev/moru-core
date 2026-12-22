@@ -398,6 +398,25 @@ def _copy_runs(fields):
     return claims, parts
 
 
+def _claim_parts(rows, slots):
+    """Share complete numeric runs flanking a variable part within each message."""
+    if len(rows) < 2 or slots <= 2 * len(rows):
+        return None
+    shortest = min(map(len, rows))
+    left = right = 0
+    while left < shortest and all(row[left] == rows[0][left] for row in rows):
+        left += 1
+    while right < shortest - left and all(row[-1 - right] == rows[0][-1 - right] for row in rows):
+        right += 1
+    if not left and not right:
+        return None
+    middle = [row[left:len(row) - right] for row in rows]
+    parts = [rows[0][:left], *middle, rows[0][len(rows[0]) - right:]]
+    if not any(middle) or not _runs_fit(parts, slots - 2 * len(rows)):
+        return None
+    return {"parts": parts}
+
+
 def _field_rejections(plan, order, rejected):
     if type(plan) is not list or len(plan) * 3 != len(order):
         return False
@@ -453,16 +472,24 @@ def _validate_copy_batch(variants, allowed_numbers):
                 shared = _shared_claims(parts, slots, by_field=True)
                 by_field = True
             if shared is None:
-                return [_local_copy_variant(v, allowed_numbers) for v in variants]
-            slots -= len(shared["order"])
-            claims = shared["templates"]
+                shared = _claim_parts(claims, slots)
+                if shared is None:
+                    return [_local_copy_variant(v, allowed_numbers) for v in variants]
+                by_field = True
+                slots -= 2 * len(fields)
+                claims = shared["parts"]
+                order = [slot for i in range(len(fields)) for slot in (0, i + 1, len(claims) - 1)]
+            else:
+                order = shared["order"]
+                slots -= len(order)
+                claims = shared["templates"]
         # Only strings can equal normalized claims. Mask impossible matches
         # without dropping their slots or disclosing unrelated ledger text.
         ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
         punctuated = any("." in n or "," in n for row in claims for n in row)
         version = 5 if punctuated else (4 if None in ledger else 3)
         if shared:
-            version = 7 if by_field else 6
+            version = 8 if "parts" in shared else 7 if by_field else 6
         payload.update(version=version, claims=shared or claims, verified=ledger)
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
@@ -474,7 +501,7 @@ def _validate_copy_batch(variants, allowed_numbers):
         positions = _claim_positions(shared["order"], groups, len(claims))
         if positions is None:
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
-    if payload["version"] in (5, 6, 7):
+    if payload["version"] in (5, 6, 7, 8):
         keys.add("widths")
         widths = reply.get("widths") if type(reply) is dict else None
         if type(widths) is not list or len(widths) != len(claims):
@@ -502,7 +529,7 @@ def _validate_copy_batch(variants, allowed_numbers):
             ):
                 if by_field:
                     plan = reply["rejected_fields"]
-                    if not _field_rejections(plan, shared["order"], rows):
+                    if not _field_rejections(plan, order, rows):
                         return [_local_copy_variant(v, allowed_numbers) for v in variants]
                 else:
                     plan = ((slot,) for slot in positions)

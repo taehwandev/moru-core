@@ -1137,6 +1137,51 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(check(variants, ledger + ["5"] * 3289), expected)
             send.assert_not_called()
 
+    def test_common_numeric_edges_keep_distinct_messages_and_repeated_rejections(self):
+        repeated = ["١,٢٣٤", "7", "7"] * 12
+        allowed = ["١٢٣٤", "5"]
+        check = self.mod._validate_copy_batch
+        for cut in (0, 15, 36):
+            prefix, suffix = repeated[:cut], repeated[cut:]
+            pieces = [prefix, *[[str(i)] for i in range(128)], suffix]
+            rows = [{"headline": "private " + " ".join(prefix + [str(i)] + suffix),
+                     "cta": "" if i == 4 else "Try"} for i in range(128)]
+            expected = [self.mod._local_copy_variant(r, allowed) for r in rows]
+            bad = [[j for j, s in enumerate(part) if s.replace(",", "") not in allowed] for part in pieces]
+            plan = [[k for k in (0, i + 1, 129) if bad[k]] for i in range(128)]
+            valid = dict(issues=[2 if i == 4 else 0 for i in range(128)],
+                         widths=[list(map(len, part)) for part in pieces], rejected=bad, rejected_fields=plan)
+            with patch.object(self.mod.NativeProbe, "request", return_value=valid) as send, \
+                 patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("fallback")):
+                actual = check(rows, allowed)
+                self.assertEqual(actual, expected)
+                self.assertIs(actual[-1]["variant"], rows[-1])
+                self.assertIsNot(actual[0]["issues"], actual[1]["issues"])
+                send.assert_called_once()
+                packet = send.call_args.args[-1]
+                self.assertEqual(packet["version"], 8)
+                self.assertEqual(packet["claims"], {"parts": pieces})
+                self.assertNotIn("private", str(packet))
+            for broken in (dict(valid, rejected_fields=[plan[0][::-1], *plan[1:]]),
+                           dict(valid, rejected_fields=plan[:-1]), dict(valid, rejected=bad[:-1]),
+                           dict(valid, widths=valid["widths"][:-1]), None):
+                with patch.object(self.mod.NativeProbe, "request", return_value=broken), \
+                     patch.object(self.mod, "_local_copy_variant", wraps=self.mod._local_copy_variant) as local:
+                    self.assertEqual(check(rows, allowed), expected)
+                    self.assertEqual(local.call_count, 128)
+
+    def test_claim_edge_budget_charges_both_references_and_every_middle(self):
+        rows = [dict(headline="7 " * 36 + str(i), cta="Go") for i in range(128)]
+        # 3840 slots less 256 references, 36 prefix claims and 128 individual claims.
+        ledger = ["7"] * 3420
+        expected = [self.mod._local_copy_variant(r, ledger) for r in rows]
+        with patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
+            self.assertEqual(self.mod._validate_copy_batch(rows, ledger), expected)
+            send.assert_called_once()
+            send.reset_mock()
+            self.assertEqual(self.mod._validate_copy_batch(rows, ledger + ["7"]), expected)
+            send.assert_not_called()
+
     def test_group_separators_use_spare_slots_without_widening_ledger(self):
         wide = "١٢" + ",٣٤٥" * 10
         variant = {"headline": wide + " 7", "cta": "Try"}
