@@ -269,7 +269,7 @@ def _chunk_table(table, records):
 
 
 def _share_ranked_runs(candidate):
-    """Keep one identifier and link per row, sharing only consecutive equal slots."""
+    """Keep one identifier and link per row, sharing only the non-id slots."""
     if "id_bytes" not in candidate:
         return False
     records, runs = [], []
@@ -279,6 +279,22 @@ def _share_ranked_runs(candidate):
         else:
             records.append(cells)
             runs.append(1)
+    # Interleaving can leave every run a singleton. Reuse the exact tuple
+    # at each original position when a byte per position beats the runs.
+    if len(records) * 8 > len(candidate["records"]):
+        table, positions = {}, bytearray()
+        for cells, count in zip(records, runs):
+            slot = table.setdefault(tuple(cells), len(table))
+            if slot > 255:
+                break
+            positions.extend(bytes([slot]) * count)
+        else:
+            if len(table) < len(records):
+                unique = list(map(list, table))
+                slots = base64.b64encode(positions).rstrip(b"=").decode("ascii")
+                if len(json.dumps([unique, slots])) < len(json.dumps([records, runs])):
+                    candidate.update(records=unique, id_bytes={"ids":candidate["id_bytes"], "slots":slots})
+                    return True
     if len(records) == len(candidate["records"]):
         return False
     candidate.update(records=records, id_bytes={"ids":candidate["id_bytes"], "runs":runs})
