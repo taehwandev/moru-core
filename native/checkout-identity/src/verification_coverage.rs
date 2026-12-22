@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "verification_pass_sets.rs"]
 mod pass_sets;
+#[path = "verification_timeline.rs"]
+mod timeline;
 
 pub(super) struct VerificationCoverage;
 
@@ -67,12 +69,13 @@ impl VerificationCoverage {
     }
 
     pub(super) fn pair_timeline(payload: &Value) -> Option<Value> {
-        let facts = payload["facts"].as_array()?;
+        let (facts, failures) = timeline::rows(payload)?;
         let positions = Self::paired_positions(facts)?;
         if let Some(target) = payload.get("target") {
             let selectors = strings(&target["selectors"])?;
             let directory = target["test_directory"].as_str()?;
             let mut index = None;
+            let mut checked = HashSet::new();
             for &pos in &positions {
                 let fact = &facts[pos];
                 if fact.is_null() {
@@ -81,7 +84,18 @@ impl VerificationCoverage {
                 if fact["successful"].as_bool()? || fact["test_directory"].as_str()? != directory {
                     continue;
                 }
-                let affected = affected_selectors(fact, strings(&fact["selectors"])?)?;
+                let failure = if let Some(sets) = failures {
+                    let slot = usize::try_from(fact["failure_set"].as_u64()?).ok()?;
+                    // Pair and filter by directory before sharing overlap work.
+                    // An earlier match would already have returned its witness.
+                    if !checked.insert(slot) {
+                        continue;
+                    }
+                    sets.get(slot)?
+                } else {
+                    fact
+                };
+                let affected = affected_selectors(failure, strings(&failure["selectors"])?)?;
                 // Single tests and narrow batches only need one witness, not a set of hits.
                 let overlaps = if selectors.len() <= 4 || affected.len() <= 4 {
                     direct_overlap(&selectors, &affected)

@@ -128,6 +128,52 @@ class ExecutionReceiptTests(unittest.TestCase):
                                  reader.inspect(f.path, execution_id=earlier)['reason'])
             self.assertIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
 
+    def test_large_timeline_pairs_original_rows_and_rechecks_shared_failure_witness(self):
+        import agent_verification_receipts as receipts
+
+        ids = ['other.Case.test_' + '한' * 50 + str(i) for i in range(350)]
+        self.assertLess(sum(len(v.encode()) for v in ids), 65536)
+        rows = [dict(id=f'{i:032x}', inputs_sha256='a' * 64, pattern='test*.py', pending=False,
+                     successful=False, passed_ids=['passed'], passed_selectors=[], failed_ids=ids.copy(),
+                     ids_complete=True, selectors=['sample'], test_directory='tests') for i in range(14)]
+        # The paired start is suppressed. Only the incomplete failure in
+        # the same directory invalidates the requested selector.
+        rows[0] = dict(rows[0], successful=True, passed_ids=ids.copy(), failed_ids=[])
+        rows[1] = dict(rows[0], successful=False, pending=True, passed_ids=[], ids_complete=False)
+        rows[4] = dict(rows[4], ids_complete=False)
+        rows[7] = dict(rows[7], ids_complete=False, test_directory='elsewhere')
+        facts = list(enumerate(rows))
+        target = dict(test_directory='tests', selectors=['sample.Case'])
+        self.assertGreater(len(json.dumps(rows)), 1024 * 1024)
+        paired = list(receipts._pair_timeline(facts))
+        self.assertEqual([pos for pos, row in paired if receipts._invalidates(row, target)], [4])
+        positions = [pos for pos, _ in paired]
+        with (patch.object(receipts, '_admitted_facts', return_value=facts),
+              patch.object(receipts.NativeProbe, 'available', return_value=True),
+              patch.object(receipts.NativeProbe, 'request', return_value={'positions': positions}) as probe):
+            history = list(receipts._timeline([], {}, None, live=True))
+            self.assertEqual(history, paired)
+            self.assertIs(history[0][1], rows[-1])
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertEqual(set(payload['facts'][0]),
+                             {'id', 'inputs_sha256', 'pattern', 'test_directory', 'pending'})
+            for reply in ({'invalidated_by': 4}, {'invalidated_by': 1}, {'invalidated_by': 7},
+                          {'invalidated_by': 3}, {'invalidated_by': False}, {'positions': [0]}, None):
+                probe.return_value = reply
+                got = list(receipts._timeline([], {}, None, live=True, target=target))
+                self.assertEqual(got, [facts[4]] if reply == {'invalidated_by': 4} else paired)
+                payload = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                self.assertNotIn('facts', payload)
+                self.assertEqual(len(payload['failure_sets']), 3)
+                for original, row in zip(rows, payload['timeline']):
+                    self.assertNotIn('passed_ids', row)
+                    if not original['successful']:
+                        failure = payload['failure_sets'][row['failure_set']]
+                        self.assertEqual(failure, {k: original[k] for k in
+                                                   ('failed_ids', 'ids_complete', 'selectors')})
+
     def test_projection_binds_witnesses_and_snapshot_to_local_evidence(self):
         f = self.fixture()
         self.assertEqual(0, f.run(['test_sample']))

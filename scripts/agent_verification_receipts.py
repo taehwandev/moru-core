@@ -375,13 +375,42 @@ def _admitted_facts(rows, preflight, reuse, *, live):
     return facts
 
 
+def _timeline_payload(facts, target):
+    # Keep the full local records for witness checks and for history callers.
+    pairing = ('id', 'inputs_sha256', 'test_directory', 'pattern', 'pending')
+    rows = [None if fact is None else {k: fact[k] for k in pairing} for _, fact in facts]
+    if target is None:
+        return {'facts': rows}
+    failures = []
+    for row, (_, fact) in zip(rows, facts):
+        if row is not None:
+            row['successful'] = fact['successful']
+            if not fact['successful']:
+                row.update({k: fact[k] for k in ('failed_ids', 'ids_complete', 'selectors')})
+                failures.append(row)
+    payload = {'facts': rows, 'target': target}
+    if len(failures) < 2:
+        return payload
+    chars = sum(sum(map(len, row[k])) for row in failures for k in ('failed_ids', 'selectors'))
+    if chars * 12 < 1024 * 1024 or (chars <= 1024 * 1024 and len(json.dumps(rows)) <= 1024 * 1024):
+        return payload
+    slots, sets = {}, []
+    for row in failures:
+        ids, complete, labels = row.pop('failed_ids'), row.pop('ids_complete'), row.pop('selectors')
+        key = (tuple(ids), complete, tuple(labels))
+        if key not in slots:
+            slots[key] = len(sets)
+            sets.append(dict(failed_ids=ids, ids_complete=complete, selectors=labels))
+        row['failure_set'] = slots[key]
+    # Omit facts so a reader without shared failures must decline.
+    return {'timeline': rows, 'failure_sets': sets, 'target': target}
+
+
 def _timeline(rows, preflight, reuse, *, live, target=None):
     """Pair a start with its terminal result, retaining interrupted attempts."""
     facts = _admitted_facts(rows, preflight, reuse, live=live)
     if facts and NativeProbe.available():
-        payload = {'facts': [fact for _, fact in facts]}
-        if target is not None:
-            payload['target'] = target
+        payload = _timeline_payload(facts, target)
         result = NativeProbe.request('--completion-probe', 'verification-receipt-timeline', payload)
         if target is not None and type(result) is dict and set(result) == {'invalidated_by'}:
             pos = result['invalidated_by']
