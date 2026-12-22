@@ -105,8 +105,9 @@ fn markdown_sections(
     summary: &PythonValue,
     warnings: &[String],
     variable_total: Option<usize>,
+    prototype: Option<&PythonValue>,
 ) {
-    if let Some(lines) = markdown_overview::render(summary) {
+    if let Some(lines) = markdown_overview::render(summary, prototype) {
         receipt["markdown_overview"] = json!(lines);
     }
     for (key, lines) in markdown_tokens::render(summary, warnings, variable_total) {
@@ -206,6 +207,7 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
     let samples = input.get("samples")?.as_object()?;
     let exclusions = input.get("exclusions");
     let worklist = input.get("worklist");
+    let prototype = input.get("prototype");
     let variable_total = match input.get("variable_total") {
         Some(count) => {
             let count = usize::try_from(scalar(count)?.as_u64()?).ok()?;
@@ -231,9 +233,13 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
         != 3 + usize::from(exclusions.is_some())
             + usize::from(variable_total.is_some())
             + usize::from(worklist.is_some())
+            + usize::from(prototype.is_some())
         || view.get("layoutNodes").is_some()
         || flags.len() > 32000
-        || (flags.is_empty() && variable_total.is_none() && worklist.is_none())
+        || (flags.is_empty()
+            && variable_total.is_none()
+            && worklist.is_none()
+            && prototype.is_none())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
     {
         return None;
@@ -266,7 +272,10 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
         Some(packet) => Some(worklist_view(&mut view, packet)?),
         None => None,
     };
-    let mut result = markdown_only(&PythonValue::Object(view), variable_total)?;
+    let mut result = markdown_only(&PythonValue::Object(view), variable_total, prototype)?;
+    if prototype.is_some() && !result["markdown_overview"].is_array() {
+        return None;
+    }
     if let Some(sizes) = sizes {
         result["component_rows"] = json!(sizes);
     }
@@ -277,7 +286,11 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
     Some(result)
 }
 
-fn markdown_only(summary: &PythonValue, variable_total: Option<usize>) -> Option<Value> {
+fn markdown_only(
+    summary: &PythonValue,
+    variable_total: Option<usize>,
+    prototype: Option<&PythonValue>,
+) -> Option<Value> {
     let warnings = summary
         .get("warnings")?
         .as_array()?
@@ -285,7 +298,7 @@ fn markdown_only(summary: &PythonValue, variable_total: Option<usize>) -> Option
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
     let mut receipt = json!({});
-    markdown_sections(&mut receipt, summary, &warnings, variable_total);
+    markdown_sections(&mut receipt, summary, &warnings, variable_total, prototype);
     Some(receipt)
 }
 
@@ -358,7 +371,7 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         return markdown_view(&input);
     }
     if validate_summary && matches!(input.get("markdown_only"), Some(PythonValue::Bool(true))) {
-        return markdown_only(input.get("summary")?, None);
+        return markdown_only(input.get("summary")?, None, None);
     }
     let mut receipt = project(&input)?;
     if !validate_summary {
@@ -384,12 +397,52 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
             false
         )?);
         receipt["manifest_json"] = json!(PythonJson::render(&manifest, true, false)?);
-        markdown_sections(&mut receipt, input.get("summary")?, &warnings, None);
+        markdown_sections(&mut receipt, input.get("summary")?, &warnings, None, None);
     }
     receipt
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn prototype_replays_first_seen_rows_and_keeps_the_true_interaction_total() {
+    let a = json!({"fromNodeId":"x","toNodeId":"y","toName":"A"});
+    let b = json!({"fromNodeId":"x","toNodeId":"y","toName":""});
+    let action = json!({"fromNodeId":"a","transition":{"durationSeconds":0}});
+    let view = json!({"meta":{"fileKey":"k","startNodeId":"x","generatedAt":"t"},
+        "screens":[],"warnings":[],"flowEdges":["x","","y","A","y",""],"flowInteractions":vec![action.clone();120]});
+    let mut packet =
+        json!({"markdown_view":view,"prototype":[121,[0,1,0,2,0,1]],"visibility":"","samples":{}});
+    let mut full = view.clone();
+    full["flowEdges"] = json!([a, b, a]);
+    full["flowInteractions"]
+        .as_array_mut()
+        .unwrap()
+        .push(action);
+    let expected = prepare(
+        &json!({"summary":full,"markdown_only":true}).to_string(),
+        true,
+    )
+    .unwrap();
+    let result = prepare(&packet.to_string(), true).unwrap();
+    assert_eq!(result["markdown_overview"], expected["markdown_overview"]);
+    for bad in [
+        json!([31998, [0, 1, 0, 2, 0, 1]]),
+        json!([119, [0, 1, 0, 2]]),
+        json!([121, [1, 0, 0, 2]]),
+        json!([true, [0, 1, 0, 2]]),
+        json!([121, [0, 1]]),
+        json!([121, [0, 1, 2]]),
+        json!([121, [0, 1, 2, 3]]),
+        json!([121, [0, 1, 0, true]]),
+    ] {
+        packet["prototype"] = bad;
+        assert!(prepare(&packet.to_string(), true).is_none());
+    }
+    packet["prototype"] = json!([121, vec![0; 2000]]);
+    packet["markdown_view"]["flowEdges"] = json!(["s".repeat(600), ""]);
+    assert!(prepare(&packet.to_string(), true).is_none());
 }
 
 #[test]

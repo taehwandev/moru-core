@@ -211,6 +211,9 @@ def _render_implementation_checklist(lines: list[str]) -> None:
     ])
 
 
+_NO_FLOW = "- No prototype transition was found in the Figma JSON. The prototype may have no connection or the API payload may not include it."
+
+
 def _markdown_overview_reference(summary: dict[str, Any]) -> list[str]:
     meta = summary["meta"]
     lines = [
@@ -232,7 +235,7 @@ def _markdown_overview_reference(summary: dict[str, Any]) -> list[str]:
     _section(
         lines, "Prototype Flow Edges",
         (f"- `{edge['fromNodeId']}` {edge.get('fromName', '')} -> `{edge['toNodeId']}`{' ' + edge['toName'] if edge.get('toName') else ''}" for edge in summary["flowEdges"]),
-        "- No prototype transition was found in the Figma JSON. The prototype may have no connection or the API payload may not include it.",
+        _NO_FLOW,
     )
     interactions = summary.get("flowInteractions", [])
     interaction_rows = [f"- {_format_interaction(item)}" for item in interactions[:120]]
@@ -516,16 +519,85 @@ def _matches_worklist(lines, preview):
     return lines[i:i + 3] == ["", "## Rendered Color Candidates (usage order)", ""]
 
 
+def _prototype_preview(summary):
+    edges = summary.get("flowEdges")
+    actions = summary.get("flowInteractions", [])
+    if (type(edges) is not list or type(actions) is not list or len(edges) > 32000 - len(actions)
+            or (len(actions) <= 120 and len(edges) <= 120)):
+        return None
+    unique, order, rows = {}, [], []
+    for edge in edges:
+        if type(edge) is not dict:
+            return None
+        for key in ((edge.get("fromNodeId"), edge.get("fromName", "")),
+                    (edge.get("toNodeId"), edge.get("toName", ""))):
+            if type(key[0]) is not str or type(key[1]) is not str:
+                return None
+            if key not in unique:
+                unique[key] = len(unique)
+                rows.extend(key)
+            order.append(unique[key])
+    visible = []
+    fields = ("fromNodeId", "fromName", "triggerType", "actionType", "navigation", "toNodeId",
+              "toName", "destinationSource")
+    for row in actions[:120]:
+        if type(row) is not dict or type(row.get("fromNodeId")) is not str:
+            return None
+        item = {k: row[k] for k in fields if k in row}
+        transition = row.get("transition")
+        if isinstance(transition, dict):
+            if type(transition) is not dict:
+                return None
+            item["transition"] = {k: transition[k] for k in ("type", "easingType", "durationSeconds") if k in transition}
+        visible.append(item)
+    return [len(actions), order], rows, visible
+
+
+def _matches_prototype(lines, preview):
+    (total, order), endpoints, visible = preview
+    title = "## Prototype Flow Edges"
+    if lines.count(title) != 1:
+        return False
+    start = lines.index(title) + 2
+    end = start + max(1, len(order) // 2)
+    if lines[end:end + 3] != ["", "## Prototype Interaction Details", ""]:
+        return False
+    if not order and lines[start] != _NO_FLOW:
+        return False
+    sources, targets = {}, {}
+    for i in range(0, len(order), 2):
+        src, dst = order[i], order[i + 1]
+        if src not in sources:
+            sources[src] = f"- `{endpoints[2 * src]}` {endpoints[2 * src + 1]} -> "
+        if dst not in targets:
+            name = endpoints[2 * dst + 1]
+            targets[dst] = f"`{endpoints[2 * dst]}`" + (" " + name if name else "")
+        line = lines[start + i // 2]
+        if (len(line) != len(sources[src]) + len(targets[dst])
+                or not line.startswith(sources[src]) or not line.endswith(targets[dst])):
+            return False
+    details = lines[end + 3:]
+    if not visible:
+        return details == ["- None"]
+    if total > 120:
+        if details[-1:] != [f"- ... and {total - 120} more"]:
+            return False
+        details = details[:-1]
+    return len(details) == len(visible) and all(
+        line.startswith(f"- `{row['fromNodeId']}` ") for line, row in zip(details, visible))
+
+
 def _dense_sections(summary):
     """Project only the display operands of oversized reports."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
         return {}
     preview = _variable_preview(summary.get("designTokens"))
     worklist = _worklist_preview(summary)
+    prototype = _prototype_preview(summary)
     nodes = summary.get("layoutNodes", [])
     if (type(nodes) is not list or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes)
-            or (preview is None and worklist is None
+            or (preview is None and worklist is None and prototype is None
                 and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
             or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
         return {}
@@ -557,6 +629,8 @@ def _dense_sections(summary):
                 return {}
             view[key] = summary[key][:limit]
     packet = {"markdown_view": view, "visibility": flags, "samples": samples}
+    if prototype is not None:
+        packet["prototype"], view["flowEdges"], view["flowInteractions"] = prototype
     if worklist is not None:
         packet["worklist"], view["components"], view["componentBlueprints"] = worklist
     if preview is not None:
@@ -583,6 +657,8 @@ def _dense_sections(summary):
             return {}
         receipt = {k: v for k, v in receipt.items() if k != "component_rows"}
     sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    if prototype is not None and "overview" in sections and not _matches_prototype(sections["overview"], prototype):
+        del sections["overview"]
     if worklist is not None and "candidates" in sections and not _matches_worklist(sections["candidates"], worklist):
         del sections["candidates"]
     if preview is not None and "tokens" in sections and not _matches_variable_preview(sections["tokens"], preview):

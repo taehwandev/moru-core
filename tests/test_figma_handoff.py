@@ -29,6 +29,90 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_large_prototype_replays_edges_and_limits_interaction_details(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        names = ("도착", "", "again\n{}")
+        edges = [dict(fromNodeId=str(i), fromName="A", toNodeId=str(j + 100),
+                      toName=names[j % 3], ignored="private") for i in range(80) for j in range(100)]
+        edges[-1] = dict(edges[0], toName="other")
+        actions = [dict(fromNodeId=str(i), actionType="NODE", toNodeId="2",
+                        transition=dict(type="DISSOLVE", durationSeconds=0),
+                        destinationSource="transitionNodeID", ignored="private") for i in range(120)]
+        summary = dict(meta=dict(fileKey="k", startNodeId="1", generatedAt="t"), screens=[],
+                       flowEdges=edges, flowInteractions=actions + [None] * 11880,
+                       layoutMetrics={}, colors=[], textStyles=[], assetCandidates=[], warnings=[])
+        self.assertIsNone(_summary_text({"summary": summary, "markdown_only": True}))
+        parts = {"markdown_" + k: getattr(md, "_markdown_" + k + "_reference")(summary)
+                 for k in ("overview", "tokens", "candidates", "layout")}
+        expected = "\n".join(line for part in parts.values() for line in part) + "\n"
+        receipt = dict(parts, layout_rows=[])
+        self.assertIn("11880 more", expected)
+        self.assertEqual(expected.count("DISSOLVE, 0s"), 120)
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private", text)
+            data = json.loads(text)
+            total, order = data["prototype"]
+            self.assertEqual(total, 12000)
+            self.assertEqual(len(order), 16000)
+            self.assertEqual(order[:4], [0, 1, 0, 2])
+            self.assertEqual(order[-2:], [0, 180])
+            view = data["markdown_view"]
+            self.assertEqual(len(view["flowEdges"]), 362)
+            self.assertEqual(view["flowEdges"][-2:], ["100", "other"])
+            self.assertEqual([(view["flowEdges"][2 * i], view["flowEdges"][2 * i + 1]) for i in order],
+                             [pair for e in edges for pair in ((e["fromNodeId"], e["fromName"]),
+                                                               (e["toNodeId"], e["toName"]))])
+            self.assertEqual(len(view["flowInteractions"]), 120)
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        reference = md._markdown_overview_reference
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_markdown_overview_reference", side_effect=AssertionError("Python flow")):
+            self.assertTrue(render_markdown(summary) == expected)
+            self.assertTrue(md._render_sections(summary) == expected)
+            self.assertEqual(run.call_count, 2)
+        lines = parts["markdown_overview"]
+        start = lines.index("## Prototype Flow Edges") + 2
+        swapped = list(lines)
+        swapped[start + 4] = swapped[start + 5]
+        for bad in (swapped, lines[:start] + lines[start + 1:], lines[:-1], lines[:-2] + lines[-1:],
+                    lines[:-1] + ["- ... and 1 more"]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=dict(receipt, markdown_overview=bad)), \
+                 patch.object(md, "_markdown_overview_reference", wraps=reference) as fallback:
+                self.assertTrue(md._render_sections(summary) == expected)
+                fallback.assert_called_once()
+
+    def test_invalid_prototype_keeps_reference_errors_and_budget(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+        summary = dict(meta=dict(fileKey="k", startNodeId="1", generatedAt="t"), screens=[],
+                       flowEdges=[dict(fromNodeId="a", toNodeId="b", toName=3)],
+                       flowInteractions=[dict(fromNodeId="a")] * 121, layoutMetrics={})
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            self.assertEqual(md._dense_sections(summary), {})
+            with self.assertRaises(TypeError):
+                md._markdown_overview_reference(summary)
+            summary["flowEdges"][0]["toName"] = ""
+            summary["flowInteractions"] = [{}] * 121
+            self.assertEqual(md._dense_sections(summary), {})
+            with self.assertRaises(KeyError):
+                md._markdown_overview_reference(summary)
+            summary["flowInteractions"] = [dict(fromNodeId="a")] * 32000
+            self.assertEqual(md._dense_sections(summary), {})
+            send.assert_not_called()
+
     def test_component_report_projects_screen_counts_and_nested_blueprint_windows(self):
         import subprocess
         from unittest.mock import patch

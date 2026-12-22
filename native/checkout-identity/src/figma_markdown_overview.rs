@@ -2,7 +2,7 @@
 //! allowed imports: pure Python JSON formatting; forbidden imports: I/O and network;
 //! callers/tests: guarded bundle preparation and Markdown overview fixtures;
 //! verification: line-for-line offline rendering.
-use crate::python_json::{PythonJson, Value};
+use crate::python_json::{Number, PythonJson, Value};
 
 fn field(row: &Value, key: &str) -> String {
     row.get(key).map(PythonJson::string).unwrap_or_default()
@@ -74,16 +74,20 @@ fn visibility(lines: &mut Vec<String>, summary: &Value) -> Option<()> {
     section(lines, "Do Not Implement — Excluded Nodes", rows, "- None");
     Some(())
 }
+fn edge_line(source: &str, label: &str, target: &str, name: &str) -> String {
+    let space = if name.is_empty() { "" } else { " " };
+    format!("- `{source}` {label} -> `{target}`{space}{name}")
+}
 fn edge(row: &Value) -> Option<String> {
     let name = match truth(row, "toName") {
-        None => String::new(),
-        Some(v) => format!(" {}", v.as_str()?),
+        None => "",
+        Some(v) => v.as_str()?,
     };
-    Some(format!(
-        "- `{}` {} -> `{}`{name}",
-        PythonJson::string(row.get("fromNodeId")?),
-        field(row, "fromName"),
-        PythonJson::string(row.get("toNodeId")?)
+    Some(edge_line(
+        &PythonJson::string(row.get("fromNodeId")?),
+        &field(row, "fromName"),
+        &PythonJson::string(row.get("toNodeId")?),
+        name,
     ))
 }
 fn interaction(row: &Value) -> Option<String> {
@@ -129,7 +133,57 @@ fn interaction(row: &Value) -> Option<String> {
     Some(line)
 }
 
-pub(super) fn render(summary: &Value) -> Option<Vec<String>> {
+fn prototype_rows(
+    summary: &Value,
+    visible: usize,
+    packet: Option<&Value>,
+) -> Option<(Vec<String>, usize)> {
+    let fields = summary.get("flowEdges")?.as_array()?;
+    let Some(packet) = packet else {
+        return Some((fields.iter().map(edge).collect::<Option<_>>()?, visible));
+    };
+    let [total, order] = packet.as_array()?.as_slice() else {
+        return None;
+    };
+    let size = |item: &Value| match item {
+        Value::Number(Number::Integer(n)) => n.parse::<usize>().ok(),
+        _ => None,
+    };
+    let total = size(total)?;
+    let order = order.as_array()?;
+    if visible != total.min(120)
+        || order.len() % 2 != 0
+        || fields.len() % 2 != 0
+        || order.len() / 2 > 32000usize.checked_sub(total)?
+    {
+        return None;
+    }
+    // Require first-use order for both endpoints, including changing labels.
+    let mut remaining = 1024usize * 1024;
+    let mut used = 0;
+    let mut endpoint = |index: &Value| {
+        let i = size(index)?;
+        if i > used {
+            return None;
+        }
+        used += usize::from(i == used);
+        Some((
+            fields.get(2 * i)?.as_str()?,
+            fields.get(2 * i + 1)?.as_str()?,
+        ))
+    };
+    let mut rows = Vec::with_capacity(order.len() / 2);
+    for pair in order.chunks_exact(2) {
+        let (source, label) = endpoint(&pair[0])?;
+        let (target, name) = endpoint(&pair[1])?;
+        let line = edge_line(source, label, target, name);
+        remaining = remaining.checked_sub(line.len())?;
+        rows.push(line);
+    }
+    (2 * used == fields.len()).then_some((rows, total))
+}
+
+pub(super) fn render(summary: &Value, prototype: Option<&Value>) -> Option<Vec<String>> {
     let meta = summary.get("meta")?;
     let mut lines=vec!["# Figma Handoff".into(),"".into(),"This file is a shared implementation reference generated from the Figma REST API. It is not an automatic conversion; it gives iOS and Android implementers a common view of the screen structure and token candidates.".into(),"".into(),"## Source".into(),"".into()];
     for key in ["fileKey", "startNodeId", "generatedAt"] {
@@ -150,15 +204,16 @@ pub(super) fn render(summary: &Value) -> Option<Vec<String>> {
         "- None",
     );
     visibility(&mut lines, summary)?;
-    section(&mut lines,"Prototype Flow Edges",summary.get("flowEdges")?.as_array()?.iter().map(edge).collect::<Option<_>>()?,"- No prototype transition was found in the Figma JSON. The prototype may have no connection or the API payload may not include it.");
     let interactions = list(summary, "flowInteractions")?;
+    let (edges, total) = prototype_rows(summary, interactions.len(), prototype)?;
+    section(&mut lines,"Prototype Flow Edges",edges,"- No prototype transition was found in the Figma JSON. The prototype may have no connection or the API payload may not include it.");
     let mut rows = interactions
         .iter()
         .take(120)
         .map(interaction)
         .collect::<Option<Vec<_>>>()?;
-    if interactions.len() > 120 {
-        rows.push(format!("- ... and {} more", interactions.len() - 120));
+    if total > 120 {
+        rows.push(format!("- ... and {} more", total - 120));
     }
     section(&mut lines, "Prototype Interaction Details", rows, "- None");
     Some(lines)
