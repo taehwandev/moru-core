@@ -23,16 +23,37 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
     if input.len() != 3 {
         return None;
     }
-    let request = input.get("request")?.as_str()?;
     let observed = input.get("observed")?.as_str()?;
     let rules = input.get("rules")?.as_array()?;
-    if (request.len() > 65_536 && request.chars().nth(65_536).is_some())
-        || rules.len() != 2
+    if rules.len() != 2
         || !matches_rule(&rules[0], LEVEL_RULE)
         || !matches_rule(&rules[1], POINTER_RULE)
     {
         return None;
     }
+    let [level, pointer] = if let Some(prior) = input.get("eligible") {
+        let [level, pointer] = prior.as_array()?.as_slice() else {
+            return None;
+        };
+        if observed.chars().take(8).count() < 8 || observed.chars().nth(65_536).is_some() {
+            return None;
+        }
+        [level.as_bool()?, pointer.as_bool()?]
+    } else {
+        let request = input.get("request")?.as_str()?;
+        if request.len() > 65_536 && request.chars().nth(65_536).is_some() {
+            return None;
+        }
+        applicable(request)
+    };
+    // The caller lowercases the entire observed text once. These coverage
+    // literals are case-sensitive, unlike the request's re.I predicates.
+    let level = level && !contains_any(observed, &["level", "pitch", "nose", "attitude", "tail"]);
+    let pointer = pointer && !contains_any(observed, &["drag", "wheel", "pointer", "swipe"]);
+    Some(json!({"flags": [level, pointer]}))
+}
+
+fn applicable(request: &str) -> [bool; 2] {
     // Preserve one byte per Python character for .? and word boundaries.
     // Python re.I also matches these four non-ASCII forms of ASCII letters.
     let request: String = request
@@ -47,7 +68,6 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
         })
         .collect();
     let level_added = level_applies(&request)
-        && !contains_any(observed, &["level", "pitch", "nose", "attitude", "tail"])
         && !contains_any(
             &request,
             &[
@@ -61,7 +81,7 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
             ],
         )
         && !words(&request, &["rocket", "rockets"]);
-    let pointer_added = (contains_any(
+    let pointer_added = contains_any(
         &request,
         &[
             "orbit",
@@ -76,9 +96,8 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
         // Python's \bdrag also accepts "dragging", unlike its whole-word \bpan\b.
         || request.match_indices("drag").any(|(i, _)| {
             i == 0 || !word_byte(request.as_bytes()[i - 1])
-        }))
-        && !contains_any(observed, &["drag", "wheel", "pointer", "swipe"]);
-    Some(json!({"flags": [level_added, pointer_added]}))
+        });
+    [level_added, pointer_added]
 }
 
 fn matches_rule(value: &Value, expected: [&str; 3]) -> bool {
@@ -137,6 +156,30 @@ fn optional_gap(text: &str, prefix: &str, suffix: &str) -> bool {
             || (tail.as_bytes().first().is_some_and(|byte| *byte != b'\n')
                 && tail.get(1..).is_some_and(|rest| rest.starts_with(suffix)))
     })
+}
+
+#[test]
+fn continuations_only_remove_eligible_items_and_require_new_text() {
+    let mut next = json!({"rules":[LEVEL_RULE,POINTER_RULE],"eligible":[false,true],
+        "observed":"한pıtch ſwipe"});
+    assert_eq!(
+        flags(next.as_object().unwrap()),
+        Some(json!({"flags":[false,true]}))
+    );
+    next["observed"] = json!("한pointer");
+    assert_eq!(
+        flags(next.as_object().unwrap()),
+        Some(json!({"flags":[false,false]}))
+    );
+    for text in ["pointer".to_owned(), "한".repeat(65_537)] {
+        next["observed"] = json!(text);
+        assert!(flags(next.as_object().unwrap()).is_none());
+    }
+    next["observed"] = json!("attitude");
+    for prior in [json!([true]), json!([1, true]), json!([false, false, true])] {
+        next["eligible"] = prior;
+        assert!(flags(next.as_object().unwrap()).is_none());
+    }
 }
 
 #[test]

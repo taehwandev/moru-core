@@ -124,6 +124,43 @@ def _with_menu(items: list[dict], flags: list[bool]) -> list[dict]:
     return [*items, *extra]
 
 
+def _menu_flags(request, observed):
+    if type(request) is not str or len(request) > 65_536 or len(observed) > 1024 * 1024:
+        return None
+    rules = _menu_rules()
+    operation = "page-verify-menu-coverage"
+    payload = {"request": request, "observed": observed, "rules": rules}
+    # Most checklists fit even with 12-byte JSON escapes. For larger inputs
+    # measure in small pieces so the size check cannot expand the whole string.
+    if len(request) + len(observed) > 80_000:
+        size = len(json.dumps({**payload, "observed": ""}))
+        for start in range(0, len(observed), 16_384):
+            size += len(json.dumps(observed[start:start + 16_384])) - 2
+            if size > 1024 * 1024:
+                break
+        else:
+            return native_flags(operation, payload, len(rules))
+    else:
+        return native_flags(operation, payload, len(rules))
+
+    # Only the first part needs the request. Later coverage can remove
+    # candidates, but must never reopen an exclusion or a previous match.
+    end = 16_384
+    payload["observed"] = observed[:end]
+    flags = native_flags(operation, payload, len(rules))
+    while flags and any(flags) and end < len(observed):
+        # Longest literal in the signature-checked coverage rules is "attitude".
+        start = end - 7
+        end = min(start + 65_536, len(observed))
+        next_flags = native_flags(operation, {
+            "eligible": flags, "observed": observed[start:end], "rules": rules,
+        }, len(rules))
+        if next_flags is None or any(now and not prior for now, prior in zip(next_flags, flags)):
+            return None
+        flags = next_flags
+    return flags
+
+
 def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
     """Add a standard item when the request calls for it and the derivation left it out.
 
@@ -133,9 +170,7 @@ def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
 
     observed = " ".join(f"{i['id']} {i['claim']}" for i in items)
     have = observed.lower()
-    flags = native_flags("page-verify-menu-coverage", {
-        "request": request, "observed": have, "rules": _menu_rules(),
-    }, len(MENU_ITEMS)) if type(request) is str and len(request) <= 65_536 else None
+    flags = _menu_flags(request, have)
     if flags is None:
         flags = [bool(re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
                       and not (m.get("excludes") and re.search(m["excludes"], request, re.I)))
