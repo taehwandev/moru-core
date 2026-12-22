@@ -4,10 +4,9 @@
 //! callers/tests: agent_review_packet and packet disclosure/privacy parity fixtures.
 //! verification: secret/symlink/ignored/untracked rejection, O_NOFOLLOW reads and line budgets.
 use crate::read_process::status::capture_status;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -15,6 +14,9 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
+
+#[path = "review_snapshot_prefix.rs"]
+mod snapshot_prefix;
 
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_FIELD: usize = 300;
@@ -58,24 +60,13 @@ impl ReviewPacketGuardLoad {
                 Err(msg) => return Some(Self::err(&msg)),
             },
         };
-        let mut loaded = Map::new();
-        let mut seen = HashSet::new();
-        let mut est_bytes = 0usize;
-        for &(_, rel) in &parsed_targets {
-            if !seen.insert(rel) {
-                continue;
-            }
-            let item = match Self::load_one(&root, rel, head.as_deref()) {
-                Ok(item) => item,
-                Err(msg) => return Some(Self::err(&msg)),
-            };
-            est_bytes += serde_json::to_vec(&item).ok()?.len();
-            if est_bytes > MAX_REPLY_BYTES {
-                return None;
-            }
-            loaded.insert(rel.to_owned(), item);
-        }
-        Some(json!({"head": head, "loaded": loaded}))
+        // Only group replies after every target has passed the same guard.
+        snapshot_prefix::collect(
+            &parsed_targets,
+            head.as_deref(),
+            payload.get("allow_prefix") == Some(&Value::Bool(true)),
+            |rel| Self::load_one(&root, rel, head.as_deref()),
+        )
     }
 
     fn resolve_head(root: &Path) -> Result<Option<String>, String> {

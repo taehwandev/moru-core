@@ -46,15 +46,42 @@ def _native_guard_load(root, targets):
         or "GIT_CONFIG_GLOBAL" in _GIT_ENV
     ):
         return None
-    reply = NativeProbe.request("--completion-probe", "review-packet-guard-load", {
-        "project": root,
-        "targets": [[label, rel] for label, rel in targets],
-    })
+    pending = [[label, rel] for label, rel in targets]
+    loaded, head = {}, None
+    while pending:
+        payload = {"project": root, "targets": pending}
+        if len(pending) > 1:
+            payload["allow_prefix"] = True
+        if loaded:
+            # A null baseline (unborn branch) must stay null, too.
+            payload.update(head=head, head_pinned=True)
+        reply = NativeProbe.request("--completion-probe", "review-packet-guard-load", payload)
+        page = _snapshot_page(reply, pending)
+        if page is None or (loaded and page[0] != head):
+            return None
+        if not loaded and "consumed" in reply:
+            # This oversized path previously ran the full local disclosure
+            # checks. Retain them before accepting any part of a split read,
+            # and never mix snapshots under different Git environments.
+            if (any(k.startswith("GIT_") and k != "GIT_PAGER" and v != _GIT_ENV.get(k)
+                    for k, v in os.environ.items())
+                    or any(os.environ.get(k) != _GIT_ENV.get(k) for k in ("PATH", "HOME", "XDG_CONFIG_HOME"))):
+                return None
+            for label, rel in targets:
+                _guard(root, label, rel)
+        head, items = page
+        loaded.update(items)
+        pending = [target for target in pending if target[1] not in items]
+    return head, loaded
+
+
+def _snapshot_page(reply, pending):
     if not isinstance(reply, dict):
         return None
     if set(reply) == {"error"} and isinstance(reply["error"], str):
         raise _PacketError(reply["error"])
-    if set(reply) != {"head", "loaded"} or not isinstance(reply["loaded"], dict):
+    if (set(reply) not in ({"head", "loaded"}, {"head", "loaded", "consumed"})
+            or not isinstance(reply["loaded"], dict) or any(type(rel) is not str for _, rel in pending)):
         return None
     head = reply["head"]
     if head is not None and (
@@ -63,15 +90,24 @@ def _native_guard_load(root, targets):
         or any(ch not in "0123456789abcdef" for ch in head)
     ):
         return None
+    # The response names a nonempty prefix of distinct paths in original
+    # request order. Never combine a gap, a foreign row or a partial suffix.
+    paths = list(dict.fromkeys(rel for _, rel in pending))
+    if "consumed" in reply:
+        consumed = reply["consumed"]
+        if type(consumed) is not int or not 0 < consumed < len(paths):
+            return None
+        paths = paths[:consumed]
+    if set(reply["loaded"]) != set(paths):
+        return None
     loaded = {}
-    for _, rel in targets:
-        if rel in loaded:
-            continue
+    for rel in paths:
         item = reply["loaded"].get(rel)
         if not isinstance(item, dict) or set(item) != {"entry", "current", "previous", "reason"}:
             return None
         entry = item["entry"]
-        if not isinstance(entry, dict) or entry.get("path") != rel:
+        if (not isinstance(entry, dict) or entry.get("path") != rel
+                or any(item[k] is not None and type(item[k]) is not str for k in ("current", "previous", "reason"))):
             return None
         loaded[rel] = (entry, item["current"], item["previous"], item["reason"])
     return head, loaded

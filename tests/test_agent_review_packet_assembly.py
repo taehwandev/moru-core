@@ -16,6 +16,80 @@ class AssemblyTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_snapshot_prefix_keeps_recorded_baseline_and_discards_partial_results(self):
+        packet = fixture.packet_module
+        root = os.path.realpath(self.root)
+        targets = [("paths[0]", "app.py"), ("paths[1]", "big.py"), ("contexts[0]", "app.py"),
+                   ("contexts[1]", "fixtures.py")]
+        with patch.object(NativeProbe, "available", return_value=False):
+            head, expected = packet._guard_and_load_targets(root, targets)
+
+        def page(*names, more=False):
+            loaded = {name: dict(zip(("entry", "current", "previous", "reason"), expected[name]))
+                      for name in names}
+            return dict(head=head, loaded=loaded, **({"consumed": len(names)} if more else {}))
+
+        first = page("app.py", more=True)
+        second = page("big.py", more=True)
+        last = page("fixtures.py")
+        env = dict(packet._GIT_ENV, MORU_LAUNCHER_BACKEND="python")
+        for tail in (last, None, dict(last, head="b" * 40), dict(last, head=None),
+                     dict(last, consumed=1), dict(last, loaded={}), page("big.py")):
+            with (patch.dict(os.environ, env, clear=True),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[first, second, tail]) as probe,
+                  patch.object(packet, "_load", wraps=packet._load) as local):
+                self.assertEqual(packet._guard_and_load_targets(root, targets), (head, expected))
+            self.assertEqual(local.call_count, 0 if tail is last else 3)
+            self.assertEqual(probe.call_count, 3)
+            for i, call in enumerate(probe.call_args_list):
+                self.assertEqual(call.args[:2], ("--completion-probe", "review-packet-guard-load"))
+                payload = call.args[2]
+                self.assertEqual(payload["targets"], [list(t) for t in (targets, [targets[1], targets[3]], targets[-1:])[i]])
+                if i:
+                    self.assertEqual(payload["head"], head)
+                    self.assertIs(payload["head_pinned"], True)
+                else:
+                    self.assertNotIn("head", payload)
+                    self.assertIs(payload["allow_prefix"], True)
+        foreign = page("app.py", more=True)
+        foreign["loaded"]["app.py"]["previous"] = True
+        for bad in (foreign, dict(first, consumed=0), dict(first, consumed=True), dict(first, consumed=3),
+                    page("big.py", more=True), dict(first, head="HEAD"), dict(first, extra=True)):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=bad) as probe):
+                self.assertIsNone(packet._native_guard_load(root, targets))
+            probe.assert_called_once()
+        with (patch.dict(os.environ, {"GIT_DIR": "different"}),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value=first) as probe):
+            self.assertIsNone(packet._native_guard_load(root, targets))
+        probe.assert_called_once()
+
+    def test_snapshot_prefix_pins_unborn_baseline_and_keeps_guard_errors_terminal(self):
+        packet = fixture.packet_module
+        first = {"head": None, "consumed": 1, "loaded": {
+            "big.py": {"entry": {"path": "big.py"}, "current": "", "previous": "", "reason": None}}}
+        error = {"error": "paths[1]: path is ignored by Git"}
+        env = dict(packet._GIT_ENV, MORU_LAUNCHER_BACKEND="python")
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", side_effect=[first, error]) as probe,
+              patch.object(packet, "_load", side_effect=AssertionError("replayed refusal"))):
+            with self.assertRaisesRegex(ValueError, "ignored by Git"):
+                packet._guard_and_load_targets(os.path.realpath(self.root),
+                                               [("paths[0]", "big.py"), ("paths[1]", "app.py")])
+        payload = probe.call_args.args[2]
+        self.assertIs(payload["head_pinned"], True)
+        self.assertIsNone(payload["head"])
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value=first) as probe):
+            with self.assertRaisesRegex(ValueError, "ignored by Git"):
+                packet._native_guard_load(os.path.realpath(self.root),
+                                          [("paths[0]", "big.py"), ("paths[1]", "ignored.txt")])
+            probe.assert_called_once()
+
     def test_grouped_assembly_and_decline_preserve_count_omissions(self):
         self.write("big.py", "".join(f"def item{i}():\n    return {i}\n\n" for i in range(130)))
         options = dict(contexts=["fixtures.py:Fixture"], max_bytes=500000,
