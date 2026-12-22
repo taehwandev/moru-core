@@ -18,6 +18,67 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_dense_targets_keep_report_and_direct_replacement_spaces_distinct(self):
+        from support.native_probe_transport import NativeProbe
+
+        count = 68000
+        rows = [dict(self.records()[0], id=f"{i:016x}", review_on="2026-12-22",
+                     replaces=f"{i-1:016x}" if i else None) for i in reversed(range(count))]
+        forward = {"first":0, "last":count-1}
+        backward = {"first":count-1, "last":0}
+        review = {"first":count, "last":1}
+        old = [[i,[i+1]] for i in range(count-1)]
+
+        def receive(columns):
+            wire = json.dumps({"schema_version":1,"result":{"positions":columns}}, separators=(",",":"))
+            return NativeProbe._result(wire.encode())
+
+        self.assertIsNone(receive([review,review,[],[forward],[forward],old]))
+        for direct in (False, True):
+            if direct:
+                targets = [None, *range(count-1)]
+                columns = [[backward], [backward]]
+            else:
+                targets = [*range(1,count), None]
+                columns = [review, review, [], [forward], [forward]]
+            reply = receive([*columns, {"targets":targets, "count":count-1}])
+            self.assertIsNotNone(reply)
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value=reply) as probe:
+                if direct:
+                    (groups, replacements), attempted = NativeMemoryConsolidation.report_relations(rows)
+                else:
+                    result, attempted = NativeMemoryConsolidation.report_plan(
+                        [{"status":"retired"}, *rows], date(2026,12,22), 14, memory.RECALLABLE_STATUSES)
+                    selected, (groups, replacements) = result
+                    self.assertEqual((rows[::-1], rows[::-1], []), selected)
+            self.assertTrue(attempted)
+            probe.assert_called_once()
+            self.assertLessEqual(len(json.dumps(probe.call_args.args[2])), 1024*1024)
+            self.assertEqual(([rows[::-1]], [rows[::-1]]), groups)
+            order = range(1,count) if direct else range(count-1,0,-1)
+            self.assertEqual([(rows[i], [rows[i-1]["id"]]) for i in order], replacements)
+
+    def test_dense_target_gaps_forks_and_malformed_replies(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(self.records()[0], id=f"{i:016x}", body="문"*500,
+                     replaces=f"{1:016x}" if i in (2,4) else None) for i in range(400)]
+        group = [{"first":0, "last":len(rows)-1}]
+        gaps = [None]*(len(rows)-2)
+        good = {"targets":[None,[2,4]]+gaps, "count":1}
+        for values in (good, dict(good, count=0), dict(good, extra=True), dict(good, count=True),
+                       dict(good, targets=good["targets"][:-1]), dict(good, targets=None),
+                       *(dict(good, targets=[None,value]+gaps)
+                         for value in (False, None, [2], [], [4,2], [2,6], [2,True], 99))):
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value={"positions":[group,group,values]}) as probe:
+                result, attempted = NativeMemoryConsolidation.report_relations(rows)
+            self.assertTrue(attempted)
+            probe.assert_called_once()
+            expected = (([rows],[rows]), [(rows[1],[rows[2]["id"],rows[4]["id"]])])
+            self.assertEqual(expected if values is good else None, result)
+
     def test_standalone_groups_share_metadata_without_coding_distinct_ids(self):
         import base64
         from support import native_memory_consolidation as owner
