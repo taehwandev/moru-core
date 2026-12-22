@@ -692,6 +692,38 @@ class ReviewPacketTest(unittest.TestCase):
                                      for _, slot in request["events"][start:end])
                 self.assertGreater(repeated_bytes, 1024 * 1024)
 
+    def test_distinct_bare_helpers_take_the_first_covering_owner_before_depth(self):
+        import agent_review_packet_context as context
+
+        targets = ["task" * 30 + str(i) for i in range(1450)]
+        source = ("def outer():\n" + "".join(" " * i + f"def part{i}():\n" for i in range(1, 7))
+                  + " " * 7 + ";".join(name + "()" for name in targets) + "\n"
+                  + " early()\n " + targets[-1] + "()\n"
+                  + f"def early(): pass\ndef {targets[0]}(): pass\ndef {targets[-1]}(): pass\n")
+        self.assertLess(len(source.encode()), 256 * 1024)
+        index = context.ReviewContext.index(source)
+        names = list(index)
+        owners = ["outer"]
+        for i in range(1, 7):
+            owners.append(owners[-1] + f".part{i}")
+        for changed, expected in ((owners, ["early", targets[-1], targets[0]]),
+                                  (owners[::-1], [targets[0], targets[-1], "early"])):
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual(context.ReviewContext.helpers(index, changed), expected)
+            slots = [names.index(name) for name in expected]
+            for reply in (slots, [False], slots * 2, None):
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value={"helper_slots": reply}) as probe,
+                      patch.object(context, "_local_helpers", wraps=context._local_helpers) as fallback):
+                    self.assertEqual(context.ReviewContext.helpers(index, changed), expected)
+                self.assertEqual(fallback.call_count, int(reply is not slots))
+                probe.assert_called_once()
+                request = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(request)), 1024 * 1024)
+                self.assertEqual(request["mode"], "nested_helpers")
+                self.assertEqual(len(request["call_targets"]), len(targets) + 1)
+                self.assertGreater(len(owners) * sum(map(len, targets)), 1024 * 1024)
+
     def test_nested_order_matches_breadth_first_across_owners_without_rewalking(self):
         import agent_review_packet_context as context
 

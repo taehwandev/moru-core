@@ -8,6 +8,12 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) struct ReviewPacketContextPlan;
 
+#[derive(Default)]
+struct CallMinima {
+    members: Vec<(usize, u64, usize)>,
+    bare: HashMap<usize, (usize, u64, usize)>,
+}
+
 impl ReviewPacketContextPlan {
     pub(super) fn plan(payload: &Value) -> Option<Value> {
         let mode = payload.get("mode")?.as_str()?;
@@ -180,46 +186,64 @@ impl ReviewPacketContextPlan {
     }
 
     // Each interval between consecutive endpoints belongs to exactly the
-    // same set of owners. For one target only the minimum (depth, preorder)
-    // can win in any of them. Keep receiver resolution out of this pass.
+    // same set of owners. Bare calls resolve in the module, so only the
+    // first covering owner can win. Member calls still need each receiver.
     fn event_minima(
         events: &[Value],
-        target_count: usize,
+        table: &[(bool, &str)],
         spans: &mut [(usize, usize, usize)],
-    ) -> Option<Vec<(usize, u64, usize)>> {
-        let mut offsets = std::collections::BTreeMap::from([(events.len(), 0)]);
-        for &(_, start, end) in spans.iter() {
+    ) -> Option<CallMinima> {
+        #[derive(Default)]
+        struct Boundary {
+            entering: Vec<usize>,
+            leaving: Vec<usize>,
+            offset: usize,
+        }
+        let mut offsets = std::collections::BTreeMap::from([(events.len(), Boundary::default())]);
+        for (order, &(_, start, end)) in spans.iter().enumerate() {
             if start > end || end > events.len() {
                 return None;
             }
-            offsets.insert(start, 0);
-            offsets.insert(end, 0);
+            offsets.entry(start).or_default().entering.push(order);
+            offsets.entry(end).or_default().leaving.push(order);
         }
-        let mut indexed = Vec::new();
+        let mut active = std::collections::BTreeSet::<usize>::new();
+        let mut minima = CallMinima::default();
         let mut start = 0;
-        for (&end, offset) in &mut offsets {
+        for (&end, boundary) in &mut offsets {
             let mut first = HashMap::new();
+            let earliest = active.first().copied();
             for (i, event) in events[start..end].iter().enumerate() {
                 let [depth, target] = event.as_array()?.as_slice() else {
                     return None;
                 };
                 let slot = usize::try_from(target.as_u64()?).ok()?;
-                if slot >= target_count {
-                    return None;
+                let depth = depth.as_u64()?;
+                if table.get(slot)?.0 {
+                    let rank = (depth, start + i);
+                    let best = first.entry(slot).or_insert(rank);
+                    *best = (*best).min(rank);
+                } else if let Some(order) = earliest {
+                    let rank = (order, depth, start + i);
+                    let best = minima.bare.entry(slot).or_insert(rank);
+                    *best = (*best).min(rank);
                 }
-                let rank = (depth.as_u64()?, start + i);
-                let best = first.entry(slot).or_insert(rank);
-                *best = (*best).min(rank);
             }
-            indexed.extend(first.into_iter().map(|(slot, (depth, i))| (slot, depth, i)));
-            *offset = indexed.len();
+            minima
+                .members
+                .extend(first.into_iter().map(|(slot, (depth, i))| (slot, depth, i)));
+            boundary.offset = minima.members.len();
+            active.extend(boundary.entering.iter().copied());
+            for order in &boundary.leaving {
+                active.remove(order);
+            }
             start = end;
         }
         for (_, start, end) in spans {
-            *start = offsets[&*start];
-            *end = offsets[&*end];
+            *start = offsets[&*start].offset;
+            *end = offsets[&*end].offset;
         }
-        Some(indexed)
+        Some(minima)
     }
 
     fn nested_helpers(
@@ -239,19 +263,18 @@ impl ReviewPacketContextPlan {
                 usize::try_from(end.as_u64()?).ok()?,
             ));
         }
-        let calls = Self::event_minima(events, table.len(), &mut spans)?;
+        let calls = Self::event_minima(events, table, &mut spans)?;
         // Spans overlap and many events can share a long target. Charge
         // repeated hashing against the same byte budget as the input.
         let mut remaining = 1024 * 1024usize;
         let mut first = HashMap::new();
-        for (order, (owner, start, end)) in spans.into_iter().enumerate() {
-            for &(slot, depth, position) in calls.get(start..end)? {
+        let mut record =
+            |scope: usize, slot: usize, order: usize, depth: u64, position: usize| -> Option<()> {
                 let (member, leaf) = table[slot];
                 remaining = remaining.checked_sub(leaf.len().max(1))?;
-                if member && owner == 0 {
-                    continue;
+                if member && scope == 0 {
+                    return Some(());
                 }
-                let scope = if member { owner } else { 0 };
                 if let Some(&slot) = available.get(&(scope, leaf)) {
                     // At each depth, preorder visits siblings in ast.walk order.
                     // All depths in a subtree share the same root offset.
@@ -259,6 +282,14 @@ impl ReviewPacketContextPlan {
                     let best = first.entry(slot).or_insert(rank);
                     *best = (*best).min(rank);
                 }
+                Some(())
+            };
+        for (slot, (order, depth, position)) in calls.bare {
+            record(0, slot, order, depth, position)?;
+        }
+        for (order, (owner, start, end)) in spans.into_iter().enumerate() {
+            for &(slot, depth, position) in calls.members.get(start..end)? {
+                record(owner, slot, order, depth, position)?;
             }
         }
         let mut ranked: Vec<_> = first.into_values().collect();
@@ -423,6 +454,30 @@ mod tests {
         let mut expanded = payload;
         expanded["call_targets"][0][1] = json!("x".repeat(524288));
         assert!(ReviewPacketContextPlan::plan(&expanded).is_none());
+    }
+
+    #[test]
+    fn only_the_first_covering_owner_ranks_module_targets() {
+        let leaf = "t".repeat(200_000);
+        let mut request = json!({
+            "mode":"nested_helpers",
+            "func_keys":[[1,"outer"],[2,"inner"],[1,"step"],[2,"step"],[0,leaf],[0,"early"],
+                         [3,"a"],[4,"b"],[5,"c"],[6,"d"],[1,"empty"],[0,"gap"]],
+            "calls":[[10,[0,0]],[1,[1,3]],[0,[1,5]],[6,[1,3]],[7,[1,3]],[8,[1,3]],[9,[1,3]]],
+            "call_targets":[[true,"step"],[false,leaf],[false,"early"],[false,"gap"]],
+            "events":[[1,3],[8,0],[8,1],[1,2],[2,1],[1,3]]
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&request),
+            Some(json!({"helper_slots":[3,4,5,2]}))
+        );
+        request["calls"].as_array_mut().unwrap().swap(1, 2);
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&request),
+            Some(json!({"helper_slots":[5,4,2,3]}))
+        );
+        request["events"][5] = json!([1, 4]);
+        assert!(ReviewPacketContextPlan::plan(&request).is_none());
     }
 
     #[test]
