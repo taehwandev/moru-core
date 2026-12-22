@@ -16,6 +16,67 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_store_selection_keeps_ranked_items_previous_and_analysis_without_rescan(self):
+        from types import SimpleNamespace
+        from support.native_memory_analysis import store_output
+
+        binding = {"question":"Q", "context":"C"}
+        # Earlier dates come first even when the filename order is reversed.
+        rows = [self.row(i) for i in reversed(range(640))]
+        for i, row in enumerate(rows):
+            row["replaces"] = f"{i+640:016x}"
+            row["review_on"] = date.fromordinal(date(2099,1,1).toordinal()+i).isoformat()
+            row["analysis"] = dict(binding, inputs="a"*64)
+            row["source_files"] = [{"path":"guide.md", "blob":"b"*40}]
+            row["digest"] = source._digest(row)
+        packed = self.packet(rows)
+        previous = [{"previously":f"entry {i}"} for i in range(len(rows))]
+        flat = {"items":packed["records"], "item_texts":packed["scan_texts"]}
+        pairs = dict(flat, items=list(zip(flat["items"], previous)))
+
+        def wire(obj):
+            raw = json.dumps({"schema_version":1, "result":obj}, ensure_ascii=False, separators=(",", ":"))
+            return NativeProbe._result(raw.encode())
+
+        self.assertIsNone(wire({"items":rows}))
+        self.assertIsNone(wire({"items":list(zip(rows, previous))}))
+        today = date(2026,12,22)
+        args = SimpleNamespace(scope="task", request="", target_summary="", target_path=[])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(source, "store_dir", return_value=Path(tmp)), \
+             patch.object(source, "ordered_paths", side_effect=AssertionError("directory replay")), \
+             patch.object(NativeProbe, "request", side_effect=[wire(flat), wire(pairs), wire(flat)]) as request, \
+             patch.object(source, "_source_status", return_value={"source_status":"changed"}) as status:
+            self.assertEqual(rows, source._recall(Path(tmp), "task", today=today))
+            expected = [dict(r, **p, source_status="changed") for r,p in zip(rows, previous)]
+            self.assertEqual(expected, source._cli_recall(Path(tmp), args))
+            self.assertEqual(len(rows), status.call_count)
+            self.assertEqual((rows, None), store_output(Path(tmp), "task", today, binding))
+        self.assertEqual(["store-recall", "store-recall", "store-analysis"],
+                         [call.args[1] for call in request.call_args_list])
+
+    def test_invalid_selected_items_decline_before_consuming_any_rows(self):
+        from support.native_memory import store_profile
+
+        row = self.row(0)
+        packed = self.packet([row])
+        item = packed["records"][0]
+        packet = {"items":[item], "item_texts":packed["scan_texts"]}
+        for op, fields, reply in (
+                ("recall", {}, packet),
+                ("recall", {"raw":True}, dict(packet, items=[[item, {}]])),
+                ("recall", {}, dict(packet, items=[[item]])),
+                ("analysis", {}, dict(packet, items=[item,item])),
+                ("analysis", {}, dict(packet, items=[dict(item, body=False)])),
+                ("analysis", {}, dict(packet, plans=[])),
+                ("history", {}, packet)):
+            with self.subTest(op=op, fields=fields), patch.object(NativeProbe, "request", return_value=reply):
+                self.assertIsNone(store_profile(op, Path("synthetic"), **fields))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(source, "store_dir", return_value=Path(tmp)), \
+             patch.object(NativeProbe, "request", side_effect=[dict(packet, item_texts=[]),
+                          {"records":[row],"unreadable":0}, None]) as request:
+            self.assertEqual([row], source._recall(Path(tmp), "task"))
+        self.assertEqual(["store-recall", "scan", "recall"], [c.args[1] for c in request.call_args_list])
+
     def row(self, index):
         row = {"schema_version":1, "id":f"{index:016x}", "status":"active", "scope":"task",
                "source":"Guide!", "body":"검" * 500, "review_on":"2099-01-01",

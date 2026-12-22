@@ -71,7 +71,15 @@ impl MemoryProcess {
                 } else if operation == "shared-bucket-recall" {
                     shared_bucket_recall::evaluate(&payload)
                 } else if operation.starts_with("store-") {
-                    store_profiles::evaluate(operation, payload)
+                    let result = store_profiles::evaluate(operation, payload)?;
+                    if matches!(operation, "store-recall" | "store-analysis")
+                        && result.get("items").is_some()
+                        && result.as_object()?.len() == 1
+                    {
+                        Self::record_reply(result)
+                    } else {
+                        Some(result)
+                    }
                 } else if operation == "experience-metrics" {
                     experience::ExperienceMetrics::evaluate(&payload)
                 } else if operation == "experience-evaluate" {
@@ -125,7 +133,7 @@ impl MemoryProcess {
                 } else if operation == "blob" {
                     MemorySource::evaluate(&payload)
                 } else if operation == "scan" {
-                    Self::scan_reply(MemoryFiles::evaluate(operation, &payload)?)
+                    Self::record_reply(MemoryFiles::evaluate(operation, &payload)?)
                 } else if operation == "record" {
                     MemoryFiles::evaluate(operation, &payload)
                 } else {
@@ -146,15 +154,30 @@ impl MemoryProcess {
         }
     }
 
-    // Only the standalone scan crosses the wire here. Store-backed queries
-    // and doctor still consume full validated records directly in memory.
-    fn scan_reply(mut scan: Value) -> Option<Value> {
-        if MemoryJson::projection_fits(&scan) {
-            return Some(scan);
+    // Share text only after selection. CLI pairs keep their predecessor data
+    // alongside each ranked item, and internal scans still see whole rows.
+    fn record_reply(mut result: Value) -> Option<Value> {
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
         }
+        let (column, table) = if result.get("records").is_some() {
+            ("records", "scan_texts")
+        } else {
+            ("items", "item_texts")
+        };
         let mut slots = std::collections::BTreeMap::new();
         let mut remaining = crate::memory_json::PROJECTION_BYTES;
-        for row in scan.get_mut("records")?.as_array_mut()? {
+        for item in result.get_mut(column)?.as_array_mut()? {
+            let row = if column == "items" && item.is_array() {
+                let [record, previous] = item.as_array_mut()?.as_mut_slice() else {
+                    return None;
+                };
+                previous.as_object()?;
+                record
+            } else {
+                item
+            };
+            row.as_object()?;
             for key in ["body", "source", "applies_when", "not_when"] {
                 let Some(field) = row.get_mut(key) else {
                     continue;
@@ -175,8 +198,8 @@ impl MemoryProcess {
         for (text, index) in slots {
             texts[index] = Value::String(text);
         }
-        scan["scan_texts"] = Value::Array(texts);
-        MemoryJson::projection_fits(&scan).then_some(scan)
+        result[table] = Value::Array(texts);
+        MemoryJson::projection_fits(&result).then_some(result)
     }
 }
 
@@ -188,7 +211,7 @@ mod scan_tests {
     fn only_large_standalone_scans_share_validated_text() {
         let body = "검".repeat(500);
         let small = json!({"records":[{"body":body,"source":"Guide!"}],"unreadable":1});
-        assert_eq!(MemoryProcess::scan_reply(small.clone()), Some(small));
+        assert_eq!(MemoryProcess::record_reply(small.clone()), Some(small));
         let mut rows = Vec::new();
         for i in 0..800 {
             rows.push(
@@ -199,7 +222,7 @@ mod scan_tests {
         rows[0].as_object_mut().unwrap().remove("not_when");
         let scan = json!({"records":rows,"unreadable":2});
         assert!(!MemoryJson::projection_fits(&scan));
-        let reply = MemoryProcess::scan_reply(scan).unwrap();
+        let reply = MemoryProcess::record_reply(scan).unwrap();
         assert!(MemoryJson::projection_fits(&reply));
         assert_eq!(reply["scan_texts"], json!([body, "Guide!", "오늘"]));
         assert_eq!(reply["unreadable"], 2);
@@ -220,8 +243,45 @@ mod scan_tests {
             "source":"Guide!"})
             })
             .collect::<Vec<_>>();
-        assert!(MemoryProcess::scan_reply(json!({"records":rows,"unreadable":0})).is_none());
+        assert!(MemoryProcess::record_reply(json!({"records":rows,"unreadable":0})).is_none());
         let row = json!({"body":"a","source":"b","extra":"x".repeat(600_000)});
-        assert!(MemoryProcess::scan_reply(json!({"records":[row,row],"unreadable":0})).is_none());
+        assert!(MemoryProcess::record_reply(json!({"records":[row,row],"unreadable":0})).is_none());
+    }
+
+    #[test]
+    fn selections_keep_relevance_order_and_previous_bodies_with_their_records() {
+        let body = "검".repeat(500);
+        for paired in [false, true] {
+            let items = (0..800)
+                .rev()
+                .map(|i| {
+                    let row = json!({"body":body, "source":"guide", "id":format!("{i:016x}")});
+                    if paired {
+                        json!([row, {"previously":format!("previous {i}")}])
+                    } else {
+                        row
+                    }
+                })
+                .collect::<Vec<_>>();
+            let packet = json!({"items":items});
+            assert!(!MemoryJson::projection_fits(&packet));
+            let reply = MemoryProcess::record_reply(packet).unwrap();
+            assert!(MemoryJson::projection_fits(&reply));
+            assert_eq!(reply["item_texts"], json!([body, "guide"]));
+            let selected = reply["items"].as_array().unwrap();
+            assert_eq!(selected.len(), 800);
+            for (i, item) in (0..800).rev().zip(selected) {
+                let row = if paired {
+                    assert_eq!(item[1], json!({"previously":format!("previous {i}")}));
+                    &item[0]
+                } else {
+                    item
+                };
+                assert_eq!(
+                    row,
+                    &json!({"body":0, "source":1, "id":format!("{i:016x}")})
+                );
+            }
+        }
     }
 }

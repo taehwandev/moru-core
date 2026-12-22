@@ -374,17 +374,27 @@ def _scan_response(result):
         return None
     if "scan_texts" not in result:
         return result
-    texts = result["scan_texts"]
+    rows = _restore_record_text(result["records"], result["scan_texts"], ordered=True)
+    return None if rows is None else {"records":rows, "unreadable":result["unreadable"]}
+
+
+def _restore_record_text(rows, texts, *, ordered):
+    """Scans are filename-ordered. Selected records retain the supplied relevance order."""
     if (type(texts) is not list or not texts
             or any(type(text) is not str or not 1 <= len(text) <= 500 for text in texts)
             or len(set(texts)) != len(texts)):
         return None
-    records, previous, used = [], "", 0
-    for row in result["records"]:
+    records, seen, previous, used = [], set(), "", 0
+    for row in rows:
+        if type(row) is not dict:
+            return None
         identifier = row.get("id")
         if (type(identifier) is not str or not re.fullmatch(r"[0-9a-f]{16}", identifier)
-                or identifier <= previous or "body" not in row or "source" not in row):
+                or (identifier <= previous if ordered else identifier in seen)
+                or "body" not in row or "source" not in row):
             return None
+        if not ordered:
+            seen.add(identifier)
         previous = identifier
         record = row.copy()
         for key, limit in (("body",500), ("source",200), ("applies_when",160), ("not_when",160)):
@@ -398,7 +408,20 @@ def _scan_response(result):
                 used += 1
             record[key] = texts[slot]
         records.append(record)
-    return {"records":records, "unreadable":result["unreadable"]} if used == len(texts) else None
+    return records if used == len(texts) else None
+
+
+def _selected_response(result, paired):
+    if set(result) != {"items", "item_texts"} or type(result["items"]) is not list:
+        return None
+    items = result["items"]
+    if paired and any(type(pair) is not list or len(pair) != 2 or type(pair[1]) is not dict for pair in items):
+        return None
+    rows = (pair[0] for pair in items) if paired else items
+    records = _restore_record_text(rows, result["item_texts"], ordered=False)
+    if records is None:
+        return None
+    return {"items":[[r,p[1]] for r,p in zip(records, items)] if paired else records}
 
 
 class NativeMemory:
@@ -588,6 +611,10 @@ def store_profile(operation, path, **fields):
         return None
     if type(result) is not dict:
         return None
+    if "item_texts" in result:
+        if operation not in ("recall", "analysis"):
+            return None
+        return _selected_response(result, operation == "recall" and fields.get("raw") is not True)
     if operation in ("recall", "history") and fields.get("render") is True and set(result) == {"text"}:
         text = result["text"]
         if type(text) is not str or "\n" in text or "\r" in text:
