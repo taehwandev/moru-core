@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -18,6 +19,9 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from support.marketing_bot_lane import (  # noqa: E402
+    _grouped_rate,
+    _rounded_count_matches,
+    _traffic_report,
     evaluate_bot_appreciation,
     split_dual_lane_traffic as _split_dual_lane,
 )
@@ -196,9 +200,16 @@ def _repeated_funnel(variants, pairs, archetype):
                                     "counts": list(counts), "thresholds": list(thresholds)}, representatives)
     if (rates is None or type(reply) is not dict or set(reply) != {"beta", "explore", "population", "stages"}
             or type(reply["population"]) is not int or reply["population"] != len(pairs)
-            or reply["explore"] is not any(row[0] < 100 for row in observations)
-            or any(type(reply[k]) is not list or len(reply[k]) != len(index) for k in ("beta", "stages"))):
+            or not _valid_experiment(reply, observations, measurements, len(pairs))):
         return None
+    return (reply["explore"], *([values[i] for i in positions]
+                                for values in (reply["beta"], measurements, reply["stages"], rates)))
+
+
+def _valid_experiment(reply, observations, measurements, population):
+    if (reply["explore"] is not (population > 1 and any(row[0] < 100 for row in observations))
+            or any(type(reply[k]) is not list or len(reply[k]) != len(observations) for k in ("beta", "stages"))):
+        return False
     for (trials, hits, _), (row, floors), beta, stage in zip(
             observations, measurements, reply["beta"], reply["stages"]):
         trials = max(1, trials)
@@ -207,9 +218,11 @@ def _repeated_funnel(variants, pairs, archetype):
                 or any(type(n) is not int for n in beta) or type(stage) is not int
                 or stage != next((i for i, floor in enumerate(floors)
                                   if row[i + 1] / max(1, row[i]) < floor), 3)):
-            return None
-    return (reply["explore"], *([values[i] for i in positions]
-                                for values in (reply["beta"], measurements, reply["stages"], rates)))
+            return False
+    return True
+
+
+_DRAWS, _SEED, _EXPLORE_FLOOR = 4000, 42, 0.10
 
 
 def compute_thompson_allocation(
@@ -217,21 +230,27 @@ def compute_thompson_allocation(
     archetype: str = "saas",
     success_key: str = "activation_click",
     trial_key: str = "landing_view",
-    draws: int = 4000,
-    seed: int = 42,
-    min_explore_floor: float = 0.10,
+    draws: int = _DRAWS,
+    seed: int = _SEED,
+    min_explore_floor: float = _EXPLORE_FLOOR,
 ) -> List[Dict[str, Any]]:
+    return _allocate(variants, archetype, success_key, trial_key, draws, seed, min_explore_floor)
+
+
+def _allocate(variants, archetype, success_key, trial_key, draws, seed, min_explore_floor, prepared=None):
     if not variants:
         return []
     rng = random.Random(seed)
     wins = [0] * len(variants)
     pairs = [(int(row.get(trial_key, 0)), int(row.get(success_key, 0)))
-             for row in variants] if draws > 0 else []
+             for row in variants] if draws > 0 and prepared is None else []
     explore = None
     parameters = None
     adjusted = None
     measured = stages = rates = None
-    if len(pairs) > 512 and NativeProbe.available():
+    if prepared is not None:
+        explore, parameters, measured, stages, rates = prepared
+    elif len(pairs) > 512 and NativeProbe.available():
         grouped = _repeated_funnel(variants, pairs, archetype)
         if grouped is not None:
             explore, parameters, measured, stages, rates = grouped
@@ -312,9 +331,51 @@ def compute_thompson_allocation(
     return enriched
 
 
+def _dual_funnel(raw, share, variants, archetype):
+    if (type(raw) is not int or not 0 <= raw <= 2**53 or type(share) is not float or not math.isfinite(share)
+            or type(variants) not in (tuple, list) or not 0 < len(variants) <= 512
+            or type(archetype) is not str or not NativeProbe.available()):
+        return None
+    fields = ("landing_view", "value_engaged", "activation_click", "account_connected", "paid_converted")
+    measured, groups = [], []
+    for row in variants:
+        if (type(row) is not dict or type(row.get("archetype")) not in (str, type(None))
+                or any(type(row.get(k, 0)) is not int or abs(row.get(k, 0)) > 2**53 for k in fields)):
+            return None
+        # The experiment floors views at one. Traffic must count the original views.
+        views, clicks = row.get("landing_view", 0), row.get("activation_click", 0)
+        if not 0 < views < 2**53 or not 0 <= clicks < 2**53:
+            return None
+        groups.append([views, clicks, 1])
+        measured.append(_funnel_measurement(row, row.get("archetype") or archetype))
+    counts, floors = zip(*measured)
+    result, rates = _funnel_request({"version": 6, "traffic": raw, "share": repr(share),
+                                     "counts": list(counts), "thresholds": list(floors)}, variants)
+    if (rates is None or type(result) is not dict or set(result) != {"traffic", "beta", "stages", "explore"}
+            or not _valid_experiment(result, groups, measured, len(groups))):
+        return None
+    traffic = result["traffic"]
+    if type(traffic) is not dict or set(traffic) != {"bots", "humans", "stages", "apparent"}:
+        return None
+    clamped = min(0.9999, max(0.0, share))
+    bots, humans, stages = traffic["bots"], traffic["humans"], traffic["stages"]
+    rate = _grouped_rate(raw, {"rows": len(groups), "groups": groups}, traffic["apparent"])
+    if (rate is None or not _rounded_count_matches(raw * clamped, bots) or bots > raw
+            or type(humans) is not int or humans != max(1, raw - bots)
+            or type(stages) is not list or len(stages) != 3
+            or not all(_rounded_count_matches(bots * f, n) for f, n in zip((0.68, 0.24, 0.012), stages))):
+        return None
+    plan = result["explore"], result["beta"], measured, result["stages"], rates
+    enriched = _allocate(variants, archetype, "activation_click", "landing_view", _DRAWS, _SEED, _EXPLORE_FLOOR, plan)
+    return _traffic_report(raw, clamped, bots, humans, stages, rate, enriched)
+
+
 def split_dual_lane_traffic(
     raw_visits: int, bot_share: float, human_variants: Sequence[Dict[str, Any]], archetype: str = "saas"
 ) -> Dict[str, Any]:
+    combined = _dual_funnel(raw_visits, bot_share, human_variants, archetype)
+    if combined is not None:
+        return combined
     return _split_dual_lane(raw_visits, bot_share, human_variants, archetype, compute_thompson_allocation)
 
 

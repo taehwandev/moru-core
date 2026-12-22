@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 
 #[path = "marketing_campaigns.rs"]
 mod campaigns;
+#[path = "marketing_dual_funnel.rs"]
+mod dual_funnel;
 #[path = "marketing_funnel_rates.rs"]
 mod funnel_rates;
 #[path = "marketing_numbers.rs"]
@@ -33,6 +35,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             3 + usize::from(payload.get("paid").is_some())
         }
         ("marketing-funnel-stage", Some(version)) if version == 5 => 5,
+        ("marketing-funnel-stage", Some(version)) if version == 6 => 6,
         // Admit the version and its exact envelope together. Dispatch below
         // only chooses the representation within this checked version set.
         ("marketing-copy-claims", Some(version)) => match version.as_u64()? {
@@ -304,6 +307,9 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
     if payload["version"] == 5 {
         payload.get("paid")?;
         return observations::project(payload.get("observations")?, stages);
+    }
+    if payload["version"] == 6 {
+        return dual_funnel::project(payload, counts, stages);
     }
     if payload["version"] == 4 {
         let mut beta = Vec::with_capacity(counts.len());

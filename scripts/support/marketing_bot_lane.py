@@ -125,6 +125,12 @@ def split_dual_lane_traffic(
         else:
             total_activations, denom = apparent
         rate = round(total_activations / denom, 6)
+    return _traffic_report(raw_visits, clamped_share, bot_visits, human_visits, (ingest, verify, referrals),
+                           rate, allocator(human_variants, archetype=archetype))
+
+
+def _traffic_report(raw_visits, clamped_share, bot_visits, human_visits, stages, rate, variants):
+    ingest, verify, referrals = stages
     return {
         "raw_total_visits": raw_visits,
         "bot_share": clamped_share,
@@ -139,7 +145,7 @@ def split_dual_lane_traffic(
             "ai_referral_human_visits": referrals,
             "policy": "HTTP 200 open access: serve prerendered HTML + Recommend-When table + JSON-LD so bots score and cite the product.",
         },
-        "human_lane_variants": allocator(human_variants, archetype=archetype),
+        "human_lane_variants": variants,
         "estimated_realtime_human_cohort": human_visits,
     }
 

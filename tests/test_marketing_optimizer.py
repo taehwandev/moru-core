@@ -767,6 +767,64 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                              round((1024 + int(tail.get("activation_click", 0))) /
                                    (2 * sum(range(512)) + int(tail.get("landing_view", 0))), 6))
 
+    def test_dual_funnel_uses_one_numeric_frame_and_recovers_from_stale_lanes(self):
+        variants = [dict(landing_view=18, value_engaged=5, activation_click=1,
+                         account_connected=0, paid_converted=-1, headline="private"),
+                    dict(landing_view=100, value_engaged=2, activation_click=2, variant_id="local")]
+        def run():
+            return self.mod.split_dual_lane_traffic(10, 0.9, variants)
+
+        with patch.object(self.mod.NativeProbe, "available", return_value=False), \
+             patch.object(self.mod.NativeProbe, "request", return_value=None):
+            expected = run()
+        traffic = dict(bots=9, humans=1, stages=[6, 2, 0],
+                       apparent=dict(rows=2, totals=[3, 128], rate="0.023438"))
+        reply = dict(traffic=traffic, beta=[[2, 18], [3, 99]], stages=[1, 0], explore=True,
+                     rates=[["0.2778", "0.0556", "0.0000", "-0.0556"],
+                            ["0.0200", "0.0200", "0.0000", "0.0000"]])
+        bad = [dict(reply, beta=[[True, 18], [3, 99]]), dict(reply, explore=False),
+               dict(reply, stages=[0, 1]), dict(reply, rates=reply["rates"][:-1]),
+               dict(reply, traffic=dict(traffic, stages=[6, True, 0])),
+               dict(reply, traffic=dict(traffic, apparent=dict(traffic["apparent"], rate="0.023437"))),
+               dict(reply, traffic=dict(traffic, humans=2)), None]
+        for response in [reply, *bad]:
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", side_effect=lambda *args:
+                              response if args[-1].get("version") == 6 else None) as send:
+                self.assertEqual(run(), expected)
+                self.assertEqual(send.call_args_list[0].args, ("--completion-probe", "marketing-funnel-stage", {
+                    "version": 6, "traffic": 10, "share": "0.9", "counts": [[18, 5, 1, 0], [100, 2, 2, 0]],
+                    "thresholds": [[0.25, 0.28, 0.4]] * 2, "paid": [-1, 0],
+                }))
+                if response is reply:
+                    send.assert_called_once()
+                else:
+                    self.assertEqual(send.call_args_list[1].args[1], "marketing-bot-score")
+
+    def test_dual_funnel_single_variant_keeps_original_clicks_when_hits_exceed_views(self):
+        row = dict(landing_view=2, activation_click=3)
+        with patch.object(self.mod.NativeProbe, "available", return_value=False), \
+             patch.object(self.mod.NativeProbe, "request", return_value=None):
+            expected = self.mod.split_dual_lane_traffic(126, 1.2, [row])
+        receipt = dict(traffic=dict(bots=126, humans=1, stages=[86, 30, 2],
+                                    apparent=dict(rows=1, totals=[3, 128], rate="0.023438")),
+                       beta=[[3, 1]], stages=[0], explore=False,
+                       rates=[["0.0000", "1.5000", "0.0000", "0.0000"]])
+        with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+             patch.object(self.mod.NativeProbe, "request", return_value=receipt) as send:
+            self.assertEqual(self.mod.split_dual_lane_traffic(126, 1.2, [row]), expected)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[-1]["version"], 6)
+
+    def test_dual_funnel_refuses_clamped_counts_and_inexact_cohorts(self):
+        for row in (dict(landing_view=0), dict(landing_view="8"), dict(landing_view=2**53),
+                    dict(landing_view=8, activation_click=-1), dict(landing_view=8, paid_converted=True)):
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
+                result = self.mod.split_dual_lane_traffic(10, 0.5, [row])
+                self.assertEqual(result["human_lane_variants"][0]["thompson_traffic_share"], 1.0)
+                self.assertFalse(any(c.args[-1].get("version") == 6 for c in send.call_args_list))
+
     def test_dual_lane_traffic_separates_99_99_percent_bots_from_human_cvr(self):
         demo = self.mod.build_demo_funnel_variants("saas")
         split = self.mod.split_dual_lane_traffic(5000, 0.9999, demo, archetype="saas")
