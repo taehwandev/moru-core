@@ -15,6 +15,11 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
         .map(|text| {
             let row = if let Some(source) = text.as_str() {
                 extract([source])
+            } else if let Some(rows) = text.get("prefix_lines") {
+                if text.as_object()?.len() != 1 {
+                    return None;
+                }
+                prefix_fields(rows.as_array()?, &mut expanded)?
             } else if let Some(blocks) = text.get("blocks") {
                 if text.as_object()?.len() != 2 {
                     return None;
@@ -90,6 +95,35 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
             Some(reply)
         }
     }
+}
+
+fn prefix_fields(rows: &[Value], remaining: &mut usize) -> Option<[String; 3]> {
+    // Charge the complete document, even if extraction will discard its
+    // body. A prefix can only refer to the immediately preceding line.
+    *remaining = remaining.checked_sub(rows.len().checked_sub(1)?)?;
+    let mut line = String::new();
+    let mut text = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let [width, suffix] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        let width = usize::try_from(width.as_u64()?).ok()?;
+        let suffix = suffix.as_str().filter(|s| !s.contains('\n'))?;
+        let bytes = if width == 0 {
+            0
+        } else {
+            let (offset, ch) = line.char_indices().nth(width - 1)?;
+            offset + ch.len_utf8()
+        };
+        *remaining = remaining.checked_sub(bytes)?.checked_sub(suffix.len())?;
+        line.truncate(bytes);
+        line.push_str(suffix);
+        if i != 0 {
+            text.push('\n');
+        }
+        text.push_str(&line);
+    }
+    Some(extract([text.as_str()]))
 }
 
 fn block_fields(blocks: &Value, sequence: &Value, remaining: &mut usize) -> Option<[String; 3]> {
@@ -193,6 +227,31 @@ fn strip(text: &str) -> &str {
 mod tests {
     use super::extract;
     use serde_json::json;
+
+    #[test]
+    fn prefix_lines_count_scalars_preserve_blank_rows_and_charge_all_bytes() {
+        let doc = json!({"prefix_lines":[[0,"---"],[0,"# hidden"],[0,"---"],[0,""],
+            [0,"## 한😀1"],[5,"2"],[0,"# Last"],[6,""],[0,""]]});
+        assert_eq!(
+            super::batch(&json!({"texts":[doc]})),
+            Some(json!({"fields":[["Last","한😀1 한😀2"," # Last "]]}))
+        );
+        for bad in [
+            json!([]),
+            json!([[1, "a"]]),
+            json!([[false, "b"]]),
+            json!([[0, "x\ny"]]),
+            json!([[0, "한"], [2, ""]]),
+            json!([[0, "x"], [-1, ""]]),
+            json!([[0, "a", 1]]),
+        ] {
+            assert!(super::batch(&json!({"texts":[{"prefix_lines":bad}]})).is_none());
+        }
+        let half = json!({"prefix_lines":[[0,"한".repeat(87381)],[87381,"x"]]});
+        let extra = json!({"prefix_lines":[[0,"a"]]});
+        assert!(super::batch(&json!({"texts":[half,half]})).is_some());
+        assert!(super::batch(&json!({"texts":[half,half,extra]})).is_none());
+    }
 
     #[test]
     fn ordered_blocks_share_markdown_state_and_charge_each_occurrence() {

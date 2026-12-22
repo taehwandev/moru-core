@@ -223,6 +223,42 @@ class WorkflowOfflineFileTests(unittest.TestCase):
         self.assertEqual(search._recover_markdown({"description": ""}, smaller)[1:],
                          search._python_offline_fields(text))
 
+    def test_numbered_heading_prefixes_keep_full_unicode_text_and_atomic_recovery(self):
+        import workflow_search as search
+
+        prefix = "## " + "Product." * 10 + "한😀"
+        text = ("---\n# hidden\n---\nbody\n" +
+                "".join(f"{prefix}{i:04}\n" for i in range(3600)) + "# Last\n# Last\n")
+        self.assertGreater(len(text), search._OFFLINE_BATCH_CHARS)
+        self.assertLess(len(text.encode()), 1024 * 1024)
+        terms = ["3599", "hidden", "last", "0000 product."]
+        fields = search._python_offline_fields(text)
+        score = search._offline_field_score(("", *fields), terms, ["body"])
+        valid = {"ranked": [[1, []], [0, []]], "scores": [score - 2, score], "titles": ["Last"]}
+        for reply in (valid, None, dict(valid, scores=[True, 9], titles=["wrong"])):
+            rows = [({"path": name, "description": "", "title": "", "score": base}, text)
+                    for name, base in (("a.md", -2), ("b.md", 0))]
+            with (patch.object(search, "_legacy_search_rows", return_value=rows),
+                  patch.object(search.NativeProbe, "available", return_value=True),
+                  patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe,
+                  patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as local):
+                result = search._legacy_search_docs(Path("."), terms, ["body"], [], {}, 2)
+            self.assertEqual([(r["path"], r["title"], r["score"]) for r in result],
+                             [("b.md", "Last", score), ("a.md", "Last", score - 2)])
+            self.assertEqual(local.call_count, 0 if reply is valid else 2)
+            if local.called:
+                self.assertEqual([call.args[0] for call in local.call_args_list], [text, text])
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1], "select-offline")
+            query = probe.call_args.args[2]["deferred"]
+            doc = query["document_pool"][0]["markdown"]
+            self.assertEqual(len(query["document_pool"]), 1)
+            self.assertEqual(doc["prefix_lines"][5], (len(prefix) + 3, "1"))
+            self.assertEqual(search._markdown_text(doc), text)
+        cost = len(json.dumps(doc))
+        self.assertEqual(search._rank_markdown(text, cost), (doc, cost))
+        self.assertIsNone(search._rank_markdown(text, cost - 1))
+
     def test_repeated_markdown_blocks_keep_heading_order_and_restore_failed_rank(self):
         import workflow_search as search
 

@@ -803,6 +803,25 @@ def _pair_codes(values, table):
     return order.decode("ascii")
 
 
+def _prefix_markdown(source, budget):
+    # Distinct heading numbers defeat whole-line dictionaries. Share
+    # exact adjacent prefixes measured in Unicode scalars, never bytes.
+    if len(source) < 2 or 9 * len(source) > budget:
+        return None
+    previous, rows = "", []
+    for line in source:
+        width = 0
+        for a, b in zip(previous, line):
+            if a != b:
+                break
+            width += 1
+        rows.append((width, line[width:]))
+        previous = line
+    document = {"prefix_lines": rows}
+    cost = len(json.dumps(document))
+    return (document, cost) if cost <= budget else None
+
+
 def _indexed_markdown(text, budget):
     if budget <= 0 or len(text) > 1024 * 1024 or len(text.encode("utf-8")) > 1024 * 1024:
         return None
@@ -835,11 +854,12 @@ def _indexed_markdown(text, budget):
     # repeated blocks can represent this set of lines within the budget.
     table = {}
     pairs = _pair_codes(source, table)
-    if pairs is None:
-        return None
-    document = {"lines": list(table), "pairs": pairs}
-    cost = len(json.dumps(document))
-    return (document, cost) if cost <= budget else None
+    if pairs is not None:
+        document = {"lines": list(table), "pairs": pairs}
+        cost = len(json.dumps(document))
+        if cost <= budget:
+            return document, cost
+    return _prefix_markdown(source, budget)
 
 
 def _rank_markdown(text, budget):
@@ -875,6 +895,12 @@ def _markdown_source(document):
 
 def _markdown_text(text):
     def indexed_lines(document):
+        if "prefix_lines" in document:
+            line = ""
+            for width, suffix in document["prefix_lines"]:
+                line = line[:width] + suffix
+                yield line
+            return
         if "blocks" in document:
             for slot in document["sequence"]:
                 yield document["blocks"][slot]
@@ -952,7 +978,7 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
                 document, cost = prepared
                 if shareable and isinstance(document, str):
                     retained.setdefault(document, document)
-                elif shareable and ("lines" in document or "blocks" in document):
+                elif shareable and ("lines" in document or "blocks" in document or "prefix_lines" in document):
                     indexed.setdefault((len(fields), hash(fields)), document)
                 held += size + overhead + cost
                 size = 0
@@ -1015,7 +1041,9 @@ def _pool_large_fields(payload, *, shared=False):
         if isinstance(fields, dict):
             # Keep the existing pair format when each source has one description.
             source = fields["markdown"]
-            if isinstance(source, dict) and "blocks" in source:
+            if isinstance(source, dict) and "prefix_lines" in source:
+                source = ("prefix_lines", tuple(source["prefix_lines"]))
+            elif isinstance(source, dict) and "blocks" in source:
                 source = ("blocks", tuple(source["blocks"]), tuple(source["sequence"]))
             elif isinstance(source, dict) and "segments" in source:
                 source = tuple(source["segments"])
