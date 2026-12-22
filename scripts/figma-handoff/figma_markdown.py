@@ -587,6 +587,81 @@ def _matches_prototype(lines, preview):
         line.startswith(f"- `{row['fromNodeId']}` ") for line, row in zip(details, visible))
 
 
+_STYLE_FIELDS = {
+    "colorStyles": ("hexValues", "gradientValues", "hex", "gradient"),
+    "textStyles": ("fontFamily", "fontPostScriptName", "fontWeight", "fontSize", "lineHeightPx",
+                   "lineHeightUnit", "lineHeightPercentFontSize", "lineHeightPercent", "letterSpacing",
+                   "letterSpacingUnit"),
+    "effectStyles": ("effects",),
+}
+
+
+def _style_preview(summary):
+    groups, edits = [], {}
+    remaining = 32000
+    for owner in ("designTokens", "referencedStyles"):
+        data = summary.get(owner, {})
+        if type(data) is not dict:
+            return None
+        remote = owner == "referencedStyles"
+        for kind, fields in _STYLE_FIELDS.items():
+            rows = data.get(kind, [])
+            if type(rows) is not list or len(rows) > remaining:
+                return None
+            remaining -= len(rows)
+            groups.append(None)
+            if len(rows) < 2:
+                continue
+            names, suffixes, values = [], [], []
+            for row in rows:
+                if type(row) is not dict or type(row.get("name")) is not str:
+                    return None
+                suffix = row.get("remote", False) if remote else row.get("description", "")
+                if type(suffix) is not (bool if remote else str):
+                    return None
+                names.append(row["name"])
+                suffixes.append(suffix)
+                values.append({k: row[k] for k in fields if k in row})
+            try:
+                from figma_native_probe import _intern_templates
+            except ImportError:
+                return None
+            shared = _intern_templates(values, charge_repeats=True)
+            if shared is not None:
+                templates, order = shared
+                edits.setdefault(owner, {})[kind] = templates
+                groups[-1] = [order, names, suffixes]
+    return (groups, edits) if edits else None
+
+
+def _matches_styles(lines, groups):
+    titles = ["## Design Tokens — " + kind + " Styles" for kind in ("Color", "Text", "Effect")]
+    titles += ["## Referenced " + kind + " Styles (from node payload)" for kind in ("Color", "Text", "Effect")]
+    for i, (title, group) in enumerate(zip(titles, groups)):
+        if group is None:
+            continue
+        if lines.count(title) != 1:
+            return False
+        start = lines.index(title) + 2
+        order, names, suffixes = group
+        end = start + len(order)
+        if i == 5:
+            if end != len(lines):
+                return False
+        elif lines[end:end + 3] != ["", "## Design Tokens — Variables" if i == 2 else titles[i + 1], ""]:
+            return False
+        seen = {}
+        for line, index, name, extra in zip(lines[start:end], order, names, suffixes):
+            head = f"- `{name}`"
+            tail = (" [remote]" if i >= 3 else " — " + extra) if extra else ""
+            if not line.startswith(head) or not line.endswith(tail):
+                return False
+            detail = line[len(head):len(line) - len(tail)]
+            if not detail.startswith(" ") or seen.setdefault(index, detail) != detail:
+                return False
+    return True
+
+
 def _dense_sections(summary):
     """Project only the display operands of oversized reports."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
@@ -594,10 +669,11 @@ def _dense_sections(summary):
     preview = _variable_preview(summary.get("designTokens"))
     worklist = _worklist_preview(summary)
     prototype = _prototype_preview(summary)
+    styles = _style_preview(summary)
     nodes = summary.get("layoutNodes", [])
     if (type(nodes) is not list or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes)
-            or (preview is None and worklist is None and prototype is None
+            or (preview is None and worklist is None and prototype is None and styles is None
                 and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
             or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
         return {}
@@ -636,6 +712,10 @@ def _dense_sections(summary):
     if preview is not None:
         packet["variable_total"], data = preview
         view["designTokens"] = dict(view["designTokens"], variables=data)
+    if styles is not None:
+        packet["style_groups"], edits = styles
+        for owner, replacements in edits.items():
+            view[owner] = {**view[owner], **replacements}
     slots = _exclusion_slots(view.get("implementationInventory"))
     if slots is not None:
         del view["implementationInventory"]
@@ -657,6 +737,8 @@ def _dense_sections(summary):
             return {}
         receipt = {k: v for k, v in receipt.items() if k != "component_rows"}
     sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    if styles is not None and "tokens" in sections and not _matches_styles(sections["tokens"], styles[0]):
+        del sections["tokens"]
     if prototype is not None and "overview" in sections and not _matches_prototype(sections["overview"], prototype):
         del sections["overview"]
     if worklist is not None and "candidates" in sections and not _matches_worklist(sections["candidates"], worklist):

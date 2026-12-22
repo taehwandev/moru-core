@@ -2,7 +2,7 @@
 //! allowed imports: Python JSON; forbidden imports: I/O and provider APIs;
 //! callers/tests: bundle preparation and offline token rendering fixtures;
 //! verification: ordered token rows and reference parity.
-use crate::python_json::{PythonJson, Value};
+use crate::python_json::{Number, PythonJson, Value};
 
 fn s(v: &Value) -> String {
     PythonJson::string(v)
@@ -145,14 +145,74 @@ fn effects(v: &Value) -> Option<String> {
         format!(" {}", values.join(" "))
     })
 }
-fn rows(data: &Value, key: &str, remote: bool) -> Option<Vec<String>> {
+fn detail(style: &Value, key: &str, remote: bool) -> Option<String> {
+    match key {
+        "colorStyles" => colors(style, remote),
+        "textStyles" => text_style(style),
+        _ => effects(style),
+    }
+}
+
+fn grouped(
+    styles: &[Value],
+    key: &str,
+    remote: bool,
+    packet: &Value,
+    remaining: &mut usize,
+) -> Option<Vec<String>> {
+    let [order, names, suffixes] = packet.as_array()?.as_slice() else {
+        return None;
+    };
+    let (order, names, suffixes) = (order.as_array()?, names.as_array()?, suffixes.as_array()?);
+    if order.len() <= styles.len() || order.len() != names.len() || order.len() != suffixes.len() {
+        return None;
+    }
+    let mut details = Vec::new();
+    let mut result = Vec::with_capacity(order.len());
+    for ((slot, name), suffix) in order.iter().zip(names).zip(suffixes) {
+        let Value::Number(Number::Integer(slot)) = slot else {
+            return None;
+        };
+        let i = slot.parse::<usize>().ok()?;
+        if i == details.len() {
+            let style = styles.get(i)?;
+            if !style.is_object()
+                || ["name", "remote", "description"]
+                    .iter()
+                    .any(|k| style.get(k).is_some())
+            {
+                return None;
+            }
+            details.push(detail(style, key, remote)?);
+        }
+        let tail = match (remote, suffix) {
+            (true, Value::Bool(true)) => " [remote]".to_owned(),
+            (true, Value::Bool(false)) => String::new(),
+            (false, Value::String(text)) if text.is_empty() => String::new(),
+            (false, Value::String(text)) => format!(" — {text}"),
+            _ => return None,
+        };
+        let name = name.as_str()?;
+        let value = details.get(i)?;
+        *remaining = remaining.checked_sub(4 + name.len() + value.len() + tail.len())?;
+        result.push(format!("- `{name}`{value}{tail}"));
+    }
+    (details.len() == styles.len()).then_some(result)
+}
+
+fn rows(
+    data: &Value,
+    key: &str,
+    remote: bool,
+    packet: Option<&Value>,
+    remaining: &mut usize,
+) -> Option<Vec<String>> {
+    if let Some(spec) = packet.filter(|p| !matches!(p, Value::Null)) {
+        return grouped(arr(data, key)?, key, remote, spec, remaining);
+    }
     let mut rows = Vec::new();
     for style in arr(data, key)? {
-        let details = match key {
-            "colorStyles" => colors(style, remote)?,
-            "textStyles" => text_style(style)?,
-            _ => effects(style)?,
-        };
+        let details = detail(style, key, remote)?;
         let suffix = if remote {
             if yes(style, "remote").is_some() {
                 " [remote]".into()
@@ -231,15 +291,38 @@ pub(super) fn render(
     summary: &Value,
     warnings: &[String],
     variable_total: Option<usize>,
+    styles: Option<&Value>,
 ) -> [(&'static str, Option<Vec<String>>); 3] {
     [
-        ("markdown_tokens", token_lines(summary, variable_total)),
+        (
+            "markdown_tokens",
+            token_lines(summary, variable_total, styles),
+        ),
         ("markdown_candidates", candidates::render(summary)),
         ("markdown_layout", layout::render(summary, warnings)),
     ]
 }
 
-fn token_lines(summary: &Value, variable_total: Option<usize>) -> Option<Vec<String>> {
+fn token_lines(
+    summary: &Value,
+    variable_total: Option<usize>,
+    styles: Option<&Value>,
+) -> Option<Vec<String>> {
+    let mut remaining = 1024usize * 1024;
+    let mut groups = match styles {
+        None => [].iter(),
+        Some(value) => {
+            let groups = value.as_array()?;
+            if groups.len() != 6 || groups.iter().all(|g| matches!(g, Value::Null)) {
+                return None;
+            }
+            let mut count = 32000usize;
+            for group in groups.iter().filter(|g| !matches!(g, Value::Null)) {
+                count = count.checked_sub(group.as_array()?.first()?.as_array()?.len())?;
+            }
+            groups.iter()
+        }
+    };
     let mut lines = Vec::new();
     let tokens = obj(summary, "designTokens")?;
     for (key, title) in [
@@ -247,7 +330,11 @@ fn token_lines(summary: &Value, variable_total: Option<usize>) -> Option<Vec<Str
         ("textStyles", "Design Tokens — Text Styles"),
         ("effectStyles", "Design Tokens — Effect Styles"),
     ] {
-        section(&mut lines, title, rows(tokens, key, false)?);
+        section(
+            &mut lines,
+            title,
+            rows(tokens, key, false, groups.next(), &mut remaining)?,
+        );
     }
     section(
         &mut lines,
@@ -263,7 +350,11 @@ fn token_lines(summary: &Value, variable_total: Option<usize>) -> Option<Vec<Str
             "Referenced Effect Styles (from node payload)",
         ),
     ] {
-        section(&mut lines, title, rows(refs, key, true)?);
+        section(
+            &mut lines,
+            title,
+            rows(refs, key, true, groups.next(), &mut remaining)?,
+        );
     }
     Some(lines)
 }

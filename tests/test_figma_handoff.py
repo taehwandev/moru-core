@@ -29,6 +29,88 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_token_report_shares_rendering_without_merging_labels_or_remote_markers(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        summary = dict(meta=dict(fileKey="k", startNodeId="1", generatedAt="t"), screens=[],
+                       flowEdges=[], layoutMetrics={}, colors=[], textStyles=[], assetCandidates=[], warnings=[])
+        fields = ("colorStyles", "textStyles", "effectStyles")
+        for key in ("designTokens", "referencedStyles"):
+            groups = summary[key] = {field: [] for field in fields}
+            for i in range(800):
+                rows = [dict(hexValues=[] if i % 2 else ["#000000"], hex="#ABCDEF"),
+                        dict(fontFamily="한글", fontWeight=400, fontSize=15, lineHeightPercent=110,
+                             letterSpacing=0 if i % 2 else None),
+                        dict(effects=[dict(type="DROP_SHADOW", offsetX=1, offsetY=2, radius=i % 2)])]
+                for field, row in zip(fields, rows):
+                    groups[field].append(dict(row, name=f"{field}/{i}", styleId=f"omitted-{i}",
+                                              description="한\n{}" if i % 3 else "", remote=i % 3 == 1))
+        self.assertIsNone(_summary_text({"summary": summary, "markdown_only": True}))
+        parts = {"markdown_" + k: getattr(md, "_markdown_" + k + "_reference")(summary)
+                 for k in ("overview", "tokens", "candidates", "layout")}
+        receipt = dict(parts, layout_rows=[])
+        expected = "\n".join(line for part in parts.values() for line in part) + "\n"
+        self.assertIn("colorStyles/1` (color details unavailable)", expected)
+        self.assertIn("colorStyles/1` `#ABCDEF` [remote]", expected)
+        self.assertIn("textStyles/1` 한글 400 15px lh=110(PERCENT) ls=0()", expected)
+        reference = md._markdown_tokens_reference
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("omitted-", text)
+            data = json.loads(text)
+            view = data["markdown_view"]
+            self.assertEqual(len(data["style_groups"]), 6)
+            for i, (order, names, suffixes) in enumerate(data["style_groups"]):
+                group = view["referencedStyles" if i >= 3 else "designTokens"]
+                field = fields[i % 3]
+                samples = group[field]
+                self.assertEqual(len(samples), 2)
+                self.assertEqual(order, [0, 1] * 400)
+                suffix = "remote" if i >= 3 else "description"
+                group[field] = [dict(samples[slot], name=name, **{suffix: extra})
+                                for slot, name, extra in zip(order, names, suffixes)]
+            self.assertEqual(reference(view), parts["markdown_tokens"])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_markdown_tokens_reference", side_effect=AssertionError("Python tokens")):
+            self.assertTrue(render_markdown(summary) == expected)
+            self.assertTrue(md._render_sections(summary) == expected)
+            self.assertEqual(run.call_count, 2)
+        self.assertIn("styleId", summary["designTokens"]["textStyles"][0])
+        lines = parts["markdown_tokens"]
+        for stale in (lines[:-1], [line.replace("colorStyles/2", "colorStyles/1") for line in lines],
+                      [line.replace(" [remote]", "") for line in lines], [line.replace(" — 한", "") for line in lines],
+                      [line.replace("effectStyles/5` DROP", "effectStyles/5` INSET") for line in lines]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=dict(receipt, markdown_tokens=stale)), \
+                 patch.object(md, "_markdown_tokens_reference", wraps=reference) as fallback:
+                self.assertTrue(md._render_sections(summary) == expected)
+                fallback.assert_called_once()
+
+    def test_style_projection_preserves_invalid_descriptions_and_distinct_samples(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        styles = [dict(name="A", fontFamily="sans", fontSize=i) for i in range(2000)]
+        summary = dict(designTokens=dict(textStyles=styles), layoutMetrics={})
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            self.assertEqual(md._dense_sections(summary), {})
+            styles[-1] = dict(styles[0], description=True)
+            self.assertEqual(md._dense_sections(summary), {})
+            with self.assertRaises(TypeError):
+                md._markdown_tokens_reference(summary)
+            send.assert_not_called()
+
     def test_large_prototype_replays_edges_and_limits_interaction_details(self):
         import subprocess
         from unittest.mock import patch
