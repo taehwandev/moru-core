@@ -19,7 +19,8 @@ import tempfile
 _BINARIES = ("moru-checkout-identity", "moru-native-launcher")
 _MANIFEST = "manifest.json"
 _MAX_BYTES = 32 * 1024 * 1024
-_MAX_MANIFEST = 128 * 1024
+# The per-source digest inventory alone exceeds 128 KiB on current builds.
+_MAX_MANIFEST = 256 * 1024
 
 
 def _host() -> dict[str, str]:
@@ -111,7 +112,9 @@ def _read_bundle(archive: Path) -> tuple[dict, dict[str, bytes]]:
                         or member.size < 0 or member.size >= _MAX_BYTES):
                     raise ValueError("unexpected or unsafe bundle member")
                 total += member.size
-                if total >= _MAX_BYTES or (member.name == _MANIFEST and member.size > _MAX_MANIFEST):
+                if member.name == _MANIFEST and member.size > _MAX_MANIFEST:
+                    raise ValueError("bundle manifest exceeds size limit")
+                if total >= _MAX_BYTES:
                     raise ValueError("bundle exceeds expanded size limit")
                 stream = bundle.extractfile(member)
                 if stream is None:
@@ -146,6 +149,8 @@ def pack_bundle(root: Path, archive: Path) -> dict:
                 "source_sha256": receipt.get("source_sha256"), "artifacts": artifacts}
     _validate_manifest(root, manifest, payloads)
     contents = {_MANIFEST: (json.dumps(manifest, sort_keys=True) + "\n").encode(), **payloads}
+    if len(contents[_MANIFEST]) > _MAX_MANIFEST:
+        raise ValueError("bundle manifest exceeds size limit")
     if sum(map(len, contents.values())) >= _MAX_BYTES:
         raise ValueError("bundle exceeds expanded size limit")
     archive = archive.absolute()

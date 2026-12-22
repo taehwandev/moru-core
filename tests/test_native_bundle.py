@@ -137,6 +137,23 @@ class NativeBundleTests(unittest.TestCase):
             self.rewrite([("manifest.json", data), *original[1:]])
             self.reject_preserving_target()
 
+    def test_current_source_inventory_round_trips_and_oversize_preserves_archive(self):
+        sources = bundle._sources(Path(__file__).resolve().parents[1])
+        receipt = self.source / ".moru/native/build.json"
+        receipt.write_text(json.dumps({**json.loads(receipt.read_bytes()), "source_sha256": sources}))
+        with patch.object(bundle, "_sources", return_value=sources):
+            bundle.pack_bundle(self.source, self.archive)
+            size = len(self.contents()[0][1])
+            with patch.object(bundle, "_MAX_MANIFEST", size):
+                bundle.pack_bundle(self.source, self.archive)
+                bundle.install_bundle(self.target, self.archive)
+            original = self.archive.read_bytes()
+            with patch.object(bundle, "_MAX_MANIFEST", size - 1):
+                with self.assertRaisesRegex(ValueError, "manifest exceeds"):
+                    bundle.pack_bundle(self.source, self.archive)
+                self.assertEqual(original, self.archive.read_bytes())
+                self.reject_preserving_target()
+
     def test_pack_refuses_stale_receipt_and_retains_existing_archive(self):
         original = self.archive.read_bytes()
         (self.source / "native/checkout-identity/Cargo.lock").write_text("changed")
