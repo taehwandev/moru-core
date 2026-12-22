@@ -658,6 +658,40 @@ class ReviewPacketTest(unittest.TestCase):
                 [names.index("D.run"), [22002, 22003]],
             ])
 
+    def test_interleaved_nested_calls_rank_the_first_visible_helper_per_owner(self):
+        import agent_review_packet_context as context
+
+        leaf = "task" * 30
+        source = ("class C:\n    def step(self): pass\n    def outer(self):\n"
+                  "        def step(): pass\n" +
+                  "".join("    " * (2 + n) + f"def inner{n}():\n" for n in range(5)) +
+                  "    " * 7 + f"self.step();{leaf}();" * 1600 +
+                  f"\n        early()\ndef {leaf}(): pass\ndef early(): pass\n")
+        self.assertLess(len(source.encode()), 256 * 1024)
+        index = context.ReviewContext.index(source)
+        names = [name for name in index if name != "C"]
+        changed = ["C.outer"]
+        for n in range(5):
+            changed.append(changed[-1] + f".inner{n}")
+        for order, expected in [(changed, ["early", "C.step", leaf, "C.outer.step"]),
+                                (changed[::-1], [leaf, "C.outer.step", "early", "C.step"])]:
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual(context.ReviewContext.helpers(index, order), expected)
+            slots = [names.index(name) for name in expected]
+            for reply in (slots, [names.index(changed[-1])], None):
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value={"helper_slots": reply}) as probe,
+                      patch.object(context, "_local_helpers", wraps=context._local_helpers) as fallback):
+                    self.assertEqual(context.ReviewContext.helpers(index, order), expected)
+                self.assertEqual(fallback.call_count, int(reply is not slots))
+                probe.assert_called_once()
+                request = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(request)), 1024 * 1024)
+                repeated_bytes = sum(len(request["call_targets"][slot][1])
+                                     for _, (start, end) in request["calls"]
+                                     for _, slot in request["events"][start:end])
+                self.assertGreater(repeated_bytes, 1024 * 1024)
+
     def test_nested_order_matches_breadth_first_across_owners_without_rewalking(self):
         import agent_review_packet_context as context
 

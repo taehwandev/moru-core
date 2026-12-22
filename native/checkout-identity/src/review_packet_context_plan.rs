@@ -179,32 +179,74 @@ impl ReviewPacketContextPlan {
         }
     }
 
+    // Each interval between consecutive endpoints belongs to exactly the
+    // same set of owners. For one target only the minimum (depth, preorder)
+    // can win in any of them. Keep receiver resolution out of this pass.
+    fn event_minima(
+        events: &[Value],
+        target_count: usize,
+        spans: &mut [(usize, usize, usize)],
+    ) -> Option<Vec<(usize, u64, usize)>> {
+        let mut offsets = std::collections::BTreeMap::from([(events.len(), 0)]);
+        for &(_, start, end) in spans.iter() {
+            if start > end || end > events.len() {
+                return None;
+            }
+            offsets.insert(start, 0);
+            offsets.insert(end, 0);
+        }
+        let mut indexed = Vec::new();
+        let mut start = 0;
+        for (&end, offset) in &mut offsets {
+            let mut first = HashMap::new();
+            for (i, event) in events[start..end].iter().enumerate() {
+                let [depth, target] = event.as_array()?.as_slice() else {
+                    return None;
+                };
+                let slot = usize::try_from(target.as_u64()?).ok()?;
+                if slot >= target_count {
+                    return None;
+                }
+                let rank = (depth.as_u64()?, start + i);
+                let best = first.entry(slot).or_insert(rank);
+                *best = (*best).min(rank);
+            }
+            indexed.extend(first.into_iter().map(|(slot, (depth, i))| (slot, depth, i)));
+            *offset = indexed.len();
+            start = end;
+        }
+        for (_, start, end) in spans {
+            *start = offsets[&*start];
+            *end = offsets[&*end];
+        }
+        Some(indexed)
+    }
+
     fn nested_helpers(
         groups: Vec<(usize, &[Value])>,
         available: &HashMap<(usize, &str), usize>,
         table: &[(bool, &str)],
         events: &[Value],
     ) -> Option<Value> {
-        let mut calls = Vec::with_capacity(events.len());
-        for event in events {
-            let [depth, target] = event.as_array()?.as_slice() else {
+        let mut spans = Vec::with_capacity(groups.len());
+        for (owner, span) in groups {
+            let [start, end] = span else {
                 return None;
             };
-            let (member, leaf) = *table.get(usize::try_from(target.as_u64()?).ok()?)?;
-            calls.push((depth.as_u64()?, member, leaf));
+            spans.push((
+                owner,
+                usize::try_from(start.as_u64()?).ok()?,
+                usize::try_from(end.as_u64()?).ok()?,
+            ));
         }
+        let calls = Self::event_minima(events, table.len(), &mut spans)?;
         // Spans overlap and many events can share a long target. Charge
         // repeated hashing against the same byte budget as the input.
         let mut remaining = 1024 * 1024usize;
         let mut first = HashMap::new();
-        for (order, (owner, span)) in groups.into_iter().enumerate() {
-            let [start, end] = span else {
-                return None;
-            };
-            let start = usize::try_from(start.as_u64()?).ok()?;
-            let end = usize::try_from(end.as_u64()?).ok()?;
-            let subtree = calls.get(start..end)?;
-            for (position, &(depth, member, leaf)) in subtree.iter().enumerate() {
+        for (order, (owner, start, end)) in spans.into_iter().enumerate() {
+            for &(slot, depth, position) in calls.get(start..end)? {
+                let (member, leaf) = table[slot];
                 remaining = remaining.checked_sub(leaf.len().max(1))?;
                 if member && owner == 0 {
                     continue;
@@ -381,6 +423,33 @@ mod tests {
         let mut expanded = payload;
         expanded["call_targets"][0][1] = json!("x".repeat(524288));
         assert!(ReviewPacketContextPlan::plan(&expanded).is_none());
+    }
+
+    #[test]
+    fn interleaved_targets_share_interval_minima_without_sharing_receivers() {
+        let leaf = "task".repeat(30);
+        let mut events: Vec<_> = (0..3200).map(|i| json!([8, i % 2])).collect();
+        events.extend([json!([7, 1]), json!([2, 2])]);
+        let mut request = json!({
+            "mode":"nested_helpers",
+            "func_keys":[[1,"outer"],[2,"inner"],[1,"step"],[2,"step"],[0,leaf],[0,"early"],
+                         [3,"a"],[4,"b"],[5,"c"],[6,"d"],[1,"empty"]],
+            "calls":[[0,[0,3202]],[1,[0,3200]],[6,[0,3200]],[7,[0,3200]],[8,[0,3200]],
+                     [9,[0,3200]],[10,[3202,3202]]],
+            "call_targets":[[true,"step"],[false,leaf],[false,"early"]],
+            "events":events
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&request),
+            Some(json!({"helper_slots":[5,4,2,3]}))
+        );
+        request["calls"] = json!([[1, [0, 3200]], [0, [0, 3202]]]);
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&request),
+            Some(json!({"helper_slots":[3,4,5,2]}))
+        );
+        request["events"][3100] = json!([1, 99]);
+        assert!(ReviewPacketContextPlan::plan(&request).is_none());
     }
 
     #[test]
