@@ -1199,6 +1199,51 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 send.return_value = {"rows": invalid}
                 self.assertEqual(verify.combine(results, code), expected)
 
+    def test_distinct_verdict_text_stays_local_and_reuses_only_matching_cuts(self):
+        statuses = ["unobserved", "pass", "fail"]
+        results = [dict(id=f"local-{i}", verdict=statuses[i % 3],
+                        reason=f"{i:04d}" + "봄" * (i % 603), claim=object()) for i in range(4096)]
+        code = {row["id"]: dict(verdict=statuses[(i // 3) % 3], reason="🧪" * 310, evidence="private.py:1")
+                for i, row in enumerate(results)}
+        results.extend([dict(results[4], claim=None), {"id": "missing"}])
+        expected = verify_judging._combine_reference(results, code)
+        plans = {}
+        shapes = []
+        for i, row in enumerate(results[:4096]):
+            source = code[row["id"]]
+            visual, other = row["verdict"], source["verdict"]
+            shape = (visual, other, min(600, len(row["reason"])), 310, 12)
+            shapes.append(list(shape))
+            winner = expected[i]["verdict"]
+            if winner != visual:
+                widths = [0, 0, 6, 310, 2, 12, 1]
+            elif winner != other:
+                widths = [9, shape[2], 0, 0, 0, 0, 0]
+            else:
+                widths = [9, shape[2], 9, 310, 2, 12, 1]
+            for j, width in enumerate(widths):
+                widths[j] = min(width, 600 - sum(widths[:j]))
+            plan = plans.setdefault(shape, dict(verdict=winner, take=widths, indices=[]))
+            plan["indices"].append(i)
+        rows = list(plans.values())
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as send:
+            with patch.object(verify_judging, "_combine_reference", side_effect=AssertionError):
+                actual = verify.combine(results, code)
+            self.assertEqual(actual, expected)
+            self.assertIs(actual[-1], results[-1])
+            self.assertIsNone(actual[-2]["claim"])
+            send.assert_called_once_with("--completion-probe", "page-verify-combine-verdicts", {"shapes": shapes})
+            self.assertLess(len(json.dumps(send.call_args.args[-1])), 400_000)
+            for invalid in (rows[:-1], rows[::-1], [dict(rows[0], indices=[0, 0]), *rows[1:]],
+                            [dict(rows[0], indices=[0, 1]), *rows[1:]], [dict(rows[0], verdict="pass"), *rows[1:]],
+                            [dict(rows[0], take=[9, 4, 9, 310, 2, 12, True]), *rows[1:]],
+                            [*rows[:-1], dict(rows[-1], take=[0] * 7)], None):
+                send.return_value = None if invalid is None else {"rows": invalid}
+                with patch.object(verify_judging, "_combine_reference", return_value=expected) as fallback:
+                    self.assertIs(verify.combine(results, code), expected)
+                    fallback.assert_called_once_with(results, code)
+        self.assertEqual(results[-3]["reason"][:4], "4095")
+
     def test_verdict_reconciliation_keeps_failure_precedence_and_both_winning_reasons(self):
         losing = {"id": "losing", "verdict": "pass", "reason": "saw success"}
         tied = {"id": "tied", "verdict": "fail", "reason": "incomplete", "basis": "contradicted"}
