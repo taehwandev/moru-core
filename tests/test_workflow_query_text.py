@@ -308,6 +308,37 @@ class WorkflowOfflineFileTests(unittest.TestCase):
         self.assertEqual(search._recover_markdown({"description": ""}, doc)[1:],
                          search._python_offline_fields("\n".join(source)))
 
+    def test_deferred_documents_share_index_text_without_losing_distinct_titles(self):
+        import workflow_search as search
+
+        prefix = "한" * 999 + " "
+        descriptions = [prefix + "ΟΣ", prefix + "ΟΣΑ"]
+        titles = [f"Doc {i}" for i in range(320)]
+        scores = [i - 1 + (8 if i % 2 == 0 else 0) for i in range(len(titles))]
+        indices = sorted(range(len(titles)), key=lambda i: -scores[i])[:3]
+        valid = {"scores": scores, "titles": titles, "ranked": [[i, []] for i in indices]}
+        replay = {"scores": scores, "titles": titles, "pending": [[318, [True, False, None, None]]]}
+        for reply in (valid, None, dict(valid, titles=titles[:-1]), replay):
+            rows = [({"path": f"{i:03}", "title": "", "score": i - 1,
+                      "description": descriptions[i % 2]}, "# " + title)
+                    for i, title in enumerate(titles)]
+            with (patch.object(search, "_legacy_search_rows", return_value=rows),
+                  patch.object(search.NativeProbe, "available", return_value=True),
+                  patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe,
+                  patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as local):
+                result = search._legacy_search_docs(Path("."), ["ος"], [], [], {}, 3)
+            self.assertEqual([(r["title"], r["score"]) for r in result],
+                             [(titles[i], scores[i]) for i in indices])
+            self.assertEqual(local.call_count, 0 if reply is valid else len(titles))
+            probe.assert_called_once()
+            query = probe.call_args.args[2]["deferred"]
+            self.assertLess(len(json.dumps(query)), 1024 * 1024)
+            self.assertEqual(query["field_pool"], [desc.lower() for desc in descriptions])
+            self.assertEqual(query["fields"], [(i, {"document": i, "description": i % 2})
+                                               for i in range(len(titles))])
+            self.assertEqual(query["document_pool"],
+                             [{"markdown": "# " + title, "description": ""} for title in titles])
+
     def test_shared_markdown_ranks_distinct_descriptions_and_recovers_one_title(self):
         import workflow_search as search
 

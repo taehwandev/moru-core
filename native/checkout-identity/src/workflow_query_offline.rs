@@ -575,6 +575,26 @@ mod tests {
     }
 
     #[test]
+    fn common_description_contributes_once_to_each_distinct_title() {
+        let mut input = json!({
+            "ordered_scores":[-1,3,5],"facet_slots":[],"limit":-1,
+            "deferred":{"raw":[["ος","x"],2],"expanded":[[],1],"partial_fields":true,
+                "field_pool":["ος"],
+                "document_pool":[{"markdown":"# X","description":""},
+                                 {"markdown":"# Y","description":""},
+                                 {"markdown":"# Z","description":""}],
+                "fields":[[0,{"document":0,"description":0}],[1,{"document":1,"description":0}],
+                          [2,{"document":2,"description":0}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"ranked":[[0,[]],[2,[]]],"scores":[13,11,13],"titles":["X","Y","Z"]})
+        );
+        input["deferred"]["fields"][2][1]["description"] = json!(1);
+        assert!(super::select(input).is_none());
+    }
+
+    #[test]
     fn shared_source_applies_each_description_once_and_keeps_one_pending_title() {
         let mut input = json!({
             "ordered_scores":[-1,2,3], "facet_slots":[], "limit":2,

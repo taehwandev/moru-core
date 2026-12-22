@@ -425,7 +425,10 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if isinstance(response, dict) else None
     if documents and type(selected) is dict and "pending" in selected:
-        return _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms, limit)
+        split = any(isinstance(row, dict) and "document" in row and "description" in row
+                    for _, row in payload["deferred"]["fields"])
+        return _resume_markdown_scores(selected, scored, deferred, documents, title_slots,
+                                       raw_terms, expanded_terms, limit, split_descriptions=split)
     if weighting:
         return _weighted_selection(selected, scored, documents, title_slots, limit)
     scores, titles = [], []
@@ -459,7 +462,8 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
     return None
 
 
-def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms, limit):
+def _resume_markdown_scores(selected, scored, deferred, documents, title_slots,
+                            raw_terms, expanded_terms, limit, *, split_descriptions):
     if "" in raw_terms or "" in expanded_terms:
         return
     ranked = set(selected) == {"fixed", "adjustable", "titles", "pending"}
@@ -468,7 +472,6 @@ def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, 
     titles, pending = selected["titles"], selected["pending"]
     slots = range(len(documents)) if title_slots is None else title_slots
     sources = dict(zip(slots, documents))
-    varied = {s for s, i in zip(slots, documents) if scored[i]["description"] != scored[sources[s]]["description"]}
     if (type(titles) is not list or len(titles) != len(sources) or any(type(t) is not str for t in titles)
             or type(pending) is not list or not pending):
         return
@@ -480,7 +483,9 @@ def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, 
         slot, fields = row
         if type(slot) is not int or slot <= previous or slot not in sources or not _pending_columns(fields):
             return
-        if fields[0] and slot in varied:
+        # Split descriptions were scored from pre-folded fields. No
+        # document can legitimately ask to replay that column.
+        if fields[0] and split_descriptions:
             return
         previous = slot
         unresolved[slot] = _pending_values(scored[sources[slot]]["description"], titles[slot], fields)
@@ -943,6 +948,8 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     batch = []
     retained = {}
     indexed = {}
+    descriptions = set()
+    reused = 0
     # Empty terms match even the blank description in a pooled document.
     # Keep the original per-description representation in that case.
     shareable = deferred is not None and "" not in raw_terms and "" not in expanded_terms
@@ -955,7 +962,9 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
             fields = _pending_values(item["description"], item["title"], fields["pending"])
             seen_final = True
         if isinstance(fields, str):
-            overhead = len(item["description"]) + 32
+            description = item["description"]
+            duplicate = description in descriptions
+            overhead = 32 if duplicate else len(description) + 32
             budget = _OFFLINE_BATCH_CHARS - held - size - overhead
             # Keep only the bounded index. A hash finds a candidate, never
             # proves equality. Segments omit text and cannot be witnesses.
@@ -967,7 +976,7 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
             else:
                 prepared = _rank_markdown(fields, budget) if deferred is not None else None
             # Only full sources already retained for ranking can cover a later
-            # copy. The row still pays for its own description and ordinal.
+            # copy. Each row still pays for its ordinal.
             if prepared is None and retained and budget >= 0 and fields in retained:
                 prepared = ({"shared": retained[fields]}, 0)
             if prepared is not None:
@@ -981,6 +990,15 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
                 elif shareable and ("lines" in document or "blocks" in document or "prefix_lines" in document):
                     indexed.setdefault((len(fields), hash(fields)), document)
                 held += size + overhead + cost
+                if shareable and description:
+                    if duplicate:
+                        reused += len(description)
+                    else:
+                        descriptions.add(description)
+                if held + reused > _OFFLINE_BATCH_CHARS:
+                    # Require pooling before serialization once the plain
+                    # rows would exceed retention. Keep the individual source.
+                    document = {"shared": _markdown_source(document)}
                 size = 0
                 deferred[index] = document
                 seen_final = True
@@ -1063,11 +1081,16 @@ def _pool_large_fields(payload, *, shared=False):
         if key == "rows":
             fields = (item["raw"].lower() for item in fields)
         indexed.append((base, [pool.setdefault(field, len(pool)) for field in fields]))
-    if len(sources) < len(documents) and "" not in query["raw"][0] and "" not in query["expanded"][0]:
+    descriptions = [desc for _, desc in document_ids if desc]
+    unique = set(descriptions)
+    split = len(sources) < len(documents) or len(unique) < len(descriptions)
+    if split and "" not in query["raw"][0] and "" not in query["expanded"][0]:
         # Score each Markdown source once. The separate description column
         # uses the same whole-field casing and pool as other deferred rows.
         slots = {source: i for i, source in enumerate(sources)}
-        pairs = [(slots[source], pool.setdefault(desc.lower(), len(pool))) for source, desc in document_ids]
+        lowered = {desc: desc.lower() for desc in unique}
+        lowered[""] = ""
+        pairs = [(slots[source], pool.setdefault(lowered[desc], len(pool))) for source, desc in document_ids]
         for _, ref in indexed:
             if isinstance(ref, dict):
                 ref["document"], ref["description"] = pairs[ref["document"]]
