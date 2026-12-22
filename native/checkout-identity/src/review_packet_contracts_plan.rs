@@ -199,8 +199,47 @@ impl<'a> LocalBindings<'a> {
         Some(nodes)
     }
 
+    fn prefix_positions(target: &'a Value, nodes: TargetNodes<'a>) -> Option<Vec<Option<usize>>> {
+        if target.as_object()?.len() != 3 || !target.pointer("/bindings/assigned")?.is_object() {
+            return None;
+        }
+        // Prefix zero starts a lookup. A result of zero denotes an assignment,
+        // which is a valid leaf but cannot serve as the root of another path.
+        let mut resolved = vec![Some(0)];
+        let mut names = HashSet::new();
+        for row in target.get("prefixes")?.as_array()? {
+            let [parent, token] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let parent = usize::try_from(parent.as_u64()?).ok()?;
+            let name = token.as_str()?;
+            if !names.contains(name) && name != names.len().to_string() {
+                return None;
+            }
+            names.insert(name);
+            let base = *resolved.get(parent)?;
+            let pos = base
+                .filter(|&p| parent == 0 || p != 0)
+                .and_then(|p| nodes.get(&(p, name)).copied().flatten());
+            resolved.push(pos);
+        }
+        let ends = target.get("ends")?.as_array()?;
+        if ends.is_empty() || nodes.keys().any(|(_, name)| !names.contains(name)) {
+            return None;
+        }
+        ends.iter()
+            .map(|end| {
+                let slot = usize::try_from(end.as_u64().filter(|&v| v > 0)?).ok()?;
+                resolved.get(slot).copied()
+            })
+            .collect()
+    }
+
     fn positions(target: &'a Value) -> Option<Vec<Option<usize>>> {
         let nodes = Self::target_nodes(target.get("bindings")?)?;
+        if target.get("prefixes").is_some() || target.get("ends").is_some() {
+            return Self::prefix_positions(target, nodes);
+        }
         let mut results = Vec::new();
         for symbol in target.get("symbols")?.as_array()? {
             let mut pos = Some(0);
@@ -763,6 +802,37 @@ mod tests {
         let mut forward = target;
         forward["bindings"]["sparse_tree"][0][2] = json!(1);
         assert!(LocalBindings::positions(&forward).is_none());
+    }
+
+    #[test]
+    fn shared_prefixes_distinguish_module_roots_from_assignments_and_missing_ancestors() {
+        let target = json!({"bindings":{
+            "sparse_tree":[[1,0,"0",1],[2,0,"1",2],[3,1,"2",1],[4,2,"2",1],[5,0,"2",1]],
+            "assigned":{"3":1}, "stored":{}, "imports":{}},
+            "prefixes":[[0,"0"],[0,"1"],[1,"2"],[2,"2"],[0,"3"],[5,"2"],[0,"2"]],
+            "ends":[3,4,1,5,6,7,3]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&json!({"targets":[target]})),
+            Some(json!({"positions":[[3,null,1,0,null,5,3]]}))
+        );
+        for bad in [
+            json!([3, "2"]),
+            json!([1, "4"]),
+            json!([false, "2"]),
+            json!([1, 2]),
+        ] {
+            let mut broken = target.clone();
+            broken["prefixes"][2] = bad;
+            assert!(LocalBindings::positions(&broken).is_none());
+        }
+        for bad in [json!(0), json!(8), json!(true), json!(-1)] {
+            let mut broken = target.clone();
+            broken["ends"][0] = bad;
+            assert!(LocalBindings::positions(&broken).is_none());
+        }
+        let mut mixed = target;
+        mixed["symbols"] = json!(["ambiguous"]);
+        assert!(LocalBindings::positions(&mixed).is_none());
     }
 
     #[test]

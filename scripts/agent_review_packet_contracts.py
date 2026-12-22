@@ -449,6 +449,29 @@ def _counted_target(target):
     return dict(target, bindings=bindings)
 
 
+def _prefix_target(target):
+    # Use module-local tokens for equality only. No path spelling or AST
+    # content needs to cross the probe for position lookup.
+    names, prefixes, ends = {}, {}, []
+    for symbol in target['symbols']:
+        parent = 0
+        for part in symbol.split('.'):
+            key = names.setdefault(part, str(len(names)))
+            parent = prefixes.setdefault((parent, key), len(prefixes) + 1)
+        ends.append(parent)
+    facts = target['bindings']
+    compact = {key: [names[name] for name in facts[key]] for key in ('assigned', 'stored', 'imports')}
+    # An omitted parent cannot match any part of a requested path. Keep
+    # original slots and every remaining collision, even for blocked paths.
+    connected, rows = {0}, []
+    for slot, parent, name in facts['sparse_tree']:
+        if parent in connected:
+            connected.add(slot)
+            rows.append((slot, parent, names[name]))
+    compact['sparse_tree'] = rows
+    return _counted_target(dict(bindings=compact, prefixes=list(prefixes), ends=ends))
+
+
 def _target_positions(targets):
     if not targets:
         return None
@@ -456,9 +479,12 @@ def _target_positions(targets):
     if len(json.dumps(payload)) > _PROBE_BYTES:
         payload = {'targets': [_sparse_target(row) for row in payload['targets']]}
         if len(json.dumps(payload)) > _PROBE_BYTES:
-            payload = {'targets': [_counted_target(row) for row in payload['targets']]}
+            sparse = payload['targets']
+            payload = {'targets': [_counted_target(row) for row in sparse]}
             if len(json.dumps(payload)) > _PROBE_BYTES:
-                return None
+                payload = {'targets': [_prefix_target(row) for row in sparse]}
+                if len(json.dumps(payload)) > _PROBE_BYTES:
+                    return None
     reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
     rows = reply['positions'] if isinstance(reply, dict) and set(reply) == {'positions'} else None
     if type(rows) is not list or len(rows) != len(targets):
