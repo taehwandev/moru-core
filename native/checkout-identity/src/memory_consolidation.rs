@@ -152,6 +152,34 @@ impl MemoryConsolidation {
         }
     }
 
+    // Both date indices and live ordering refer to the full input. Restore
+    // status-only slots in a single pass after binding each live id and link.
+    fn report_runs(mut rows: Vec<Value>, data: &Value) -> Option<Vec<Value>> {
+        let active = data.get("active")?;
+        let inactive = data.get("inactive")?.as_array()?;
+        if data.as_object()?.len() != 2 || !active.get("runs")?.is_array() {
+            return None;
+        }
+        MemoryRecall::restore_ranked_identifiers(active, &mut rows, 3)?;
+        let total = rows.len().checked_add(inactive.len())?;
+        let mut live = rows.into_iter();
+        let mut restored = Vec::with_capacity(total);
+        for gap in inactive {
+            let [offset, status] = gap.as_array()?.as_slice() else {
+                return None;
+            };
+            let offset = usize::try_from(offset.as_u64()?).ok()?;
+            let count = offset.checked_sub(restored.len())?;
+            if count > live.len() || !status.is_string() {
+                return None;
+            }
+            restored.extend(live.by_ref().take(count));
+            restored.push(status.clone());
+        }
+        restored.extend(live);
+        Some(restored)
+    }
+
     fn decoded_records(
         records: &[Value],
         bytes: Option<&Value>,
@@ -160,6 +188,11 @@ impl MemoryConsolidation {
         links: bool,
     ) -> Option<Vec<Value>> {
         let mut rows = records.to_vec();
+        if let (Some(data), None, true, false) = (bytes, chunks, review, links) {
+            if data.get("active").is_some() {
+                return Self::report_runs(rows, data);
+            }
+        }
         if let (Some(data), None, false, false) = (bytes, chunks, review, links) {
             // Standalone groups have no replacement column. Require exactly
             // one complete canonical id for every original text-slot row.

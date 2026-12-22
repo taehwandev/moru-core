@@ -10,7 +10,7 @@ import unicodedata
 from support.native_probe_transport import NativeProbe
 from support.native_memory import (_MEMORY_PACKET_BYTES, _bounded_text_table, _encode_ordered_ids,
                                    _oversized_ranking, _pack_identifier_chunks, _pack_identifier_column,
-                                   _share_profiles)
+                                   _share_profiles, _share_ranked_runs)
 from support import native_memory_upkeep as upkeep
 from support import native_memory_review as review
 
@@ -134,6 +134,17 @@ def _fit_group_identifiers(candidate):
         return False
     column.pop("records")
     candidate.update(column)
+    if _fit_group_text(candidate):
+        return True
+    if "review" not in candidate or "id_bytes" not in column:
+        return False
+    # Only the live profile and two text slots repeat. Keep every original
+    # identifier and link, and retain inactive positions for the date buckets.
+    active = {"records": packed, "id_bytes": column["id_bytes"]}
+    if not _share_ranked_runs(active):
+        return False
+    inactive = [[i, row] for i, row in enumerate(candidate["records"]) if type(row) is str]
+    candidate.update(records=active["records"], id_bytes={"active": active["id_bytes"], "inactive": inactive})
     return _fit_group_text(candidate)
 
 

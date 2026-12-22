@@ -79,6 +79,50 @@ fn chunked_ids_order_every_text_group_and_preserve_sparse_links() {
 }
 
 #[test]
+fn report_runs_restore_each_active_id_before_reinserting_retired_positions() {
+    let mut packet = plan_payload(json!([[0, 0, 1], [1, 0, 1]]));
+    packet["packed"] = json!(true);
+    // Identifiers two and one both replace zero. Zero has no predecessor.
+    packet["id_bytes"] = json!({
+        "active":{"ids":"AQAAAAAAAAACAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAA","runs":[2,1]},
+        "inactive":[[0,"retired"],[2,"retired"],[5,"retired"]]
+    });
+    packet["texts"] = json!(["one two", "Guide!"]);
+    packet["profiles"] = json!([
+        ["active", "task", "2026-11-17"],
+        ["pending", "all", "2026-11-16"]
+    ]);
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({
+            "review":{"live":[4,3,1],"expired":[4],"expiring":[3,1]},
+            "relations":{"duplicates":[[0,1,2]],"shared_sources":[[0,1,2]],
+                         "findings":[{"index":0,"replacements":[1,2]}]}
+        }))
+    );
+    for (path, bad) in [
+        ("/id_bytes/active/runs", json!([2, 2])),
+        ("/id_bytes/active/runs", json!([0, 3])),
+        ("/id_bytes/active/runs", json!([u64::MAX, 1])),
+        ("/id_bytes/inactive/1", json!([0, "retired"])),
+        ("/id_bytes/inactive/2", json!([6, "retired"])),
+        ("/id_bytes/inactive/0", json!([true, "retired"])),
+        ("/id_bytes/inactive/1", json!([2, "active"])),
+        ("/id_bytes/inactive/1", json!([2, {}])),
+        ("/id_bytes/inactive/1", json!([2, "retired", 1])),
+        ("/records/0", json!([0, 0, 2])),
+        ("/records/1", json!([0, 0, 1])),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    packet["id_bytes"]["extra"] = json!(false);
+    assert!(run(&packet).is_none());
+}
+
+#[test]
 fn binary_links_preserve_zero_parent_across_separate_index_spaces() {
     // 2 replaces 0, then 0 with no link.
     let ids = json!("AQAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAA");

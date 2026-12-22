@@ -18,6 +18,52 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_report_runs_keep_earlier_targets_status_gaps_and_both_index_spaces(self):
+        import base64
+        from support import native_memory_consolidation as owner
+
+        count = 40000
+        base = self.records()[0]
+        rows = [dict(base, id=f"{i:016x}", replaces="0"*16) for i in reversed(range(count))]
+        rows[-1].pop("replaces")
+        rows[-1].update(status="pending", review_on="2026-12-22", applies_when="only here")
+        gaps = [[0, "retired"], [13, "retired"], [count + 2, "retired"]]
+        for offset, status in gaps:
+            rows.insert(offset, {"status": status, "body": object()})
+        live = [i for i in reversed(range(len(rows))) if "id" in rows[i]]
+        positions = list(range(count))
+        response = {"review":{"live":live, "expired":[live[0]], "expiring":[]},
+                    "relations":{"duplicates":[positions], "shared_sources":[positions],
+                                 "findings":[{"index":0, "replacements":positions[1:]}]}}
+        self.assertLess(len(json.dumps(response, separators=(",", ":"))), 1024*1024-64)
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=response) as probe:
+            def plan():
+                return NativeMemoryConsolidation.report_plan(
+                    rows, date(2026, 12, 22), 14, memory.RECALLABLE_STATUSES, render_dates=True)
+            result, attempted = plan()
+            self.assertTrue(attempted)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([[0,0,1], [1,0,1]], packet["records"])
+            column = packet["id_bytes"]
+            self.assertEqual(gaps, column["inactive"])
+            self.assertEqual([count-1, 1], column["active"]["runs"])
+            encoded = column["active"]["ids"]["refs"]
+            refs = base64.b64decode(encoded + "==")
+            self.assertEqual(count * 4, len(refs))
+            self.assertEqual([2] * (count-1) + [0],
+                             [int.from_bytes(refs[i:i+2], "big") for i in range(2, len(refs), 4)])
+            selected, relations, _ = result
+            self.assertIs(rows[live[0]], selected[1][0])
+            self.assertEqual("only here", selected[1][0]["applies_when"])
+            self.assertEqual([rows[i]["id"] for i in live[1:]], relations[1][0][1])
+            self.assertIs(rows[live[-1]], relations[0][0][0][-1])
+            live[0] = 13
+            self.assertEqual((None, True), plan())
+
     def test_large_shared_text_projects_decisions_without_rebuilding_groups(self):
         from support.native_probe_transport import NativeProbe
 
