@@ -82,7 +82,7 @@ class TargetProtectionTests(unittest.TestCase):
                 evidence = base / "readonly.json"
                 evidence.write_text(json.dumps({"route": {"command": "analysis"}, "execution_mode": {"read_only": True}}))
                 for command in (close.replace("--record-only", ""), start + "\ntouch unsafe",
-                                f"{prefix} start --for leadreq-test --target /another"):
+                                f"{prefix} start --for leadreq-test --target ../another"):
                     with self.subTest(rejected=command):
                         self.assertIsNone(gate.hq_lead_effect(command, cwd=project))
                 with patch.object(gate, "session_evidence", return_value=evidence):
@@ -261,6 +261,8 @@ class TargetProtectionTests(unittest.TestCase):
             f"{prefix} delegate --for leadreq-test --to web --brief-file - --runtime claude{heredoc}",
             f"{prefix} hand --for leadreq-test --session s1 --brief-file -{heredoc}",
             f"{prefix} stop --run hqrun-test",
+            f"{prefix} start --for leadreq-test --runtime codex --brief-file note --target {shlex.quote(str(other))}",
+            f"{prefix} start --for leadreq-test --brief-file - --target=/another{heredoc}",
             *(f"{prefix} {action} {selector}" for action in ("land", "retire")
               for selector in ("--run hqrun-test", "--run-id hqrun-test", "--run-id=hqrun-test")),
             f"{prefix} land --run=hqrun-test --commit --keep-worktree",
@@ -317,7 +319,11 @@ class TargetProtectionTests(unittest.TestCase):
                 f"echo a | {base} --project {shlex.quote(str(other))}",
             )
         rejected += (
-            f"{prefix} start --for leadreq-test --runtime codex --brief-file note --target {shlex.quote(str(other))}",
+            f"{prefix} start --for leadreq-test --runtime codex --brief-file note --target ../other",
+            f"{prefix} start --for leadreq-test --brief-file note --target /a --target /b",
+            f"{prefix} start --for leadreq-test --brief-file note --target /a && touch x",
+            f"{prefix} start --for leadreq-test --brief-file note --target",
+            f"{prefix} intake --request-file note --target /a",
             f"{prefix} start --for leadreq-test --runtime codex --brief-file note --allow-raw-agents",
             f"{prefix} start --runtime shell --brief-file note",
             f"{prefix} stop --run hqrun-test --wait 1",

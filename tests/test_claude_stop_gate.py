@@ -121,6 +121,22 @@ class ClaudeStopGateTests(unittest.TestCase):
         self.assertTrue(_blocked(out))
         self.assertIn("finish", json.loads(out)["reason"])
 
+    def test_running_leader_is_not_asked_to_finish_edits_it_cannot_make(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            hq = project / ".moru" / "hq"
+            hq.mkdir()
+            owner = {"schema": 1, "kind": "leader", "state": "running", "sessionId": "moru-lead"}
+            payload = {"session_id": "s1", "cwd": str(project)}
+            for change, session, blocked in (({}, "moru-lead", False), ({}, "someone-else", True),
+                                             ({"state": "failed"}, "moru-lead", True)):
+                with self.subTest(change=change, session=session):
+                    (hq / "owner.json").write_text(json.dumps({**owner, **change}), encoding="utf-8")
+                    _record_edit(project, "s1")
+                    gate.blocked_marker(project, "s1").unlink(missing_ok=True)
+                    with patch.dict(os.environ, {"MORU_SESSION_ID": session}):
+                        self.assertEqual(blocked, _blocked(_decide(payload)[1]))
+
     def test_finish_from_another_session_does_not_release_the_stop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = _opt_in_project(Path(tmp))

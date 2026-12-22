@@ -35,14 +35,15 @@ _SHELL_EXPANSION = re.compile(r"[$`~*?\[\]{}!()\r\n]")
 _RUNTIMES = frozenset({"claude", "codex", "agy", "grok"})
 _EFFECTS = frozenset({"read", "local_write", "git_write", "external_write", "destructive"})
 _EFFECT_CHOICES = {"--requested-effect": _EFFECTS, "--approved-effect": _EFFECTS}
-# action: (flags, valued options, the option that may read stdin). `start --target` (another repository) and
-# `--allow-raw-agents` are deliberately absent.
+# action: (flags, valued options, the option that may read stdin). `--allow-raw-agents` is deliberately absent.
+# `start --target` only writes a request in the leader's own HQ folder: Moru Control decides whether the repository is in
+# scope, and the sub run gets its own worktree, preflight and effect approval there.
 _CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] = {
     "intake": (frozenset(), frozenset({"--request-file", "--title"}), "--request-file"),
     "start": (
         frozenset({"--terminal", "--madang-ticket", "--no-madang-ticket"}),
         frozenset({"--runtime", "--isolation", "--brief-file", "--budget", "--wait", "--for", "--command",
-                   "--model", *_EFFECT_CHOICES}),
+                   "--model", "--target", *_EFFECT_CHOICES}),
         "--brief-file",
     ),
     "followup": (
@@ -76,6 +77,10 @@ def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
         checked.append(token)
         index += 1
     if fed and not reads_stdin:
+        return None
+    targets = [args[i + 1] if arg == "--target" and i + 1 < len(args) else arg.partition("=")[2]
+               for i, arg in enumerate(args) if arg.partition("=")[0] == "--target"]
+    if len(targets) > 1 or any(not Path(target).is_absolute() for target in targets):
         return None
     choices = {"--runtime": _RUNTIMES, "--isolation": frozenset({"worktree", "readonly", "shared"}),
                **_EFFECT_CHOICES}

@@ -337,6 +337,20 @@ def _targeted_mailbox_reason(payload: dict, runtime: str) -> str:
         return ""
 
 
+def _is_running_leader(cwd: Path) -> bool:
+    """An HQ leader cannot edit: the pretool gate refuses it, and its sub runs review and finish their own work.
+
+    Its activity marker comes from delegation and status commands, so asking it to finish "unverified edits" names work
+    that does not exist.
+    """
+    try:
+        from moru_project_leader import leader_project
+
+        return leader_project(os.environ, cwd) is not None
+    except Exception:  # noqa: BLE001 - unknown means an ordinary session
+        return False
+
+
 def gate_enabled() -> bool:
     return os.environ.get("MORU_CLAUDE_STOP_GATE", "").strip() != "0"
 
@@ -359,6 +373,7 @@ def decide(payload: dict) -> int:
     if reason:
         return block(reason)
     cwd_root = find_project_root(cwd)
+    leader = _is_running_leader(cwd)
     for root in session_projects(session_id, cwd_root):
         cross_repo_age = None if (cwd_root is not None and root == cwd_root) else STALE_CROSS_REPO_EDIT_SECONDS
         from agent_stop_continuation import continuation_reason as work_continuation
@@ -372,6 +387,7 @@ def decide(payload: dict) -> int:
             return block(reason)
         if (
             signal_ready
+            and not leader
             and not payload.get("stop_hook_active")
             and not session_closed(root, session_id)
             and has_unreported_edits(root, session_id, max_age_seconds=cross_repo_age)
@@ -384,7 +400,7 @@ def decide(payload: dict) -> int:
         # Preserve the legacy once-per-stop guard after versioned handling.
         if payload.get("stop_hook_active"):
             continue
-        if session_closed(root, session_id):
+        if leader or session_closed(root, session_id):
             continue
         if not has_unreported_edits(root, session_id, max_age_seconds=cross_repo_age):
             continue

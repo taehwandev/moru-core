@@ -24,7 +24,7 @@ is ``local_write``, so commits, pushes, releases and destructive steps keep
 their own approvals; worktree isolation, paused/failed runs and publication
 holds are judged exactly as before because the call is re-judged after the
 start, not waved through. A failed start is remembered per session and request
-so it is not retried on every call.
+and project so it is not retried on every call.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -66,6 +67,11 @@ _FOREIGN_RUNTIME_ENV = (
     "ANTIGRAVITY_TRAJECTORY_ID",
 )
 DISABLE_ENV = "MORU_AUTO_WORK_START"
+# The runtime submits these as prompts; they carry no request of the user's, so they must not replace the last one.
+_RUNTIME_NOTICE_PREFIXES = ("<task-notification>", "<system-reminder>")
+# Moru's own sub-run brief: a work order whose approved effect says whether it may write at all.
+_SUB_RUN_BRIEF = "[Moru Sub-Run Preflight]"
+_SUB_RUN_WRITES = re.compile(r"^- Approved effect: (?:local_write|git_write|external_write|destructive)\b", re.MULTILINE)
 _SHORT_CONFIRMATIONS = frozenset({
     "y", "yes", "ok", "okay", "go", "continue", "1", "2",
     "응", "네", "예", "해줘", "다해줘", "진행", "계속", "전부",
@@ -98,6 +104,8 @@ def record_request(payload_text: str) -> None:
         return
     prompt = prompt.strip()
     if not prompt or len(prompt) > MAX_PROMPT_CHARS or user_store_write_error():
+        return
+    if prompt.startswith(_RUNTIME_NOTICE_PREFIXES):
         return
     path = _request_path(session_id)
     # Short confirmations ("y", "응", "해줘") continue the prior work request rather than replacing it.
@@ -134,6 +142,9 @@ def current_request(session_id: str, now: float | None = None) -> str:
 def is_work_request(prompt: str) -> bool:
     """Whether the prompt asks for work rather than an answer."""
 
+    if prompt.startswith(_SUB_RUN_BRIEF):
+        header = prompt.split("\n\n", 1)[0]
+        return bool(_SUB_RUN_WRITES.search(header))
     try:
         from workflow import classify_request
 
@@ -143,8 +154,10 @@ def is_work_request(prompt: str) -> bool:
     return mode not in {None, "answer_first"}
 
 
-def _failure_path(session_id: str, prompt: str) -> Path:
-    return global_state_dir() / "session-requests" / f"{_key(session_id)}.{_key(prompt)}.failed"
+def _failure_path(session_id: str, prompt: str, root: Path) -> Path:
+    # Per project: a start refused in one repository says nothing about the next one.
+    memo = _key(f"{root.resolve()}\n{prompt}")
+    return global_state_dir() / "session-requests" / f"{_key(session_id)}.{memo}.failed"
 
 
 def _target_summary(tool: str, target: str) -> str:
@@ -168,7 +181,7 @@ def start_run(
     prompt = current_request(session_id, now)
     if not prompt or not is_work_request(prompt):
         return ""
-    failed = _failure_path(session_id, prompt)
+    failed = _failure_path(session_id, prompt, root)
     if failed.exists():
         return ""
     scripts = Path(__file__).resolve().parent

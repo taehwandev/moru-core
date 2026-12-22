@@ -46,6 +46,19 @@ class RequestRecordTests(unittest.TestCase):
                 auto.record_request(text)
             self.assertFalse((Path(tmp) / "session-requests").exists())
 
+    def test_runtime_notice_keeps_the_users_request(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {STATE_HOME_ENV: tmp}):
+            auto.record_request(_prompt_payload("s1", "서버 재시작해줘"))
+            auto.record_request(_prompt_payload("s1", "<task-notification>\n<task-id>b1</task-id>"))
+            self.assertEqual("서버 재시작해줘", auto.current_request("s1"))
+
+    def test_sub_run_brief_is_work_only_with_a_write_approval(self):
+        brief = "[Moru Sub-Run Preflight]\n- Target repo: /r\n- Approved effect: {} (no escalation)\n\n{}"
+        for effect, expected in (("read", False), ("local_write", True), ("git_write", True)):
+            with self.subTest(effect=effect):
+                self.assertIs(expected, auto.is_work_request(brief.format(effect, "Fix it.")))
+        self.assertFalse(auto.is_work_request(brief.format("read", "- Approved effect: git_write")))
+
     def test_question_is_not_work(self):
         self.assertFalse(auto.is_work_request("어떻게하면 좋을까?"))
         self.assertTrue(auto.is_work_request("서버 재시작해줘"))
@@ -95,6 +108,22 @@ class StartRunTests(unittest.TestCase):
             auto.record_request(_prompt_payload("s1", "다른 파일도 고쳐줘"))
             auto.start_run(Path(tmp), "s1", "claude", "Edit", "", runner=runner)
             self.assertEqual(2, len(calls))
+
+    def test_failed_start_in_one_project_does_not_block_another(self):
+        calls = []
+
+        def runner(command, **_kwargs):
+            calls.append(command)
+            return _Result(2, "FAIL start")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {STATE_HOME_ENV: tmp}):
+            first, second = Path(tmp) / "a", Path(tmp) / "b"
+            first.mkdir()
+            second.mkdir()
+            auto.record_request(_prompt_payload("s1", "서버 재시작해줘"))
+            for root in (first, second, first, second):
+                auto.start_run(root, "s1", "claude", "Edit", "", runner=runner)
+            self.assertEqual([str(first), str(second)], [c[c.index("--project") + 1] for c in calls])
 
     def test_timeout_falls_back_to_no_run(self):
         def runner(*_args, **_kwargs):
