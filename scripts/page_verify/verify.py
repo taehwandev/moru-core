@@ -219,7 +219,7 @@ def _format_unverified_items(items: list[dict]) -> str:
 
 def _feedback_rows(results):
     """Keep pass details and unrelated checklist metadata out of feedback."""
-    rows, first = [], {}
+    rows = []
     for item in results:
         if type(item) is not dict or type(item.get("verdict")) is not str:
             return None
@@ -230,21 +230,98 @@ def _feedback_rows(results):
             if type(item.get("claim")) is not str or type(item.get("reason")) is not str:
                 return None
             row["claim"] = item["claim"]
-            reason = item["reason"]
-            origin = first.setdefault(reason, len(rows))
-            if origin != len(rows) and len(reason) >= 64:
-                row["reason_ref"] = origin
-            else:
-                row["reason"] = reason
+            row["reason"] = item["reason"]
         rows.append(row)
     return rows
+
+
+_FEEDBACK_FRAMES = {
+    "retry": (
+        "An independent check of the finished page in a real browser, against criteria derived from the original "
+        "request, found these items failing:",
+        "Not checked yet because a basic check failed",
+        "Fix the cause of each failing item in the project, rebuild so the built output reflects the fix, and "
+        "say in your final report what you changed and what you could not verify.",
+    ),
+    "final": (
+        "The independent check run after your fix still reports these items failing:",
+        "Not checked because a basic check was still failing",
+        "Do not call the page complete. State these plainly in your final report as not fixed, with what you "
+        "tried and what you could not verify.",
+    ),
+}
+
+
+def _bind_feedback(native, rows, bases, mode):
+    """Check the complete slot grammar before substituting arbitrary local literals once."""
+    if type(native) is not dict:
+        return None
+    skipped = [row["id"] for row, basis in zip(rows, bases) if basis == "unchecked"]
+    if mode:
+        if set(native) != {"text"} or type(native["text"]) is not str:
+            return None
+        if None not in bases:
+            return native if not native["text"] else None
+        head, note, end = _FEEDBACK_FRAMES[mode]
+        parts = native["text"].split("\n")
+        if len(parts) < 3 or parts[0] != head or parts[-1] != end:
+            return None
+        if skipped and parts[-2] != note + ": " + ", ".join(["\0"] * len(skipped)) + ".":
+            return None
+        lines = parts[1:-2] if skipped else parts[1:-1]
+    else:
+        if set(native) != {"lines", "unchecked"} or native["unchecked"] != ["\0"] * len(skipped):
+            return None
+        lines = native["lines"]
+    if type(lines) is not list or len(lines) + len(skipped) != len(rows):
+        return None
+    values = []
+    for row, basis in zip(rows, bases):
+        if basis == "unchecked":
+            continue
+        expected = ("- \0: \0 Could not be confirmed (\0); report this as unverified rather than claiming it passed."
+                    if basis == "unverified" else "- \0: \0 Observed: \0")
+        if lines[len(values)] != expected:
+            return None
+        values.append((row["id"], row["claim"], row["reason"]))
+    if mode:
+        literals = [text for triple in values for text in triple] + skipped
+        return {"text": native["text"].replace("\0", "{}").format(*literals)}
+    return {"lines": [line.replace("\0", "{}").format(*args) for line, args in zip(lines, values)],
+            "unchecked": skipped}
+
+
+def _request_feedback(rows, mode=None):
+    # Charge repeated output even when its wire representation is a short reference.
+    size = 0
+    for row in rows:
+        if type(row.get("id")) is not str or type(row.get("basis")) not in (str, type(None)):
+            return None
+        size += len(row["id"]) + len(row.get("basis") or "") + len(row.get("claim", ""))
+        size += len(row.get("reason", ""))
+    payload = {"message": mode} if mode else {}
+    if len(rows) <= 4096 and (len(rows) > 1024 or size > 64_000):
+        bases = [r.get("basis") if r.get("basis") in ("unchecked", "unverified") else None for r in rows]
+        payload["bases"] = bases
+        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", payload)
+        return _bind_feedback(native, rows, bases, mode)
+    # Only the literal protocol needs to intern long reasons. These rows are
+    # private projections, never the original checklist dictionaries.
+    first = {}
+    for i, row in enumerate(rows):
+        reason = row.get("reason", "")
+        if len(reason) >= 64 and (origin := first.setdefault(reason, i)) != i:
+            row["reason_ref"] = origin
+            del row["reason"]
+    payload["results"] = rows
+    return NativeProbe.request("--completion-probe", "page-verify-failure-lines", payload)
 
 
 def failing_lines(results: list[dict]) -> tuple[list[str], list[str]]:
     """Failing items as fix lines, and the ids that were never checked because a basic check failed."""
 
     if results and NativeProbe.available() and (rows := _feedback_rows(results)):
-        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {"results": rows})
+        native = _request_feedback(rows)
         if isinstance(native, dict) and set(native) == {"lines", "unchecked"} and all(
             type(values) is list and all(type(line) is str for line in values)
             for values in native.values()
@@ -286,9 +363,7 @@ def remaining_text(results: list[dict]) -> str:
 
 def _verifier_message(results: list[dict], mode: str) -> str:
     if results and NativeProbe.available() and (rows := _feedback_rows(results)):
-        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {
-            "results": rows, "message": mode,
-        })
+        native = _request_feedback(rows, mode)
         if (isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str
                 and bool(native["text"]) == any(_blocks_feedback(row) for row in rows)):
             return native["text"]
@@ -297,16 +372,9 @@ def _verifier_message(results: list[dict], mode: str) -> str:
     lines, unchecked = _reference_failing_lines(results)
     if not lines and not unchecked:
         return ""
-    if mode == "retry":
-        tail = f"\nNot checked yet because a basic check failed: {', '.join(unchecked)}." if unchecked else ""
-        return ("An independent check of the finished page in a real browser, against criteria derived from the original "
-                "request, found these items failing:\n" + "\n".join(lines) + tail +
-                "\nFix the cause of each failing item in the project, rebuild so the built output reflects the fix, and "
-                "say in your final report what you changed and what you could not verify.")
-    tail = f"\nNot checked because a basic check was still failing: {', '.join(unchecked)}." if unchecked else ""
-    return ("The independent check run after your fix still reports these items failing:\n" + "\n".join(lines) + tail +
-            "\nDo not call the page complete. State these plainly in your final report as not fixed, with what you "
-            "tried and what you could not verify.")
+    head, note, end = _FEEDBACK_FRAMES[mode]
+    tail = f"\n{note}: {', '.join(unchecked)}." if unchecked else ""
+    return head + "\n" + "\n".join(lines) + tail + "\n" + end
 
 
 def verify_project(project: Path, request: str, out: Path, *, viewport: str = "desktop", seconds: int = 75,
