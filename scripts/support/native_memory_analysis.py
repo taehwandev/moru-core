@@ -239,7 +239,20 @@ def _candidate_packet(scope, binding, rows):
                 cells.append(analysis)  # True for presence, None for opaque values.
         columns.append(cells)
     packet.update(scope=0, candidate_columns=True, records=columns)
+    if len(json.dumps({"unicode":unicodedata.unidata_version, **packet})) > _MEMORY_PACKET_BYTES:
+        _share_columns(packet)
     return packet
+
+
+def _share_columns(packet):
+    """Keep one position per input, including absent and opaque criteria."""
+    table = {}
+    order = [table.setdefault(tuple(row), len(table)) for row in packet["records"]]
+    if len(table) == len(order):
+        return
+    candidate = {"records":list(map(list, table)), "column_order":order}
+    if len(json.dumps({"unicode":unicodedata.unidata_version, **packet, **candidate})) <= _MEMORY_PACKET_BYTES:
+        packet.update(candidate)
 
 
 def _compact_bindings(packet):
@@ -270,6 +283,7 @@ def _output_columns(packet, rows):
               for i in range(len(_OUTPUT_FIELDS))]
     size = (4 * len(columns) * sum(widths) + 2) // 3
     if size + len(json.dumps({**header, "column_bytes": widths, "records": ""})) > _MEMORY_PACKET_BYTES:
+        _share_columns(packet)
         return
     raw = bytearray()
     for row in columns:
