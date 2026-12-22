@@ -350,16 +350,17 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
             return None
         # These rows may have been declined for a Unicode table mismatch.
         # Lower the whole field with the caller's tables before native scoring.
+        shared = any(isinstance(fields, dict) and "shared" in fields for fields in deferred.values())
         payload["deferred"] = {
             **_offline_terms(raw_terms, expanded_terms),
             **({"partial_fields": True, "rank_partial": True} if documents else {}),
             "fields": [
-                (i, {"markdown": fields, "description": scored[i]["description"]}
+                (i, {"markdown": _markdown_source(fields), "description": scored[i]["description"]}
                  if isinstance(fields, (str, dict)) else [s.lower() for s in fields])
                 for i, fields in deferred.items()
             ],
         }
-        title_slots = _pool_large_fields(payload)
+        title_slots = _pool_large_fields(payload, shared=shared)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if isinstance(response, dict) else None
     if documents and type(selected) is dict and "pending" in selected:
@@ -734,6 +735,10 @@ def _rank_markdown(text, budget):
     return text, len(text)
 
 
+def _markdown_source(document):
+    return document.get("shared", document) if isinstance(document, dict) else document
+
+
 def _recover_markdown(item, text):
     def indexed_lines(document):
         if isinstance(document["order"], str):
@@ -747,6 +752,7 @@ def _recover_markdown(item, text):
                 slot, count = entry
                 yield from repeat(document["lines"][slot], count)
 
+    text = _markdown_source(text)
     if isinstance(text, dict):
         text = "\n".join(text["segments"] if "segments" in text else indexed_lines(text))
     title, headings, body = _python_offline_fields(text)
@@ -762,6 +768,10 @@ def _pending_values(description, title, fields):
 def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     native = NativeProbe.available()
     batch = []
+    retained = {}
+    # Empty terms match even the blank description in a pooled document.
+    # Keep the original per-description representation in that case.
+    shareable = deferred is not None and "" not in raw_terms and "" not in expanded_terms
     size = held = 0
     seen_final = False
     for index, (item, fields) in enumerate(rows):
@@ -774,12 +784,18 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
             overhead = len(item["description"]) + 32
             budget = _OFFLINE_BATCH_CHARS - held - size - overhead
             prepared = _rank_markdown(fields, budget) if deferred is not None else None
+            # Only full sources already retained for ranking can cover a later
+            # copy. The row still pays for its own description and ordinal.
+            if prepared is None and retained and budget >= 0 and fields in retained:
+                prepared = ({"shared": retained[fields]}, 0)
             if prepared is not None:
                 # Flush older slots first to keep ordinal and budget accounting.
                 if batch:
                     yield from _hold_for_ranking(batch, index, deferred)
                     batch = []
                 document, cost = prepared
+                if shareable and isinstance(document, str):
+                    retained.setdefault(document, document)
                 held += size + overhead + cost
                 size = 0
                 deferred[index] = document
@@ -825,12 +841,13 @@ def _hold_for_ranking(batch, end, deferred):
         yield pending
 
 
-def _pool_large_fields(payload):
+def _pool_large_fields(payload, *, shared=False):
     # Escaped Unicode can exceed the probe limit inside the character budget.
     # Older scorers reject integer fields. Keep the original rows for fallback.
     query = payload.get("deferred", payload)
     key = "fields" if query is not payload else "rows"
-    if len(json.dumps(payload)) <= 1024 * 1024:
+    # Pool shared references before serialization, even for a small request.
+    if not shared and len(json.dumps(payload)) <= 1024 * 1024:
         return
     pool = {}
     document_ids, documents, title_slots = {}, [], []
