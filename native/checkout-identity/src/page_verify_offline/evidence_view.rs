@@ -23,6 +23,7 @@ pub(super) fn prepare(input: &Row) -> Option<Value> {
         || steps.is_empty()
         || steps.len() > 4096
         || samples.len() > 4096
+        || (!local && steps.iter().any(Value::is_array))
     {
         return None;
     }
@@ -62,7 +63,15 @@ fn sampling_rows(steps: &[Value], ids: &[Value]) -> Option<Vec<Value>> {
     let mut prefixes = vec![""];
     let mut rows = Vec::with_capacity(steps.len());
     for (step, id) in steps.iter().zip(ids) {
-        let text = match step.get("text")? {
+        let (label, content) = if let Some(parts) = step.as_array() {
+            let [label, _, content, _] = parts.as_slice() else {
+                return None;
+            };
+            (label.as_str()?, content)
+        } else {
+            (step.get("label")?.as_str()?, step.get("text")?)
+        };
+        let text = match content {
             Value::String(s) => s.as_str(),
             Value::Object(reference) if reference.len() == 1 => {
                 let source = usize::try_from(reference.get("excerpt")?.as_u64()?).ok()?;
@@ -84,9 +93,33 @@ fn sampling_rows(steps: &[Value], ids: &[Value]) -> Option<Vec<Value>> {
         } else {
             index.to_string()
         };
-        rows.push(json!({"label":step.get("label")?.as_str()?, "text":token}));
+        rows.push(json!({"label":label, "text":token}));
     }
     Some(rows)
+}
+
+#[test]
+fn shortened_labels_preserve_whole_row_membership_and_late_text_changes() {
+    let mut input = json!({"local_steps":[
+        ["initial-extr",0,"",null],["default-view",1,"+",null],
+        ["late-0123456",2,"+",null],["late-0123456",3,"+",null],
+        ["late-0123456",2,"+",null],["late-0123456",4,"+",null]
+    ], "text_ids":[0,1,2,2,2,3], "row_refs":[0,1,2,3,2,5],
+        "samples":[0,0,1], "include_images":true, "limit":4, "late_limit":2});
+    let result = prepare(input.as_object().unwrap()).unwrap();
+    assert_eq!(result["indices"], json!([1, 2, 4, 5]));
+    assert_eq!(result["timeline"], json!([0, 2]));
+    assert_eq!(result["frames"][4], json!(["- late-0123456 (2s): ", ""]));
+    input["row_refs"][5] = json!(2);
+    assert!(prepare(input.as_object().unwrap()).is_none());
+    input["row_refs"][5] = json!(5);
+    let rows = input
+        .as_object_mut()
+        .unwrap()
+        .remove("local_steps")
+        .unwrap();
+    input["steps"] = rows;
+    assert!(prepare(input.as_object().unwrap()).is_none());
 }
 
 fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {
