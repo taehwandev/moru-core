@@ -16,6 +16,61 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_many_chunk_references_preserve_original_order_costs_and_parent(self):
+        import base64
+        from support import native_memory_analysis as analysis
+        from support import native_memory_consolidation as groups
+        from support.native_probe_transport import NativeProbe
+
+        # Decimal indices overflow even with every four-character chunk shared.
+        prefix = "".join(f"{i:03x}한" for i in range(512)) * 115
+        binding = {"question": "Q", "context": "C"}
+        base = dict(scope="task", status="active", review_on="2099-01-01",
+                    body="retry", source="guide", analysis=binding)
+        rows = [dict(base, id=prefix + suffix) for suffix in ('😀"', "b", "a", "")]
+        rows.append(dict(base, id="0", replaces=rows[0]["id"]))
+        today = date(2026, 12, 22)
+        expected = source._recall_reference("task", today, rows, "retry")
+        indices = [rows.index(row) for row in expected]
+        outputs = [source._analysis_output_reference(row) for row in expected]
+        plans = [[size, list(item)[:-1]] for item, size in outputs]
+        lines = source._recall_lines_reference(Path("."), "task", records=rows, _selected=expected)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(analysis, "_encode_ordered_ids", side_effect=AssertionError("analysis sort")), \
+             patch.object(groups, "_encode_ordered_ids", side_effect=AssertionError("group sort")), \
+             patch.object(NativeProbe, "request") as probe:
+            probe.return_value = {"indices": indices}
+            self.assertEqual(expected, NativeMemory.recall("task", today, rows, "retry", "", ()))
+            probe.return_value = {"indices": indices, "plans": plans}
+            projected = []
+            self.assertEqual((expected, True), analysis.NativeMemoryAnalysis.shortlist(
+                "task", today, rows, binding, output_rows=projected))
+            self.assertEqual(outputs, [(row["item"], row["size"]) for row in projected])
+            probe.return_value = {"candidates": [4], "parent_indices": [0]}
+            self.assertEqual(lines, source.recall_lines(Path("."), "task", records=rows, request="retry"))
+            order = sorted(range(len(rows)), key=lambda i: rows[i]["id"])
+            probe.return_value = {"groups": [order]}
+            self.assertEqual(([[rows[i] for i in order]], True),
+                             groups.NativeMemoryConsolidation.raw_groups("shared-source-groups", rows))
+            self.assertEqual(["recall", "analysis-recall", "recall-context", "shared-source-text-groups"],
+                             [call.args[1] for call in probe.call_args_list])
+            for call in probe.call_args_list:
+                packet = call.args[2]
+                self.assertLessEqual(len(json.dumps(packet)), 1024 * 1024)
+                request = packet.get("ranking", packet)
+                table = request["id_chunks"]["binary"]
+                for row, cells in zip(rows, request["records"]):
+                    raw = base64.b64decode(cells[0] + "==")
+                    self.assertEqual(row["id"], "".join(table[int.from_bytes(raw[i:i+2], "big")]
+                                                        for i in range(0, len(raw), 2)))
+                if call.args[1] != "shared-source-text-groups":
+                    self.assertEqual(request["records"][0][0], request["records"][4][2])
+                    self.assertIsNone(request["records"][1][2])
+            probe.return_value = {"indices": [True]}
+            self.assertEqual(expected, source._recall(
+                Path("."), "task", today=today, records=rows, request="retry"))
+
     def test_distinct_unicode_pieces_preserve_ids_links_and_lazy_parent_without_sorting(self):
         import base64
         from support import native_memory_analysis as analysis

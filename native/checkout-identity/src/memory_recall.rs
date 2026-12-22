@@ -86,6 +86,15 @@ impl MemoryRecall {
         records: impl IntoIterator<Item = &'a mut Value>,
         columns: &[usize],
     ) -> Option<()> {
+        let binary = table.is_object();
+        let table = if binary {
+            if table.as_object()?.len() != 1 {
+                return None;
+            }
+            table.get("binary")?
+        } else {
+            table
+        };
         let decoded;
         let table = if let Some(encoded) = table.as_str() {
             decoded = Value::from(MemoryJson::utf8_texts(encoded, 4)?);
@@ -102,6 +111,14 @@ impl MemoryRecall {
                 (1..=4).contains(&length).then_some((text, length))
             })
             .collect::<Option<Vec<_>>>()?;
+        let width = match parts.len() {
+            0..=256 => 1,
+            257..=65536 => 2,
+            _ => 3,
+        };
+        // Retain the sender's minimum three ASCII bytes per reference
+        // even when the binary indices occupy fewer bytes on the wire.
+        let mut remaining: usize = 1024 * 1024 / 3;
         for row in records {
             let cells = row.as_array_mut()?;
             for &index in columns {
@@ -109,19 +126,42 @@ impl MemoryRecall {
                 if index == 2 && cell.is_null() {
                     continue;
                 }
-                let slots = cell.as_array()?;
-                let mut text = String::new();
-                for (pos, slot) in slots.iter().enumerate() {
-                    let &(part, length) = parts.get(usize::try_from(slot.as_u64()?).ok()?)?;
-                    if length != 4 && pos + 1 != slots.len() {
+                let text = if binary {
+                    let bytes = MemoryJson::base64_bytes(cell.as_str()?)?;
+                    if bytes.len() % width != 0 {
                         return None;
                     }
-                    text.push_str(part);
-                }
+                    remaining = remaining.checked_sub(bytes.len() / width)?;
+                    let slots = bytes.chunks_exact(width).map(|chunk| {
+                        Some(chunk.iter().fold(0usize, |n, &b| (n << 8) | usize::from(b)))
+                    });
+                    Self::chunk_text(&parts, slots)?
+                } else {
+                    let slots = cell
+                        .as_array()?
+                        .iter()
+                        .map(|v| usize::try_from(v.as_u64()?).ok());
+                    Self::chunk_text(&parts, slots)?
+                };
                 *cell = Value::String(text);
             }
         }
         Some(())
+    }
+
+    fn chunk_text(
+        parts: &[(&str, usize)],
+        mut slots: impl ExactSizeIterator<Item = Option<usize>>,
+    ) -> Option<String> {
+        let mut text = String::new();
+        while let Some(slot) = slots.next() {
+            let &(part, length) = parts.get(slot?)?;
+            if length != 4 && slots.len() != 0 {
+                return None;
+            }
+            text.push_str(part);
+        }
+        Some(text)
     }
 
     // Each pair uses one-based u16 slots in first-appearance order. Expand
@@ -555,6 +595,37 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn binary_chunk_slots_preserve_prefixes_empty_ids_and_durable_links() {
+    let mut parts: Vec<String> = (0..256).map(|i| format!("{i:04x}")).collect();
+    parts.push("한😀".into());
+    let packet = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],"id_chunks":{"binary":parts},
+        "records":[["AAABAA",0,null],["AAA",0,null],["",0,null],["AQA",1,"AAA"],["",0,null]]});
+    let run = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(run(&packet), Some(json!({"indices":[2,4,0]})));
+    let restored = MemoryRecall::ranking_packet(&packet).unwrap();
+    assert_eq!(restored["records"][0]["id"], "0000한😀");
+    assert_eq!(restored["records"][3]["replaces"], "0000");
+    for bad in [
+        json!("AA"),     // truncated u16
+        json!("AQE"),    // index 257
+        json!("AQAAAA"), // short nonfinal piece
+        json!("AAB"),    // noncanonical base64
+        json!([0]),
+        Value::Null,
+    ] {
+        let mut invalid = packet.clone();
+        invalid["records"][3][0] = bad;
+        assert!(run(&invalid).is_none());
+    }
+    let mut excessive = packet.clone();
+    excessive["id_chunks"] = json!({"binary":["abcd"]});
+    excessive["records"] = json!([["A".repeat(240000), 0, "A".repeat(240000)]]);
+    assert!(run(&excessive).is_none());
+}
 
 #[test]
 fn chunk_order_uses_unicode_text_and_preserves_duplicate_links() {
