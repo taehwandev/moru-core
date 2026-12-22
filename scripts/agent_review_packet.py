@@ -38,13 +38,19 @@ _GIT_ENV = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 
+def _probe_snapshots():
+    return (NativeProbe.available() and subprocess.run is _ORIG_SUBPROCESS_RUN
+            and "GIT_CONFIG_GLOBAL" not in _GIT_ENV)
+
+
+def _same_snapshot_environment():
+    return (all(v == _GIT_ENV.get(k) for k, v in os.environ.items()
+                if k.startswith("GIT_") and k != "GIT_PAGER")
+            and all(os.environ.get(k) == _GIT_ENV.get(k) for k in ("PATH", "HOME", "XDG_CONFIG_HOME")))
+
+
 def _native_guard_load(root, targets):
-    if (
-        not targets
-        or not NativeProbe.available()
-        or subprocess.run is not _ORIG_SUBPROCESS_RUN
-        or "GIT_CONFIG_GLOBAL" in _GIT_ENV
-    ):
+    if not targets or not _probe_snapshots():
         return None
     pending = [[label, rel] for label, rel in targets]
     loaded, head = {}, None
@@ -63,9 +69,7 @@ def _native_guard_load(root, targets):
             # This oversized path previously ran the full local disclosure
             # checks. Retain them before accepting any part of a split read,
             # and never mix snapshots under different Git environments.
-            if (any(k.startswith("GIT_") and k != "GIT_PAGER" and v != _GIT_ENV.get(k)
-                    for k, v in os.environ.items())
-                    or any(os.environ.get(k) != _GIT_ENV.get(k) for k in ("PATH", "HOME", "XDG_CONFIG_HOME"))):
+            if not _same_snapshot_environment():
                 return None
             for label, rel in targets:
                 _guard(root, label, rel)
@@ -678,13 +682,61 @@ def _fallback_groups(diffs, findings, sources, contracts, added_rows):
     return groups
 
 
+def _related_snapshot(reply, label, rel, head):
+    if not isinstance(reply, dict):
+        return None
+    if set(reply) == {"error"} and isinstance(reply["error"], str):
+        raise _PacketError(reply["error"])
+    contract = label == "local contract"
+    if set(reply) != ({"head", "entry", "current"} if contract else {"head", "entry"}) or reply["head"] != head:
+        return None
+    entry = reply["entry"]
+    if (not isinstance(entry, dict) or set(entry) != {"path", "status", "bytes", "sha256", "head_sha256"}
+            or entry["path"] != rel or type(entry["bytes"]) is not int or not 0 <= entry["bytes"] <= _MAX_SOURCE_BYTES):
+        return None
+    digest, prior = entry["sha256"], entry["head_sha256"]
+    for value in ([digest] if prior is None else [digest, prior]):
+        if type(value) is not str or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            return None
+    status = "added" if prior is None else "unchanged" if prior == digest else "modified"
+    if entry["status"] != status or (head is None and prior is not None):
+        return None
+    current = reply.get("current")
+    if contract:
+        if type(current) is not str or "\0" in current or current.count("\n") > 4096:
+            return None
+        try:
+            raw = current.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        if len(raw) + 3 == entry["bytes"]:
+            raw = b"\xef\xbb\xbf" + raw
+        elif current.startswith("\ufeff"):
+            return None
+        if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != digest:
+            return None
+    # Neither consumer diffs these related files. Findings only use the entry.
+    return entry, current, None, None
+
+
+def _load_related(root, label, rel, head):
+    _guard(root, label, rel)
+    if _probe_snapshots() and _same_snapshot_environment():
+        reply = NativeProbe.request("--completion-probe", "review-packet-guard-load", {
+            "project": root, "targets": [[label, rel]], "head": head, "head_pinned": True,
+            "related": label})
+        snapshot = _related_snapshot(reply, label, rel, head)
+        if snapshot is not None:
+            return snapshot
+    return _load(root, rel, head)
+
+
 def _collect_contracts(root, head, loaded, files, selections, combined_diff):
     def read(rel):
         if rel not in loaded:
             if len(loaded) >= 50:
                 raise _PacketError('contract source budget exceeded')
-            _guard(root, 'local contract', rel)
-            loaded[rel] = _load(root, rel, head)
+            loaded[rel] = _load_related(root, 'local contract', rel, head)
             files.append(dict(loaded[rel][0], role='contract'))
         _, text, _, reason = loaded[rel]
         if text is None or reason:
@@ -745,8 +797,7 @@ def _packet_findings(root, head, loaded, files, raw_findings, diff_paths):
             omissions.append(_omit("finding_source", rel, "source_file_budget"))
             return {"status": "unverified_file"}
         try:
-            _guard(root, "finding", rel)
-            loaded[rel] = _load(root, rel, head)
+            loaded[rel] = _load_related(root, "finding", rel, head)
             files.append(dict(loaded[rel][0], role="finding"))
             return loaded[rel][0]
         except _PacketError:

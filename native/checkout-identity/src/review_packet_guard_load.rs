@@ -18,6 +18,9 @@ use std::{
 #[path = "review_snapshot_prefix.rs"]
 mod snapshot_prefix;
 
+#[path = "review_related_snapshot.rs"]
+mod related_snapshot;
+
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_FIELD: usize = 300;
 const MAX_REPLY_BYTES: usize = 900 * 1024;
@@ -60,6 +63,19 @@ impl ReviewPacketGuardLoad {
                 Err(msg) => return Some(Self::err(&msg)),
             },
         };
+        if let Some(role) = payload.get("related") {
+            let &[(label, rel)] = parsed_targets.as_slice() else { return None };
+            if role.as_str()? != label || !matches!(label, "local contract" | "finding")
+                || !payload.get("head_pinned")?.as_bool()?
+                || !(payload.get("head")?.is_null() || payload.get("head")?.is_string())
+            {
+                return None;
+            }
+            return match Self::load_one(&root, rel, head.as_deref()) {
+                Ok(item) => related_snapshot::related(label, head.as_deref(), item),
+                Err(error) => Some(Self::err(&error)),
+            };
+        }
         // Only group replies after every target has passed the same guard.
         snapshot_prefix::collect(
             &parsed_targets,

@@ -16,6 +16,87 @@ class AssemblyTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_related_snapshots_share_approved_entries_across_contracts_and_findings(self):
+        packet = fixture.packet_module
+        root = os.path.realpath(self.root)
+        self.write("fixtures.py", "\ufeff" + fixture.FIXTURE + "# 확인\n")
+        with patch.object(NativeProbe, "available", return_value=False):
+            head, results = packet._guard_and_load_targets(
+                root, [("source", "fixtures.py"), ("source", "notes.txt")])
+        contract, finding = results["fixtures.py"], results["notes.txt"]
+        loaded, files = {}, []
+
+        def contracts(project, sources, read, **options):
+            self.assertEqual(read("fixtures.py"), contract[1])
+            self.assertEqual(read("fixtures.py"), contract[1])
+            return [], []
+
+        def findings(project, raw, read, **options):
+            return [read("fixtures.py"), read("notes.txt"), read("notes.txt")], None
+
+        replies = [dict(head=head, entry=contract[0], current=contract[1]),
+                   dict(head=head, entry=finding[0])]
+        with (patch.dict(os.environ, dict(packet._GIT_ENV, MORU_LAUNCHER_BACKEND="python"), clear=True),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", side_effect=replies) as probe,
+              patch.object(packet, "_load", side_effect=AssertionError("loaded twice")),
+              patch.object(packet._Contracts, "collect_many", side_effect=contracts),
+              patch.object(packet, "collect_packet_findings", side_effect=findings)):
+            packet._collect_contracts(root, head, loaded, files, {}, False)
+            rows, _, gaps = packet._packet_findings(root, head, loaded, files, ["issue"], set())
+        self.assertEqual(gaps, [])
+        self.assertEqual(rows, [contract[0], finding[0], finding[0]])
+        self.assertEqual(files, [dict(contract[0], role="contract"), dict(finding[0], role="finding")])
+        self.assertEqual(probe.call_count, 2)
+        for call, label, path in zip(probe.call_args_list, ("local contract", "finding"), results):
+            self.assertEqual(call.args, ("--completion-probe", "review-packet-guard-load", {
+                "project": root, "targets": [[label, path]], "head": head, "head_pinned": True,
+                "related": label}))
+
+    def test_related_snapshot_preserves_guards_and_falls_back_on_malformed_or_stale_content(self):
+        packet = fixture.packet_module
+        root = os.path.realpath(self.root)
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = packet._load(root, "fixtures.py", None)
+        entry, text = expected[:2]
+        reply = dict(head=None, entry=entry, current=text)
+        args = root, "local contract", "fixtures.py", None
+        with (patch.dict(os.environ, dict(packet._GIT_ENV, MORU_LAUNCHER_BACKEND="python"), clear=True),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request") as probe,
+              patch.object(packet, "_load", return_value=expected) as local):
+            for path in ("link.py", ".env", "ignored.txt", "untracked.py", "../outside/secret.py"):
+                with self.assertRaises(ValueError):
+                    packet._load_related(root, "local contract", path, None)
+            probe.assert_not_called()
+            local.assert_not_called()
+            probe.return_value = reply
+            self.assertEqual(packet._load_related(*args)[:2], expected[:2])
+            self.assertIsNone(probe.call_args.args[2]["head"])
+            self.assertIs(probe.call_args.args[2]["head_pinned"], True)
+            local.assert_not_called()
+            probe.return_value = {"error": "refused"}
+            with self.assertRaisesRegex(ValueError, "refused"):
+                packet._load_related(*args)
+            local.assert_not_called()
+            bom = "\ufeff" + text
+            undecoded = dict(reply, current=bom, entry=dict(entry, bytes=len(bom.encode()),
+                                                            sha256=hashlib.sha256(bom.encode()).hexdigest()))
+            for bad in (None, undecoded, dict(reply, head="b"*40), dict(reply, entry=dict(entry, path="app.py")),
+                        dict(reply, current=text.upper()), dict(reply, current=None),
+                        dict(reply, entry=dict(entry, bytes=True)), dict(reply, previous=""),
+                        dict(reply, entry=dict(entry, head_sha256="e"*64)),
+                        dict(reply, entry=dict(entry, status="unchanged")), {"loaded": {}, "head": None}):
+                probe.return_value = bad
+                self.assertEqual(packet._load_related(*args), expected)
+                local.assert_called_once_with(root, "fixtures.py", None)
+                local.reset_mock()
+            probe.reset_mock()
+            with patch.dict(os.environ, {"GIT_DIR": "different"}):
+                self.assertEqual(packet._load_related(*args), expected)
+            probe.assert_not_called()
+            local.assert_called_once_with(root, "fixtures.py", None)
+
     def test_snapshot_prefix_keeps_recorded_baseline_and_discards_partial_results(self):
         packet = fixture.packet_module
         root = os.path.realpath(self.root)
