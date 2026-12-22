@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn replacement_columns_keep_tied_duplicate_targets_and_missing_positions() {
+    // 3 -> 0, 0, 1 -> 0, 0 -> 3, 1 -> 0, 4 -> 5 (dangling).
+    let column = "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAADAQAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAQAAAAAAAAABQ";
+    let mut input = packet(json!({"id_bytes":column}));
+    assert_eq!(
+        MemoryUpkeep::evaluate("upkeep-replacements", &input),
+        Some(json!({"members":[[3],[2,4,0],[],[2,4,0],[],[]],"count":3}))
+    );
+    assert!(MemoryUpkeep::evaluate("upkeep-live", &input).is_none());
+    for bad in [
+        json!(""),
+        json!("AgAAAAAAAAAA"),
+        json!(&column[..column.len() - 2]),
+        json!({"by_row":"AAAAAAAAAAA","targets":"AAAC"}),
+    ] {
+        input["records"]["id_bytes"] = bad;
+        assert!(MemoryUpkeep::evaluate("upkeep-replacements", &input).is_none());
+    }
+    let duplicate = json!({"id":"a","replaces":"a"});
+    assert!(MemoryUpkeep::link_results(std::iter::repeat(&duplicate).take(800), true).is_none());
+}
+
+#[test]
 fn replacement_order_is_stable_for_ties_and_unsorted_input() {
     for (ids, expected) in [(["a", "a", "z"], [1, 2, 3]), (["z", "a", "a"], [2, 3, 1])] {
         let mut rows = vec![json!({"id":"old"})];

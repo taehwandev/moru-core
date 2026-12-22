@@ -331,29 +331,46 @@ impl MemoryRecall {
         Self::restore_stream(&Self::identifier_stream(encoded)?, records)
     }
 
-    fn restore_stream<'a>(
-        mut stream: &[u8],
-        records: impl IntoIterator<Item = &'a mut Value>,
-    ) -> Option<()> {
+    fn next_identifiers(stream: &mut &[u8]) -> Option<(Value, Value)> {
         fn next_id(stream: &mut &[u8]) -> Option<Value> {
             let id = u64::from_be_bytes(stream.get(..8)?.try_into().ok()?);
             *stream = &stream[8..];
             Some(Value::String(format!("{id:016x}")))
         }
+        let (&linked, rest) = stream.split_first()?;
+        *stream = rest;
+        let id = next_id(stream)?;
+        let link = match linked {
+            0 => Value::Null,
+            1 => next_id(stream)?,
+            _ => return None,
+        };
+        Some((id, link))
+    }
 
+    // Standalone replacement queries have no other columns. Only complete
+    // identifier pairs in the validated stream can create an output row.
+    pub(super) fn replacement_rows(encoded: &Value) -> Option<Vec<Value>> {
+        let bytes = Self::identifier_stream(encoded)?;
+        let mut stream = bytes.as_slice();
+        let mut rows = Vec::new();
+        while !stream.is_empty() {
+            let (id, link) = Self::next_identifiers(&mut stream)?;
+            rows.push(json!({"id":id,"replaces":link}));
+        }
+        (!rows.is_empty()).then_some(rows)
+    }
+
+    fn restore_stream<'a>(
+        mut stream: &[u8],
+        records: impl IntoIterator<Item = &'a mut Value>,
+    ) -> Option<()> {
         for row in records {
             let cells = row.as_array_mut()?;
             if cells.is_empty() {
                 return None;
             }
-            let (&linked, rest) = stream.split_first()?;
-            stream = rest;
-            let id = next_id(&mut stream)?;
-            let link = match linked {
-                0 => Value::Null,
-                1 => next_id(&mut stream)?,
-                _ => return None,
-            };
+            let (id, link) = Self::next_identifiers(&mut stream)?;
             cells.insert(0, id);
             cells.insert(2, link);
         }

@@ -1,13 +1,38 @@
-"""Owner: NativeMemoryUpkeep; allowed: stdlib/NativeProbe and supplied callbacks.
+"""Owner: NativeMemoryUpkeep; allowed: stdlib/NativeProbe, memory wire helpers and supplied callbacks.
 Forbidden: aggregation, sorting decisions, store IO/writes/providers.
 Callers/tests: consolidation helpers and native upkeep parity tests.
 """
 from datetime import date
+import json
 import unicodedata
 
+from support.native_memory import _MEMORY_PACKET_BYTES, _oversized_ranking, _pack_identifier_column
 from support.native_probe_transport import NativeProbe
 
 _COUNTS = ("expired", "exact_duplicates", "shared_source", "unfinished")
+
+
+def _replacement_column(packet):
+    # Use the same id/profile/link layout as ranking, with no profile to send.
+    rows = packet["records"]
+    column = {"records":[[row["id"], None, row["replaces"]] for row in rows]}
+    if not _pack_identifier_column(column):
+        return None
+    packet["records"] = {"id_bytes":column["id_bytes"]}
+    if len(json.dumps(packet)) > _MEMORY_PACKET_BYTES:
+        return None
+    result = NativeProbe.request("--memory-probe", "upkeep-replacements", packet)
+    if (type(result) is not dict or set(result) != {"members","count"}
+            or type(result["count"]) is not int or type(result["members"]) is not list
+            or len(result["members"]) != len(rows)):
+        return None
+    findings = []
+    for i, members in enumerate(result["members"]):
+        if type(members) is not list:
+            return None
+        if members:
+            findings.append({"index":i,"replacements":members})
+    return {"findings":findings} if len(findings) == result["count"] else None
 
 
 class NativeMemoryUpkeep:
@@ -21,8 +46,10 @@ class NativeMemoryUpkeep:
     @staticmethod
     def _request(operation, rows, **fields):
         try:
-            return NativeProbe.request("--memory-probe", operation,
-                {"unicode":unicodedata.unidata_version, "records":rows, **fields})
+            packet = {"unicode":unicodedata.unidata_version, "records":rows, **fields}
+            if operation == "upkeep-replacements" and _oversized_ranking(packet):
+                return _replacement_column(packet)
+            return NativeProbe.request("--memory-probe", operation, packet)
         except (OSError, ValueError, RuntimeError):
             return None
 

@@ -25,6 +25,59 @@ from support.native_probe_transport import NativeProbe
 TODAY = date(2026, 11, 13)
 
 
+class ReplacementColumnTests(unittest.TestCase):
+    def chain(self, count):
+        return [dict(id=f"{i:016x}",replaces=f"{i-1:016x}" if i else None,
+                     scope="task",body="entry",source="docs",review_on="2099-01-01")
+                for i in reversed(range(count))]
+
+    def test_standalone_unsorted_chain_keeps_forks_gaps_and_zero_id_in_one_request(self):
+        import base64
+
+        rows = self.chain(68000)
+        rows[1]["replaces"] = rows[3]["id"]
+        rows[3]["applies_when"] = object()
+        original = source._unfinished_replacements_reference(rows)
+        members = [[]] + [[i-1] for i in range(1,len(rows))]
+        members[2], members[3] = [], [2,1]
+        wire = json.dumps({"schema_version":1, "result":{"members":members,"count":len(original)}},
+                          separators=(",",":")).encode()
+        reply = NativeProbe._result(wire)
+        self.assertIsNotNone(reply)
+        with patch.object(NativeProbe,"request",return_value=reply) as probe, \
+             patch.object(source,"_unfinished_replacements_reference",side_effect=AssertionError("regrouped links")):
+            actual = source._unfinished_replacements(rows)
+        probe.assert_called_once()
+        self.assertEqual(original, actual)
+        self.assertIs(rows[3]["applies_when"],actual[1]["applies_when"])
+        packet = probe.call_args.args[2]
+        self.assertLessEqual(len(json.dumps(packet)),1024*1024)
+        column = packet["records"]["id_bytes"]
+        ids, links = (base64.b64decode(column[k]+"===") for k in ("by_row","targets"))
+        self.assertEqual(len(rows)*8,len(ids))
+        self.assertEqual(len(rows)*3,len(links))
+        for i,row in enumerate(rows):
+            self.assertEqual(row["id"],ids[8*i:8*i+8].hex())
+            target = int.from_bytes(links[3*i:3*i+3],"big")
+            self.assertEqual(row["replaces"],rows[target-1]["id"] if target else None)
+
+    def test_corrupt_member_columns_fall_back_without_partial_evidence(self):
+        rows = self.chain(18000)
+        members = [[]] + [[i-1] for i in range(1,len(rows))]
+        good = {"members":members,"count":len(rows)-1}
+        for reply in (None,dict(good,extra=1),dict(good,count=True),dict(good,count=len(rows)),
+                      dict(good,members=members[:-1]),dict(good,members=None),
+                      *(dict(good,members=[[],bad,*members[2:]]) for bad in (None,False,[False],[0,0],[2],[-1]))):
+            with patch.object(NativeProbe,"request",return_value=reply) as probe, \
+                 patch.object(source,"_unfinished_replacements_reference",return_value=["legacy"]) as legacy:
+                self.assertEqual(["legacy"],source._unfinished_replacements(rows))
+                legacy.assert_called_once_with(rows)
+                probe.assert_called_once()
+                self.assertIn("id_bytes",probe.call_args.args[2]["records"])
+        with patch.object(NativeProbe,"request",side_effect=AssertionError("over limit")):
+            self.assertIsNone(NativeMemoryUpkeep.replacements(self.chain(80000)))
+
+
 class NativeMemoryUpkeepTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="native-memory-upkeep-")

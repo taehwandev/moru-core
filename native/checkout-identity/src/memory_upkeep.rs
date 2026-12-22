@@ -1,7 +1,12 @@
-//! owner: MemoryUpkeep; allowed imports: std collections, serde_json, MemoryTerms, MemoryRecord, MemoryJson;
+//! owner: MemoryUpkeep; allowed imports: std collections, serde_json, MemoryTerms, MemoryRecord, MemoryJson, MemoryRecall identifiers;
 //! forbidden imports: IO, process, store, writes, providers, clock, authority;
 //! callers/tests: MemoryProcess and memory_upkeep_tests; verification: source parity.
-use crate::{memory_json::MemoryJson, memory_record::MemoryRecord, memory_terms::MemoryTerms};
+use crate::{
+    memory_json::{MemoryJson, PROJECTION_BYTES},
+    memory_recall::MemoryRecall,
+    memory_record::MemoryRecord,
+    memory_terms::MemoryTerms,
+};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -55,7 +60,23 @@ impl MemoryUpkeep {
             Some(Value::Bool(true)) => true,
             _ => return None,
         };
-        let records = object.get("records")?.as_array()?;
+        let records = object.get("records")?;
+        if operation == "upkeep-replacements" && object.len() == 2 && records.is_object() {
+            if records.as_object()?.len() != 1 {
+                return None;
+            }
+            let rows = MemoryRecall::replacement_rows(records.get("id_bytes")?)?;
+            let members = Self::link_results(rows.iter(), true)?;
+            let count = members
+                .as_array()?
+                .iter()
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                .count();
+            let mut result = json!({"count":count});
+            result["members"] = members;
+            return MemoryJson::projection_fits(&result).then_some(result);
+        }
+        let records = records.as_array()?;
         let texts = object.get("texts");
         if texts.is_some()
             && (operation != "upkeep-startup-text" || !object.contains_key("statuses"))
@@ -141,6 +162,10 @@ impl MemoryUpkeep {
     }
 
     pub(crate) fn linked_rows<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
+        Self::link_results(records, false)
+    }
+
+    fn link_results<'a>(records: impl Iterator<Item = &'a Value>, column: bool) -> Option<Value> {
         let mut ids = Vec::with_capacity(records.size_hint().0);
         let mut links: HashMap<&str, Vec<usize>> = HashMap::new();
         for (index, row) in records.enumerate() {
@@ -151,7 +176,7 @@ impl MemoryUpkeep {
                 }
             }
         }
-        if links.is_empty() {
+        if links.is_empty() && !column {
             return Some(Value::Array(Vec::new()));
         }
         // Consolidation passes live rows in id order, so each link list is
@@ -162,9 +187,19 @@ impl MemoryUpkeep {
             }
         }
         let mut findings = Vec::new();
+        // Duplicate targets repeat the same fork. Each member needs at
+        // least one digit and a separator, even in the shortest projection.
+        let mut remaining = PROJECTION_BYTES / 2;
         for (index, id) in ids.iter().enumerate() {
             if let Some(members) = links.get(*id) {
-                findings.push(json!({"index":index,"replacements":members}));
+                remaining = remaining.checked_sub(members.len())?;
+                findings.push(if column {
+                    json!(members)
+                } else {
+                    json!({"index":index,"replacements":members})
+                });
+            } else if column {
+                findings.push(Value::Array(Vec::new()));
             }
         }
         Some(Value::Array(findings))
