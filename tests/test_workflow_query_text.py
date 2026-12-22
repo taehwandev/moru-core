@@ -440,6 +440,44 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                     restored = "\n".join(row["markdown"]["segments"])
                     self.assertEqual(search._python_offline_fields(restored), search._python_offline_fields(texts[i]))
 
+    def test_declined_text_batch_moves_extraction_and_scoring_into_selection(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "missing.md", "b.md")]
+            paths[0][1].write_bytes(b"# One\r\nprivate\xff")
+            paths[2][1].write_text("---\n# One\n---\n# 한\n## One\nprivate", encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={"a.md": "One"}))
+            args = (root, ["one"], ["private"], [], {"a.md": -3}, -1)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in expected], [("One", 12)])
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            valid = {"ranked": [[0, []]], "titles": ["One", "한"], "scores": [12, 5]}
+            for extracted in (None, {"scored": [["stale", 99], None]}, {"fields": []}):
+                for reply in (valid, None, dict(valid, titles=["stale"]), dict(valid, scores=[True, 5])):
+                    def respond(_, operation, payload):
+                        if operation == "extract-offline":
+                            return extracted
+                        if operation == "select-offline":
+                            return {"selected": reply}
+
+                    with (patch.object(search.NativeProbe, "request", side_effect=respond) as probe,
+                          patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as parse,
+                          patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as score):
+                        self.assertEqual(search._legacy_search_docs(*args), expected)
+                    self.assertEqual([call.args[1] for call in probe.call_args_list],
+                                     ["extract-offline-files", "extract-offline", "select-offline"])
+                    rank = probe.call_args.args[2]
+                    self.assertEqual(rank["ordered_scores"], [-3, 0])
+                    self.assertEqual(rank["deferred"]["fields"], [
+                        (0, {"description": "One", "markdown": "# One\nprivate"}),
+                        (1, {"description": "", "markdown": "---\n# One\n---\n# 한\n## One\nprivate"}),
+                    ])
+                    self.assertEqual((parse.call_count, score.call_count), (0, 0) if reply is valid else (2, 2))
+
     def test_python_read_text_scores_in_place_without_replaying_the_batch(self):
         import workflow_search as search
 
