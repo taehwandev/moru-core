@@ -48,6 +48,8 @@ def _report_packet(records, threshold, *, relations=False):
         packet = {"unicode":unicodedata.unidata_version,"records":rows,**({"relations":True} if relations else {})}
         _share_group_text(packet)
         result = NativeProbe.request("--memory-probe", "report-text-groups", packet)
+        if relations and "texts" in packet and type(result) is dict and set(result) == {"positions"}:
+            result = _expand_positions(result["positions"], len(records), relations_only=True)
     except (OSError, ValueError, RuntimeError):
         return None, True
     return result, True
@@ -219,11 +221,11 @@ def _restore_entry_text(result, texts):
                                for k, bucket in groups.items()})
 
 
-def _expand_positions(columns, count):
+def _expand_positions(columns, count, *, relations_only=False):
     """Expand bounded spans before the usual review and relation checks."""
-    if type(columns) is not list or len(columns) != 6:
+    if type(columns) is not list or len(columns) != (3 if relations_only else 6):
         return None
-    live, expired, expiring, duplicates, sources, links = columns
+    duplicates, sources, links = columns[-3:]
 
     def positions(value, remaining):
         if type(value) is list and len(value) <= remaining:
@@ -248,15 +250,34 @@ def _expand_positions(columns, count):
             result.append(members)
         return result
 
+    review = None if relations_only else {
+        key:positions(value, count) for key,value in zip(("live","expired","expiring"), columns[:3])}
+    live_count = count if relations_only else len(review["live"])
+    if type(links) is dict:
+        if (set(links) != {"targets","count"} or type(links["targets"]) is not list
+                or len(links["targets"]) != live_count or type(links["count"]) is not int
+                or not 0 < links["count"] <= live_count):
+            return None
+        pairs = []
+        for index, members in enumerate(links["targets"]):
+            if members is None:
+                continue
+            if type(members) is int:
+                members = [members]
+            elif type(members) is not list or len(members) < 2:
+                return None
+            pairs.append([index, members])
+        if len(pairs) != links["count"]:
+            return None
+        links = pairs
     # Tied target ids may share replacements. Keep those lists explicit so
     # repeated spans cannot multiply the number of decoded links.
     if (type(links) is not list or len(links) > count
             or any(type(pair) is not list or len(pair) != 2 or type(pair[1]) is not list for pair in links)):
         return None
-    return {"review":{"live":positions(live, count), "expired":positions(expired, count),
-                      "expiring":positions(expiring, count)},
-            "relations":{"duplicates":groups(duplicates), "shared_sources":groups(sources),
-                         "findings":[{"index":i, "replacements":r} for i,r in links]}}
+    relations = {"duplicates":groups(duplicates), "shared_sources":groups(sources),
+                 "findings":[{"index":i, "replacements":r} for i,r in links]}
+    return relations if relations_only else {"review":review,"relations":relations}
 
 
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):

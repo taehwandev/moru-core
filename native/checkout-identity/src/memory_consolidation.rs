@@ -131,7 +131,12 @@ impl MemoryConsolidation {
             };
             let ids = Self::row_ids(records, width)?;
             let live = records.iter().collect::<Vec<_>>();
-            return Self::indexed_groups(operation, &live, &ids, Self::text_slots(table)?, links);
+            let result =
+                Self::indexed_groups(operation, &live, &ids, Self::text_slots(table)?, links)?;
+            if links && !MemoryJson::projection_fits(&result) {
+                return Self::report_positions(result, live.len());
+            }
+            return Some(result);
         }
         if operation == "report-text-groups"
             && object.len() == 3
@@ -588,7 +593,7 @@ impl MemoryConsolidation {
                         return Some(result);
                     }
                 }
-                return Self::report_positions(result);
+                return Self::report_positions(result, live.len());
             }
         }
         Some(result)
@@ -596,7 +601,7 @@ impl MemoryConsolidation {
 
     // Even an index-only plan can overflow when most rows replace another.
     // Preserve original positions for dates and live positions for relations.
-    fn report_positions(mut plan: Value) -> Option<Value> {
+    fn report_positions(mut plan: Value, live_count: usize) -> Option<Value> {
         fn span(column: &mut Value) -> Option<()> {
             let indices = column.as_array()?;
             if indices.len() < 8 {
@@ -622,19 +627,22 @@ impl MemoryConsolidation {
         }
 
         let mut columns = Vec::with_capacity(6);
-        for key in ["live", "expired", "expiring"] {
-            let column = plan["review"].get_mut(key)?;
-            span(column)?;
-            columns.push(column.take());
+        if let Some(review) = plan.get_mut("review") {
+            for key in ["live", "expired", "expiring"] {
+                let column = review.get_mut(key)?;
+                span(column)?;
+                columns.push(column.take());
+            }
+            plan = plan.get_mut("relations")?.take();
         }
         for key in ["duplicates", "shared_sources"] {
-            let column = plan["relations"].get_mut(key)?;
+            let column = plan.get_mut(key)?;
             for group in column.as_array_mut()? {
                 span(group)?;
             }
             columns.push(column.take());
         }
-        let links = plan["relations"].get_mut("findings")?;
+        let links = plan.get_mut("findings")?;
         for finding in links.as_array_mut()? {
             let index = finding.get_mut("index")?.take();
             let members = finding.get_mut("replacements")?.take();
@@ -643,7 +651,41 @@ impl MemoryConsolidation {
         columns.push(links.take());
         let mut result = json!({});
         result["positions"] = Value::Array(columns);
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        Self::dense_targets(result["positions"].as_array_mut()?.last_mut()?, live_count)?;
         MemoryJson::projection_fits(&result).then_some(result)
+    }
+
+    // When nearly every row is replaced, its index is implicit. Only forks
+    // need an array. Gaps need an explicit null since slot zero is valid.
+    fn dense_targets(links: &mut Value, live_count: usize) -> Option<()> {
+        let pairs = links.as_array_mut()?;
+        let count = pairs.len();
+        if count == 0 || count > live_count {
+            return None;
+        }
+        let mut targets = vec![Value::Null; live_count];
+        let mut next = 0;
+        for pair in pairs {
+            let [row, members] = pair.as_array_mut()?.as_mut_slice() else {
+                return None;
+            };
+            let index = usize::try_from(row.as_u64()?).ok()?;
+            if index < next || index >= live_count {
+                return None;
+            }
+            next = index + 1;
+            targets[index] = match members.as_array()?.len() {
+                0 => return None,
+                1 => members.get_mut(0)?.take(),
+                _ => members.take(),
+            };
+        }
+        *links = json!({"count":count});
+        links["targets"] = Value::Array(targets);
+        Some(())
     }
 
     // Count every occurrence, not unique rows. Even empty strings and

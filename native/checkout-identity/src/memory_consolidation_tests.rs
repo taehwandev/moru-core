@@ -979,9 +979,43 @@ fn positions_do_not_infer_adjacency_from_span_endpoints_or_merge_tied_links() {
         "relations":{"duplicates":[[1,2]],"shared_sources":[],
             "findings":[{"index":0,"replacements":[4,5]}, {"index":1,"replacements":[4,5]}]}});
     assert_eq!(
-        MemoryConsolidation::report_positions(plan),
+        MemoryConsolidation::report_positions(plan, 8),
         Some(json!({"positions":[live,[],[7,6],[[1,2]],[],[[0,[4,5]],[1,[4,5]]]]}))
     );
+}
+
+#[test]
+fn dense_links_preserve_forks_gaps_and_zero_and_reject_repeated_targets() {
+    let mut pairs = json!([[0, [2, 3]], [2, [1]], [3, [0]]]);
+    MemoryConsolidation::dense_targets(&mut pairs, 4).unwrap();
+    assert_eq!(pairs, json!({"count":3,"targets":[[2,3],null,1,0]}));
+    for mut invalid in [
+        json!([[1, [2]], [1, [3]]]),
+        json!([[3, [2]], [1, [0]]]),
+        json!([[4, [1]]]),
+        json!([[0, []]]),
+    ] {
+        assert!(MemoryConsolidation::dense_targets(&mut invalid, 4).is_none());
+    }
+}
+
+#[test]
+fn direct_relations_fit_without_review_columns_or_dropping_links() {
+    let count = 68_000usize;
+    let findings = (1..count)
+        .map(|i| json!({"index":i,"replacements":[i-1]}))
+        .collect::<Vec<_>>();
+    let mut relations = json!({"duplicates":[], "shared_sources":[]});
+    relations["findings"] = Value::Array(findings);
+    let result = MemoryConsolidation::report_positions(relations, count).unwrap();
+    assert!(MemoryJson::projection_fits(&result));
+    let cols = result["positions"].as_array().unwrap();
+    assert_eq!(cols.len(), 3);
+    assert_eq!(cols[2]["count"], count - 1);
+    let targets = cols[2]["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), count);
+    assert!(targets[0].is_null());
+    assert!(targets[1..].iter().enumerate().all(|(i, t)| t == &json!(i)));
 }
 
 #[test]
