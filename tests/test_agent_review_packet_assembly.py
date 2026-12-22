@@ -78,6 +78,43 @@ class AssemblyTests(unittest.TestCase):
             self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
             self.assertEqual(sum(c.args[1] == "normalize-lines" for c in request.call_args_list), 2)
 
+    def test_changed_nested_body_is_borrowed_even_when_its_owner_is_omitted(self):
+        before = ("# unrelated-marker\n" + "\n" * 9 + "def outer():\n    # " + "x" * 8000 + "\n" * 9
+                  + "    @wrapper\n    def inner():\n        return 'old'\n    return inner\n")
+        self.write("app.py", before)
+        fixture.git(self.root, "add", "app.py")
+        fixture.git(self.root, "commit", "-qm", "nested baseline")
+        self.write("app.py", before.replace("'old'", "'+한'").replace("return inner", "return inner()"))
+        for budget in (4096, 32768):
+            with (patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None)):
+                expected = ReviewPacket.build(self.root, ["app.py"], max_bytes=budget)
+            self.assertEqual([s["symbol"] for s in expected["definitions"]],
+                             ["outer.inner"] + (["outer"] if budget == 32768 else []))
+            child = expected["definitions"][0]
+            self.assertEqual(child["lines"], ["    @wrapper", "    def inner():", "        return '+한'"])
+            for reply in ({"packet": expected}, None, {"packet": {}}):
+                requests = []
+                def respond(_, action, payload):
+                    if action == "assemble":
+                        requests.append(payload["groups"])
+                        return reply
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond),
+                      patch.object(ReviewAssembly, "materialize", wraps=ReviewAssembly.materialize) as fallback):
+                    actual = ReviewPacket.build(self.root, ["app.py"], max_bytes=budget)
+                self.assertEqual(actual, expected)
+                self.assertEqual(fallback.called, reply != {"packet": expected})
+                self.assertEqual(len(requests), 1)
+                borrowed, owner = requests[0]["source_spans"]
+                self.assertNotIn("lines", borrowed)
+                self.assertEqual(borrowed["symbol"], "outer.inner")
+                self.assertEqual(owner["symbol"], "outer")
+                self.assertNotIn("unrelated-marker", "".join(owner["lines"]))
+                start = borrowed["start_line"] - owner["start_line"]
+                self.assertEqual(owner["lines"][start:start + 3], child["lines"])
+
     def test_added_source_is_not_repeated_when_whole_diff_is_kept(self):
         self.write('new.py', 'def new():\n    return "single-source-marker"\n')
         fixture.git(self.root, 'add', 'new.py')

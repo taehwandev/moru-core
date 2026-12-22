@@ -20,6 +20,8 @@ use std::{
 mod review_added_excerpt;
 #[path = "review_contract_groups.rs"]
 mod review_contract_groups;
+#[path = "review_nested_excerpt.rs"]
+mod review_nested_excerpt;
 use review_contract_groups::ContractGroups;
 
 const MAX_MESSAGE: usize = 1024 * 1024;
@@ -202,12 +204,18 @@ impl ReviewPacketAssembly {
                 && matches!(section.bucket, "definitions" | "contexts")
                 && body.get("lines").is_none()
             {
-                if !added.contains(section.path) {
-                    return None;
+                if added.contains(section.path) {
+                    let diffs = input["groups"]["diffs"].as_array()?;
+                    let diff = diffs.iter().find(|row| row[1]["path"] == section.path)?;
+                    Some(review_added_excerpt::added_excerpt(&diff[1], &body, pool)?)
+                } else {
+                    Some(review_nested_excerpt::from_owner(
+                        &input["groups"],
+                        &packet["files"],
+                        &body,
+                        pool,
+                    )?)
                 }
-                let diffs = input["groups"]["diffs"].as_array()?;
-                let diff = diffs.iter().find(|row| row[1]["path"] == section.path)?;
-                Some(review_added_excerpt::added_excerpt(&diff[1], &body, pool)?)
             } else if pool.is_some() && section.bucket != "findings" && body.get("lines").is_some()
             {
                 Some(pooled_lines(section.body.get("lines")?.as_array()?, pool?)?)

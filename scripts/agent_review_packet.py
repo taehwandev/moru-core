@@ -457,6 +457,33 @@ def _checks(checks):
     return [{"check": item["check"], "result": item["result"]} for item in checks]
 
 
+def _definition_sections(entry, index, names, called, rows, previous, diff):
+    added = (entry["status"] == "added" and not previous and NativeProbe.available()
+             and _Context.full_addition(diff, rows))
+    nested = (entry["status"] == "modified" and len(names) + len(called) > 1
+              and any("." in name for group in (names, called) for name in group) and NativeProbe.available())
+    body = None if added or nested else rows
+    sections = [_Context.section(entry["path"], name, index[name], body, role)
+                for role, selected in (("changed", names), ("helper", called)) for name in selected]
+    return sections, added or (nested and _share_nested_rows(sections, rows))
+
+
+def _share_nested_rows(sections, rows):
+    # Preserve selection order. Only selected, enclosing definitions may
+    # supply lines, never an entire modified file or a gap between siblings.
+    owner = None
+    shared = False
+    for section in sorted(sections, key=lambda item: (item["start_line"], -item["end_line"])):
+        start, end = section["start_line"], section["end_line"]
+        if (owner and owner["start_line"] < start <= end <= owner["end_line"]
+                and section["symbol"].startswith(owner["symbol"] + ".")):
+            shared = True
+        else:
+            section["lines"] = rows[start - 1:end]
+            owner = section
+    return shared
+
+
 class ReviewPacket:
     """Deterministic source-only review context; it records, and never executes or verifies."""
 
@@ -489,7 +516,7 @@ class ReviewPacket:
         head, loaded = _guard_and_load_targets(root, targets)
         files, fixed, diffs, sources, selections = [], [], [], [], {}
         context_files = {rel for rel, _ in specs}
-        context_rows, added_rows = {}, {}
+        context_rows, deferred_rows = {}, {}
         combined_diff = False
         for rel in paths:
             entry, current, previous, reason = loaded[rel]
@@ -513,12 +540,10 @@ class ReviewPacket:
                 fixed.append(_omit('definition', rel, 'outside_indexed_definition'))
             called = _Context.helpers(index, names)
             selections[rel] = [*names, *called]
-            if (entry["status"] == "added" and not previous and NativeProbe.available()
-                    and _Context.full_addition(diff, new)):
-                added_rows[rel] = new
-            rows = None if rel in added_rows else new
-            for role, selected in (("changed", names), ("helper", called)):
-                sources.extend(_Context.section(rel, name, index[name], rows, role) for name in selected)
+            sections, deferred = _definition_sections(entry, index, names, called, new, previous, diff)
+            sources.extend(sections)
+            if deferred:
+                deferred_rows[rel] = new
         for rel, symbol in specs:
             entry, current, _, reason = loaded[rel]
             if all(item["path"] != rel for item in files):
@@ -533,8 +558,8 @@ class ReviewPacket:
                 if rows is None:
                     rows = _source_lines(current)[0]
                     context_rows[rel] = (index, rows)
-                sources.append(_Context.section(rel, symbol, index[symbol],
-                                                None if rel in added_rows else rows, "context"))
+                from_diff = entry["status"] == "added" and rel in deferred_rows
+                sources.append(_Context.section(rel, symbol, index[symbol], None if from_diff else rows, "context"))
         contracts, gaps = _collect_contracts(root, head, loaded, files, selections, combined_diff)
         fixed += gaps
         finding_items, re_review, finding_omissions = _packet_findings(
@@ -542,7 +567,7 @@ class ReviewPacket:
         )
         fixed += finding_omissions
         # Earlier assemblers must decline instead of emitting sections without lines.
-        source_key = "source_spans" if added_rows else "source_excerpts"
+        source_key = "source_spans" if deferred_rows else "source_excerpts"
         groups = {"diffs": diffs, "findings": finding_items, source_key: sources,
                   "contract_excerpts": contracts}
         packet = {"schema_version": _SCHEMA_VERSION, "kind": "review_packet", "context_only": True, "no_execution": True,
@@ -553,9 +578,9 @@ class ReviewPacket:
             packet["re_review"] = re_review
 
         try:
-            result = _Assembly.build_native(packet, groups, fixed, render_output=render_output, added_rows=added_rows)
+            result = _Assembly.build_native(packet, groups, fixed, render_output=render_output, added_rows=deferred_rows)
             if result is None:
-                groups = _fallback_groups(diffs, finding_items, sources, contracts, added_rows)
+                groups = _fallback_groups(diffs, finding_items, sources, contracts, deferred_rows)
                 pending = _Assembly.prioritize(groups, fixed)
                 result = _Assembly.build(packet, pending, fixed, ReviewPacket.render)
             if render_output and isinstance(result, dict):
