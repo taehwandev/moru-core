@@ -1,5 +1,9 @@
 """Review-packet diffs over admitted snapshots, with an offline probe boundary."""
+import base64
 import difflib
+import json
+import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +12,50 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_dense_unicode_survives_the_real_json_budget_with_combined_selection(self):
+        shared = "# " + "한😀" * 37440
+        old, new = ([shared, "def f():", f"    return {value}"] for value in (1, 2))
+        texts = ["\r\n".join(old) + "\r", "\r".join(new)]
+        self.assertLess(max(len(text.encode()) for text in texts), 256 * 1024)
+        self.assertGreater(len(json.dumps({"texts": texts})), 1024 * 1024)
+        diff = list(difflib.unified_diff(old, new, "a/p.py", "b/p.py", lineterm=""))
+        reply = {"lines": [old, new], "change": {
+            "line_ops": [*diff[:3], [" ", 2], ["-", 1], ["+", 1]],
+            "definitions": [0], "unindexed": False,
+        }}
+
+        def respond(args, **kwargs):
+            self.assertEqual(args[-2:], ["--review-packet-probe", "normalize-lines"])
+            self.assertLess(len(kwargs["input"]), 1024 * 1024)
+            request = json.loads(kwargs["input"])
+            self.assertEqual(set(request), {"texts_b64", "change"})
+            self.assertEqual(request["change"]["definition_spans"], [[2, 3]])
+            self.assertEqual([base64.b64decode(s + "==").decode() for s in request["texts_b64"]], texts)
+            response = json.dumps({"schema_version": 1, "result": reply}, ensure_ascii=False).encode()
+            return subprocess.CompletedProcess(args, 0, response, b"")
+
+        with patch.dict(os.environ, {}, clear=True), patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(subprocess, "run", side_effect=respond) as transport, \
+                patch.object(packet, "_lines", side_effect=AssertionError("unexpected fallback")):
+            rows, (actual, _, names, outside), combined = packet._packet_change("p.py", *texts)
+            self.assertEqual((rows, actual, names, outside, combined), (new, diff, ["f"], False, True))
+            transport.assert_called_once()
+
+    def test_compact_normalization_recovers_originals_on_decline_and_keeps_small_inputs_plain(self):
+        texts = ("😀" * 60000 + "\r\n", "한" * 60000 + "\r")
+        for reply in (None, {"lines": [[]]}, {"lines": [["ignored"], [False]]}):
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply) as request:
+                self.assertEqual(packet._source_lines(*texts), [[text.rstrip()] for text in texts])
+                self.assertEqual(set(request.call_args.args[2]), {"texts_b64"})
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None) as request:
+            self.assertEqual(packet._source_lines("한\r\n😀"), [["한", "😀"]])
+            self.assertEqual(request.call_args.args[2], {"texts": ("한\r\n😀",)})
+            self.assertEqual(packet._source_lines(texts[0] + "\ud800", texts[1]),
+                             [[texts[0][:-2], "\ud800"], [texts[1][:-1]]])
+            request.assert_called_once()
+
     def test_display_hunks_share_normalization_without_definition_or_contract_work(self):
         # CR-only input can cross 4096 normalized rows inside the LF admission budget.
         tail = ["same"] * 4100

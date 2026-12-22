@@ -485,20 +485,60 @@ fn integral_json(value: &Value) -> bool {
     }
 }
 
+// The compact form carries only admitted UTF-8 snapshots. Reject padding,
+// noncanonical trailing bits and invalid bytes before normalizing any rows.
+fn snapshot_text(encoded: &str) -> Option<String> {
+    const MAX_SOURCE: usize = 256 * 1024;
+    if encoded.len() > (MAX_SOURCE * 8 + 5) / 6 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(encoded.len() * 3 / 4);
+    let (mut bits, mut count) = (0u16, 0u32);
+    for byte in encoded.bytes() {
+        let digit = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u16::from(digit);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            bytes.push((bits >> count) as u8);
+        }
+    }
+    if count == 6 || bits & ((1 << count) - 1) != 0 || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn normalize_lines(input: Value) -> Option<Value> {
-    let texts = input.get("texts")?.as_array()?;
-    let lines: Vec<_> = texts
-        .iter()
-        .map(|text| {
-            let normalized = text.as_str()?.replace("\r\n", "\n").replace('\r', "\n");
-            Some(
-                normalized
-                    .split_terminator('\n')
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect::<Option<_>>()?;
+    let (texts, compact) = match (input.get("texts"), input.get("texts_b64")) {
+        (Some(rows), None) => (rows.as_array()?, false),
+        (None, Some(rows)) if matches!(rows.as_array()?.len(), 1 | 2) => (rows.as_array()?, true),
+        _ => return None,
+    };
+    let mut lines = Vec::with_capacity(texts.len());
+    for text in texts {
+        let decoded;
+        let raw = if compact {
+            decoded = snapshot_text(text.as_str()?)?;
+            decoded.as_str()
+        } else {
+            text.as_str()?
+        };
+        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        lines.push(
+            normalized
+                .split_terminator('\n')
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
+    }
     let mut rows = json!(lines);
     let mut reply = json!({});
     if let Some(change) = input
@@ -568,6 +608,31 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_snapshots_match_plain_rows_and_change_selection() {
+        let change = json!({"before":"a/p","after":"b/p","definition_spans":[[2,2]]});
+        let plain = json!({"texts":["한글\r\n😀\r","한글\nabc\n"],"change":change});
+        let packed = json!({"texts_b64":["7ZWc6riADQrwn5iADQ","7ZWc6riACmFiYwo"],"change":change});
+        let result = normalize_lines(packed).unwrap();
+        assert_eq!(result, normalize_lines(plain).unwrap());
+        assert_eq!(result["change"]["definitions"], json!([0]));
+        assert_eq!(snapshot_text("YWJj").as_deref(), Some("abc"));
+        assert_eq!(snapshot_text("").as_deref(), Some(""));
+        for invalid in [
+            json!({"texts_b64":["YQ"],"texts":["a"]}),
+            json!({"texts_b64":["","",""]}),
+            json!({"texts_b64":["YQ",false]}),
+            json!({"texts_b64":["YQ","YR"]}),
+            json!({"texts_b64":["YQ=="]}),
+            json!({"texts_b64":["Y"]}),
+            json!({"texts_b64":["AA"]}),
+            json!({"texts_b64":["/w"]}),
+            json!({"texts_b64":["YWJj".repeat(87382)]}),
+        ] {
+            assert!(normalize_lines(invalid).is_none());
+        }
+    }
 
     #[test]
     fn display_only_changes_keep_autojunk_and_do_not_invent_definitions() {

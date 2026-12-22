@@ -8,6 +8,7 @@ test_agent_review_packet; verification: privacy, determinism, no-execution tests
 from __future__ import annotations
 
 import argparse
+import base64
 import difflib
 import hashlib
 import json
@@ -125,6 +126,16 @@ def _normalized_rows(texts, change):
     request = {"texts": texts}
     if change is not None:
         request["change"] = change
+    # A non-BMP scalar takes twelve bytes in the transport's ASCII JSON.
+    # An old normalizer requires "texts", so it declines the compact form.
+    if (any(not text.isascii() for text in texts) and NativeProbe.available()
+            and len(json.dumps(request)) > _MAX_BYTES):
+        try:
+            request["texts_b64"] = [base64.b64encode(text.encode()).rstrip(b"=").decode("ascii")
+                                    for text in texts]
+        except UnicodeEncodeError:
+            return [_lines(text) for text in texts], None
+        del request["texts"]
     reply = NativeProbe.request("--review-packet-probe", "normalize-lines", request)
     rows = reply.get("lines") if isinstance(reply, dict) else None
     if (isinstance(rows, list) and len(rows) == len(texts)
