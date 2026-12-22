@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+#[path = "verification_pass_sets.rs"]
+mod pass_sets;
+
 pub(super) struct VerificationCoverage;
 
 impl VerificationCoverage {
@@ -118,8 +121,19 @@ impl VerificationCoverage {
         Some(positions)
     }
 
+    fn history(payload: &Value) -> Option<&[Value]> {
+        match (
+            payload.get("facts"),
+            payload.get("indexed_facts"),
+            payload.get("pass_sets"),
+        ) {
+            (Some(rows), None, None) | (None, Some(rows), Some(_)) => Some(rows.as_array()?),
+            _ => None,
+        }
+    }
+
     pub(super) fn selection(payload: &Value) -> Option<Value> {
-        let facts = payload["facts"].as_array()?;
+        let facts = Self::history(payload)?;
         // Only coverage discards history at a reset. Keep full pairing for
         // timeline consumers that must explain earlier invalidations.
         let end = facts.iter().position(Value::is_null).unwrap_or(facts.len());
@@ -128,7 +142,7 @@ impl VerificationCoverage {
     }
 
     pub(super) fn collect(payload: &Value) -> Option<Value> {
-        let facts = payload["facts"].as_array()?;
+        let facts = Self::history(payload)?;
         let start = facts.iter().rposition(Value::is_null).map_or(0, |i| i + 1);
         Self::coverage(payload, facts[start..].iter())
     }
@@ -151,6 +165,7 @@ impl VerificationCoverage {
         let selectors = strings(&payload["selectors"])?;
         let directory = payload["test_directory"].as_str()?;
         let wanted: HashSet<_> = selectors.iter().copied().collect();
+        let shared = pass_sets::hits(payload, &wanted)?;
         let mut covered: Vec<(&str, &str)> = Vec::new();
         let mut positions: HashMap<&str, usize> = HashMap::new();
         for fact in facts {
@@ -160,10 +175,16 @@ impl VerificationCoverage {
             } else if fact["test_directory"].as_str()? == directory {
                 let requested = strings(&fact["selectors"])?;
                 if fact["successful"].as_bool()? {
-                    let passed = strings(&fact["passed_ids"])?;
-                    let labels = strings(&fact["passed_selectors"])?;
                     let id = fact["id"].as_str()?;
-                    let hits = successful_labels(&wanted, passed.into_iter().chain(labels));
+                    let local;
+                    let hits = if let Some(slot) = fact.get("pass_set") {
+                        shared.get(usize::try_from(slot.as_u64()?).ok()?)?
+                    } else {
+                        let passed = strings(&fact["passed_ids"])?;
+                        let labels = strings(&fact["passed_selectors"])?;
+                        local = successful_labels(&wanted, passed.into_iter().chain(labels));
+                        &local
+                    };
                     if hits.is_empty() {
                         continue;
                     }

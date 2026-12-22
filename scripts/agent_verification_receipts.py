@@ -256,6 +256,45 @@ def covered_executions(facts, selectors, test_directory):
     return covered_execution_plan(facts, selectors, test_directory, None)[0]
 
 
+def _coverage_payload(request):
+    """Intern repeated successful lists only for oversized admitted histories."""
+    facts = request['facts']
+    successes = [row for row in facts if type(row) is dict and row.get('successful') is True]
+    if len(successes) < 2:
+        return request
+    chars = 0
+    for row in successes:
+        for field in ('passed_ids', 'passed_selectors'):
+            values = row.get(field)
+            if type(values) is not list or not all(type(v) is str for v in values):
+                return request
+            chars += sum(map(len, values))
+    # The default encoder uses at most two escaped UTF-16 units per scalar.
+    # Avoid a second serialization for ordinary small observations.
+    if chars * 12 < 1024 * 1024:
+        return request
+    if chars <= 1024 * 1024 and len(json.dumps(request)) <= 1024 * 1024:
+        return request
+    sets, slots, indexed = [], {}, []
+    for row in facts:
+        if type(row) is dict and row.get('successful') is True:
+            row = row.copy()
+            ids, labels = row.pop('passed_ids'), row.pop('passed_selectors')
+            key = (tuple(ids), tuple(labels))
+            if key not in slots:
+                slots[key] = len(sets)
+                sets.append([ids, labels])
+            row['pass_set'] = slots[key]
+        indexed.append(row)
+    if len(sets) == len(successes):
+        return request
+    # An older engine must decline. Keep the original rows for local
+    # validation, including resets, paired starts and intervening failures.
+    payload = request.copy()
+    del payload['facts']
+    return dict(payload, indexed_facts=indexed, pass_sets=sets)
+
+
 def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_newest=False):
     """Pair newest-first admissions, or consume an already paired oldest-first history."""
     if NativeProbe.available():
@@ -265,7 +304,7 @@ def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_
         if batch is not None:
             request['batch'] = batch
         operation = 'verification-receipt-selection' if admitted_newest else 'verification-coverage'
-        result = NativeProbe.request('--completion-probe', operation, request)
+        result = NativeProbe.request('--completion-probe', operation, _coverage_payload(request))
         if isinstance(result, dict) and (set(result) == {'coverage'}
                 or batch is not None and set(result) == {'coverage', 'batch'}):
             newest = (fact for _, fact in _newest_first(enumerate(facts))) if admitted_newest else reversed(facts)
@@ -397,9 +436,9 @@ def _coverage_verdict(covered, selectors):
 def _selection_verdict(facts, selectors, directory):
     """Pair and fold the admitted ledger in one request, without rereading live inputs."""
     if facts and NativeProbe.available():
-        result = NativeProbe.request('--completion-probe', 'verification-receipt-selection', {
+        result = NativeProbe.request('--completion-probe', 'verification-receipt-selection', _coverage_payload({
             'include_verdict': True, 'facts': [fact for _, fact in facts], 'selectors': selectors, 'test_directory': directory,
-        })
+        }))
         if isinstance(result, dict) and set(result) in ({'coverage'}, {'coverage', 'verdict'}):
             paired = (fact for _, fact in _newest_first(facts))
             covered = _bound_coverage(result['coverage'], paired, selectors, directory)
