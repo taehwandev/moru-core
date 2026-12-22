@@ -568,7 +568,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         with patch.object(self.mod.NativeProbe, "request", return_value=None):
             expected = split()
         self.assertEqual(expected["unfiltered_illusion"]["apparent_activation_cvr"], 0.2)
-        for pair in ([3, 15], [True, 15], [3, 0], [3, 5], [3], None):
+        for pair in ([3, 15], [True, 15], [3, 0], [3, 5], [4, 15], [3, 16], [3], None):
             reply = {"bots": 9, "humans": 1, "stages": [6, 2, 0], "apparent": pair}
             with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send:
                 self.assertEqual(split(), expected)
@@ -592,6 +592,55 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 with patch.object(self.mod.NativeProbe, "request", return_value=projection) as send:
                     self.assertEqual(split(), expected)
                     self.assertEqual(send.call_args.args[-1]["share"], repr(share))
+
+    def test_repeated_cohorts_preserve_totals_and_half_even_rates_or_recover_locally(self):
+        from support.marketing_bot_lane import split_dual_lane_traffic
+        for clicks, rate in ((1, "0.007812"), (3, "0.023438")):
+            cohort = {"landing_view": 0, "private": "not-on-wire"}
+            rows = [cohort] * 4096 + [{"landing_view": 118, "activation_click": clicks}, cohort]
+            def split():
+                return split_dual_lane_traffic(10, 0.9, rows, "saas", lambda variants, **kw: len(variants))
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = split()
+            self.assertEqual(expected["unfiltered_illusion"]["apparent_activation_cvr"], float(rate))
+            self.assertEqual(expected["human_lane_variants"], 4098)
+            summary = {"rows": 4098, "totals": [clicks, 128], "rate": rate}
+            bad = [dict(summary, rows=4097), dict(summary, rate="0.007813"),
+                   dict(summary, totals=[True, 128]), dict(summary, totals=[2 * clicks, 256]),
+                   dict(summary, rate="nan"), [clicks, 130], None]
+            for receipt in [summary, *bad]:
+                projection = {"bots": 9, "humans": 1, "stages": [6, 2, 0], "apparent": receipt}
+                with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                     patch.object(self.mod.NativeProbe, "request", return_value=projection) as send, \
+                     patch("support.marketing_bot_lane.round", wraps=round, create=True) as rounded:
+                    self.assertEqual(split(), expected)
+                    send.assert_called_once_with("--completion-probe", "marketing-bot-score", {
+                        "traffic": 10, "share": "0.9",
+                        "cohorts": {"rows": 4098, "groups": [[0, 0, 4097], [118, clicks, 1]]},
+                    })
+                    self.assertEqual(any(len(args) == 2 for args, _ in rounded.call_args_list), receipt is not summary)
+            stale = {"bots": 9, "humans": 1, "stages": [3, 1, 0], "apparent": summary}
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=stale):
+                self.assertEqual(split(), expected)
+
+    def test_cohort_group_limit_and_unsupported_tail_keep_every_original_row(self):
+        from support.marketing_bot_lane import split_dual_lane_traffic
+        rows = [{"landing_view": i, "activation_click": 1} for i in range(512)] * 2
+        for tail in ({}, {"landing_view": 513}, {"activation_click": True},
+                     {"landing_view": "2"}, {"activation_click": -1}):
+            variants = [*rows, tail] if tail else rows
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
+                result = split_dual_lane_traffic(0, 0.5, variants, "saas", lambda *args, **kw: [])
+            payload = send.call_args.args[-1]
+            if tail:
+                self.assertNotIn("cohorts", payload)
+            else:
+                self.assertEqual(len(payload["cohorts"]["groups"]), 512)
+            self.assertEqual(result["unfiltered_illusion"]["apparent_activation_cvr"],
+                             round((1024 + int(tail.get("activation_click", 0))) /
+                                   (2 * sum(range(512)) + int(tail.get("landing_view", 0))), 6))
 
     def test_dual_lane_traffic_separates_99_99_percent_bots_from_human_cvr(self):
         demo = self.mod.build_demo_funnel_variants("saas")

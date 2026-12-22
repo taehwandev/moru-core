@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashSet};
 mod funnel_rates;
 #[path = "marketing_numbers.rs"]
 mod numbers;
+#[path = "marketing_cohorts.rs"]
+mod traffic_cohorts;
 use numbers::NumericRuns;
 
 // Eight fields per extra row are charged against the numeric frame below.
@@ -74,22 +76,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 result["bots"] = json!(bots);
             }
             if let Some(cohorts) = payload.get("cohorts") {
-                let rows = cohorts.as_array()?;
-                if !(1..=512).contains(&rows.len()) {
-                    return None;
-                }
-                let mut activations = 0u64;
-                let mut visits = raw;
-                for row in rows {
-                    let [views, clicks]: [u64; 2] = serde_json::from_value(row.clone()).ok()?;
-                    visits = visits.checked_add(views)?;
-                    activations = activations.checked_add(clicks)?;
-                }
-                if visits.max(activations) > 1 << 53 {
-                    return None;
-                }
-                // The apparent rate intentionally includes the original bot traffic.
-                result["apparent"] = json!([activations, visits.max(1)]);
+                result["apparent"] = traffic_cohorts::apparent(raw, cohorts)?;
             }
             Some(result)
         }

@@ -3,9 +3,64 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Callable, Dict, List, Sequence
 
 from support.native_probe_transport import NativeProbe
+
+
+def _cohort_packet(variants):
+    if type(variants) not in (list, tuple) or not variants:
+        return None
+    grouped = len(variants) > 512
+    if grouped and (len(variants) > 2**53 or not NativeProbe.available()):
+        return None
+    pairs, counts = [], {}
+    for row in variants:
+        if type(row) is not dict:
+            return None
+        pair = (row.get("landing_view", 0), row.get("activation_click", 0))
+        if not all(type(n) is int and 0 <= n <= 2**53 for n in pair):
+            return None
+        if grouped:
+            counts[pair] = counts.get(pair, 0) + 1
+            if len(counts) > 512:
+                return None
+        else:
+            pairs.append(list(pair))
+    if not grouped:
+        return pairs
+    return {"rows": len(variants), "groups": [[*pair, n] for pair, n in counts.items()]}
+
+
+def _grouped_rate(raw, cohorts, receipt):
+    if (type(receipt) is not dict or set(receipt) != {"rows", "totals", "rate"}
+            or type(receipt["rows"]) is not int or receipt["rows"] != cohorts["rows"]):
+        return None
+    totals, text = receipt["totals"], receipt["rate"]
+    if (type(totals) is not list or len(totals) != 2
+            or not all(type(n) is int and 0 <= n <= 2**53 for n in totals)
+            or type(text) is not str or not re.fullmatch(r"(?:0|[1-9][0-9]{0,15})\.[0-9]{6}", text)):
+        return None
+    clicks, visits = totals
+    groups = cohorts["groups"]
+    if (clicks != sum(n * weight for _, n, weight in groups)
+            or visits != max(1, raw + sum(n * weight for n, _, weight in groups))):
+        return None
+    # Verify the exact binary quotient against the decimal half-unit interval.
+    numerator, denominator = (clicks / visits).as_integer_ratio()
+    units = int(text.replace(".", ""))
+    distance = 2 * abs(1_000_000 * numerator - units * denominator)
+    if distance > denominator or (distance == denominator and units % 2):
+        return None
+    return float(text)
+
+
+def _rounded_count_matches(value, candidate):
+    if type(candidate) is not int or not 0 <= candidate <= 2**53:
+        return False
+    distance = abs(value - candidate)
+    return distance < 0.5 or (distance == 0.5 and candidate % 2 == 0)
 
 
 def split_dual_lane_traffic(
@@ -19,13 +74,12 @@ def split_dual_lane_traffic(
     bot_visits = None
     projection = None
     apparent = None
+    rate = None
     if type(raw_visits) is int and 0 <= raw_visits <= 2**53:
         payload = {"traffic": raw_visits}
-        if (type(human_variants) in (list, tuple) and 0 < len(human_variants) <= 512
-                and all(type(v) is dict for v in human_variants)):
-            cohorts = [[v.get("landing_view", 0), v.get("activation_click", 0)] for v in human_variants]
-            if all(type(n) is int and 0 <= n <= 2**53 for row in cohorts for n in row):
-                payload["cohorts"] = cohorts
+        cohorts = _cohort_packet(human_variants)
+        if cohorts is not None:
+            payload["cohorts"] = cohorts
         if "cohorts" in payload and type(bot_share) is float and math.isfinite(bot_share):
             payload["share"] = repr(bot_share)
         else:
@@ -36,41 +90,46 @@ def split_dual_lane_traffic(
             if type(projection) is dict and set(projection) == {"bots", "humans", "stages", "apparent"}:
                 projection = projection.copy()
                 candidate = projection.pop("bots")
-                if type(candidate) is int and 0 <= candidate <= raw_visits:
-                    distance = abs(raw_visits * clamped_share - candidate)
-                    if distance < 0.5 or (distance == 0.5 and candidate % 2 == 0):
-                        bot_visits = candidate
+                if _rounded_count_matches(raw_visits * clamped_share, candidate) and candidate <= raw_visits:
+                    bot_visits = candidate
             if bot_visits is None:
                 projection = None
         if "cohorts" in payload and type(projection) is dict and set(projection) == {"humans", "stages", "apparent"}:
             projection = projection.copy()
             pair = projection.pop("apparent")
-            if (type(pair) is list and len(pair) == 2
+            if type(cohorts) is dict:
+                rate = _grouped_rate(raw_visits, cohorts, pair)
+                if rate is None:
+                    projection = None
+            elif (type(pair) is list and len(pair) == 2
                     and all(type(n) is int and 0 <= n <= 2**53 for n in pair)
-                    and pair[1] >= max(1, raw_visits)):
+                    and pair[0] == sum(row[1] for row in cohorts)
+                    and pair[1] == max(1, raw_visits + sum(row[0] for row in cohorts))):
                 apparent = pair
     if bot_visits is None:
         bot_visits = int(round(raw_visits * clamped_share))
     stages = projection.get("stages") if type(projection) is dict else None
+    factors = (0.68, 0.24, 0.012)
     if (type(stages) is list and len(stages) == 3 and set(projection) == {"humans", "stages"}
             and type(projection["humans"]) is int and projection["humans"] == max(1, raw_visits - bot_visits)
-            and all(type(n) is int for n in stages)
-            and bot_visits >= stages[0] >= stages[1] >= stages[2] >= 0):
+            and all(_rounded_count_matches(bot_visits * factor, n) for factor, n in zip(factors, stages))):
         human_visits = projection["humans"]
         ingest, verify, referrals = stages
     else:
         human_visits = max(1, raw_visits - bot_visits)
-        ingest, verify, referrals = (int(round(bot_visits * rate)) for rate in (0.68, 0.24, 0.012))
-    if apparent is None:
-        total_activations = sum(int(v.get("activation_click", 0)) for v in human_variants)
-        denom = max(1, raw_visits + sum(int(v.get("landing_view", 0)) for v in human_variants))
-    else:
-        total_activations, denom = apparent
+        ingest, verify, referrals = (int(round(bot_visits * factor)) for factor in factors)
+    if rate is None:
+        if apparent is None:
+            total_activations = sum(int(v.get("activation_click", 0)) for v in human_variants)
+            denom = max(1, raw_visits + sum(int(v.get("landing_view", 0)) for v in human_variants))
+        else:
+            total_activations, denom = apparent
+        rate = round(total_activations / denom, 6)
     return {
         "raw_total_visits": raw_visits,
         "bot_share": clamped_share,
         "unfiltered_illusion": {
-            "apparent_activation_cvr": round(total_activations / denom, 6),
+            "apparent_activation_cvr": rate,
             "warning": "Mixing bot crawls into human landing_view makes conversion look near 0% and blinds A/B testing.",
         },
         "agent_lane_bot_funnel": {
