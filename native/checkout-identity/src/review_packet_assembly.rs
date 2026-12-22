@@ -268,6 +268,16 @@ fn too_wide(lines: &Value, limit: usize) -> Option<bool> {
 
 fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
     let bounded = input.get("bounded_groups").is_some();
+    if let Some(encoded) = input.get("line_pool_b64") {
+        if !bounded || input.get("line_pool").is_some() {
+            return None;
+        }
+        // Restore strings only. The usual bounds, reference checks and
+        // omission proofs below still run before any section is selected.
+        let raw = decode_review_text(encoded.as_str()?, MAX_MESSAGE)?;
+        let pool: Vec<String> = serde_json::from_str(&raw).ok()?;
+        input["line_pool"] = Value::Array(pool.into_iter().map(Value::String).collect());
+    }
     if bounded || input.get("packed_groups").is_some() || input.get("line_pool").is_some() {
         if input.get("groups").is_some() || input.get("pending").is_some() {
             return None;
@@ -485,11 +495,10 @@ fn integral_json(value: &Value) -> bool {
     }
 }
 
-// The compact form carries only admitted UTF-8 snapshots. Reject padding,
-// noncanonical trailing bits and invalid bytes before normalizing any rows.
-fn snapshot_text(encoded: &str) -> Option<String> {
-    const MAX_SOURCE: usize = 256 * 1024;
-    if encoded.len() > (MAX_SOURCE * 8 + 5) / 6 {
+// Compact review inputs carry UTF-8 under the caller's byte budget. Reject
+// padding, noncanonical trailing bits and invalid bytes before using the text.
+fn decode_review_text(encoded: &str, limit: usize) -> Option<String> {
+    if encoded.len() > (limit * 8 + 5) / 6 {
         return None;
     }
     let mut bytes = Vec::with_capacity(encoded.len() * 3 / 4);
@@ -526,7 +535,7 @@ fn normalize_lines(input: Value) -> Option<Value> {
     for text in texts {
         let decoded;
         let raw = if compact {
-            decoded = snapshot_text(text.as_str()?)?;
+            decoded = decode_review_text(text.as_str()?, 256 * 1024)?;
             decoded.as_str()
         } else {
             text.as_str()?
@@ -617,8 +626,9 @@ mod tests {
         let result = normalize_lines(packed).unwrap();
         assert_eq!(result, normalize_lines(plain).unwrap());
         assert_eq!(result["change"]["definitions"], json!([0]));
-        assert_eq!(snapshot_text("YWJj").as_deref(), Some("abc"));
-        assert_eq!(snapshot_text("").as_deref(), Some(""));
+        assert_eq!(decode_review_text("YWJj", 3).as_deref(), Some("abc"));
+        assert!(decode_review_text("YWJj", 2).is_none());
+        assert_eq!(decode_review_text("", 0).as_deref(), Some(""));
         for invalid in [
             json!({"texts_b64":["YQ"],"texts":["a"]}),
             json!({"texts_b64":["","",""]}),
@@ -752,6 +762,32 @@ mod tests {
         let expected = ReviewPacketAssembly::build(plain).unwrap();
         assert_eq!(expected["packet"]["definitions"][0]["symbol"], "tiny");
         assert_eq!(expected["packet"]["omissions"][1]["symbol"], "large");
+        let mut compact = input.clone();
+        compact["line_pool_b64"] = json!("WyJkZWYgdGlueSgpOiBwYXNzIiwi7ZWc8J+YgCJd");
+        assert!(ReviewPacketAssembly::build(compact.clone()).is_none());
+        compact.as_object_mut().unwrap().remove("line_pool");
+        assert_eq!(
+            ReviewPacketAssembly::build(compact.clone()),
+            Some(expected.clone())
+        );
+        compact["bounded_groups"]["source_excerpts"][0]["lines"] = json!([1]);
+        let decoded = ReviewPacketAssembly::build(compact.clone()).unwrap();
+        assert_eq!(
+            decoded["packet"]["definitions"][0]["lines"],
+            json!(["한😀"])
+        );
+        for invalid in [
+            "W10",
+            "W2ZhbHNlXQ",
+            "eyJpIjowfQ",
+            "YWJj",
+            "AA",
+            "/w",
+            "bad=",
+        ] {
+            compact["line_pool_b64"] = json!(invalid);
+            assert!(ReviewPacketAssembly::build(compact.clone()).is_none());
+        }
         assert_eq!(ReviewPacketAssembly::build(input.clone()), Some(expected));
         for invalid in [
             json!({"count":1,"utf8":2045}),

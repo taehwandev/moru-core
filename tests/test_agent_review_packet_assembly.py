@@ -1,4 +1,5 @@
 """Review assembly retains source once, with budget-safe fallback definitions."""
+import base64
 import hashlib
 import json
 import os
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 import test_agent_review_packet as fixture
 from agent_review_packet import ReviewPacket
-from agent_review_packet_assembly import ReviewAssembly
+from agent_review_packet_assembly import ReviewAssembly, _compact_pool
 from support.native_probe_transport import NativeProbe
 
 
@@ -92,6 +93,41 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual([], packet['diffs'])
         self.assertEqual(['tiny'], [d['symbol'] for d in packet['definitions']])
         self.assertLessEqual(len(ReviewPacket.render(packet).encode()), 4000)
+
+    def test_escaped_unique_pool_keeps_one_whole_diff_and_the_other_definition(self):
+        paths = ["left.py", "right.py"]
+        for path in paths:
+            self.write(path, f"# {path} " + "😀" * 50000 + "\ndef tiny():\n    return '한'\n")
+            fixture.git(self.root, "add", path)
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=240000)
+        self.assertEqual([d["path"] for d in expected["diffs"]], paths[:1])
+        self.assertEqual([s["path"] for s in expected["definitions"]], paths[1:])
+        for reply in ({"packet": expected}, None, {"packet": {"context_only": False}}):
+            def respond(_, operation, payload):
+                if operation != "assemble":
+                    return None
+                self.assertNotIn("line_pool", payload)
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                table = json.loads(base64.b64decode(payload["line_pool_b64"] + "=="))
+                self.assertGreater(len(json.dumps(table)), 1024 * 1024)
+                groups = payload["bounded_groups"]
+                self.assertEqual([table[i] for i in groups["diffs"][0]["lines"]], expected["diffs"][0]["lines"])
+                self.assertEqual([table[i] for i in groups["source_excerpts"][1]["lines"]],
+                                 expected["definitions"][0]["lines"])
+                return reply
+
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", side_effect=respond) as probe, \
+                    patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback:
+                actual = ReviewPacket.build(self.root, paths, max_bytes=240000)
+                self.assertEqual(sum(call.args[1] == "assemble" for call in probe.call_args_list), 1)
+                self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+                self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
+
+    def test_pool_compaction_leaves_small_unencodable_and_over_budget_tables_alone(self):
+        for pool in (["한"], ["한" * 180000, "\ud800"], ["😀" * 200000]):
+            self.assertEqual(_compact_pool({"line_pool": pool}), {"line_pool": pool})
 
     def test_repeated_large_sources_share_lines_and_recover_the_original_packet(self):
         repeated = "# " + "한😀" * 15 + "\n"

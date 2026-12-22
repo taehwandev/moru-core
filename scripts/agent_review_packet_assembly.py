@@ -1,8 +1,9 @@
 """Owner: deterministic review section packing and source deduplication.
-Allowed imports: hashlib, JSON and the private native transport. Forbidden: source I/O, Git and provider execution.
+Allowed imports: base64, hashlib, JSON and the private native transport. Forbidden: source I/O, Git and provider execution.
 Callers/tests: ReviewPacket; test_agent_review_packet_assembly.
 Verification: whole sections, explicit omissions, added-source fallback.
 """
+import base64
 import hashlib
 import json
 from support.native_probe_transport import NativeProbe
@@ -16,6 +17,26 @@ def _fits_transport(request):
         if size > 1024 * 1024:
             return False
     return True
+
+
+def _compact_pool(request):
+    # The escaped pool can overflow even after dropping all provably
+    # oversized bodies. Bound the temporary UTF-8 buffer before encoding.
+    pool = request["line_pool"]
+    if not any(not line.isascii() for line in pool) or _fits_transport(request):
+        return request
+    raw = bytearray()
+    try:
+        for part in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(pool):
+            raw.extend(part.encode())
+            if len(raw) * 4 > 3 * 1024 * 1024:
+                return request
+    except UnicodeEncodeError:
+        return request
+    # Old assemblers require line_pool alongside bounded_groups and decline.
+    request["line_pool_b64"] = base64.b64encode(raw).rstrip(b"=").decode("ascii")
+    del request["line_pool"]
+    return request
 
 
 def _assembly_request(packet, groups, fixed, render_output, added_rows):
@@ -51,7 +72,9 @@ def _assembly_request(packet, groups, fixed, render_output, added_rows):
             result[name] = rows if name == "findings" else [pack(row, bounded) for row in rows]
         request[key] = result
         request["line_pool"] = list(pool)
-        if bounded or _fits_transport(request):
+        if bounded:
+            return _compact_pool(request)
+        if _fits_transport(request):
             break
         del request[key], request["line_pool"]
     return request
