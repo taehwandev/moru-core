@@ -474,7 +474,15 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         return [{"id": key, "verdict": "unobserved", "reason": reason} for key in order or ids]
     if requested > 1024 and kind in ("screen", "code"):
         budget["sparse"] = True
-    rows = native_rows("page-verify-answers", {"kind": kind, "answer": wire, "ids": ids, **budget, **context})
+    packet = {"kind": kind, "answer": wire, "ids": ids, **budget, **context}
+    planned = (kind in ("code-combined", "code-repeated") and requested > 128
+               and (type(wire) is dict or sum(len(reason.encode("utf-8", "surrogatepass"))
+                                              for _, reason in context["screens"]) > 400_000))
+    if planned:
+        packet["screens"] = {"lengths": [[status, len(reason)] for status, reason in context["screens"]]}
+    rows = native_rows("page-verify-answers", packet)
+    if planned:
+        rows = _joint_code_rows(rows, ids, context)
     if rows is not None and "sparse" in budget:
         rows = _restore_answer_gaps(kind, rows, ids)
     if rows is None or len(rows) != len(ids):
@@ -934,14 +942,35 @@ def _merge_decisions(results, code):
     return merged
 
 
-def _planned_merges(screens, selected):
+def _joint_code_rows(rows, ids, context):
+    if not rows or len(rows) != 1 or set(rows[0]) != {"votes", "plan"}:
+        return None
+    votes, plan = rows[0]["votes"], rows[0]["plan"]
+    if any(type(group) is not list or not group or any(type(row) is not dict for row in group)
+           for group in (votes, plan)):
+        return None
+    unique = [*dict.fromkeys(ids), *context.get("unmatched", [])]
+    decisions = _restore_answer_groups(votes, unique)
+    if decisions is None or any(
+        set(row) != {"id", "verdict", "reason", "evidence"} or not all(type(v) is str for v in row.values())
+        or row["verdict"] not in VERDICTS or len(row["reason"]) > 300 or len(row["evidence"]) > 300
+        for row in decisions
+    ):
+        return None
+    screens = [dict(id=key, verdict=status, reason=text) for key, (status, text) in zip(ids, context["screens"])]
+    merged = _planned_merges(screens, dict(zip(unique, decisions)), groups=plan)
+    return [dict(row, id=key) for row, key in zip(merged, ids)] if merged else None
+
+
+def _planned_merges(screens, selected, *, groups=None):
     # Distinct texts can exceed the request or response budget even after
     # exact deduplication. Equal character counts share a single rendering plan.
     sources = [selected[row["id"]] for row in screens]
     shapes = [[row["verdict"], source["verdict"], len(row["reason"]),
                len(source["reason"]), len(source["evidence"])]
               for row, source in zip(screens, sources)]
-    groups = native_rows("page-verify-combine-verdicts", {"shapes": shapes})
+    if groups is None:
+        groups = native_rows("page-verify-combine-verdicts", {"shapes": shapes})
     if not groups or len(groups) > len(shapes):
         return None
     rows = [None] * len(shapes)

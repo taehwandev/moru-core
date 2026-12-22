@@ -119,7 +119,9 @@ impl AnswerArray<'_> {
         let references = ids
             .len()
             .checked_mul(std::mem::size_of::<Option<Rc<Vec<u8>>>>())?;
-        let mut remaining = self.retained_budget()?.checked_sub(references)?;
+        // The planned merge also shares short arrays that accompany large
+        // visual reports, under the very same retained byte bound.
+        let mut remaining = ANSWER_LIMIT.checked_sub(references)?;
         let mut positions = HashMap::new();
         for (index, id) in ids.iter().enumerate() {
             if positions.insert(id.as_str()?, index).is_some() {

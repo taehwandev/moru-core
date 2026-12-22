@@ -86,7 +86,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
             ids,
             block,
-            payload.get("screens")?.as_array()?,
+            payload.get("screens")?,
             kind == "code-repeated",
             if count == 5 {
                 let rest = payload.get("unmatched")?.as_array()?;
@@ -112,10 +112,19 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
 fn combine_code<'a>(
     ids: &'a [Value],
     block: &str,
-    screens: &[Value],
+    input: &Value,
     repeated: bool,
     unmatched: &'a [Value],
 ) -> Option<Value> {
+    let planned = input.is_object();
+    let screens = if planned {
+        if input.as_object()?.len() != 1 || ids.len() + unmatched.len() <= 128 {
+            return None;
+        }
+        input.get("lengths")?.as_array()?
+    } else {
+        input.as_array()?
+    };
     if ids.len() != screens.len() {
         return None;
     }
@@ -129,6 +138,12 @@ fn combine_code<'a>(
         let [verdict, reason] = screen.as_array()?.as_slice() else {
             return None;
         };
+        if planned {
+            if reason.as_u64()? > 591 {
+                return None;
+            }
+            continue;
+        }
         let reason = reason.as_str()?;
         if reason.chars().nth(4096).is_some() {
             return None;
@@ -153,6 +168,9 @@ fn combine_code<'a>(
         }
         unique.push(id.clone());
     }
+    if planned {
+        return plan_code(ids, &unique, screens, block);
+    }
     let mut grounded = adjudicate(&unique, block, None, false)?;
     let mut code = serde_json::Map::new();
     for row in grounded.get_mut("rows")?.as_array_mut()? {
@@ -170,6 +188,32 @@ fn combine_code<'a>(
         return None;
     }
     Some(merged)
+}
+
+fn plan_code(ids: &[Value], unique: &[Value], screens: &[Value], block: &str) -> Option<Value> {
+    let grounded = shared_decisions(unique, block, None, "evidence")?;
+    let votes = grounded.get("rows")?.as_array()?;
+    let mut facts = std::collections::HashMap::new();
+    for vote in votes {
+        let verdict = vote.get("verdict")?.as_str()?;
+        let reason = vote.get("reason")?.as_str()?.chars().count();
+        let evidence = vote.get("evidence")?.as_str()?.chars().count();
+        for position in vote.get("indices")?.as_array()? {
+            let index = usize::try_from(position.as_u64()?).ok()?;
+            facts.insert(unique.get(index)?.as_str()?, (verdict, reason, evidence));
+        }
+    }
+    // Every screen uses its own visual width, even when its ID is repeated.
+    // Ground unmatched code answers above but never emit a visual row for one.
+    let mut shapes = Vec::with_capacity(ids.len());
+    for (id, screen) in ids.iter().zip(screens) {
+        let (code, reason, evidence) = facts.get(id.as_str()?)?;
+        shapes.push(json!([screen[0], code, screen[1], reason, evidence]));
+    }
+    let plan =
+        page_verify_offline::probe("page-verify-combine-verdicts", &json!({"shapes":shapes}))?;
+    let reply = json!({"rows":[{"votes":votes,"plan":plan.get("rows")?}]});
+    (serde_json::to_vec(&reply).ok()?.len() <= 400_000).then_some(reply)
 }
 
 fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<String, Value>>> {
@@ -305,6 +349,15 @@ fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>, sparse: bool) 
     }
     // Large repeated decisions can exceed the retained budget long before
     // the transport limit. Ground the original citation once per live group.
+    shared_decisions(ids, block, screen, field)
+}
+
+fn shared_decisions(
+    ids: &[Value],
+    block: &str,
+    screen: Option<&Value>,
+    field: &str,
+) -> Option<Value> {
     let groups = AnswerArray(block).shared_answers(ids, field)?;
     let entries = groups
         .iter()

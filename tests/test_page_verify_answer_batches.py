@@ -8,6 +8,47 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_joint_code_plan_grounds_repeated_answers_and_binds_distinct_visual_reasons(self):
+        items = [dict(id=str(i), evidence=["code"], claim="private") for i in range(2048)]
+        screens = [dict(row, verdict="pass", reason=f"{i:04}:" + "화" * 620) for i, row in enumerate(items[:-1])]
+        screens.append(dict(screens[0], verdict="fail", reason="other"))
+        screens.append(dict(screens[1], id="screen only"))
+        for streamed in (False, True):
+            answers = [dict(id=str(i), verdict="fail", reason="bug", evidence="a.js:1")
+                       for i in range(2048 if streamed else 1)]
+            answer = json.dumps(answers)
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify_judging._judge_code_into(screens, items, "private", ask=Mock(return_value=answer))
+            fail = dict(id="0", verdict="fail", reason="bug", evidence="a.js:1",
+                        indices=list(range(2048)) if streamed else [0])
+            votes = [fail]
+            winner = dict(indices=list(range(2047)) if streamed else [0], verdict="fail", take=[0,0,6,3,2,6,1])
+            plan = [winner]
+            if not streamed:
+                votes.append(dict(id="1", verdict="unobserved", reason="", evidence="", indices=list(range(1,2048))))
+                plan.append(dict(indices=list(range(1,2047)), verdict="pass", take=[9,591,0,0,0,0,0]))
+            plan.append(dict(indices=[2047], verdict="fail", take=[9,5,9,3,2,6,1]))
+            good = dict(votes=votes, plan=plan)
+            for row in (good, dict(good, plan=[dict(winner, take=[0] * 7), *plan[1:]]),
+                        dict(good, plan=plan[:-1]), dict(good, votes=[dict(fail, indices=[False]), *votes[1:]]),
+                        dict(good, votes=[dict(fail, evidence=1), *votes[1:]]), dict(good, plan=[None]), None):
+                ask = Mock(return_value=answer)
+                with patch.object(verify.NativeProbe, "available", return_value=True), \
+                     patch.object(verify.NativeProbe, "request", return_value={"rows":[row]}) as send, \
+                     patch.object(verify_judging, "_code_reference", wraps=verify_judging._code_reference) as local:
+                    actual = verify_judging._judge_code_into(screens, items, "private", ask=ask)
+                    self.assertTrue(actual == expected)
+                    self.assertIs(actual[-1], screens[-1])
+                    ask.assert_called_once()
+                    send.assert_called_once()
+                    self.assertEqual(local.call_count, int(row is not good))
+                    payload = send.call_args.args[-1]
+                    self.assertEqual(payload["kind"], "code-repeated")
+                    self.assertEqual(payload["unmatched"], ["2047"])
+                    self.assertEqual(payload["screens"], {"lengths": [["pass",591]] * 2047 + [["fail",5]]})
+                    self.assertNotIn("화", str(payload))
+                    self.assertNotIn("private", str(payload))
+
     def test_shared_streamed_answers_bind_all_positions_and_preserve_last_grounding(self):
         keys = ["rule-" + str(i) for i in range(4095)]
         items = [dict(id=key, claim="private", evidence=["code"], phase="any") for key in keys]

@@ -10,6 +10,48 @@ fn request(visual: &str, answers: Value) -> Value {
 }
 
 #[test]
+fn joint_plan_validates_missing_ids_and_reuses_grounded_decisions_for_distinct_screens() {
+    let ids: Vec<_> = (0..2047)
+        .map(|i| i.to_string())
+        .chain(["0".to_string()])
+        .collect();
+    let mut lengths = vec![json!(["pass", 591]); 2047];
+    lengths.push(json!(["fail", 5]));
+    let answers: Vec<_> = (0..2048)
+        .map(|i| {
+            json!({"id":i.to_string(),"verdict":"fail",
+        "reason":"bug","evidence":"a.js:1"})
+        })
+        .collect();
+    let mut data = json!({"kind":"code-repeated","ids":ids,"max_output_bytes":400000,
+        "screens":{"lengths":lengths},"unmatched":["2047"],
+        "answer":{"stream":serde_json::to_string(&answers).unwrap()}});
+    let result = probe(&data).unwrap();
+    let row = &result["rows"][0];
+    assert_eq!(row["votes"][0]["indices"].as_array().unwrap().len(), 2048);
+    assert_eq!(row["plan"][0]["take"], json!([0, 0, 6, 3, 2, 6, 1]));
+    assert_eq!(
+        row["plan"][1],
+        json!({"indices":[2047],"verdict":"fail","take":[9,5,9,3,2,6,1]})
+    );
+    data["answer"] = json!(json!([answers[0]]).to_string());
+    let result = probe(&data).unwrap();
+    assert_eq!(
+        result["rows"][0]["plan"][1]["take"],
+        json!([9, 591, 0, 0, 0, 0, 0])
+    );
+    for bad in [json!({"id":"2047","verdict":{}}), json!({"id":[]})] {
+        data["answer"] = json!(json!([bad]).to_string());
+        assert!(probe(&data).is_none());
+    }
+    data["answer"] = json!("[]");
+    for width in [json!(592), json!(true), json!(-1)] {
+        data["screens"]["lengths"][0][1] = width;
+        assert!(probe(&data).is_none());
+    }
+}
+
+#[test]
 fn expanded_merge_counts_unmatched_ids_against_the_same_limit() {
     let ids: Vec<_> = (0..4095).map(|i| i.to_string()).collect();
     let mut input = json!({"kind":"code-combined","ids":ids, "unmatched":["other"],
