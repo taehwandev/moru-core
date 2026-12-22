@@ -30,17 +30,15 @@ fn prefix(old: &[&str], new: &[&str], bounds: (usize, usize, usize, usize), bloc
     }
 }
 
-// An indexed seed cannot cross an unindexed row. Keep the upper bound
-// for each old suffix only where its first row could attain that bound.
-fn suffix_widths(old: &[&str], index: &HashMap<&str, Vec<usize>>) -> Vec<usize> {
-    let mut widths = vec![0; old.len()];
+// An indexed seed cannot cross a missing or filtered spelling on either
+// side. Record the run here and the longest run anywhere in this suffix.
+fn suffix_widths(rows: &[&str], eligible: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
+    let mut widths = vec![(0, 0); rows.len()];
     let (mut run, mut longest) = (0, 0);
-    for (i, line) in old.iter().enumerate().rev() {
-        run = if index.contains_key(line) { run + 1 } else { 0 };
+    for (i, line) in rows.iter().enumerate().rev() {
+        run = if eligible(line) { run + 1 } else { 0 };
         longest = longest.max(run);
-        if run == longest {
-            widths[i] = run;
-        }
+        widths[i] = (run, longest);
     }
     widths
 }
@@ -62,8 +60,12 @@ pub(super) fn collect(
     let widths = if isolated(old, new, index) {
         None
     } else {
-        remaining = remaining.checked_sub(old.len())?;
-        Some(suffix_widths(old, index))
+        remaining = remaining.checked_sub(old.len())?.checked_sub(size)?;
+        let previous: HashSet<_> = old.iter().copied().collect();
+        Some((
+            suffix_widths(old, |s| index.contains_key(s)),
+            suffix_widths(new, |s| previous.contains(s) && index.contains_key(s)),
+        ))
     };
     let mut comparisons = size;
     let mut offsets = HashMap::new();
@@ -83,10 +85,18 @@ pub(super) fn collect(
         if *cursor == hits.len() {
             continue;
         }
-        let width = widths.as_ref().map_or(1, |bounds| bounds[i]);
-        if width == 0 {
-            return None;
-        }
+        let width = if let Some((before, after)) = &widths {
+            // Insertions can split an otherwise unbroken old file. Only
+            // accept an actual match reaching the tighter of both bounds.
+            let (run, longest) = before[i];
+            let bound = longest.min(after.get(right)?.1);
+            if bound == 0 || run < bound {
+                return None;
+            }
+            bound
+        } else {
+            1
+        };
         // Earlier new starts can share just the first line. Charge each
         // full comparison and stop before retries become quadratic.
         let j = loop {
@@ -121,6 +131,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotated_runs_separated_only_by_insertions_keep_the_earliest_full_pair() {
+        let names: Vec<_> = (0..300).map(|i| i.to_string()).collect();
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for i in 0..1200 {
+            let (a, b) = (i % 150, (i + 1) % 150);
+            old.extend([names[a].as_str(), names[a + 150].as_str()]);
+            new.extend([names[b].as_str(), names[b + 150].as_str(), "added"]);
+        }
+        let compare = super::super::super::CompletionProcess::review_snapshot_blocks;
+        assert!(compare(&old, &new, true, false).is_none());
+        let expected = (0..1051)
+            .map(|i| (2 * i, 3 * i + 447, 2))
+            .collect::<Blocks>();
+        let (display, exact) = compare(&old, &new, true, true).unwrap();
+        assert_eq!(display, expected);
+        assert_eq!(exact, Some(expected));
+
+        // Both sides have a long enough run, but their order differs.
+        let new = ["a", "x", "added", "a", "c", "added", "b"];
+        let index = StructureMoveMatching::positions(&new);
+        let mut budget = 100;
+        assert!(collect(&["a", "b", "a", "c"], &new, &index, &mut budget).is_none());
+        assert_eq!(budget, 100);
+    }
+
+    #[test]
     fn crossed_pairs_keep_each_first_full_match_and_decline_partial_prefixes() {
         let names: Vec<_> = (0..300).map(|i| i.to_string()).collect();
         let mut old = Vec::new();
@@ -146,6 +183,7 @@ mod tests {
             collect(&["p", "y", "old", "x"], &new, &index, &mut budget),
             Some(vec![(0, 3, 2), (3, 6, 1)])
         );
+        let mut budget = 100;
         let before = budget;
         for old in [["x", "old", "p", "y", "old"], ["p", "p", "old", "p", "y"]] {
             assert!(collect(&old, &new, &index, &mut budget).is_none());

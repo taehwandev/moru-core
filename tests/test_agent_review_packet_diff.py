@@ -12,6 +12,29 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_insertions_alone_bound_crossing_pairs_with_an_unbroken_old_file(self):
+        old = [line for i in range(1200) for line in (str(i % 150), str(150 + i % 150))]
+        new = [line for i in range(1, 1201) for line in
+               (str(i % 150), str(150 + i % 150), "added")]
+        pairs = [(2 * i, 3 * i + 447, 2) for i in range(1051)]
+        for display in (False, True):
+            blocks = difflib.SequenceMatcher(None, old, new, autojunk=display).get_matching_blocks()
+            self.assertEqual(blocks[:-1], pairs)
+        expected = list(difflib.unified_diff(old, new, "a/i", "b/i", lineterm=""))
+        ops = [*expected[:3], ["+", 447], *([[" ", 2], ["+", 1]] * 1050),
+               [" ", 2], ["-", 298], ["+", 1]]
+        for lines in (ops, ops[:-2] + [ops[-1]]):
+            def respond(_, action, payload):
+                if action == "normalize-lines":
+                    return {"lines": [old, new], "change": {"line_ops": lines}}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(difflib, "unified_diff", wraps=difflib.unified_diff) as fallback):
+                actual = packet._packet_change("i", "\n".join(old), "\n".join(new))
+            self.assertEqual(actual, (new, (expected, None, [], False), False))
+            self.assertEqual(fallback.call_count, int(lines is not ops))
+
     def test_crossing_pairs_keep_longest_ties_and_reject_a_truncated_suffix(self):
         from itertools import groupby
 
