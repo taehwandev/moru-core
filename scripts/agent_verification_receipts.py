@@ -297,7 +297,7 @@ def _coverage_payload(request):
         return request
     chars = failure_chars = 0
     for row in successes + failures:
-        fields = ('passed_ids', 'passed_selectors') if row['successful'] else ('failed_ids', 'selectors')
+        fields = ('passed_ids', 'passed_selectors', 'selectors') if row['successful'] else ('failed_ids', 'selectors')
         if not row['successful'] and type(row.get('ids_complete')) is not bool:
             return request
         for field in fields:
@@ -351,6 +351,18 @@ def _coverage_payload(request):
             compact = dict(payload, pass_sets=packed)
             if len(json.dumps(compact)) <= 1024 * 1024:
                 return compact
+            payload = compact
+    # Scope is independent of the observed IDs. A suite can report the
+    # same tests under different requested parents on successive reruns.
+    if len(successes) >= 2:
+        rows = [row for row in indexed if type(row) is dict and row.get('successful') is True]
+        scopes = {}
+        refs = [scopes.setdefault(tuple(row['selectors']), len(scopes)) for row in rows]
+        if len(scopes) < len(rows):
+            for row, slot in zip(rows, refs):
+                del row['selectors']  # Private copies only. Legacy readers must decline.
+                row['selector_set'] = slot
+            return dict(payload, selector_sets=list(map(list, scopes)))
     return payload if repeated else request
 
 

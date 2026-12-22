@@ -108,6 +108,41 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn scope_slots_cannot_broaden_later_proofs_or_restore_failed_labels() {
+        let first = json!({"id":"first","pattern":"p","inputs_sha256":"s","test_directory":"tests",
+                           "pending":false,"successful":true,"pass_set":0,"selector_set":0});
+        let mut second = first.clone();
+        second["id"] = json!("next");
+        second["selector_set"] = json!(1);
+        let fail = json!({"id":"fail","pattern":"p","inputs_sha256":"s","test_directory":"tests",
+                            "pending":false,"successful":false,"selectors":["b"],
+                            "ids_complete":true,"failed_ids":["b.Case.test"]});
+        let mut payload = json!({"selectors":["a","b","a.Case"], "test_directory":"tests",
+            "indexed_facts":[first,second,fail], "pass_sets":[[["a.Case.test","b.Case.test"],[]]],
+            "selector_sets":[["a","b"],["a.Case","b"]]});
+        let expected = json!({"coverage":[["a","first"],["a.Case","next"]]});
+        assert_eq!(
+            VerificationCoverage::collect(&payload),
+            Some(expected.clone())
+        );
+        payload["indexed_facts"].as_array_mut().unwrap().reverse();
+        assert_eq!(VerificationCoverage::selection(&payload), Some(expected));
+        for (i, key, value) in [
+            (0, "selector_set", json!(1)),
+            (1, "selectors", json!([])),
+            (1, "selector_set", json!(true)),
+            (1, "selector_set", json!(2)),
+            (1, "selector_set", json!(0)),
+        ] {
+            let mut bad = payload.clone();
+            bad["indexed_facts"][i][key] = value;
+            assert!(VerificationCoverage::selection(&bad).is_none());
+        }
+        payload["selector_sets"][0] = json!([false]);
+        assert!(VerificationCoverage::selection(&payload).is_none());
+    }
+
+    #[test]
     fn overlapping_sets_share_matching_but_not_selected_labels_or_proof_ids() {
         let a = json!({"id":"first","pattern":"*","inputs_sha256":"s","test_directory":"tests",
                        "successful":true,"pending":false,"selectors":[],"pass_set":0});

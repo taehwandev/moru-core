@@ -406,6 +406,46 @@ class ExecutionReceiptTests(unittest.TestCase):
                         self.assertEqual(failure['failed_ids'], ids)
                         self.assertEqual(failure['ids_complete'], item['test_directory'] == 'tests')
 
+    def test_shared_success_scopes_keep_rerun_ids_failures_and_directory_order(self):
+        import agent_verification_receipts as receipts
+
+        suffix = [f'test_{i}_' + '한' * 150 for i in range(62)]
+        selected = ['a', 'b', 'a.Case']
+        facts = [None]
+        for i in range(22):
+            scope = ['b', 'a.Case' if i % 2 else 'a', *suffix]
+            facts.append(dict(id=f'{i:032x}', pattern='@selectors:' + json.dumps(scope),
+                              selectors=scope, inputs_sha256='b' * 64, pending=False,
+                              test_directory='tests', successful=True, passed_selectors=[],
+                              passed_ids=['a.Case.test', 'b.Case.test'], failed_ids=[], ids_complete=True))
+        facts.append(dict(facts[-1], id='e' * 32, successful=False, passed_ids=[], failed_ids=['b.Case.test']))
+        facts.append(dict(facts[-2], id='f' * 32, test_directory='other'))
+        expected = receipts._local_coverage(facts, selected, 'tests')
+        self.assertEqual(list(expected.items()), [('a', facts[21]['id']), ('a.Case', facts[22]['id'])])
+        self.assertGreater(len(json.dumps([f['selectors'] for f in facts[1:23]])), 1024 * 1024)
+        valid = [list(pair) for pair in expected.items()]
+        with (patch.object(receipts.NativeProbe, 'available', return_value=True),
+              patch.object(receipts.NativeProbe, 'request') as probe):
+            for newest in (True, False):
+                rows = facts[::-1] if newest else facts
+                for pairs in (valid, [['a', facts[22]['id']], valid[1]], valid + [['b', facts[-1]['id']]], None):
+                    probe.return_value = {'coverage': pairs} if pairs else None
+                    with patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local:
+                        result, _ = receipts.covered_execution_plan(rows, selected, 'tests', None,
+                                                                   admitted_newest=newest)
+                    self.assertEqual(list(result.items()), list(expected.items()))
+                    self.assertEqual(local.called, pairs is not valid)
+                    payload = probe.call_args.args[2]
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    self.assertEqual(len(payload['selector_sets']), 2)
+                    for original, row in zip(rows, payload['indexed_facts']):
+                        if original and original['successful']:
+                            self.assertNotIn('selectors', row)
+                            self.assertEqual(payload['selector_sets'][row['selector_set']], original['selectors'])
+                        elif original:
+                            self.assertEqual(row['failed_ids'], ['b.Case.test'])
+                            self.assertNotIn('selector_set', row)
+
     def test_pairing_patterns_keep_exact_text_and_independent_execution_keys(self):
         import agent_verification_receipts as receipts
 

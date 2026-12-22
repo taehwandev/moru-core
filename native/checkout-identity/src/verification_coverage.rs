@@ -204,6 +204,35 @@ impl VerificationCoverage {
         )
     }
 
+    // Build one membership index per distinct invocation scope. Scope and
+    // observation slots are independent, including across directory changes.
+    fn successful_scopes(payload: &Value) -> Option<Vec<HashSet<&str>>> {
+        let Some(table) = payload.get("selector_sets") else {
+            return Some(Vec::new());
+        };
+        let sets = table.as_array()?;
+        let facts = payload.get("indexed_facts")?.as_array()?;
+        let mut used = HashSet::new();
+        for row in facts.iter().filter(|row| !row.is_null()) {
+            let slot = row.get("selector_set");
+            if row.get("successful")?.as_bool()? {
+                let index = usize::try_from(slot?.as_u64()?).ok()?;
+                if index >= sets.len() || row.get("selectors").is_some() {
+                    return None;
+                }
+                used.insert(index);
+            } else if slot.is_some() {
+                return None;
+            }
+        }
+        if used.is_empty() || used.len() != sets.len() {
+            return None;
+        }
+        sets.iter()
+            .map(|set| Some(strings(set)?.into_iter().collect()))
+            .collect()
+    }
+
     // Share only the immutable affected selectors. Each occurrence
     // must revoke the witnesses live at its own position.
     fn failed_scopes(payload: &Value) -> Option<Vec<Vec<&str>>> {
@@ -223,6 +252,7 @@ impl VerificationCoverage {
         let directory = payload["test_directory"].as_str()?;
         let wanted: HashSet<_> = selectors.iter().copied().collect();
         let shared = pass_sets::hits(payload, &wanted)?;
+        let scopes = Self::successful_scopes(payload)?;
         let failures = Self::failed_scopes(payload)?;
         let mut covered: Vec<(&str, &str)> = Vec::new();
         let mut positions: HashMap<&str, usize> = HashMap::new();
@@ -232,7 +262,6 @@ impl VerificationCoverage {
                 positions.clear();
             } else if fact["test_directory"].as_str()? == directory {
                 if fact["successful"].as_bool()? {
-                    let requested = strings(&fact["selectors"])?;
                     let id = fact["id"].as_str()?;
                     let local;
                     let hits = if let Some(slot) = fact.get("pass_set") {
@@ -242,6 +271,17 @@ impl VerificationCoverage {
                         let labels = strings(&fact["passed_selectors"])?;
                         local = successful_labels(&wanted, passed.into_iter().chain(labels));
                         &local
+                    };
+                    let chosen;
+                    let requested = if let Some(slot) = fact.get("selector_set") {
+                        scopes.get(usize::try_from(slot.as_u64()?).ok()?)?
+                    } else {
+                        let labels = strings(&fact["selectors"])?;
+                        if hits.is_empty() {
+                            continue;
+                        }
+                        chosen = labels.into_iter().collect();
+                        &chosen
                     };
                     if hits.is_empty() {
                         continue;
@@ -253,9 +293,8 @@ impl VerificationCoverage {
                     } else {
                         selectors.as_slice()
                     };
-                    let requested = requested.into_iter().collect();
                     for selector in candidates.iter().copied().filter(|selector| {
-                        hits.contains(*selector) && in_scope(selector, &requested)
+                        hits.contains(*selector) && in_scope(selector, requested)
                     }) {
                         if let Some(&index) = positions.get(selector) {
                             covered[index].1 = id;
