@@ -16,6 +16,67 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_previous_table_preserves_rank_gaps_overrides_and_source_checks_without_rescan(self):
+        from types import SimpleNamespace
+
+        def wire(items, table):
+            packet = {"schema_version":1, "result":{"items":items,"item_texts":table}}
+            return NativeProbe._result(json.dumps(packet,ensure_ascii=False,separators=(",",":")).encode())
+
+        prior = ["이"*159+"…","😀"*160]
+        files = [{"path":"guide","blob":"b"*40}]
+        rows, layouts, legacy, packed, expected = [], {}, [], [], []
+        for i in range(2000):
+            row = self.row(2000-i)
+            row["previously"] = "stored"
+            if i%5 == 4:
+                row.pop("replaces")
+            else:
+                row["replaces"] = f"{3000+i%2:016x}"
+            if i%3 == 0:
+                row["source_files"] = files
+            row["digest"] = source._digest(row)
+            rows.append(row)
+        for i, record in enumerate(self.packet(rows)["records"]):
+            if "source_files" in record:
+                record["source_files"] = [0]
+            layout = layouts.setdefault(tuple(record),len(layouts))
+            cells = [layout,*record.values()]
+            previous = {} if i%5 == 4 else {"previously":prior[i%2]}
+            legacy.append([cells,previous])
+            packed.append([cells,{} if not previous else {"previously":i%2}])
+            evidence = {"source_status":"changed"} if i%3 == 0 else {}
+            expected.append(dict(rows[i],**previous,**evidence))
+        table = {"keys":list(layouts),"files":files,"values":self.packet([])["scan_texts"]}
+        self.assertIsNone(wire(legacy,table))
+        response = wire(packed,dict(table,previous=prior))
+        self.assertIsNotNone(response)
+        args = SimpleNamespace(scope="task",request="",target_summary="",target_path=[])
+        with patch.object(source,"store_dir",return_value=Path("synthetic")), \
+             patch.object(source,"scan_records",side_effect=AssertionError("rescan")), \
+             patch.object(source,"_source_status",side_effect=lambda _,r,b:{"source_status":"changed"}
+                          if "source_files" in r else {}) as status, \
+             patch.object(NativeProbe,"request",return_value=response) as request:
+            self.assertEqual(expected,source._cli_recall(Path("synthetic"),args))
+            request.assert_called_once()
+            self.assertEqual(len(rows),status.call_count)
+
+    def test_invalid_previous_table_declines_all_pairs_and_non_cli_consumers(self):
+        from support.native_memory import store_profile
+
+        data = [0,"0"*16,0,1]
+        table = {"keys":[["id","body","source"]],"values":["body","src"]}
+        for previous, value in [
+                ([],0), ([""],0), (["a"*161],0), ([False],0), (["a","a"],0), (["a","b"],1),
+                (["a","b"],0), (["a"],-1), (["a"],True), (["a"],1), (["a"],"raw"), (None,0)]:
+            reply = {"items":[[data,{"previously":value}]],"item_texts":dict(table,previous=previous)}
+            with patch.object(NativeProbe,"request",return_value=reply):
+                self.assertIsNone(store_profile("recall",Path("synthetic")))
+        reply = {"items":[data],"item_texts":dict(table,previous=["a"])}
+        with patch.object(NativeProbe,"request",return_value=reply):
+            self.assertIsNone(store_profile("analysis",Path("synthetic")))
+            self.assertIsNone(store_profile("recall",Path("synthetic"),raw=True))
+
     def test_source_table_keeps_order_and_independent_files_for_scan_recall_and_analysis(self):
         from support.native_memory import store_profile
 

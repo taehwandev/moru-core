@@ -165,12 +165,46 @@ impl MemoryProcess {
         } else {
             ("items", "item_texts")
         };
+        let texts = Self::share_text(&mut result, column, false)?;
+        result[table] = texts;
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        Self::share_record_keys(&mut result, column, table)?;
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        Self::share_source_files(&mut result, column, table)?;
+        if result[table].get("files").is_some() && MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        // Forks can repeat one clipped predecessor across thousands of CLI
+        // pairs. Keep empty overrides and any previously stored fields intact.
+        if column != "items" {
+            return None;
+        }
+        let previous = Self::share_text(&mut result, column, true)?;
+        result[table]["previous"] = previous;
+        MemoryJson::projection_fits(&result).then_some(result)
+    }
+
+    fn share_text(result: &mut Value, column: &str, previous: bool) -> Option<Value> {
+        let keys: &[&str] = if previous {
+            &["previously"]
+        } else {
+            &["body", "source", "applies_when", "not_when"]
+        };
         let mut slots = std::collections::BTreeMap::new();
         let mut remaining = crate::memory_json::PROJECTION_BYTES;
         for item in result.get_mut(column)?.as_array_mut()? {
-            let row = Self::reply_record(item, column)?;
+            let row = if previous {
+                item.get(0)?.as_array()?;
+                item.get_mut(1)?
+            } else {
+                Self::reply_record(item, column)?
+            };
             row.as_object()?;
-            for key in ["body", "source", "applies_when", "not_when"] {
+            for &key in keys {
                 let Some(field) = row.get_mut(key) else {
                     continue;
                 };
@@ -186,23 +220,17 @@ impl MemoryProcess {
                 *field = json!(slot);
             }
         }
+        if slots.is_empty() {
+            return None;
+        }
         let mut texts = vec![Value::Null; slots.len()];
         for (text, index) in slots {
             texts[index] = Value::String(text);
         }
-        result[table] = Value::Array(texts);
-        if MemoryJson::projection_fits(&result) {
-            return Some(result);
-        }
-        Self::share_record_keys(&mut result, column, table)?;
-        if MemoryJson::projection_fits(&result) {
-            return Some(result);
-        }
-        Self::share_source_files(&mut result, column, table)?;
-        MemoryJson::projection_fits(&result).then_some(result)
+        Some(Value::Array(texts))
     }
 
-    // Only an oversized key table needs this last step. File order, key
+    // Only an oversized key table needs this step. File order, key
     // order and the blob expected by each individual record are significant.
     fn share_source_files(result: &mut Value, column: &str, table: &str) -> Option<()> {
         let columns = result
@@ -244,10 +272,9 @@ impl MemoryProcess {
                 *file = json!(slot);
             }
         }
-        if files.is_empty() {
-            return None;
+        if !files.is_empty() {
+            result[table]["files"] = Value::Array(files);
         }
-        result[table]["files"] = Value::Array(files);
         Some(())
     }
 
@@ -426,6 +453,41 @@ mod scan_tests {
                     1 => assert_eq!(row[4], json!([0, 1])),
                     _ => assert_eq!(row[4], json!([1, 2])),
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_forks_share_only_resolved_predecessor_snippets() {
+        let old = format!("{}…", "이".repeat(159));
+        let other = "😀".repeat(160);
+        for with_files in [false, true] {
+            let pairs = (0..2400).map(|i| {
+                let mut row = json!({"id":format!("{i:016x}"),"body":"now","source":"docs","previously":"stored"});
+                if with_files {
+                    row["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+                }
+                let previous = match i%5 {
+                    0 => json!({}),
+                    1 => json!({"previously":old}),
+                    _ => json!({"previously":other}),
+                };
+                json!([row,previous])
+            }).collect::<Vec<_>>();
+            let result = MemoryProcess::record_reply(json!({"items":pairs})).unwrap();
+            assert!(MemoryJson::projection_fits(&result));
+            assert_eq!(result["item_texts"]["previous"], json!([old, other]));
+            assert_eq!(result["item_texts"].get("files").is_some(), with_files);
+            for (i, pair) in result["items"].as_array().unwrap().iter().enumerate() {
+                assert_eq!(pair[0][4], "stored");
+                assert_eq!(
+                    pair[1],
+                    match i % 5 {
+                        0 => json!({}),
+                        1 => json!({"previously":0}),
+                        _ => json!({"previously":1}),
+                    }
+                );
             }
         }
     }

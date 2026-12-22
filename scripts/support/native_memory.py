@@ -509,14 +509,38 @@ def _restore_record_text(rows, texts, *, ordered):
     return records if used == len(texts) else None
 
 
+def _restore_previous(items, previous):
+    if (type(previous) is not list or not previous
+            or any(type(text) is not str or not 1 <= len(text) <= 160 for text in previous)
+            or len(set(previous)) != len(previous)):
+        return None
+    used, pairs = 0, []
+    for row, override in items:
+        if override:
+            slot = override.get("previously")
+            if (len(override) != 1 or type(slot) is not int
+                    or not 0 <= slot < len(previous) or slot > used):
+                return None
+            used = max(used,slot+1)
+            override = {"previously":previous[slot]}
+        pairs.append([row,override])
+    return pairs if used == len(previous) else None
+
+
 def _selected_response(result, paired):
     if set(result) != {"items", "item_texts"} or type(result["items"]) is not list:
         return None
     items = result["items"]
     if paired and any(type(pair) is not list or len(pair) != 2 or type(pair[1]) is not dict for pair in items):
         return None
+    texts = result["item_texts"]
+    if paired and type(texts) is dict and "previous" in texts:
+        texts = texts.copy()
+        items = _restore_previous(items, texts.pop("previous"))
+        if items is None:
+            return None
     rows = (pair[0] for pair in items) if paired else items
-    records = _restore_record_text(rows, result["item_texts"], ordered=False)
+    records = _restore_record_text(rows, texts, ordered=False)
     if records is None:
         return None
     return {"items":[[r,p[1]] for r,p in zip(records, items)] if paired else records}
