@@ -170,6 +170,36 @@ def observer_error_reason(results: list[dict]) -> str:
     return ""
 
 
+def _disclosure_report(results):
+    """Bind a complete disclosure to source positions without transmitting the literals."""
+    signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified"] for row in results]
+    expected = [i for i, pair in enumerate(signals) if all(pair)]
+    fields = ["0"] * len(results)
+    for i in expected:
+        fields[i] = str(int("claim" in results[i]) + 2 * ("reason" in results[i]))
+    reply = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {
+        "disclosure": signals, "presence": "".join(fields),
+    })
+    if (type(reply) is not dict or set(reply) != {"indices", "text"}
+            or type(reply["indices"]) is not list or reply["indices"] != expected
+            or any(type(i) is not int for i in reply["indices"]) or type(reply["text"]) is not str):
+        return None
+    lines = reply["text"].split("\n")
+    if (len(lines) != len(expected) + 2 or lines[0] != "Reported unverified items (not blocking):"
+            or lines[-1] != "Do not claim these items passed; state them plainly as unverified in your final report."):
+        return None
+    templates = ("- \0:  (unverified)", "- \0: \0 (unverified)", "- \0:  (\0)", "- \0: \0 (\0)")
+    literals = []
+    for i, line in zip(reply["indices"], lines[1:-1]):
+        if line != templates[int(fields[i])]:
+            return None
+        row = results[i]
+        literals.extend(row[key] for key in ("id", "claim", "reason") if key in row)
+    # The entire format string is checked above. Braces, newlines and NUL
+    # characters in local strings are inserted only after parsing the slots.
+    return reply["text"].replace("\0", "{}").format(*literals)
+
+
 def reported_unverified_text(results: list[dict]) -> str:
     """Human-readable non-blocking summary of items that could not be confirmed."""
 
@@ -180,6 +210,13 @@ def reported_unverified_text(results: list[dict]) -> str:
             for row in items
         ]
         if all(type(value) is str for row in rows for value in row.values()):
+            # Charge the expanded report, even for repeated reasons. At most
+            # twelve JSON bytes per character plus the fixed row structure.
+            if (type(results) in (list, tuple) and len(results) <= 4096
+                    and sum(64 + 12 * sum(map(len, row.values())) for row in rows) > 1024 * 1024
+                    and all(type(row) is dict for row in results)):
+                report = _disclosure_report(results)
+                return report if report is not None else _format_unverified_items(items)
             literals = {}
             extended = len(items) > 1024
             for index, row in enumerate(rows):

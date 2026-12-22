@@ -5,7 +5,41 @@
 use serde_json::{json, Value};
 use std::fmt::Write;
 
-pub(super) fn render(rows: &[Value]) -> Option<Value> {
+pub(super) fn project(input: &super::Row) -> Option<Value> {
+    if input.len() == 1 {
+        return render(input.get("report_rows")?.as_array()?);
+    }
+    let rows = input.get("disclosure")?.as_array()?;
+    let presence = input.get("presence")?.as_str()?.as_bytes();
+    if input.len() != 2 || presence.len() != rows.len() {
+        return None;
+    }
+    let plan = super::unverified_plan::plan(rows)?;
+    let indices = plan.get("indices")?.as_array()?;
+    let mut slots = Vec::with_capacity(indices.len());
+    // Bit 0 is claim presence, bit 1 reason presence. Only selected rows
+    // can have fields. Use the literal formatter for both kinds of report.
+    for (index, &code) in presence.iter().enumerate() {
+        if indices.get(slots.len()).and_then(Value::as_u64) != Some(index as u64) {
+            if code != b'0' {
+                return None;
+            }
+            continue;
+        }
+        if !matches!(code, b'0'..=b'3') {
+            return None;
+        }
+        let mask = code - b'0';
+        let claim = if mask & 1 == 0 { "" } else { "\0" };
+        let reason = if mask & 2 == 0 { "unverified" } else { "\0" };
+        slots.push(json!({"id":"\0","claim":claim,"reason":reason}));
+    }
+    let mut report = render(&slots)?;
+    report["indices"] = plan["indices"].clone();
+    Some(report)
+}
+
+fn render(rows: &[Value]) -> Option<Value> {
     if rows.is_empty() || rows.len() > 4096 {
         return None;
     }
@@ -40,6 +74,34 @@ pub(super) fn render(rows: &[Value]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disclosure_selects_failed_unverified_rows_before_applying_defaults() {
+        let mut input = json!({"disclosure":[[false,true],[true,true],[true,false],[true,true]],
+            "presence":"0003"});
+        let report = project(input.as_object().unwrap()).unwrap();
+        assert_eq!(report["indices"], json!([1, 3]));
+        let literal = render(&[
+            json!({"id":"\0","claim":"","reason":"unverified"}),
+            json!({"id":"\0","claim":"\0","reason":"\0"}),
+        ])
+        .unwrap();
+        assert_eq!(report["text"], literal["text"]);
+        for bad in ["1003", "000", "0004", "00003", "00한"] {
+            input["presence"] = json!(bad);
+            assert!(project(input.as_object().unwrap()).is_none());
+        }
+        let mut full =
+            json!({"disclosure":vec![json!([true,true]);4096],"presence":"3".repeat(4096)});
+        let result = project(full.as_object().unwrap()).unwrap();
+        assert_eq!(result["indices"][4095], 4095);
+        full["disclosure"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([true, true]));
+        full["presence"] = json!("3".repeat(4097));
+        assert!(project(full.as_object().unwrap()).is_none());
+    }
 
     #[test]
     fn expands_only_prior_literals_and_bounds_repeated_output() {

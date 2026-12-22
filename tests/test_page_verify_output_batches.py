@@ -8,6 +8,51 @@ import agy_hook_verify as hook
 
 
 class PageOutputBatchTests(unittest.TestCase):
+    def test_large_disclosure_selects_original_indices_and_binds_missing_fields(self):
+        hidden = {"id": "hidden", "verdict": "pass", "basis": "unverified", "claim": "private"}
+        other = dict(hidden, verdict="fail", basis="unchecked")
+        missed = {"id": "dup\0{}", "verdict": "fail", "basis": "unverified"}
+        reason = "private\0{}\n- wrong" * 100
+        block = [hidden, missed, dict(missed, claim=""), other,
+                 dict(missed, reason=reason), dict(missed, claim="last\n", reason="")]
+        rows = block * 512
+        indices = [6 * n + i for n in range(512) for i in (1, 2, 4, 5)]
+        slots = [dict(row, **{k: "\0" for k in ("id", "claim", "reason") if k in row}) for row in rows]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.reported_unverified_text(rows)
+            text = verify.reported_unverified_text(slots)
+        good = {"indices": indices, "text": text}
+        for reply in (good, dict(good, indices=[True, *indices[1:]]), dict(good, indices=indices[::-1]),
+                      dict(good, indices=indices[1:]), dict(good, text=text.replace("unverified)", "\0)", 1)),
+                      dict(good, text=text + "\n"), dict(good, text=text.replace("\0", "{}", 1)),
+                      dict(good, stale=True), None):
+            with (patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+                  patch.object(verify, "_format_unverified_items", wraps=verify._format_unverified_items) as local):
+                actual = verify.reported_unverified_text(rows)
+                self.assertTrue(actual == expected)
+                self.assertEqual(local.call_count, int(reply is not good))
+                send.assert_called_once()
+                packet = send.call_args.args[-1]
+                self.assertEqual(set(packet), {"disclosure", "presence"})
+                self.assertEqual(packet["presence"], "001023" * 512)
+                self.assertEqual(packet["disclosure"][:6], [[False, True], [True, True], [True, True],
+                                                            [True, False], [True, True], [True, True]])
+                self.assertNotIn("private", str(packet))
+
+    def test_disclosure_limit_includes_last_item_without_expanding_repeated_reasons(self):
+        rows = [dict(id=str(i), verdict="fail", basis="unverified", reason="not seen" * 80)
+                for i in range(4096)]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.reported_unverified_text(rows)
+            text = verify.reported_unverified_text([dict(rows[0], id="\0", reason="\0")] * 4096)
+        reply = {"indices": list(range(4096)), "text": text}
+        with (patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+              patch.object(verify, "_format_unverified_items", side_effect=AssertionError)):
+            self.assertTrue(verify.reported_unverified_text(rows) == expected)
+            self.assertEqual(send.call_args.args[-1]["presence"], "2" * 4096)
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            self.assertIn("\n- 4096:", verify.reported_unverified_text(rows + [dict(rows[0], id="4096")]))
+
     def setUp(self):
         available = patch.object(verify.NativeProbe, "available", return_value=True)
         available.start()
