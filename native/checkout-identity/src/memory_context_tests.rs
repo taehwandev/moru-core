@@ -116,6 +116,41 @@ fn assert_indexed_widths(input: &Value) {
 }
 
 #[test]
+fn compact_widths_keep_only_the_prefix_and_first_four_status_costs() {
+    let fields = json!({"id":3,"body":3,"source":3,"review_on":12});
+    let widths = (0..7)
+        .map(|i| json!({"fields":fields,"sourced":i>0 && i<6}))
+        .collect::<Vec<_>>();
+    let records = ["0", "a", "b", "c", "d", "e", "z"].map(|id| {
+        json!({
+            "id":id,"scope":"task","review_on":"2099-01-01","status":"active"
+        })
+    });
+    let mut packet = json!({
+        "ranking":{"records":records,"unicode":MemoryTerms::version(),"context":["",""],
+            "scope":"task","today":"2026-01-01","sparse":true},
+        "widths":widths, "limits":{"previous":4,"items":3,"chars":1200}});
+    packet["ranking"]["records"][2]["replaces"] = json!("z");
+    packet["widths"][6]["fields"]["body"] = json!(9);
+    packet["widths"][6]["prefix"] = json!(7);
+    let size = r#"{"id": "a", "body": "x", "source": "s", "review_on": "2099-01-01"}"#.len();
+    let clipped = size + "previously".len() + 6 + 8;
+    let reply = MemoryContext::evaluate(&packet).unwrap();
+    assert_eq!(reply["candidates"], json!([0, 1, 2, 3, 4, 5]));
+    assert_eq!(reply["parent_indices"], json!([6]));
+    assert_eq!(reply["window"], json!([size, size, clipped, size, size]));
+    packet["limits"]["items"] = json!(1);
+    assert_eq!(
+        MemoryContext::evaluate(&packet).unwrap()["candidates"],
+        json!([0])
+    );
+    assert!(MemoryContext::evaluate(&packet)
+        .unwrap()
+        .get("window")
+        .is_none());
+}
+
+#[test]
 fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
     let fields = json!({"id":3,"body":3,"source":3,"review_on":12});
     let width = json!({"fields":fields,"sourced":false});

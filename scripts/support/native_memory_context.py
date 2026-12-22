@@ -213,7 +213,12 @@ class NativeMemoryContext:
 
 
 def _candidate_context(result, records, limits):
-    if type(result) is not dict or set(result) not in (
+    if type(result) is not dict:
+        return None
+    window = "window" in result
+    if window and ("parent_indices" not in result or limits.get("items",0) < 2):
+        return None
+    if set(result) - {"window"} not in (
             {"candidates"}, {"candidates", "parent_indices"}, {"candidates", "parent_indices", "missing_parents"}):
         return None
     indices = result["candidates"]
@@ -233,7 +238,17 @@ def _candidate_context(result, records, limits):
         packet["parents"] = parents
         if "missing_parents" in result:
             packet["missing_parents"] = result["missing_parents"]
-    return _indexed_context(packet, records, limits)
+    decoded = _indexed_context(packet, records, limits)
+    if decoded is not None and window:
+        rows = decoded["selected"]
+        costs = result["window"]
+        start = next((i for i,row in enumerate(rows) if row.get("source_files")), len(rows))
+        if (start >= limits["items"] or type(costs) is not list or len(costs) != min(start+4,len(rows))
+                or any(type(n) is not int or not 0 < n <= limits["chars"] for n in costs)
+                or sum(bool(row.get("source_files")) for row in rows[start:start+4]) < 2):
+            return None
+        decoded["window"] = (start, costs)
+    return decoded
 
 
 def _plain_ids(records):

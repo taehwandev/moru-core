@@ -777,6 +777,26 @@ def _history_reference(record_id: str, records: list[dict[str, Any]]) -> list[di
     return chain
 
 
+def _context_fields(record, by_id):
+    return {**{key: record[key] for key in ("id", "body", "source", "review_on")},
+            **{key: record[key] for key in APPLICABILITY_FIELDS if key in record},
+            **_previously(record, by_id)}
+
+
+def _prepare_ranked_window(selection):
+    start, costs = selection["window"]
+    parents = {row["id"]:row for row in selection["parents"]}
+    selected = selection["selected"]
+    bases = [json.dumps(_context_fields(record, parents), ensure_ascii=False)
+             for record in selected[:len(costs)]]
+    # A mismatched width cannot authorize reading ahead. Keep the ordinary
+    # lazy renderer with its original ranked rows and predecessor lookup.
+    if list(map(len, bases)) != costs or sum(costs[:start]) > MAX_RECALL_CHARS:
+        return selection
+    return dict(selection, selected=selected[start:], prefix=["- "+base for base in bases[:start]],
+                bases=bases[start:])
+
+
 def _recall_lines_reference(project: Path, scope: str, *,
                  records: list[dict[str, Any]] | None = None, request: str = "",
                  target_summary: str = "", target_paths: tuple[str, ...] = (),
@@ -809,9 +829,7 @@ def _recall_lines_reference(project: Path, scope: str, *,
             break
         prepared = _bases is not None and index < len(_bases)
         if not prepared:
-            fields = {**{key: record[key] for key in ("id", "body", "source", "review_on")},
-                      **{key: record[key] for key in APPLICABILITY_FIELDS if key in record},
-                      **_previously(record, by_id)}
+            fields = _context_fields(record, by_id)
             payload = json.dumps(fields, ensure_ascii=False)
         else:
             payload = _bases[index]
@@ -864,6 +882,8 @@ def recall_lines(project: Path, scope: str, *,
         lines, attempted = NativeMemoryContext.render(scope, today, records, request,
             target_summary, target_paths, limits, valid_files=_valid_source_files)
         if type(lines) is dict:
+            if "window" in lines:
+                lines = _prepare_ranked_window(lines)
             return _recall_lines_reference(project, scope, records=lines.get("parents", records),
                                            _selected=lines["selected"], _prefix=lines.get("prefix", ()),
                                            _bases=lines.get("bases"))

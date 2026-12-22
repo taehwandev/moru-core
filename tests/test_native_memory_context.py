@@ -212,6 +212,55 @@ class CliParentSelectionTests(unittest.TestCase):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_wide_ranked_context_uses_one_bounded_status_window_with_clipped_prior(self):
+        from support.native_memory import NativeMemory
+        from support.native_memory_context import _candidate_context
+
+        rows = [row("0")]
+        rows.extend(row(key,body="문"*400 if key=="a" else "짧은 답",
+                        source_files=[dict(path=key,blob=key*40)]) for key in "abcde")
+        rows[2]["replaces"] = "old"
+        rows.append(row("old",body="😀long",status="retired"))
+        rows.extend(row(f"other-{i}",scope="other",body="한"*500) for i in range(500))
+        fields = [{k:r[k] for k in ("id","body","source","review_on")} for r in rows[:5]]
+        fields[2]["previously"] = "😀…"
+        costs = [len(json.dumps(item,ensure_ascii=False)) for item in fields]
+        packet = dict(candidates=list(range(6)),parent_indices=[6],window=costs)
+        limits = dict(items=3,chars=costs[0]+costs[1],previous=2)
+        fresh = {"source_status":"unchanged"}
+        warning = {"source_status":"unavailable","unverified_sources":["a"],
+                   "warning":"Source evidence unavailable — verify before use"}
+        blobs = {"a":"","b":"b"*40,"c":"c"*40}
+        status = dict(blobs=blobs,result=[warning,fresh,fresh])
+        with patch.object(source,"MAX_RECALL_CHARS",limits["chars"]), \
+             patch.object(source,"MAX_PREVIOUS_CHARS",2), \
+             patch.object(NativeMemoryStatus,"evaluate",return_value=None), \
+             patch.object(NativeMemory,"_source_profile",return_value=True), \
+             patch.object(NativeProbe,"available",return_value=True), \
+             patch.object(source,"_source_blob",side_effect=lambda _,path:blobs[path]) as read:
+            expected = source._recall_lines_reference(Path.cwd(),"task",records=rows,_selected=rows[:6])
+            self.assertEqual(["0","b","c"],[json.loads(line[2:])["id"] for line in expected[1:]])
+            read.reset_mock()
+            with patch.object(NativeProbe,"request",side_effect=[packet,status]) as probe, \
+                 patch.object(source,"_recall_reference",side_effect=AssertionError("ranking replay")):
+                self.assertEqual(expected,source.recall_lines(Path.cwd(),"task",records=rows))
+            read.assert_not_called()
+            rank, evidence = probe.call_args_list
+            self.assertIn("widths",rank.args[2])
+            self.assertEqual("source-status",evidence.args[1])
+            self.assertEqual(dict(remaining=costs[1],slots=2,lengths=costs[1:]),evidence.args[2]["context"])
+            self.assertEqual(list("abcd"),[f["path"] for f in evidence.args[2]["files"]])
+            for reply in (dict(packet,window=[costs[0]-1,*costs[1:]]),
+                          dict(packet,window=[*costs[:-1],costs[-1]+1])):
+                with patch.object(NativeProbe,"request",side_effect=[reply]) as probe:
+                    self.assertEqual(expected,source.recall_lines(Path.cwd(),"task",records=rows))
+                    probe.assert_called_once()
+                self.assertEqual(list("abc"),[call.args[1] for call in read.call_args_list])
+                read.reset_mock()
+        for costs in (None, [],costs[:-1],costs+[1],[True,*costs[1:]],[0,*costs[1:]]):
+            self.assertIsNone(_candidate_context(dict(packet,window=costs),rows,limits))
+        self.assertIsNone(_candidate_context(packet,rows,{}))
+
     def test_prefix_leaves_one_status_slot_for_warned_and_shorter_candidates(self):
         from support.native_memory import NativeMemory
         from support.native_memory_context import _indexed_context

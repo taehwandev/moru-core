@@ -358,6 +358,9 @@ impl MemoryContext {
         let prior = Self::predecessor_map(records, targets, |i, _| i);
         let mut candidates = Vec::new();
         let mut bounds = Vec::new();
+        let mut lengths = Vec::new();
+        let mut window = 0;
+        let mut sources = 0;
         for index in indices {
             if slots == 0 {
                 break;
@@ -380,10 +383,26 @@ impl MemoryContext {
                 if !Self::reachable(&mut bounds, size, sourced) {
                     continue;
                 }
+                window += 1;
+                if window <= 4 && sourced {
+                    sources += 1;
+                }
+            }
+            // The compact ranking has no original strings. Return only the
+            // definite prefix and first status window's exact character costs.
+            if window <= 4 {
+                lengths.push(size);
             }
             candidates.push(index);
         }
-        Self::candidate_packet(records, candidates, &prior)
+        let mut result = Self::candidate_packet(records, candidates, &prior)?;
+        if sources >= 2 && result.get("parent_indices").is_some() && limits["items"].as_u64()? > 1 {
+            result["window"] = json!(lengths);
+            if !MemoryJson::projection_fits(&result) {
+                result.as_object_mut()?.remove("window");
+            }
+        }
+        Some(result)
     }
 
     fn candidate_packet(
