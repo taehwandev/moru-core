@@ -559,6 +559,56 @@ class PageOutputBatchTests(unittest.TestCase):
                         "invisible_blockers": [], "probed": False,
                     })
 
+    def test_cli_binds_large_table_and_disclosure_in_one_private_round(self):
+        passed = dict(id="dup", verdict="pass", reason="observer failed: ignored")
+        skipped = dict(passed, verdict="fail", basis="unchecked")
+        missed = dict(id="dup\0", verdict="fail", basis="unverified", reason="private {}\0\n한" * 20)
+        for tail, failed in ((passed, False), (dict(missed, reason="observer failed: x"), True),
+                             (dict(missed, basis="contradicted"), True)):
+            rows = [passed, skipped, missed, dict(missed, claim="{}\n")] * 1024
+            rows[-1] = tail
+            indices = [i for i, row in enumerate(rows) if row.get("basis") == "unverified"]
+            slots = [dict(row, id="\0", reason="\0", claim="\0") for row in rows]
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify._cli_output(rows)
+            self.assertEqual(expected[2], int(failed))
+            table = verify._local_table(slots)
+            summary = verify._format_unverified_items([slots[i] for i in indices])
+            good = {"indices": indices, "failed": failed, "table": table, "summary": summary}
+            with patch.object(verify.NativeProbe, "request", return_value=good) as send, \
+                 patch.object(verify, "_local_table", side_effect=AssertionError), \
+                 patch.object(verify, "_format_unverified_items", side_effect=AssertionError):
+                self.assertTrue(verify._cli_output(rows) == expected)
+                send.assert_called_once()
+                packet = send.call_args.args[-1]
+                self.assertEqual(packet["mode"], "cli_slots")
+                self.assertEqual(packet["rows"][:3], [[False, False, False, True],
+                                                      [True, False, True, True], [True, True, False, False]])
+                self.assertNotIn("private", str(packet))
+            for bad in (dict(good, indices=indices[:-1]), dict(good, failed=not failed),
+                        dict(good, table=table.replace("fail", "pass", 1)),
+                        dict(good, summary=summary.replace("\0", "{}", 1)), dict(good, summary="")):
+                with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                                  bad if data.get("mode") == "cli_slots" else None):
+                    self.assertTrue(verify._cli_output(rows) == expected)
+
+    def test_cli_all_or_no_disclosures_and_untyped_fallback(self):
+        for unknown in (True, False):
+            row = dict(self.rows[0], verdict="fail" if unknown else "pass", reason="x" * 65537)
+            slot = dict(row, id="\0", claim="\0", reason="\0")
+            reply = {"table": verify._local_table([slot]), "indices": [0] if unknown else [],
+                     "summary": verify._format_unverified_items([slot] if unknown else []), "failed": unknown}
+            expected = (verify._local_table([row]), verify._format_unverified_items([row] if unknown else []),
+                        int(unknown))
+            with patch.object(verify.NativeProbe, "request", return_value=reply), \
+                 patch.object(verify, "_local_table", side_effect=AssertionError):
+                self.assertEqual(verify._cli_output([row]), expected)
+        rows = [dict(row, id=9, verdict="fail", claim=None)]
+        with patch.object(verify.NativeProbe, "request", return_value={"indices": [0], "failed": True}) as send:
+            self.assertEqual(verify._cli_output(rows), (verify._local_table(rows),
+                                                       verify._format_unverified_items(rows), 1))
+            self.assertEqual(send.call_args.args[-1]["mode"], "cli_plan")
+
     def test_large_cli_keeps_private_text_local_and_recovers_from_bad_indices(self):
         passing = {"id": "ok", "verdict": "pass", "reason": "private"}
         for reason, failed in (("missing", False), ("observer failed: timeout", True)):
@@ -570,13 +620,13 @@ class PageOutputBatchTests(unittest.TestCase):
             with patch.object(verify.NativeProbe, "request", return_value=valid) as send:
                 self.assertEqual(verify._cli_output(rows), expected)
                 send.assert_called_once_with("--completion-probe", "page-verify-output", {
-                    "mode": "cli_plan", "rows": [[False] * 4] * 1024 + [[True, True, False, failed]],
+                    "mode": "cli_slots", "rows": [[False] * 4] * 1024 + [[True, True, False, failed]],
                 })
             for bad in (None, dict(valid, indices=[]), dict(valid, indices=[0]), dict(valid, failed=False),
                         dict(valid, indices=[True]), dict(valid, indices=[1025]),
                         dict(valid, indices=[1024, 1024]), dict(valid, failed=int(failed))):
                 with patch.object(verify.NativeProbe, "request",
-                                  side_effect=lambda _, op, data: bad if data.get("mode") == "cli_plan" else None):
+                                  side_effect=lambda _, op, data: bad if data.get("mode") == "cli_slots" else None):
                     self.assertEqual(verify._cli_output(rows), expected)
 
     def test_cli_long_text_uses_only_signals_and_rejects_spurious_failure(self):
@@ -587,11 +637,11 @@ class PageOutputBatchTests(unittest.TestCase):
         self.assertEqual(expected[2], 0)
         for failed in (False, True):
             with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
-                              {"indices": [1], "failed": failed} if data.get("mode") == "cli_plan" else None) as send:
+                              {"indices": [1], "failed": failed} if data.get("mode") == "cli_slots" else None) as send:
                 self.assertEqual(verify._cli_output(rows), expected)
                 if not failed:
                     send.assert_called_once_with("--completion-probe", "page-verify-output", {
-                        "mode": "cli_plan", "rows": [[False] * 4, [True, True, False, False]],
+                        "mode": "cli_slots", "rows": [[False] * 4, [True, True, False, False]],
                     })
         with patch.object(verify.NativeProbe, "request", return_value={"indices": [], "all_unverified": False}):
             self.assertEqual(verify.unverified_items(rows), rows[1:])
@@ -601,7 +651,7 @@ class PageOutputBatchTests(unittest.TestCase):
         with patch.object(verify.NativeProbe, "request", return_value={"indices": [], "failed": False}) as send:
             self.assertEqual(verify._cli_output([passed]), (verify._local_table([passed]), "", 0))
             send.assert_called_once_with("--completion-probe", "page-verify-output", {
-                "mode": "cli_plan", "rows": [[False] * 4],
+                "mode": "cli_slots", "rows": [[False] * 4],
             })
         for reason in ("missing", "observer failed: timeout"):
             rows = [dict(passed, reason="ok"), dict(self.rows[0], reason=reason)]

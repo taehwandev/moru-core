@@ -184,20 +184,31 @@ def _disclosure_report(results):
             or type(reply["indices"]) is not list or reply["indices"] != expected
             or any(type(i) is not int for i in reply["indices"]) or type(reply["text"]) is not str):
         return None
-    lines = reply["text"].split("\n")
-    if (len(lines) != len(expected) + 2 or lines[0] != "Reported unverified items (not blocking):"
+    return _bind_disclosure(reply["text"], results, expected, fields)
+
+
+def _bind_disclosure(text, results, indices, fields=None):
+    if not indices:
+        return "" if text == "" else None
+    lines = text.split("\n")
+    if (len(lines) != len(indices) + 2 or lines[0] != "Reported unverified items (not blocking):"
             or lines[-1] != "Do not claim these items passed; state them plainly as unverified in your final report."):
         return None
     templates = ("- \0:  (unverified)", "- \0: \0 (unverified)", "- \0:  (\0)", "- \0: \0 (\0)")
     literals = []
-    for i, line in zip(reply["indices"], lines[1:-1]):
-        if line != templates[int(fields[i])]:
+    for i, line in zip(indices, lines[1:-1]):
+        mask = 3 if fields is None else int(fields[i])
+        if line != templates[mask]:
             return None
         row = results[i]
-        literals.extend(row[key] for key in ("id", "claim", "reason") if key in row)
+        literals.append(row["id"])
+        if mask & 1:
+            literals.append(row.get("claim", ""))
+        if mask & 2:
+            literals.append(row["reason"])
     # The entire format string is checked above. Braces, newlines and NUL
     # characters in local strings are inserted only after parsing the slots.
-    return reply["text"].replace("\0", "{}").format(*literals)
+    return text.replace("\0", "{}").format(*literals)
 
 
 def reported_unverified_text(results: list[dict]) -> str:
@@ -690,15 +701,20 @@ def _slotted_round(rows):
     if type(reply) is not dict or set(reply) != {"table", "summary"} or type(reply["table"]) is not str:
         return None
     summary = _positional_summary(reply["summary"], effects, rows)
-    lines = reply["table"].split("\n")
-    if summary is None or len(lines) != len(rows) + 2 or lines[:2] != _TABLE_HEADER.split("\n"):
+    table = _bind_table(reply["table"], rows) if summary is not None else None
+    return (table, summary) if table is not None else None
+
+
+def _bind_table(text, rows):
+    lines = text.split("\n")
+    if len(lines) != len(rows) + 2 or lines[:2] != _TABLE_HEADER.split("\n"):
         return None
     expected = {"pass": "| \0 | pass | \0 |", "fail": "| \0 | fail | \0 |"}
     if any(line != expected[row["verdict"]] for line, row in zip(lines[2:], rows)):
         return None
     # Parse only the checked template. Source strings can contain any delimiters.
     fields = [row[key] for row in rows for key in ("id", "reason")]
-    return reply["table"].replace("\0", "{}").format(*fields), summary
+    return text.replace("\0", "{}").format(*fields)
 
 
 def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
@@ -851,10 +867,14 @@ def _cli_output(results: list[dict]) -> tuple[str, str, int]:
         signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
                     row.get("basis") == "unchecked", "observer failed:" in row["reason"]]
                    for row in results]
+        slots = all(type(row) is dict and type(row.get("id")) is str
+                    and type(row.get("verdict")) is str and row["verdict"] in ("pass", "fail")
+                    and type(row.get("claim", "")) is str for row in results)
         plan = NativeProbe.request("--completion-probe", "page-verify-output", {
-            "mode": "cli_plan", "rows": signals,
+            "mode": "cli_slots" if slots else "cli_plan", "rows": signals,
         })
-        if type(plan) is dict and set(plan) == {"indices", "failed"}:
+        basic = {"indices", "failed"}
+        if type(plan) is dict and (set(plan) == basic or (slots and set(plan) == basic | {"table", "summary"})):
             indices = plan["indices"]
             if (type(plan["failed"]) is bool and type(indices) is list
                     and len(indices) == sum(fail and unknown for fail, unknown, _, _ in signals)
@@ -864,6 +884,11 @@ def _cli_output(results: list[dict]) -> tuple[str, str, int]:
                     and plan["failed"] == (len(indices) == len(results) or any(
                         fail and not skipped and (not unknown or observer)
                         for fail, unknown, skipped, observer in signals))):
+                if type(plan.get("table")) is str and type(plan.get("summary")) is str:
+                    table = _bind_table(plan["table"], results)
+                    summary = _bind_disclosure(plan["summary"], results, indices)
+                    if table is not None and summary is not None:
+                        return table, summary, int(plan["failed"])
                 summary = _format_unverified_items([results[i] for i in indices])
                 return _local_table(results), summary, int(plan["failed"])
     elif available and len(results) <= 1024:
