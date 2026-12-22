@@ -168,15 +168,7 @@ impl MemoryProcess {
         let mut slots = std::collections::BTreeMap::new();
         let mut remaining = crate::memory_json::PROJECTION_BYTES;
         for item in result.get_mut(column)?.as_array_mut()? {
-            let row = if column == "items" && item.is_array() {
-                let [record, previous] = item.as_array_mut()?.as_mut_slice() else {
-                    return None;
-                };
-                previous.as_object()?;
-                record
-            } else {
-                item
-            };
+            let row = Self::reply_record(item, column)?;
             row.as_object()?;
             for key in ["body", "source", "applies_when", "not_when"] {
                 let Some(field) = row.get_mut(key) else {
@@ -199,7 +191,55 @@ impl MemoryProcess {
             texts[index] = Value::String(text);
         }
         result[table] = Value::Array(texts);
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        Self::share_record_keys(&mut result, column, table)?;
         MemoryJson::projection_fits(&result).then_some(result)
+    }
+
+    fn reply_record<'a>(item: &'a mut Value, column: &str) -> Option<&'a mut Value> {
+        if column != "items" || !item.is_array() {
+            return Some(item);
+        }
+        let [record, previous] = item.as_array_mut()?.as_mut_slice() else {
+            return None;
+        };
+        previous.as_object()?;
+        Some(record)
+    }
+
+    // Distinct short bodies can leave field names as the main wire cost.
+    // Share only the ordered keys. Each nested value stays with its row.
+    fn share_record_keys(result: &mut Value, column: &str, table: &str) -> Option<()> {
+        let mut layouts = std::collections::BTreeMap::new();
+        let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        for item in result.get_mut(column)?.as_array_mut()? {
+            let row = Self::reply_record(item, column)?;
+            let Value::Object(fields) = row.take() else {
+                return None;
+            };
+            let mut keys = Vec::with_capacity(fields.len());
+            let mut values = Vec::with_capacity(fields.len() + 1);
+            values.push(Value::Null);
+            for (key, value) in fields {
+                remaining = remaining.checked_sub(key.len())?;
+                keys.push(key);
+                values.push(value);
+            }
+            let next = layouts.len();
+            values[0] = Value::from(*layouts.entry(keys).or_insert(next));
+            *row = Value::Array(values);
+        }
+        let mut keys = vec![Value::Null; layouts.len()];
+        for (names, index) in layouts {
+            keys[index] = Value::Array(names.into_iter().map(Value::String).collect());
+        }
+        let texts = result[table].take();
+        result[table] = json!({});
+        result[table]["keys"] = Value::Array(keys);
+        result[table]["values"] = texts;
+        Some(())
     }
 }
 
@@ -233,6 +273,53 @@ mod scan_tests {
             json!({"id":"000000000000031f", "source":1,
             "body":0,"applies_when":2,"not_when":1,"extra":{"index":799}})
         );
+    }
+
+    #[test]
+    fn distinct_bodies_preserve_each_record_field_order_and_prior_pair() {
+        let mut items = Vec::new();
+        for i in 0..3300 {
+            let mut row = json!({"schema_version":1, "id":format!("{i:016x}"),
+                "status":"active", "scope":"task", "source":"Guide!",
+                "body":format!("{i:016x} synthetic distinct source text"),
+                "review_on":"2099-01-01", "applies_when":"오늘",
+                "extra":{"index":i,"nested":[true,null]},"not_when":"Guide!","digest":"b".repeat(64)});
+            if i % 2 == 1 {
+                row["replaces"] = json!(format!("{:016x}", i - 1));
+            }
+            items.push(json!([row,{"previously":i.to_string()}]));
+        }
+        let input = json!({"items":items});
+        let result = MemoryProcess::record_reply(input).unwrap();
+        assert!(MemoryJson::projection_fits(&result));
+        let layouts = result["item_texts"]["keys"].as_array().unwrap();
+        assert_eq!(layouts.len(), 2);
+        for (i, pair) in items.iter().enumerate() {
+            let values = result["items"][i][0].as_array().unwrap();
+            let keys = layouts[i % 2].as_array().unwrap();
+            assert_eq!(values[0], i % 2);
+            assert_eq!(values.len(), keys.len() + 1);
+            assert_eq!(result["items"][i][1], pair[1]);
+            for ((key, value), (name, cell)) in pair[0]
+                .as_object()
+                .unwrap()
+                .iter()
+                .zip(keys.iter().zip(&values[1..]))
+            {
+                assert_eq!(name.as_str(), Some(key.as_str()));
+                if matches!(
+                    key.as_str(),
+                    "body" | "source" | "applies_when" | "not_when"
+                ) {
+                    assert_eq!(
+                        &result["item_texts"]["values"][cell.as_u64().unwrap() as usize],
+                        value
+                    );
+                } else {
+                    assert_eq!(cell, value);
+                }
+            }
+        }
     }
 
     #[test]

@@ -396,17 +396,53 @@ def _scan_response(result):
     """Validate a complete scan and restore optional text slots in original key order."""
     if (set(result) not in ({"records","unreadable"}, {"records","unreadable","scan_texts"})
             or type(result["records"]) is not list
-            or any(type(item) is not dict for item in result["records"])
             or type(result["unreadable"]) is not int or result["unreadable"] < 0):
         return None
     if "scan_texts" not in result:
-        return result
+        return result if all(type(row) is dict for row in result["records"]) else None
     rows = _restore_record_text(result["records"], result["scan_texts"], ordered=True)
     return None if rows is None else {"records":rows, "unreadable":result["unreadable"]}
 
 
+def _restore_keys(rows, layouts):
+    if type(layouts) is not list or not layouts:
+        return None
+    seen, sizes = set(), []
+    for keys in layouts:
+        if type(keys) is not list or any(type(k) is not str for k in keys):
+            return None
+        unique, order = set(keys), tuple(keys)
+        if len(unique) != len(keys) or not {"id","body","source"} <= unique or order in seen:
+            return None
+        seen.add(order)
+        try:
+            sizes.append(sum(len(key.encode("utf-8")) for key in keys))
+        except UnicodeEncodeError:
+            return None
+    records, used, remaining = [], 0, _MEMORY_PACKET_BYTES
+    for values in rows:
+        if type(values) is not list or not values:
+            return None
+        slot = values[0]
+        if (type(slot) is not int or not 0 <= slot < len(layouts) or slot > used
+                or len(values) != len(layouts[slot]) + 1):
+            return None
+        remaining -= sizes[slot]
+        if remaining < 0:
+            return None
+        if slot == used:
+            used += 1
+        records.append(dict(zip(layouts[slot], values[1:])))
+    return records if used == len(layouts) else None
+
+
 def _restore_record_text(rows, texts, *, ordered):
     """Scans are filename-ordered. Selected records retain the supplied relevance order."""
+    if type(texts) is dict and set(texts) == {"keys","values"}:
+        rows = _restore_keys(rows, texts["keys"])
+        if rows is None:
+            return None
+        texts = texts["values"]
     if (type(texts) is not list or not texts
             or any(type(text) is not str or not 1 <= len(text) <= 500 for text in texts)
             or len(set(texts)) != len(texts)):

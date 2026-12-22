@@ -16,6 +16,76 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_distinct_short_bodies_share_ordered_fields_for_scan_and_selection(self):
+        from support.native_memory import store_profile
+
+        def wire(packet):
+            raw = json.dumps({"schema_version":1,"result":packet},ensure_ascii=False,separators=(",",":"))
+            return NativeProbe._result(raw.encode())
+
+        rows = []
+        for i in range(3300):
+            row = dict(self.row(i), body=f"{i:016x} synthetic distinct source text")
+            row["digest"] = source._digest(row)
+            if i%2:
+                row = dict(reversed(list(row.items())))
+            rows.append(row)
+        for operation in ("scan","recall","analysis","raw"):
+            scan = operation == "scan"
+            ordered = rows if scan else rows[::-1]
+            layouts, texts, packed, columns = {}, {}, [], []
+            for row in ordered:
+                item = row.copy()
+                for key in ("body","source","applies_when","not_when"):
+                    if key in item:
+                        item[key] = texts.setdefault(item[key],len(texts))
+                packed.append(item)
+                columns.append([layouts.setdefault(tuple(item),len(layouts)),*item.values()])
+            self.assertIsNone(wire({"records":packed,"unreadable":2,"scan_texts":list(texts)}))
+            table = {"keys":list(layouts),"values":list(texts)}
+            expected = ordered
+            if operation == "recall":
+                previous = [{"previously":str(i)} for i in range(len(rows))]
+                columns = list(zip(columns,previous))
+                expected = [[row,prior] for row,prior in zip(ordered,previous)]
+            response = wire({"records":columns,"unreadable":2,"scan_texts":table} if scan
+                            else {"items":columns,"item_texts":table})
+            self.assertIsNotNone(response)
+            with patch.object(source,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(source,"ordered_paths",side_effect=AssertionError("directory replay")), \
+                 patch.object(NativeProbe,"request",return_value=response) as probe:
+                if scan:
+                    actual, rejected = source.scan_records(Path("synthetic"))
+                    self.assertEqual(2,rejected)
+                else:
+                    actual = (store_profile("recall",Path("synthetic"),raw=True) if operation == "raw"
+                              else store_profile(operation,Path("synthetic")))["items"]
+            probe.assert_called_once()
+            self.assertEqual(json.dumps(expected),json.dumps(actual))
+            if scan:
+                actual[0]["extra"]["nested"].clear()
+                self.assertEqual([True,None],actual[1]["extra"]["nested"])
+
+    def test_invalid_key_tables_never_return_partial_scan_or_selection(self):
+        from support.native_memory import store_profile
+
+        keys = ["id","body","source"]
+        rows = [[0,f"{i:016x}",0,1] for i in range(2)]
+        table = {"keys":[keys],"values":["text","guide"]}
+        oversized = dict(table,keys=[[*keys,"한"*180000]])
+        for fields, data in [
+                (dict(table,keys=bad),rows) for bad in
+                (None,[],[{}],[keys,keys],[keys,keys[::-1]],[[*keys,1]],[[*keys,"id"]])
+        ] + [(dict(table,extra=True),rows), (table, [rows[0],None]),
+             (oversized,[[*r,None] for r in rows]), (dict(table,keys=[[*keys,"\ud800"]]),[[*r,None] for r in rows]),
+             (table,[rows[0],rows[1][:-1]]), (table,[rows[0],rows[1]+[0]]),
+             (table,[[True,*rows[0][1:]],rows[1]]),(table,[[1,*rows[0][1:]],rows[1]])]:
+            with patch.object(NativeProbe,"request",side_effect=[
+                    {"records":data,"unreadable":0,"scan_texts":fields},
+                    {"items":data,"item_texts":fields}]):
+                self.assertIsNone(NativeMemory.files("scan",Path("synthetic")))
+                self.assertIsNone(store_profile("analysis",Path("synthetic")))
+
     def test_store_selection_keeps_ranked_items_previous_and_analysis_without_rescan(self):
         from types import SimpleNamespace
         from support.native_memory_analysis import store_output
