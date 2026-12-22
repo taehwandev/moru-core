@@ -400,6 +400,21 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     return text, [steps[i] for i in indices]
 
 
+def _restore_answer_gaps(kind, rows, ids):
+    missing = ({"verdict": "unobserved", "reason": "the judge gave no answer for this item"}
+               if kind == "screen" else {"verdict": "unobserved", "reason": "", "evidence": ""})
+    restored = []
+    for row in rows:
+        if "gap" not in row:
+            restored.append(row)
+            continue
+        count = row["gap"]
+        if set(row) != {"gap"} or type(count) is not int or not 0 < count <= len(ids) - len(restored):
+            return None
+        restored.extend(dict(missing, id=key) for key in ids[len(restored):len(restored) + count])
+    return restored
+
+
 def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[dict] | None:
     if (type(answer) is not str or len(answer) > 1024 * 1024 or not 0 < len(items) <= 4096
             or not NativeProbe.available()):
@@ -431,7 +446,11 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
             return None
         reason = f"observer failed: {error}"
         return [{"id": key, "verdict": "unobserved", "reason": reason} for key in order or ids]
+    if requested > 1024 and kind in ("screen", "code"):
+        budget["sparse"] = True
     rows = native_rows("page-verify-answers", {"kind": kind, "answer": wire, "ids": ids, **budget, **context})
+    if rows is not None and "sparse" in budget:
+        rows = _restore_answer_gaps(kind, rows, ids)
     if rows is None or len(rows) != len(ids):
         return None
     keys = {"id", "verdict", "reason", "evidence"} if kind == "code" else {"id", "verdict", "reason"}

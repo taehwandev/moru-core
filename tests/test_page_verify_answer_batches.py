@@ -251,6 +251,42 @@ class AnswerBatchTests(unittest.TestCase):
                     self.assertEqual(len(packets[0]["ids"]), 4096)
                     self.assertNotIn("private", str(packets))
 
+    def test_sparse_answer_gaps_restore_long_ids_and_only_explicitly_missing_rows(self):
+        keys = ["candidate-requirement-" + str(i) + "-화면-verification" for i in range(4095)]
+        items = [dict(id=key, claim="private", phase="any", evidence=["code"]) for key in keys]
+        items.append(dict(items[1], claim="different copy"))
+        answer = json.dumps([dict(id=keys[1], verdict="pass"), dict(id=keys[1], verdict="fail",
+                             evidence="x" * 300 + " 화면.ts:٢", reason="bug", contradicting_step="unknown")])
+        for kind in ("screen", "code"):
+            def run(ask):
+                if kind == "code":
+                    return verify_judging.judge_code(items, "source", ask=ask)
+                return verify_judging.judge_loaded(items, {}, {}, ask=ask)
+            with (patch.object(verify.NativeProbe, "available", return_value=False),
+                  patch.object(verify.NativeProbe, "request", return_value=None)):
+                expected = run(Mock(return_value=answer))
+            rows = ([dict(row, id=key) for key, row in expected.items()] if kind == "code" else
+                    [{key: row[key] for key in ("id", "verdict", "reason")} for row in expected[:-1]])
+            self.assertGreater(len(json.dumps({"rows": rows}, separators=(",", ":"), ensure_ascii=False)
+                                   .encode()), 400_000)
+            packed = [{"gap": 1}, rows[1], {"gap": 4093}]
+            for receipt, parses in ((packed, 0), (packed[:-1], 1), ([{"gap": True}, *packed[1:]], 1),
+                                    ([{"gap": 4096}], 1), ([{"gap": 1, "id": "bad"}, *packed[1:]], 1),
+                                    ([{"gap": 2}, rows[1], {"gap": 4092}], 1)):
+                ask = Mock(return_value=answer)
+                def respond(_, op, payload):
+                    if op == "page-verify-answers":
+                        self.assertIs(payload.get("sparse"), True)
+                        self.assertEqual(payload["ids"], keys)
+                        self.assertEqual(payload["max_output_bytes"], 400_000)
+                        return {"rows": receipt}
+                with (patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", side_effect=respond),
+                      patch.object(verify_judging, "parse_array", wraps=verify_judging.parse_array) as parse):
+                    self.assertEqual(run(ask), expected)
+                    ask.assert_called_once()
+                    self.assertEqual(parse.call_count, parses)
+
     def test_standalone_derived_rows_preserve_nested_spelling(self):
         from verify_checklist import clean_items
         raw = [{"id": 0, "claim": "skip"}, {"id": -7, "claim": ["화면", False, None], "phase": True},

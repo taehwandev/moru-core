@@ -57,7 +57,16 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     if !ids.iter().all(Value::is_string) {
         return None;
     }
-    let fields = payload.as_object()?.len() - usize::from(expanded);
+    let sparse = match payload.get("sparse") {
+        None => false,
+        Some(Value::Bool(true))
+            if expanded && matches!(payload["kind"].as_str()?, "screen" | "code") =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    let fields = payload.as_object()?.len() - usize::from(expanded) - usize::from(sparse);
     let result = match (payload.get("kind")?.as_str()?, fields) {
         ("checklist", 3) => checklist(ids, block, None),
         ("checklist-menu", 6) => checklist_menu(payload, ids, block, None),
@@ -69,7 +78,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             }
             Some(plan)
         }
-        ("code", 3) => adjudicate(ids, block, None),
+        ("code", 3) => adjudicate(ids, block, None, sparse),
         (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
             ids,
             block,
@@ -85,10 +94,10 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
                 &[]
             },
         ),
-        ("screen", 6) | ("screen-error", 3) => adjudicate(ids, block, Some(payload)),
+        ("screen", 6) | ("screen-error", 3) => adjudicate(ids, block, Some(payload), sparse),
         _ => None,
     }?;
-    // A sparse answer still emits a default verdict for every requested ID.
+    // The bound also covers the gap records in a sparse answer.
     // combine_code already bounds the merged rows, including repeated citations.
     if expanded && !combined && serde_json::to_vec(&result).ok()?.len() > 400_000 {
         return None;
@@ -140,7 +149,7 @@ fn combine_code<'a>(
         }
         unique.push(id.clone());
     }
-    let mut grounded = adjudicate(&unique, block, None)?;
+    let mut grounded = adjudicate(&unique, block, None, false)?;
     let mut code = serde_json::Map::new();
     for row in grounded.get_mut("rows")?.as_array_mut()? {
         let key = row.get("id")?.as_str()?.to_owned();
@@ -270,7 +279,7 @@ fn clipped(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Value> {
+fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>, sparse: bool) -> Option<Value> {
     let field = if screen.is_some() {
         "contradicting_step"
     } else {
@@ -282,8 +291,20 @@ fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Valu
     let observer_failed = screen.is_some_and(|context| context["kind"] == "screen-error");
     let mut rows = Vec::with_capacity(ids.len());
     let mut citations = Vec::with_capacity(ids.len());
+    // Only a never-assigned slot can be missing. An explicit empty answer
+    // still needs its own verdict and must pass all scalar validation.
+    let mut missing = 0;
     for id in ids {
         let (answer, _) = by_id.get(id.as_str()?)?;
+        if sparse && answer.is_null() {
+            missing += 1;
+            continue;
+        }
+        if missing > 0 {
+            rows.push(json!({"gap": missing}));
+            citations.push(Cow::Borrowed(""));
+            missing = 0;
+        }
         let verdict = match answer.get("verdict") {
             Some(Value::String(v)) if matches!(v.as_str(), "pass" | "fail") => v.as_str(),
             Some(Value::Array(_) | Value::Object(_)) => return None,
@@ -315,6 +336,10 @@ fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Valu
             Cow::Borrowed("")
         });
         rows.push(row);
+    }
+    if missing > 0 {
+        rows.push(json!({"gap": missing}));
+        citations.push(Cow::Borrowed(""));
     }
     if observer_failed {
         return Some(json!({"rows": rows}));
@@ -354,6 +379,9 @@ fn ground(
         return None;
     }
     for (row, flag) in rows.iter_mut().zip(flags) {
+        if row.get("gap").is_some() {
+            continue;
+        }
         if !error.is_empty() {
             row["verdict"] = json!("unobserved");
             row["reason"] = json!(format!("observer failed: {error}"));
@@ -381,6 +409,41 @@ mod code_merge_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_gaps_follow_the_last_answer_and_keep_coverage_bounded() {
+        let ids = (0..4096)
+            .map(|i| format!("candidate-requirement-{i}-화면-verification"))
+            .collect::<Vec<_>>();
+        let answer = json!([{"id":ids[1], "verdict":[]}, {"id":ids[1],"verdict":"fail",
+            "evidence": "x".repeat(300) + " 화면.ts:٢", "contradicting_step":"invented"}]);
+        for kind in ["code", "screen"] {
+            let mut payload = json!({"kind":kind,"ids":ids,"answer":answer.to_string(),"max_output_bytes":400_000});
+            if kind == "screen" {
+                payload["observer_error"] = Value::Null;
+                payload["has_timeline"] = json!(false);
+                payload["labels"] = json!([]);
+            }
+            assert!(probe(&payload).is_none());
+            payload["sparse"] = json!(true);
+            let packed = probe(&payload).unwrap();
+            let rows = packed["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0], json!({"gap":1}));
+            assert_eq!(rows[1]["id"], ids[1]);
+            assert_eq!(
+                rows[1]["verdict"],
+                if kind == "code" { "fail" } else { "unobserved" }
+            );
+            assert_eq!(rows[2], json!({"gap":4094}));
+            payload["answer"] = json!(json!([{"id":ids[1],"verdict":[]}]).to_string());
+            assert!(probe(&payload).is_none());
+            payload["answer"] = json!("[]");
+            assert_eq!(probe(&payload).unwrap()["rows"], json!([{"gap":4096}]));
+            payload["sparse"] = json!(1);
+            assert!(probe(&payload).is_none());
+        }
+    }
 
     #[test]
     fn sparse_answers_cover_distinct_ids_with_bounded_output() {
