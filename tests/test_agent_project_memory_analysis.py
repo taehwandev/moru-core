@@ -18,6 +18,55 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_ranked_cost_dictionary_keeps_all_positions_in_one_reply(self):
+        from support import native_memory_analysis as owner
+
+        binding = {"question":"Q", "context":"C"}
+        records = [dict(scope="analysis", status="active", review_on="2099-01-01", source="src",
+                        id=f"{i:016x}", digest="d"*64, body='한"😀' if i < 40000 else "different",
+                        analysis=binding) for i in reversed(range(80000))]
+        expected = [memory._analysis_output_reference(records[i]) for i in (-1, 0)]
+        layouts = [list(expected[0][0])[:-1]]
+        costs = [[size, 0] for _, size in expected]
+        order = [0]*40000 + [1]*40000
+        indices = list(reversed(range(len(records))))
+
+        def decode(**plans):
+            result = {"indices":indices, "plans":{"layouts":layouts, **plans}}
+            return owner.NativeProbe._result(json.dumps(
+                {"schema_version":1, "result":result}, separators=(",", ":")).encode())
+
+        self.assertIsNone(decode(rows=[costs[i] for i in order]))
+        reply = decode(rows=costs, order=order)
+        self.assertIsNotNone(reply)
+        with patch.object(memory, "scan_records", return_value=(records,0)), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=reply) as probe:
+            selected, projected = memory._analysis_read(Path("."), "analysis", binding, output=True)
+            probe.assert_called_once()
+            self.assertLessEqual(len(json.dumps(probe.call_args.args[2])), 1024*1024)
+            self.assertEqual(list(map(id, reversed(records))), list(map(id, selected)))
+            self.assertIsNotNone(projected)
+            self.assertEqual([costs[i][0] for i in order], [row["size"] for row in projected])
+            for i in (0, 39999, 40000, -1):
+                item, size = memory._analysis_output_reference(selected[i])
+                self.assertEqual({"item":item, "size":size}, projected[i])
+
+    def test_invalid_shared_cost_rejects_the_whole_projection(self):
+        from support import native_memory_analysis as owner
+
+        records = [{"id":"same"}, {"body":"same"}]*2
+        a, b = [memory._analysis_output_reference(r)[1] for r in records[:2]]
+        plans = {"layouts":[["id"],["body"]], "rows":[[a,0],[b,1]], "order":[0,1,0,1]}
+        self.assertEqual(4, len(owner._matching_rows({"plans":plans}, records)))
+        for change in (dict(order=[0,1,0]), dict(order=[0,1,0,True]), dict(order=[0,1,0,-1]),
+                       dict(order=[0,1,0,2]), dict(order=None), dict(extra=[]),
+                       dict(order=[1,0,1,0], rows=[[b,1],[a,0]]), dict(rows=[[a,0],[b,1],[a,1]]),
+                       dict(rows=[[a,0],[b,1],[a,0]], order=[0,1,2,1]),
+                       dict(rows=[[a,0],[b+1,1]]), dict(rows=[[a,0],[b,0]])):
+            self.assertIsNone(owner._matching_rows({"plans":dict(plans, **change)}, records), change)
+
     def test_consecutive_bindings_keep_exact_criteria_and_distinct_quoted_costs(self):
         from support import native_memory_analysis as owner
 

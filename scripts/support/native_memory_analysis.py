@@ -357,12 +357,36 @@ def _pack_analysis_details(candidate):
             or (_share_ranked_runs(candidate) and len(json.dumps(candidate)) <= _MEMORY_PACKET_BYTES))
 
 
+def _ordered_costs(rows, order, count):
+    if (type(order) is not list or len(order) != count or type(rows) is not list
+            or not 0 < len(rows) < count):
+        return None
+    seen = set()
+    for pair in rows:
+        if (type(pair) is not list or len(pair) != 2 or any(type(v) is not int for v in pair)
+                or tuple(pair) in seen):
+            return None
+        seen.add(tuple(pair))
+    used = 0
+    expanded = []
+    for slot in order:
+        if type(slot) is not int or not 0 <= slot < len(rows) or slot > used:
+            return None
+        if slot == used:
+            used += 1
+        expanded.append(rows[slot])
+    return expanded if used == len(rows) else None
+
+
 def _restore_plans(plans, records):
     layouts = None
     if type(plans) is dict:
-        if set(plans) != {"layouts", "rows"} or type(plans["layouts"]) is not list:
+        if (set(plans) not in ({"layouts", "rows"}, {"layouts", "rows", "order"})
+                or type(plans["layouts"]) is not list):
             return None
-        layouts, plans = plans["layouts"], plans["rows"]
+        layouts = plans["layouts"]
+        plans = (_ordered_costs(plans["rows"], plans["order"], len(records))
+                 if "order" in plans else plans["rows"])
         if not 0 < len(layouts) <= min(len(records), 1 << len(_OUTPUT_FIELDS)):
             return None
         seen = set()

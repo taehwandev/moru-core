@@ -515,6 +515,32 @@ fn large_width_reply_shares_layouts_without_collapsing_costs_or_row_positions() 
 }
 
 #[test]
+fn broad_selection_interns_repeated_costs_with_their_exact_layouts() {
+    let count = 80_000usize;
+    let plans = [
+        json!([133, ["id", "body"]]),
+        json!([134, ["id", "body"]]),
+        json!([133, ["id"]]),
+    ];
+    let mut packet = json!({"indices":(0..count).rev().collect::<Vec<_>>()});
+    packet["plans"] = Value::Array((0..count).map(|i| plans[i % 3].clone()).collect());
+    let shared = MemoryAnalysis::share_layouts(&packet["plans"]).unwrap();
+    assert!(!MemoryJson::projection_fits(
+        &json!({"indices":packet["indices"],"plans":shared})
+    ));
+    MemoryAnalysis::bound_projection(&mut packet).unwrap();
+    assert!(MemoryJson::projection_fits(&packet));
+    let shared = &packet["plans"];
+    assert_eq!(shared["layouts"], json!([["id", "body"], ["id"]]));
+    assert_eq!(shared["rows"], json!([[133, 0], [134, 0], [133, 1]]));
+    assert_eq!(shared["order"].as_array().unwrap().len(), count);
+    for i in 0..count {
+        assert_eq!(packet["indices"][i], count - i - 1);
+        assert_eq!(shared["order"][i], i % 3);
+    }
+}
+
+#[test]
 fn still_oversized_plan_preserves_selection_without_a_partial_projection() {
     let mut row = fused_row("a");
     row["extra"] = json!("");

@@ -7,6 +7,7 @@ use crate::{
     python_text::PythonText,
 };
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 const MAX_ANALYSIS_CHARS: usize = 300;
 const OUTPUT_FIELDS: [&str; 6] = ["id", "digest", "body", "source", "applies_when", "not_when"];
@@ -39,12 +40,46 @@ impl MemoryAnalysis {
             }
         }
         let plans = packet.as_object_mut()?.remove("plans")?;
-        if let Some(shared) = Self::share_layouts(&plans) {
+        let Some(shared) = Self::share_layouts(&plans) else {
+            return Some(());
+        };
+        packet["plans"] = shared;
+        if MemoryJson::projection_fits(packet) {
+            return Some(());
+        }
+        let mut shared = packet.as_object_mut()?.remove("plans")?;
+        if Self::share_costs(&mut shared).is_some() {
             packet["plans"] = shared;
             if !MemoryJson::projection_fits(packet) {
                 packet.as_object_mut()?.remove("plans");
             }
         }
+        Some(())
+    }
+
+    // Wide selections can leave too little space for one pair per index.
+    // Intern the exact pair, never an identifier or a rounded cost.
+    fn share_costs(plans: &mut Value) -> Option<()> {
+        let rows = plans.get_mut("rows")?.as_array_mut()?;
+        let mut slots = BTreeMap::new();
+        let mut unique = Vec::new();
+        let mut order = Vec::with_capacity(rows.len());
+        for row in rows.iter_mut() {
+            let [cost, layout] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let key = (cost.as_u64()?, layout.as_u64()?);
+            let slot = *slots.entry(key).or_insert(unique.len());
+            if slot == unique.len() {
+                unique.push(row.take());
+            }
+            order.push(Value::from(slot));
+        }
+        if unique.len() == order.len() {
+            return None;
+        }
+        *rows = unique;
+        plans["order"] = Value::Array(order);
         Some(())
     }
 
