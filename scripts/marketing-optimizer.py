@@ -165,6 +165,50 @@ def _funnel_stages(
     return [None] * len(measurements), None, None
 
 
+def _repeated_funnel(variants, pairs, archetype):
+    """Share numeric projections only. Every original slot still takes its own draw."""
+    if type(variants) not in (list, tuple) or len(pairs) > 2**53 or type(archetype) is not str:
+        return None
+    index, positions, representatives, measurements, observations = {}, [], [], [], []
+    fields = ("landing_view", "value_engaged", "activation_click", "account_connected", "paid_converted")
+    for variant, (trials, hits) in zip(variants, pairs):
+        if (type(variant) is not dict or type(variant.get("archetype")) not in (str, type(None))
+                or max(abs(trials), abs(hits)) >= 2**53
+                or any(type(variant.get(k, 0)) is not int or abs(variant.get(k, 0)) > 2**53 for k in fields)):
+            return None
+        counts, floors = _funnel_measurement(variant, variant.get("archetype") or archetype)
+        key = (trials, hits, tuple(counts), tuple(floors), variant.get("paid_converted", 0))
+        slot = index.setdefault(key, len(index))
+        if slot == len(observations):
+            if slot >= 512:
+                return None
+            observations.append([trials, hits, 0])
+            representatives.append(variant)
+            measurements.append((counts, floors))
+        observations[slot][2] += 1
+        positions.append(slot)
+
+    counts, thresholds = zip(*measurements)
+    reply, rates = _funnel_request({"version": 5, "observations": observations,
+                                    "counts": list(counts), "thresholds": list(thresholds)}, representatives)
+    if (rates is None or type(reply) is not dict or set(reply) != {"beta", "explore", "population", "stages"}
+            or type(reply["population"]) is not int or reply["population"] != len(pairs)
+            or reply["explore"] is not any(row[0] < 100 for row in observations)
+            or any(type(reply[k]) is not list or len(reply[k]) != len(index) for k in ("beta", "stages"))):
+        return None
+    for (trials, hits, _), (row, floors), beta, stage in zip(
+            observations, measurements, reply["beta"], reply["stages"]):
+        trials = max(1, trials)
+        hits = min(trials, max(0, hits))
+        if (type(beta) is not list or beta != [hits + 1, trials - hits + 1]
+                or any(type(n) is not int for n in beta) or type(stage) is not int
+                or stage != next((i for i, floor in enumerate(floors)
+                                  if row[i + 1] / max(1, row[i]) < floor), 3)):
+            return None
+    return (reply["explore"], *([values[i] for i in positions]
+                                for values in (reply["beta"], measurements, reply["stages"], rates)))
+
+
 def compute_thompson_allocation(
     variants: Sequence[Dict[str, Any]],
     archetype: str = "saas",
@@ -182,8 +226,13 @@ def compute_thompson_allocation(
              for row in variants] if draws > 0 else []
     explore = None
     parameters = None
+    adjusted = None
     measured = stages = rates = None
-    if (0 < len(pairs) <= 512 and NativeProbe.available()
+    if len(pairs) > 512 and NativeProbe.available():
+        grouped = _repeated_funnel(variants, pairs, archetype)
+        if grouped is not None:
+            explore, parameters, measured, stages, rates = grouped
+    elif (0 < len(pairs) <= 512 and NativeProbe.available()
             and all(abs(n) < 2**53 for pair in pairs for n in pair)):
         payload = {"version": 3, "observations": [list(pair) for pair in pairs]}
         if (trial_key == "landing_view" and success_key == "activation_click"

@@ -393,6 +393,77 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         )
         self.assertEqual(code_saas, "healthy_funnel")
 
+    def test_repeated_funnel_observations_keep_seed_order_thresholds_and_custom_trials(self):
+        base = dict(landing_view=200, value_engaged=60, activation_click=25, account_connected=15,
+                    n=99, k=7, private="do not send")
+        variants = [dict(base, variant_id=i, archetype="saas" if i % 2 == 0 else "ecommerce")
+                    for i in range(1025)]
+        variants[-1].update(n=101, k=140, paid_converted=-1)
+        def allocate():
+            return self.mod.compute_thompson_allocation(variants, trial_key="n", success_key="k", draws=5, seed=27)
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = allocate()
+        common = ["0.3000", "0.1250", "0.0750"]
+        rates = [common + ["0.0000"], common + ["0.0000"], common + ["-0.0050"]]
+        good = dict(stages=[3, 0, 3], beta=[[8, 93], [8, 93], [102, 1]], explore=True, population=1025,
+                    rates=rates)
+        for reply in (good, dict(good, beta=[[8, 93]] * 3), dict(good, beta=[[True, 100]] * 3),
+                      dict(good, explore=False), dict(good, stages=[0, 3, 3]), dict(good, population=1024),
+                      dict(good, rates=rates[::-1]), dict(good, rates=rates[:-1]), None):
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(self.mod, "round", create=True, wraps=round) as rounding):
+                output = allocate()
+                self.assertTrue(output == expected)
+                probe.assert_called_once()
+                packet = probe.call_args.args[-1]
+                self.assertEqual(packet["version"], 5)
+                self.assertEqual(packet["observations"], [[99, 7, 512], [99, 7, 512], [101, 140, 1]])
+                self.assertEqual(packet["paid"], [0, 0, -1])
+                self.assertNotEqual(packet["thresholds"][0], packet["thresholds"][1])
+                self.assertNotIn("do not send", str(packet))
+                self.assertEqual(rounding.call_count, len(variants) * (1 if reply is good else 5))
+
+    def test_repeated_funnel_single_measurement_keeps_independent_draws_and_exploration(self):
+        for views in (0, 100):
+            variants = [dict(landing_view=views, variant_id=i) for i in range(513)]
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.compute_thompson_allocation(variants, draws=4)
+            reply = dict(stages=[0], beta=[[1, max(1, views) + 1]], explore=views < 100,
+                         population=513, rates=[["0.0000"] * 4])
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(self.mod, "round", create=True, wraps=round) as rounding):
+                self.assertTrue(self.mod.compute_thompson_allocation(variants, draws=4) == expected)
+                self.assertEqual(probe.call_args.args[-1]["observations"], [[views, 0, 513]])
+                self.assertEqual(rounding.call_count, 513)
+                self.assertGreater(len({v["thompson_traffic_share"] for v in expected}), 1)
+
+    def test_repeated_funnel_exact_group_limit_keeps_nonadjacent_paid_rates(self):
+        rows = [dict(landing_view=128, paid_converted=i) for i in range(512)]
+        rows += [dict(rows[0]), dict(rows[-1])]
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = self.mod.compute_thompson_allocation(rows, draws=1)
+        reply = dict(stages=[0] * 512, beta=[[1, 129]] * 512, explore=False, population=len(rows),
+                     rates=[["0.0000"] * 3 + [f"{i / 128:.4f}"] for i in range(512)])
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe,
+              patch.object(self.mod, "round", create=True, wraps=round) as rounding):
+            self.assertTrue(self.mod.compute_thompson_allocation(rows, draws=1) == expected)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[-1]["paid"], list(range(512)))
+            self.assertEqual(rounding.call_count, len(rows))
+
+    def test_repeated_funnel_keeps_unique_limit_and_unsupported_tail_local(self):
+        for tail in ({"paid_converted": 512}, {"paid_converted": "1"}, {"activation_click": 2**53}):
+            variants = [dict(landing_view=128, paid_converted=i) for i in range(512)]
+            variants.append(dict(landing_view=128, **tail))
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.compute_thompson_allocation(variants, draws=1)
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", side_effect=AssertionError)):
+                self.assertTrue(self.mod.compute_thompson_allocation(variants, draws=1) == expected)
+
     def test_thompson_sampling_allocates_majority_to_high_converting_variant(self):
         demo = self.mod.build_demo_funnel_variants("saas")
         allocated = self.mod.compute_thompson_allocation(demo, archetype="saas", seed=42)

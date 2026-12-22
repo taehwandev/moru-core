@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashSet};
 mod funnel_rates;
 #[path = "marketing_numbers.rs"]
 mod numbers;
+#[path = "marketing_observations.rs"]
+mod observations;
 #[path = "marketing_cohorts.rs"]
 mod traffic_cohorts;
 use numbers::NumericRuns;
@@ -28,6 +30,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-funnel-stage", Some(version)) if version == 4 => {
             3 + usize::from(payload.get("paid").is_some())
         }
+        ("marketing-funnel-stage", Some(version)) if version == 5 => 5,
         ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=7)) => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
@@ -291,6 +294,10 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         .zip(thresholds)
         .map(|(row, floors)| funnel_stage(row, floors))
         .collect::<Option<Vec<_>>>()?;
+    if payload["version"] == 5 {
+        payload.get("paid")?;
+        return observations::project(payload.get("observations")?, stages);
+    }
     if payload["version"] == 4 {
         let mut beta = Vec::with_capacity(counts.len());
         for row in counts {
