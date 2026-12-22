@@ -232,7 +232,7 @@ def _validation_columns(rest, remaining):
         "assetInventory": (("dedupKey", "usageCount"), ("nameUnclear", "nearestComponentName")),
         "components": (("componentId", "usageCount", "instanceNodeIds"), ("variantProperties",)),
     }
-    inventory_visits = 0
+    column_visits = 0
     for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "componentBlueprints",
                 *_VALIDATION_OPERANDS, "gradients", *inventories):
         items = rest.get(key)
@@ -284,19 +284,39 @@ def _validation_columns(rest, remaining):
                 source = item.get("fromNodeId")
                 column.append([] if isinstance(source, (dict, list)) else source)
         sections[key] = column
-        if key in inventories:
-            inventory_visits += len(column) + sum(len(cell) for cell in column if cell is not None)
+        if key in inventories or key in _VALIDATION_OPERANDS:
+            column_visits += len(column) + sum(len(cell) for cell in column if cell is not None)
+        elif key == "gradients":
+            column_visits += len(column) + sum(
+                1 + (cell is not None) for stops in column if type(stops) is list for cell in stops)
     # Row wrappers and their masks alone can exhaust the JSON visit budget.
     # A dash preserves a malformed row without consuming any diagnostic cells.
-    if inventory_visits > 32000:
+    if column_visits > 32000:
         for key in inventories:
             if key in sections:
-                column = sections[key]
-                sections[key] = {
-                    "masks": "".join("-" if cell is None else format(cell[-1], "x") for cell in column),
-                    "values": [v for cell in column if cell is not None for v in cell[:-1]],
-                }
+                sections[key] = _dense_column(sections[key], flags=True)
+        for key in _VALIDATION_OPERANDS:
+            if key in sections:
+                sections[key] = _dense_column(sections[key])
+        if "gradients" in sections:
+            groups = sections["gradients"]
+            # Keep malformed rows, non-list stops and empty lists distinct.
+            sections["gradients"] = {
+                "widths": [len(group) if type(group) is list else group for group in groups],
+                "positions": _dense_column([cell for group in groups if type(group) is list for cell in group]),
+            }
     return sections, remaining
+
+
+def _dense_column(cells, *, flags=False):
+    masks, values = [], []
+    for cell in cells:
+        if cell is None:
+            masks.append("-")
+        else:
+            masks.append(format(cell[-1], "x") if flags else "0")
+            values.extend(cell[:-1] if flags else cell)
+    return {"masks": "".join(masks), "values": values}
 
 
 def _paint_groups(stack, remaining):

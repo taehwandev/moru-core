@@ -1,4 +1,4 @@
-//! owner: Figma inventory column decoding; allowed imports: ordered JSON values;
+//! owner: Figma validation column decoding; allowed imports: ordered JSON values;
 //! forbidden imports: provider, network and filesystem; callers/tests: validation worklists and fixtures;
 //! verification: row and column equivalence, malformed input and cumulative limits.
 use super::{Number, Object, Value};
@@ -38,6 +38,10 @@ pub(super) fn restore(key: &str, column: &Value, remaining: &mut usize) -> Optio
             &["componentId", "usageCount", "instanceNodeIds"],
             &["variantProperties"],
         ),
+        "screens" => (&["id"], &[]),
+        "colors" => (&["hex"], &[]),
+        "textStyles" => (&["fontSize"], &[]),
+        "gradients" => return gradients(column, remaining),
         _ => return None,
     };
     if let Some(cells) = column.as_array() {
@@ -48,6 +52,10 @@ pub(super) fn restore(key: &str, column: &Value, remaining: &mut usize) -> Optio
                 items.push(Value::Null);
                 continue;
             }
+            if flags.is_empty() {
+                items.push(row(fields, flags, cell.as_array()?, 0)?);
+                continue;
+            }
             let [values @ .., Value::Number(Number::Integer(bits))] = cell.as_array()?.as_slice()
             else {
                 return None;
@@ -56,6 +64,15 @@ pub(super) fn restore(key: &str, column: &Value, remaining: &mut usize) -> Optio
         }
         return Some(Value::Array(items));
     }
+    dense(fields, flags, column, remaining).map(Value::Array)
+}
+
+fn dense(
+    fields: &[&str],
+    flags: &[&str],
+    column: &Value,
+    remaining: &mut usize,
+) -> Option<Vec<Value>> {
     if column.as_object()?.len() != 2 {
         return None;
     }
@@ -77,7 +94,38 @@ pub(super) fn restore(key: &str, column: &Value, remaining: &mut usize) -> Optio
         operands = &operands[fields.len()..];
         items.push(row(fields, flags, values, mask.into())?);
     }
-    operands.is_empty().then_some(Value::Array(items))
+    operands.is_empty().then_some(items)
+}
+
+fn gradients(column: &Value, remaining: &mut usize) -> Option<Value> {
+    if column.as_object()?.len() != 2 {
+        return None;
+    }
+    let widths = column["widths"].as_array()?;
+    *remaining = remaining.checked_sub(widths.len())?;
+    let mut positions = dense(&["position"], &[], &column["positions"], remaining)?.into_iter();
+    let mut groups = Vec::with_capacity(widths.len());
+    for width in widths {
+        let stops = match width {
+            Value::Null => {
+                groups.push(Value::Null);
+                continue;
+            }
+            Value::Bool(false) => Value::Null,
+            Value::Number(Number::Integer(size)) => {
+                let count = size.parse::<usize>().ok()?;
+                if count > positions.len() {
+                    return None;
+                }
+                Value::Array(positions.by_ref().take(count).collect())
+            }
+            _ => return None,
+        };
+        let mut group = Object::new();
+        group.insert("stops".into(), stops);
+        groups.push(Value::Object(group));
+    }
+    positions.next().is_none().then_some(Value::Array(groups))
 }
 
 #[test]

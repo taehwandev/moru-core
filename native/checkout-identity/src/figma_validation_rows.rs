@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 #[path = "figma_validation_columns.rs"]
-mod inventory_columns;
+mod columns;
 
 const FIELDS: &[&str] = &[
     "id",
@@ -345,8 +345,12 @@ fn visibility_inventory(column: &Value, remaining: &mut usize) -> Option<Value> 
 }
 
 fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
-    if matches!(key, "assetCandidates" | "assetInventory" | "components") {
-        return inventory_columns::restore(key, column, remaining);
+    if matches!(
+        key,
+        "assetCandidates" | "assetInventory" | "components" | "screens" | "colors" | "textStyles"
+    ) || (key == "gradients" && column.is_object())
+    {
+        return columns::restore(key, column, remaining);
     }
     if key == "implementationInventory" {
         return visibility_inventory(column, remaining);
@@ -374,13 +378,7 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
     }
     if !matches!(
         key,
-        "flowEdges"
-            | "flowInteractions"
-            | "screens"
-            | "textStyles"
-            | "colors"
-            | "gradients"
-            | "componentBlueprints"
+        "flowEdges" | "flowInteractions" | "gradients" | "componentBlueprints"
     ) {
         return None;
     }
@@ -395,17 +393,6 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
         let mut row = Object::new();
         match key {
             "flowEdges" | "flowInteractions" => row.insert("fromNodeId".into(), cell.clone()),
-            "screens" | "textStyles" | "colors" => {
-                let [value] = cell.as_array()?.as_slice() else {
-                    return None;
-                };
-                let field = match key {
-                    "screens" => "id",
-                    "colors" => "hex",
-                    _ => "fontSize",
-                };
-                row.insert(field.into(), value.clone());
-            }
             "gradients" => row.insert("stops".into(), gradient_stops(cell, remaining)?),
             "componentBlueprints" => {
                 let [id, Value::Bool(list)] = cell.as_array()?.as_slice() else {
@@ -428,6 +415,52 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn dense_diagnostics_keep_invalid_positions_and_gradient_boundaries() {
+        let columns = json!({
+            "screens":{"masks":"-00","values":[null,"s"]},
+            "colors":{"masks":"00-","values":["#ABCDEF",false]},
+            "textStyles":{"masks":"00","values":[null,-2]},
+            "gradients":{"widths":[null,false,0,3,1],
+                         "positions":{"masks":"-000","values":[null,0.5,true]}}
+        });
+        let actual = restore(&json!([{}, [], columns]).to_string()).unwrap();
+        let legacy = json!([{},[],{
+            "screens":[null,[null],["s"]], "colors":[["#ABCDEF"],[false],null],
+            "textStyles":[[null],[-2]],"gradients":[null,false,[],[null,[null],[0.5]],[[true]]]
+        }]);
+        let expected = restore(&legacy.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        let mut packet = json!([{}, [], columns]);
+        packet[2]["effects"] = json!(31983);
+        assert!(restore(&packet.to_string()).is_some());
+        packet[2]["effects"] = json!(31984);
+        assert!(restore(&packet.to_string()).is_none());
+        for widths in [
+            json!([3]),
+            json!([5]),
+            json!([true, 4]),
+            json!([-1, 4]),
+            json!([4.0]),
+        ] {
+            let mut malformed = columns.clone();
+            malformed["gradients"]["widths"] = widths;
+            assert!(restore(&json!([{}, [], malformed]).to_string()).is_none());
+        }
+        for masks in ["-100", "-00", "-0000"] {
+            let mut malformed = columns.clone();
+            malformed["gradients"]["positions"]["masks"] = json!(masks);
+            assert!(restore(&json!([{}, [], malformed]).to_string()).is_none());
+        }
+    }
 
     #[test]
     fn shared_observations_restore_order_and_charge_every_occurrence() {
