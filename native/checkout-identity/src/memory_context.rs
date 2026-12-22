@@ -473,7 +473,9 @@ impl MemoryContext {
             .take(slots)
             .map(&mut prepare)
             .collect::<Option<Vec<_>>>()?;
-        let alternatives = if (2..4).contains(&slots) {
+        // A rendered prefix can leave just one slot in a multi-line request.
+        // A warning may displace that candidate before the cutoff is reached.
+        let alternatives = if (2..4).contains(&slots) || (slots == 1 && count > 0) {
             indices
                 .take(4 - slots)
                 .map(prepare)

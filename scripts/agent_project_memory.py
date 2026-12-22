@@ -794,7 +794,9 @@ def _recall_lines_reference(project: Path, scope: str, *,
     selected = (_recall(project, scope, records=records, request=request,
                         target_summary=target_summary, target_paths=target_paths)
                 if _selected is None else _selected)
-    if _bases:
+    # A multi-line request may have only one slot left after a prepared
+    # prefix. Keep the original single-item path for an explicit limit of one.
+    if _bases and MAX_RECALL_ITEMS > 1:
         from support.native_memory_status import NativeMemoryStatus
         consumed, rendered = NativeMemoryStatus.context(
             project, selected, _bases, MAX_RECALL_ITEMS - len(lines), MAX_RECALL_CHARS - size, blobs)

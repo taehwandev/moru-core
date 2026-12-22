@@ -134,10 +134,8 @@ def _prepared_window(project, rows, bases, slots, remaining, blobs):
 class NativeMemoryStatus:
     @staticmethod
     def context(project, rows, bases, slots, remaining, blobs):
-        if slots < 2:
-            return 0, []
         start, lines = 0, []
-        while start < len(bases) and slots and remaining:
+        while start < len(bases) and slots > 0 and remaining > 0:
             if len(bases[start]) > remaining:
                 start += 1
                 continue

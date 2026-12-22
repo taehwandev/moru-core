@@ -212,6 +212,58 @@ class CliParentSelectionTests(unittest.TestCase):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_prefix_leaves_one_status_slot_for_warned_and_shorter_candidates(self):
+        from support.native_memory import NativeMemory
+        from support.native_memory_context import _indexed_context
+
+        rows = [row("0"),row("1")]
+        rows.extend(row(key,body="문"*400 if key == "a" else "한글",
+                        source_files=[dict(path=key,blob=key*40)]) for key in "abcd")
+        rows[3]["replaces"] = "old"
+        rows.append(row("old",status="retired",body="prior"))
+        fields = [{k:r[k] for k in ("id","body","source","review_on")} for r in rows[:6]]
+        fields[3]["previously"] = "prior"
+        texts = [json.dumps(item,ensure_ascii=False) for item in fields]
+        prefix = ["- "+text for text in texts[:2]]
+        bases = texts[2:]
+        fresh = {"source_status":"unchanged"}
+        warning = {"source_status":"unavailable","unverified_sources":["a"],
+                   "warning":"Source evidence unavailable — verify before use"}
+        remaining = len(bases[0])+len(json.dumps(fresh))
+        limit = sum(map(len,texts[:2]))+remaining
+        indexed = dict(indices=[2,3,4,5],parents={"old":6},prefix=prefix,
+                       bases=bases[:1],alternatives=bases[1:])
+        stored = dict(prefix=prefix,prepared=[[base,r["source_files"]] for base,r in zip(bases,rows[2:])])
+        with patch.object(source,"MAX_RECALL_CHARS",limit), \
+             patch.object(source,"store_dir",return_value=Path("synthetic")), \
+             patch.object(NativeMemoryStatus,"evaluate",return_value=None), \
+             patch.object(NativeMemory,"_source_profile",return_value=True), \
+             patch.object(NativeProbe,"available",return_value=True):
+            for missing in (False,True):
+                blobs = {"a":"","b":"b"*40} if missing else {"a":"a"*40}
+                status = {"blobs":blobs,"result":[warning,fresh] if missing else [fresh]}
+                with patch.object(source,"_source_blob",side_effect=lambda _,path:blobs[path]) as read:
+                    expected = source._recall_lines_reference(Path.cwd(),"task",records=rows,_selected=rows[:6])
+                    self.assertEqual(list(blobs), [c.args[1] for c in read.call_args_list])
+                    read.reset_mock()
+                    for packet, records in ((stored,None),(indexed,rows)):
+                        with patch.object(NativeProbe,"request",side_effect=[packet,status]) as probe, \
+                             patch.object(source,"ordered_paths",side_effect=AssertionError("rescan")):
+                            self.assertEqual(expected,source.recall_lines(Path.cwd(),"task",records=records))
+                        self.assertEqual(2,probe.call_count)
+                        self.assertEqual("source-status",probe.call_args.args[1])
+                        self.assertEqual(dict(slots=1,remaining=remaining,lengths=list(map(len,bases))),
+                                         probe.call_args.args[2]["context"])
+                    read.assert_not_called()
+            partial = dict(blobs={"a":""},result=[warning])
+            with patch.object(NativeProbe,"request",side_effect=[indexed,partial]), \
+                 patch.object(source,"_source_blob",return_value="b"*40) as read:
+                self.assertEqual(expected,source.recall_lines(Path.cwd(),"task",records=rows))
+                read.assert_called_once_with(Path.cwd(),"b")
+        limits = dict(items=3,chars=limit,previous=160)
+        for extra in (bases[1:3],bases[1:][::-1],[bases[1].replace("prior","other"),*bases[2:]]):
+            self.assertIsNone(_indexed_context(dict(indexed,alternatives=extra),rows,limits))
+
     def test_prepared_groups_retain_prior_and_prefix_without_reading_displaced_tail(self):
         def wire(obj):
             raw = json.dumps({"schema_version":1,"result":obj},ensure_ascii=False,separators=(",",":"))

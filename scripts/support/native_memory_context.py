@@ -311,7 +311,7 @@ def _bound_bases(packet, result, limits):
         return None
     if "alternatives" in packet:
         extra = packet["alternatives"]
-        if (not 2 <= slots < 4 or type(extra) is not list or not extra
+        if (limits["items"] < 2 or not 1 <= slots < 4 or type(extra) is not list or not extra
                 or len(extra) != min(4, len(rows)) - slots):
             return None
         bases = bases + extra

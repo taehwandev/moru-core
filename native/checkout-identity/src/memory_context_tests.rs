@@ -808,6 +808,35 @@ fn prepared_tail_keeps_shorter_fallbacks_and_only_reachable_source_checks() {
 }
 
 #[test]
+fn two_plain_prefix_lines_keep_the_last_slot_open_for_displaced_sources() {
+    let mut records = vec![row("0", "first"), row("1", "second")];
+    for id in ["a", "b", "c", "d", "e"] {
+        let mut item = row(id, "한글");
+        item["source_files"] = json!([{"path":id,"blob":id.repeat(40)}]);
+        records.push(item);
+    }
+    let mut input = payload(Value::Array(records));
+    for key in [
+        "render", "evidence", "indexed", "parents", "prefix", "prepared",
+    ] {
+        input[key] = json!(true);
+    }
+    input["limits"]["items"] = json!(3);
+    let result = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(result["prefix"].as_array().unwrap().len(), 2);
+    assert_eq!(result["indices"], json!([2, 3, 4, 5, 6]));
+    assert_eq!(result["bases"].as_array().unwrap().len(), 1);
+    let extra = result["alternatives"].as_array().unwrap();
+    assert_eq!(extra.len(), 3);
+    for (index, base) in extra.iter().enumerate() {
+        assert_eq!(
+            base.as_str(),
+            MemoryContext::base(&input["records"][index + 3], None).as_deref()
+        );
+    }
+}
+
+#[test]
 fn indexed_status_window_prepares_fallbacks_and_preserves_original_slot_budget() {
     let mut records = Vec::new();
     for id in ["a", "b", "c", "d", "e"] {
