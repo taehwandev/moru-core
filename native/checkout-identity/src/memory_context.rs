@@ -525,6 +525,10 @@ impl MemoryContext {
     // Only the workspace can supply status. Finalize field order, escaping and
     // clipped predecessor text here. Never send the base fields a second time.
     fn prepare_store(packet: &Value, limits: &Value) -> Option<Value> {
+        Self::store_bases(packet, limits, false).or_else(|| Self::store_bases(packet, limits, true))
+    }
+
+    fn store_bases(packet: &Value, limits: &Value, share: bool) -> Option<Value> {
         let previous = packet.get("previous")?.as_object()?;
         let items = Self::limit(limits.get("items")?, 256)?;
         let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
@@ -537,6 +541,7 @@ impl MemoryContext {
         }
         let mut remaining = PROJECTION_BYTES;
         let mut bases = Vec::new();
+        let mut tails = HashMap::new();
         let mut bounds = Vec::new();
         for row in packet.get("selected")?.as_array()? {
             if prefix.len() >= items {
@@ -572,17 +577,47 @@ impl MemoryContext {
             if !Self::reachable(&mut bounds, size, !files.is_empty()) {
                 continue;
             }
-            let text = Self::python_payload(fields)?;
-            remaining = remaining.checked_sub(text.len())?;
-            bases.push(Value::Array(vec![
-                Value::String(text),
-                Value::Array(files.to_vec()),
-            ]));
+            let base = if share {
+                // The store binds every id to a unique filename. Intern the
+                // remaining ordered fields, including any clipped predecessor.
+                let id = row.get("id")?.as_str()?;
+                if id.len() != 16
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return None;
+                }
+                let tail = Self::python_payload(fields.skip(1))?;
+                let size = tail.len();
+                let next = tails.len();
+                let slot = *tails.entry(tail).or_insert(next);
+                remaining = remaining.checked_sub(id.len())?;
+                if slot == next {
+                    remaining = remaining.checked_sub(size)?;
+                }
+                json!([id, slot])
+            } else {
+                let text = Self::python_payload(fields)?;
+                remaining = remaining.checked_sub(text.len())?;
+                Value::String(text)
+            };
+            bases.push(Value::Array(vec![base, Value::Array(files.to_vec())]));
         }
         let result = if bases.is_empty() {
             Self::packet("lines", prefix)
         } else {
+            if share && tails.len() == bases.len() {
+                return None;
+            }
             let mut packet = Self::packet("prepared", bases);
+            if share {
+                let mut values = vec![Value::Null; tails.len()];
+                for (text, slot) in tails {
+                    values[slot] = Value::String(text);
+                }
+                packet["tails"] = Value::Array(values);
+            }
             if !prefix.is_empty() {
                 packet["prefix"] = Value::Array(prefix);
             }

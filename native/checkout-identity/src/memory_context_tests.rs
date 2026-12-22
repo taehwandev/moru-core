@@ -737,6 +737,40 @@ fn store_context_charges_previous_before_source_and_emits_new_plain_prefix() {
 }
 
 #[test]
+fn repeated_long_store_fields_fit_with_id_and_source_positions() {
+    let mut records = Vec::new();
+    let path = vec!["문".repeat(58); 4].join("/");
+    for i in 0..1600 {
+        let mut record = row(&format!("{i:016x}"), &"한".repeat(490));
+        record["source_files"] = json!([{"path":path,"blob":"a".repeat(40)}]);
+        record["replaces"] = json!("ffffffffffffffff");
+        if i == 0 {
+            record["not_when"] = json!("except");
+        }
+        records.push(record);
+    }
+    records.push(row("ffffffffffffffff", "😀long"));
+    let mut input = payload(Value::Array(records));
+    for key in ["render", "evidence", "prefix", "prepared"] {
+        input[key] = json!(true);
+    }
+    input["limits"]["previous"] = json!(2);
+    let result = MemoryContext::evaluate(&input).unwrap();
+    assert!(MemoryJson::projection_fits(&result));
+    let tails = result["tails"].as_array().unwrap();
+    assert_eq!(tails.len(), 2);
+    let first: Value = serde_json::from_str(tails[0].as_str().unwrap()).unwrap();
+    assert_eq!(first["previously"], "😀…");
+    assert_eq!(first["not_when"], "except");
+    assert!(first.get("id").is_none());
+    assert_eq!(result["prepared"]["groups"].as_array().unwrap().len(), 1);
+    let rows = result["prepared"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1600);
+    assert_eq!(rows[0], json!([["0000000000000000", 0], 0]));
+    assert_eq!(rows[1599], json!([["000000000000063f", 1], 0]));
+}
+
+#[test]
 fn large_prepared_store_keeps_shorter_alternatives_under_the_transport_limit() {
     let mut first = row("0000", "x");
     first["source_files"] = json!([{"path":"file","blob":"a".repeat(40)}]);

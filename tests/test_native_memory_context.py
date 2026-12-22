@@ -212,6 +212,75 @@ class CliParentSelectionTests(unittest.TestCase):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_long_prepared_fields_stay_shared_until_the_source_window_is_reached(self):
+        from support import native_memory_context as owner
+        from support.native_memory import NativeMemory
+
+        def wire(packet):
+            envelope = json.dumps({"schema_version":1,"result":packet},ensure_ascii=False,separators=(",",":"))
+            return NativeProbe._result(envelope.encode())
+
+        fields = dict(body="한"*490,source="s",review_on="9999-12-31",previously="😀…")
+        tails = [json.dumps(item,ensure_ascii=False) for item in (fields,dict(fields,body='한"글'))]
+        ids = [f"{i:016x}" for i in range(1600)]
+        templates = [[name, int(i==1)] for i,name in enumerate(ids)]
+        groups = [[dict(path=p,blob=p*40)] for p in "abc"]
+        pairs = [[part,min(i,2)] for i,part in enumerate(templates)]
+        def text(name, slot):
+            return '{"id": "' + name + '", ' + tails[slot][1:]
+
+        prefix = ["- "+json.dumps(dict(id=k,body="prefix",source="s",review_on="9999-12-31")) for k in "xy"]
+        verbose = [[text(*part),slot] for part,slot in pairs]
+        self.assertIsNone(wire(dict(prepared=dict(rows=verbose,groups=groups),prefix=prefix)))
+        packet = dict(prepared=dict(rows=pairs,groups=groups),tails=tails,prefix=prefix)
+        result = wire(packet)
+        self.assertIsNotNone(result)
+        remaining = len(verbose[0][0])
+        limit = remaining+sum(len(line)-2 for line in prefix)
+        warning = {"source_status":"unavailable","unverified_sources":["a"],
+                   "warning":"Source evidence unavailable — verify before use"}
+        fresh = {"source_status":"unchanged"}
+        status = dict(blobs={"a":"","b":"b"*40}, result=[warning,fresh])
+        expected = [source._RECALL_HEADER,*prefix,"- "+verbose[1][0][:-1]+', "source_status": "unchanged"}']
+        visits = []
+        original = owner._PreparedBases.__getitem__
+
+        def visit(bases,index):
+            if type(index) is int and index < len(bases):
+                visits.append(bases.parts[index][0])
+            return original(bases,index)
+
+        with patch.object(source,"MAX_RECALL_CHARS",limit), patch.object(source,"MAX_PREVIOUS_CHARS",2), \
+             patch.object(source,"store_dir",return_value=Path("synthetic")), \
+             patch.object(owner._PreparedBases,"__getitem__",visit), \
+             patch.object(NativeMemory,"_source_profile",return_value=True), \
+             patch.object(NativeProbe,"request",side_effect=[result,status]) as probe, \
+             patch.object(source,"ordered_paths",side_effect=AssertionError("rescan")), \
+             patch.object(source,"_source_blob",side_effect=AssertionError("hash replay")):
+            self.assertEqual(expected,source.recall_lines(Path.cwd(),"task"))
+            self.assertEqual(["store-context","source-status"],[c.args[1] for c in probe.call_args_list])
+            self.assertTrue(set(visits) <= set(ids[:4]))
+            self.assertIn(ids[1],visits)
+        packet = dict(prepared=[[part,groups[slot]] for part,slot in pairs],tails=tails,prefix=prefix)
+        decoded = owner._prepared_store(packet,dict(items=3,chars=limit,previous=2))
+        self.assertEqual(verbose[-1][0],decoded["bases"][4:][-1])
+
+    def test_invalid_prepared_templates_reject_all_rows_before_reading(self):
+        from support.native_memory_context import _prepared_store
+        files = [dict(path="a",blob="a"*40)]
+        ids = [f"{i:016x}" for i in range(3)]
+        limits = dict(items=3,chars=1200,previous=2)
+        tail = json.dumps(dict(body="hello",source="s",review_on="9999-12-31"))
+        def decode(tails, slots, keys=ids):
+            return _prepared_store(dict(prepared=[[[i,s],files] for i,s in zip(keys,slots)],tails=tails),limits)
+        for bad in ([],[None],[tail,tail],[tail,tail.replace("hello","unused")],
+                    [tail.replace("body","id")],[tail[:-1]+', "previously": "long"}'],[tail+" "]):
+            self.assertIsNone(decode(bad,[0]*3))
+        for slot in (False,1,-1,None):
+            self.assertIsNone(decode([tail],[0,0,slot]))
+        for name in (ids[1],"wrong",None):
+            self.assertIsNone(decode([tail],[0]*3,ids[:2]+[name]))
+
     def test_wide_ranked_context_uses_one_bounded_status_window_with_clipped_prior(self):
         from support.native_memory import NativeMemory
         from support.native_memory_context import _candidate_context

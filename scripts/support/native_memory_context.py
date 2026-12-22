@@ -131,7 +131,7 @@ class NativeMemoryContext:
         result = store_profile("context", path, scope=scope, today=today.isoformat(),
                                context=[request, summary, *paths], limits=limits,
                                render=True, evidence=True, prefix=True, prepared=True)
-        if type(result) is dict and set(result) - {"prefix"} == {"prepared"}:
+        if type(result) is dict and set(result) - {"prefix"} in ({"prepared"}, {"prepared","tails"}):
             return _prepared_store(result, limits)
         if type(result) is dict and set(result) - {"prefix"} == {"selected", "previous"}:
             rows, previous = result["selected"], result["previous"]
@@ -403,12 +403,58 @@ def _prepared_groups(table):
     return restored if used == len(groups) else None
 
 
+class _PreparedBases:
+    """Keep repeated text shared until the status window reaches a row."""
+    def __init__(self, parts):
+        self.parts = parts
+
+    def __len__(self):
+        return len(self.parts)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return _PreparedBases(self.parts[index])
+        identifier, suffix = self.parts[index]
+        return '{"id": "' + identifier + '", ' + suffix
+
+
+def _prepared_templates(pairs, tails, limits):
+    if (type(tails) is not list or not 0 < len(tails) < len(pairs)
+            or any(type(t) is not str or not t.startswith("{") for t in tails)
+            or len(set(tails)) != len(tails)):
+        return None
+    suffixes = [text[1:] for text in tails]
+    for suffix in suffixes:
+        example = '{"id": "0000000000000000", ' + suffix
+        if len(example) > limits["chars"] or _checked_item(example, limits) is None:
+            return None
+    rows, parts, seen, used = [], [], set(), 0
+    for pair in pairs:
+        if (type(pair) is not list or len(pair) != 2 or type(pair[1]) is not list
+                or type(pair[0]) is not list or len(pair[0]) != 2):
+            return None
+        (identifier, slot), files = pair
+        if (type(identifier) is not str or not re.fullmatch("[0-9a-f]{16}",identifier)
+                or identifier in seen or type(slot) is not int or not 0 <= slot < len(tails) or slot > used):
+            return None
+        seen.add(identifier)
+        used = max(used, slot + 1)
+        rows.append({"id":identifier, **({"source_files":files} if files else {})})
+        parts.append((identifier,suffixes[slot]))
+    if used != len(tails) or not any("source_files" in row for row in rows):
+        return None
+    return {"selected":rows, "previous":{}, "bases":_PreparedBases(parts)}
+
+
 def _prepared_store(packet, limits):
     pairs = packet["prepared"]
     if type(pairs) is dict:
         pairs = _prepared_groups(pairs)
     if type(pairs) is not list or not pairs:
         return None
+    if "tails" in packet:
+        result = _prepared_templates(pairs,packet["tails"],limits)
+        return _with_prefix(packet,result,limits) if result is not None else None
     rows, bases = [], []
     for pair in pairs:
         if (type(pair) is not list or len(pair) != 2
