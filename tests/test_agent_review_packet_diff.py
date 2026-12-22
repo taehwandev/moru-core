@@ -95,6 +95,34 @@ class DisplayChangeTests(unittest.TestCase):
 
 
 class SplitDefinitionTests(unittest.TestCase):
+    def test_sparse_reorder_selects_inserted_and_deletion_neighbors_or_replays(self):
+        old = [f"# {i}" for i in range(4100)] + ["def a(): pass", "def b(): pass", "def c(): pass"]
+        new = [*old[:-3], old[-2], old[-3], old[-1]]
+        args = ("p.py", "\r".join(old), "\r".join(new))
+        with patch.object(NativeProbe, "available", return_value=False), \
+                patch.object(NativeProbe, "request", return_value=None):
+            _, (diff, _, names, outside), _ = packet._packet_change(*args)
+        self.assertEqual((names, outside), (["b", "a", "c"], False))
+        ops = [*diff[:3], [" ", 3], ["+", 1], [" ", 1], ["-", 1], [" ", 1]]
+        valid = {"line_ops": ops, "definitions": [1, 0, 2], "unindexed": False}
+        for reply in (valid, None, {**valid, "line_ops": ops[:-1]}, {**valid, "definitions": [3]}):
+            def respond(_, action, payload):
+                if action == "normalize-lines":
+                    self.assertEqual(payload["change"]["definition_spans"],
+                                     [(4102, 4102), (4101, 4101), (4103, 4103)])
+                    return {"lines": [old, new], "change": reply}
+                return None
+
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", side_effect=respond) as probe, \
+                    patch.object(difflib, "SequenceMatcher", wraps=difflib.SequenceMatcher) as matcher:
+                rows, (actual, _, selected, gap), combined = packet._packet_change(*args)
+                self.assertEqual((rows, actual, selected, gap), (new, diff, names, outside))
+                self.assertEqual(combined, reply is valid)
+                self.assertEqual(matcher.called, reply is not valid)
+                if combined:
+                    probe.assert_called_once()
+
     def test_separated_edits_replay_both_hunks_or_recover_the_whole_change(self):
         plain = ["def work():", *(["    pass"] * 2298), "    return 0"]
         plain[850] = "    middle = 1"

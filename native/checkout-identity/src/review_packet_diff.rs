@@ -516,32 +516,39 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
     for &line in &new {
         *counts.entry(line).or_insert(0usize) += 1;
     }
-    let (blocks, complete) = aligned_blocks(&old, &new, &counts, &previous)?;
-    if !complete {
-        // Extra occurrences can change display seeds independently of
-        // the exact full-index matches. Keep the bounded autojunk pass.
+    let Some((blocks, complete)) = aligned_blocks(&old, &new, &counts, &previous) else {
+        // Crossing matches invalidate the linear shortcut. Sparse matches
+        // still fit the shared pair budget, including both passes if needed.
+        let (display, definitions) = CompletionProcess::review_line_blocks(&old, &new, true)?;
+        let (exact, visible) = match definitions {
+            Some(exact) => (exact, Some(display)),
+            None => (display, None),
+        };
+        return render_aligned(request, old.len(), new.len(), exact, visible);
+    };
+    let threshold = new.len() / 100 + 1;
+    let filtered = new.len() >= 200
+        && counts
+            .iter()
+            .any(|(&line, &n)| n > threshold && previous.contains(line));
+    // Extra occurrences or competing non-popular seeds can change the
+    // display alignment. Reuse the exact matches for definition selection
+    // even when comparing all popular row pairs would exhaust the budget.
+    if !complete
+        || (filtered
+            && counts
+                .iter()
+                .any(|(&line, &n)| (2..=threshold).contains(&n) && previous.contains(line)))
+    {
         let (display, _) = CompletionProcess::review_line_blocks(&old, &new, false)?;
         return render_aligned(request, old.len(), new.len(), blocks, Some(display));
     }
-    // Autojunk removes popular rows as seeds. Unique remaining seeds
-    // extend to the entire aligned run. Repeated seeds could tie across
-    // runs, so leave those to the reference matcher.
-    let threshold = new.len() / 100 + 1;
-    if new.len() >= 200
-        && counts
-            .iter()
-            .any(|(&line, &n)| n > threshold && previous.contains(line))
-    {
+    if filtered {
         let mut display = Vec::new();
         for &(left, start, width) in &blocks {
-            let mut anchored = false;
-            for &line in &new[start..start + width] {
-                match counts[line] {
-                    1 => anchored = true,
-                    n if n > threshold => (),
-                    _ => return None,
-                }
-            }
+            let anchored = new[start..start + width]
+                .iter()
+                .any(|line| counts[line] == 1);
             // Without a seed, SequenceMatcher only extends an equal prefix.
             // Later runs have an unshared row on at least one side, so
             // they cannot extend a preceding match.
