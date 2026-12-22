@@ -132,14 +132,25 @@ impl VerificationCoverage {
     fn paired_positions(facts: &[Value]) -> Option<Vec<usize>> {
         let mut completed = HashSet::new();
         let mut positions = Vec::new();
-        // Python admits rows in reverse ledger order. A null is an invalidation.
+        let mut remaining = 8 * 1024 * 1024usize; // admitted ledger bytes
+                                                  // Python admits rows in reverse ledger order. A null is an invalidation.
         for (position, fact) in facts.iter().enumerate() {
             if !fact.is_null() {
+                let pattern = match (fact.get("pattern"), fact.get("pattern_from")) {
+                    (Some(text), None) => text.as_str()?,
+                    (None, Some(index)) => {
+                        let prior = usize::try_from(index.as_u64()?).ok()?;
+                        let literal = facts[..position].get(prior)?.get("pattern")?.as_str()?;
+                        remaining = remaining.checked_sub(literal.len())?;
+                        literal
+                    }
+                    _ => return None,
+                };
                 let key = (
                     fact["id"].as_str()?,
                     fact["inputs_sha256"].as_str()?,
                     fact["test_directory"].as_str()?,
-                    fact["pattern"].as_str()?,
+                    pattern,
                 );
                 if !fact["pending"].as_bool()? {
                     completed.insert(key);
@@ -643,6 +654,34 @@ mod tests {
         );
         payload["facts"].as_array_mut().unwrap().reverse();
         assert_eq!(VerificationCoverage::collect(&payload), Some(expected));
+    }
+
+    #[test]
+    fn shared_patterns_retain_each_execution_key_and_require_an_earlier_literal() {
+        let done = observation("1", "a", false);
+        let mut start = observation("1", "a", true);
+        start.as_object_mut().unwrap().remove("pattern");
+        start["pattern_from"] = json!(0);
+        let pair = VerificationCoverage::paired_positions;
+        assert_eq!(pair(&[done.clone(), start.clone()]), Some(vec![0]));
+        for field in ["id", "inputs_sha256", "test_directory"] {
+            let mut other = start.clone();
+            other[field] = json!("different");
+            assert_eq!(pair(&[done.clone(), other]), Some(vec![1, 0]));
+        }
+        let mut invalid = start.clone();
+        invalid["pattern"] = done["pattern"].clone();
+        assert!(pair(&[done.clone(), invalid]).is_none());
+        assert!(pair(&[Value::Null, start.clone()]).is_none());
+        for index in [json!(1), json!(2), json!(false), json!(-1)] {
+            let mut bad = start.clone();
+            bad["pattern_from"] = index;
+            assert!(pair(&[done.clone(), start.clone(), bad]).is_none());
+        }
+        let mut rows = vec![start; 66];
+        rows[0] = done;
+        rows[0]["pattern"] = json!("x".repeat(131072));
+        assert!(pair(&rows).is_none());
     }
 
     #[test]

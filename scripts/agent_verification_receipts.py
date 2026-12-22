@@ -256,9 +256,34 @@ def covered_executions(facts, selectors, test_directory):
     return covered_execution_plan(facts, selectors, test_directory, None)[0]
 
 
+def _pairing_patterns(rows):
+    """Share only identical command text. Parsed selector equality is insufficient."""
+    chars = 0
+    for row in rows:
+        if row is not None:
+            if type(row) is not dict or type(row.get('pattern')) is not str or 'pattern_from' in row:
+                return rows
+            chars += len(row['pattern'])
+    if chars * 12 < 1024 * 1024 or (chars <= 1024 * 1024 and len(json.dumps(rows)) <= 1024 * 1024):
+        return rows
+    literals, packed = {}, []
+    for i, row in enumerate(rows):
+        if row is not None:
+            prior = literals.setdefault(row['pattern'], i)
+            if prior != i:
+                row = row.copy()
+                del row['pattern']
+                row['pattern_from'] = prior
+        packed.append(row)
+    return packed
+
+
 def _coverage_payload(request):
     """Intern repeated observation lists only for oversized admitted histories."""
-    facts = request['facts']
+    facts = _pairing_patterns(request['facts'])
+    packed_patterns = facts is not request['facts']
+    if packed_patterns:
+        request = dict(request, facts=facts)
     successes = [row for row in facts if type(row) is dict and row.get('successful') is True]
     failures = [row for row in facts if type(row) is dict and row.get('successful') is False]
     # A partially passing suite is still a failure. Its successful tests
@@ -285,7 +310,7 @@ def _coverage_payload(request):
                 failure_chars += size
     # The default encoder uses at most two escaped UTF-16 units per scalar.
     # Avoid a second serialization for ordinary small observations.
-    if chars * 12 < 1024 * 1024:
+    if not packed_patterns and chars * 12 < 1024 * 1024:
         return request
     if chars <= 1024 * 1024 and len(json.dumps(request)) <= 1024 * 1024:
         return request
@@ -426,7 +451,7 @@ def _timeline_payload(facts, target):
     pairing = ('id', 'inputs_sha256', 'test_directory', 'pattern', 'pending')
     rows = [None if fact is None else {k: fact[k] for k in pairing} for _, fact in facts]
     if target is None:
-        return {'facts': rows}
+        return {'facts': _pairing_patterns(rows)}
     failures = []
     for row, (_, fact) in zip(rows, facts):
         if row is not None:
@@ -434,14 +459,13 @@ def _timeline_payload(facts, target):
             if not fact['successful']:
                 row.update({k: fact[k] for k in ('failed_ids', 'ids_complete', 'selectors')})
                 failures.append(row)
-    payload = {'facts': rows, 'target': target}
-    if len(failures) < 2:
-        return payload
-    chars = sum(sum(map(len, row[k])) for row in failures for k in ('failed_ids', 'selectors'))
-    if chars * 12 < 1024 * 1024 or (chars <= 1024 * 1024 and len(json.dumps(rows)) <= 1024 * 1024):
-        return payload
-    # Omit facts so a reader without shared failures must decline.
-    return {'timeline': rows, 'failure_sets': _index_failures(failures), 'target': target}
+    if len(failures) >= 2:
+        chars = sum(sum(map(len, row[k])) for row in failures for k in ('failed_ids', 'selectors'))
+        if chars * 12 >= 1024 * 1024 and (chars > 1024 * 1024 or len(json.dumps(rows)) > 1024 * 1024):
+            # Intern failures on the private rows before copying patterns.
+            sets = _index_failures(failures)
+            return {'timeline': _pairing_patterns(rows), 'failure_sets': sets, 'target': target}
+    return {'facts': _pairing_patterns(rows), 'target': target}
 
 
 def _index_failures(failures):

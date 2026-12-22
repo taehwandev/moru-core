@@ -406,6 +406,58 @@ class ExecutionReceiptTests(unittest.TestCase):
                         self.assertEqual(failure['failed_ids'], ids)
                         self.assertEqual(failure['ids_complete'], item['test_directory'] == 'tests')
 
+    def test_pairing_patterns_keep_exact_text_and_independent_execution_keys(self):
+        import agent_verification_receipts as receipts
+
+        labels = [f'test_{i}_' + '한' * 155 for i in range(64)]
+        pattern = '@selectors:' + json.dumps(labels)
+        facts = []
+        for i in range(8):
+            row = dict(id=f'{i:032x}', pattern=pattern, selectors=labels, test_directory='tests',
+                       inputs_sha256='b' * 64, pending=False, successful=True,
+                       passed_ids=[labels[i]], passed_selectors=[], failed_ids=[], ids_complete=True)
+            facts.extend([row, dict(row, pending=True, successful=False, passed_ids=[], ids_complete=False)])
+        # Whitespace leaves the parsed selectors equal but changes the command.
+        facts[1]['pattern'] += ' '
+        facts[1]['test_directory'] = 'other'
+        self.assertGreater(len(json.dumps(facts)), 1024 * 1024)
+        selected = labels[:2]
+        valid = [[label, facts[2 * i]['id']] for i, label in reversed(list(enumerate(selected)))]
+        history = list(enumerate(facts))
+        paired = list(receipts._pair_timeline(history))
+        positions = [14, 12, 10, 8, 6, 4, 2, 1, 0]
+        self.assertEqual([i for i, _ in paired], positions)
+
+        def check(rows):
+            self.assertLess(len(json.dumps(rows)), 1024 * 1024)
+            self.assertEqual(rows[1]['pattern'], pattern + ' ')
+            for i, row in enumerate(rows[2:], 2):
+                self.assertNotIn('pattern', row)
+                self.assertEqual(row['pattern_from'], 0)
+                self.assertEqual(row['id'], facts[i]['id'])
+
+        with (patch.object(receipts.NativeProbe, 'available', return_value=True),
+              patch.object(receipts.NativeProbe, 'request') as probe,
+              patch.object(receipts, '_admitted_facts', return_value=history)):
+            probe.return_value = {'positions': positions}
+            self.assertEqual(list(receipts._timeline([], {}, None, live=True)), paired)
+            check(probe.call_args.args[2]['facts'])
+            target = dict(test_directory='tests', selectors=selected)
+            probe.return_value = {'invalidated_by': 3}
+            self.assertEqual(list(receipts._timeline([], {}, None, live=True, target=target)), paired)
+            payload = probe.call_args.args[2]
+            check(payload.get('timeline', payload.get('facts')))
+            for answer in (valid, valid[::-1], None):
+                probe.return_value = {'coverage': answer} if answer else None
+                with patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local:
+                    got, _ = receipts.covered_execution_plan(facts, selected, 'tests', None, admitted_newest=True)
+                    self.assertEqual(list(got.items()), list(map(tuple, valid)))
+                    self.assertEqual(local.called, answer != valid)
+                payload = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                check(payload.get('facts', payload.get('indexed_facts')))
+        self.assertTrue(all('pattern' in row and 'pattern_from' not in row for row in facts))
+
     def test_selection_pairs_and_covers_in_one_probe_after_admission(self):
         from agent_verification_receipts import NativeProbe, _local_coverage
         f = self.fixture()
