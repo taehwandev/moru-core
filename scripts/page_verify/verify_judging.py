@@ -126,7 +126,14 @@ def _native_sample_indices(steps: list[dict], limit: int) -> tuple[list[int], bo
     payload = {"limit": limit, "late_limit": LATE_IMAGES}
     if not all(type(row["label"]) is str for row in rows):
         return None
-    if len({row["label"] for row in rows}) < len(rows):
+    # Retain whole-row membership even when long labels share the same
+    # classification prefix. No label suffix is displayed by this operation.
+    characters = sum(len(row["label"]) for row in rows)
+    short = characters > 400_000 or (
+        characters * 6 > 400_000 and
+        sum(len(json.dumps(r["label"], ensure_ascii=False).encode("utf-8", "surrogatepass")) for r in rows) > 400_000
+    )
+    if short or len({row["label"] for row in rows}) < len(rows):
         refs = _frame_references(steps)
         if refs is None:
             return None
@@ -134,8 +141,10 @@ def _native_sample_indices(steps: list[dict], limit: int) -> tuple[list[int], bo
     if len(rows) > 1024 or "row_refs" in payload or sum(len(row["text"] or "") for row in rows) > 16_384:
         # Sampling compares complete texts, but never displays them.
         ids = {"": 0}
-        payload["frames"] = [[row["label"], ids.setdefault(row["text"] or "", len(ids))]
-                             for row in rows]
+        payload["frames"] = [
+            [row["label"][:12] if short else row["label"], ids.setdefault(row["text"] or "", len(ids))]
+            for row in rows
+        ]
     else:
         payload["steps"] = rows
     result = NativeProbe.request("--completion-probe", "page-verify-screenshot-sample", payload)
@@ -255,6 +264,24 @@ def _step_rows(steps: list[dict]) -> list[dict] | None:
     return rows
 
 
+def _oversized_steps(rows):
+    # Check the actual compact wire shape when the label and excerpt lengths
+    # alone do not settle whether the Rust projection will fit.
+    size = sum(len(r["label"]) + len(r["text"]) for r in rows)
+    if size > 400_000:
+        return True
+    if size * 6 + 144 * len(rows) <= 400_000:
+        return False
+    return len(json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+               .encode("utf-8", "surrogatepass")) > 400_000
+
+
+def _frame_slots(rows):
+    # The longest sampling prefix is "default-view". Keep the complete
+    # label and excerpt at their source position, including hidden suffixes.
+    return [[r["label"][:12], r["seconds"], "+" if r["text"] else "", r["overflow"]] for r in rows]
+
+
 def observation_step_text(steps: list[dict]) -> str:
     if type(steps) is list and 0 < len(steps) <= 4096 and NativeProbe.available():
         rows = _step_rows(steps)
@@ -267,7 +294,13 @@ def observation_step_text(steps: list[dict]) -> str:
                     excerpt = row["text"][:400]
                     origin = first.setdefault(excerpt, i)
                     row["text"] = excerpt if origin == i or len(excerpt) < 32 else {"excerpt": origin}
-            native = native_projection("page-verify-step-text", rows)
+            if (_oversized_steps(rows) or
+                    sum(len(s.get("text", "")[:400].encode("utf-8", "surrogatepass")) for s in steps) > 400_000):
+                reply = NativeProbe.request("--completion-probe", "page-verify-step-text", {"rows": _frame_slots(rows)})
+                native = (_restore_step_frames(steps, reply["frames"], short=True)
+                          if type(reply) is dict and set(reply) == {"frames"} else None)
+            else:
+                native = native_projection("page-verify-step-text", rows)
             if native is not None:
                 return native
     return "\n".join(
@@ -277,13 +310,9 @@ def observation_step_text(steps: list[dict]) -> str:
     )
 
 
-def _restore_step_frames(steps, frames, timeline, samples, ids):
+def _restore_step_frames(steps, frames, *, short):
     """Splice the original excerpts into ordered Rust prefixes and mobile suffixes."""
     if type(frames) is not list or len(frames) != len(steps):
-        return None
-    if ids is not None:
-        timeline = _selected_timeline(samples, ids, timeline)
-    if type(timeline) is not str or not timeline:
         return None
     lines = []
     for step, frame in zip(steps, frames):
@@ -291,11 +320,14 @@ def _restore_step_frames(steps, frames, timeline, samples, ids):
             return None
         head, tail = frame
         mobile = step["label"].startswith("mobile-")
-        if (head != f"- {step['label']} ({step['seconds']}s): "
+        label = step["label"][:12] if short else step["label"]
+        if (head != f"- {label} ({step['seconds']}s): "
                 or tail != (f" [overflowX={step['overflowX']}]" if mobile else "")):
             return None
+        if short:
+            head = head[:2] + step["label"] + head[2 + len(label):]
         lines.append(head + step.get("text", "")[:400] + tail)
-    return "\n".join(lines) + "\nTIMELINE:\n" + timeline
+    return "\n".join(lines)
 
 
 def _native_evidence_view(steps: list[dict], evidence: dict, include_images: bool) -> tuple[str, list[dict]] | None:
@@ -314,12 +346,6 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     if projected is None:
         return None
     extra = {}
-    if include_images and len(rows) > MAX_IMAGES and len({r["label"] for r in rows}) < len(rows):
-        # Match whole Python rows without exposing screenshot paths or other metadata.
-        refs = _frame_references(steps)
-        if refs is None:
-            return None
-        extra["row_refs"] = refs
     # A full view may exceed the projection budget even with clipped excerpts.
     # Retain only emptiness and full-text equality in that case.
     local = sum(len(row["text"][:400].encode("utf-8", "surrogatepass")) for row in rows) > 400_000
@@ -335,6 +361,19 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
             origin = first.setdefault(excerpt, index)
             row["text"] = ({"excerpt": origin} if len(rows) > 1024 and len(excerpt) >= 32
                            and origin != index else excerpt)
+    short = _oversized_steps(rows)
+    if include_images and len(rows) > MAX_IMAGES and (short or len({r["label"] for r in rows}) < len(rows)):
+        # Truncated labels can collide. Preserve full row equality separately.
+        refs = _frame_references(steps)
+        if refs is None:
+            return None
+        extra["row_refs"] = refs
+    if short:
+        local = True
+        if "text_ids" not in extra:
+            identities = {"": 0}
+            extra["text_ids"] = [identities.setdefault(r["text"], len(identities)) for r in rows]
+        rows = _frame_slots(rows)
     result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
         **extra,
         "local_steps" if local else "steps": rows, "samples": projected, "include_images": include_images,
@@ -346,15 +385,12 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     if type(result) is not dict or set(result) != keys:
         return None
     indices = result["indices"]
-    if local:
-        text = _restore_step_frames(steps, result["frames"], result["timeline"], samples, ids)
-    else:
-        text = result["text"]
-        if ids is not None:
-            timeline = _selected_timeline(samples, ids, result["timeline"])
-            if timeline is None or type(text) is not str:
-                return None
-            text += "\nTIMELINE:\n" + timeline
+    text = _restore_step_frames(steps, result["frames"], short=short) if local else result["text"]
+    if local or ids is not None:
+        timeline = _selected_timeline(samples, ids, result["timeline"]) if ids is not None else result["timeline"]
+        if type(timeline) is not str or not timeline or type(text) is not str:
+            return None
+        text += "\nTIMELINE:\n" + timeline
     if (type(text) is not str or not text.startswith("- ") or "\nTIMELINE:\n" not in text
             or type(indices) is not list or len(indices) > MAX_IMAGES
             or not all(type(i) is int and 0 <= i < len(steps) for i in indices)

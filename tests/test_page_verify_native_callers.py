@@ -649,6 +649,69 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 self.assertEqual([r["text"] for r in rows], [prefix, {"excerpt": 0}, {"excerpt": 0}])
                 self.assertTrue(steps[1]["text"].endswith("different"))
 
+    def test_dense_observation_frames_preserve_visible_text_and_label_identity(self):
+        steps = [dict(label=f"late-0123456{i}-" + "hidden" * 25, seconds=i,
+                      text="가" * 400 + str(i), screenshot="private") for i in range(4096)]
+        steps[0].update(label="mobile-01234hidden", seconds=-0.0, overflowX=1.25)
+        steps[1].update(label="initial-extra-hidden", seconds=1e-7, text="")
+        steps[2].update(label="default-view-hidden", seconds=2**64)
+        steps[4]["text"] = steps[3]["text"]
+        steps[5] = dict(steps[3])
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_judging.observation_step_text(steps)
+            chosen = verify.select_steps(steps)
+        selected = [i for i, s in enumerate(steps) if any(s is c for c in chosen)]
+        self.assertIn(5, selected)
+        self.assertNotIn(4, selected)
+        frames = [[f"- {s['label'][:12]} ({s['seconds']}s): ", " [overflowX=1.25]" if not i else ""]
+                  for i, s in enumerate(steps)]
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value={"frames": frames}) as send):
+            self.assertTrue(verify_judging.observation_step_text(steps) == expected)
+            send.assert_called_once()
+            rows = send.call_args.args[-1]["rows"]
+            self.assertEqual(rows[0], ["mobile-01234", -0.0, "+", "1.25"])
+            self.assertEqual(rows[1], ["initial-extr", "1e-07", "", None])
+            self.assertEqual(rows[2], ["default-view", str(2**64), "+", None])
+            self.assertLess(len(json.dumps(rows).encode()), 400000)
+            send.return_value = {"frames": frames, "indices": selected, "timeline": "(none)"}
+            send.reset_mock()
+            view = verify_judging._native_evidence_view(steps, {}, True)
+            self.assertTrue(view == (expected + "\nTIMELINE:\n(none)", chosen))
+            send.assert_called_once()
+            wire = send.call_args.args[-1]
+            self.assertEqual(wire["local_steps"], rows)
+            self.assertEqual(wire["row_refs"][3:6], [3, 4, 3])
+            self.assertEqual(wire["text_ids"][3:6], [3, 3, 3])
+            for literal in ("hidden", "가", "private"):
+                self.assertNotIn(literal, str(wire))
+            send.return_value = {"selected": selected}
+            send.reset_mock()
+            self.assertEqual(verify.select_steps(steps), chosen)
+            send.assert_called_once()
+            sample = send.call_args.args[-1]
+            self.assertEqual(sample["row_refs"], wire["row_refs"])
+            self.assertEqual(sample["frames"], [[r[0], i] for r, i in zip(rows, wire["text_ids"])])
+            self.assertTrue(steps[-1]["text"].endswith("4095"))
+
+    def test_compact_step_rows_validate_every_slot_and_decline_oversized_batches(self):
+        steps = [dict(label="mobile-long-key", seconds=i, text="🧪" * 401, overflowX=i) for i in range(256)]
+        frames = [[f"- mobile-long- ({i}s): ", f" [overflowX={i}]"] for i in range(256)]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_judging.observation_step_text(steps)
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value={"frames": frames}) as send):
+            self.assertTrue(verify_judging.observation_step_text(steps) == expected)
+            self.assertEqual(send.call_args.args[-1]["rows"][-1], ["mobile-long-", 255, "+", 255])
+            for malformed in (None, {"frames": frames, "extra": 0}, {"frames": frames[:-1]},
+                              {"frames": frames[::-1]}, {"frames": [False, *frames[1:]]},
+                              {"frames": [[frames[0][0], ""], *frames[1:]]}):
+                send.return_value = malformed
+                self.assertTrue(verify_judging.observation_step_text(steps) == expected)
+            send.reset_mock()
+            verify_judging.observation_step_text(steps * 16 + steps[:1])
+            send.assert_not_called()
+
     def test_observer_numbers_keep_signed_zero_and_unusual_python_spellings(self):
         steps = [{"label": "initial", "seconds": -0.0},
                  {"label": "mobile-menu", "seconds": 2.0, "overflowX": -12},

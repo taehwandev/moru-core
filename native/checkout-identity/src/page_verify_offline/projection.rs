@@ -57,7 +57,13 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     let text = match operation {
         "page-verify-source-packet" => return source_packet(rows, prefix, prior),
         "page-verify-evidence-view" => return Some(json!({"frames": step_frames(rows)?})),
+        "page-verify-step-text" if rows.first().is_some_and(Value::is_array) => {
+            return Some(json!({"frames": step_frames(rows)?}));
+        }
         "page-verify-step-text" => {
+            if rows.iter().any(Value::is_array) {
+                return None;
+            }
             step_text(serde_json::from_value(payload["rows"].clone()).ok()?)?
         }
         "page-verify-result-table" => {
@@ -201,8 +207,26 @@ fn step_parts(label: &str, seconds: Value, overflow: Option<Value>) -> Option<[S
 }
 
 fn step_frames(rows: &[Value]) -> Option<Vec<[String; 2]>> {
+    let slots = rows.first().is_some_and(Value::is_array);
     rows.iter()
         .map(|row| {
+            if slots {
+                let [label, seconds, text, overflow] = row.as_array()?.as_slice() else {
+                    return None;
+                };
+                let label = label.as_str()?;
+                if label.chars().count() > "default-view".len()
+                    || !matches!(text.as_str()?, "" | "+")
+                {
+                    return None;
+                }
+                return step_parts(
+                    label,
+                    seconds.clone(),
+                    (!overflow.is_null()).then(|| overflow.clone()),
+                );
+            }
+            row.as_object()?;
             let step: Step = serde_json::from_value(row.clone()).ok()?;
             if !matches!(step.text.as_str()?, "" | "+") {
                 return None;
@@ -210,6 +234,39 @@ fn step_frames(rows: &[Value]) -> Option<Vec<[String; 2]>> {
             step_parts(&step.label, step.seconds, step.overflow)
         })
         .collect()
+}
+
+#[test]
+fn local_step_slots_preserve_numeric_spelling_and_reject_incomplete_frames() {
+    let op = "page-verify-step-text";
+    let mut rows = vec![json!(["mobile-long-", -0.0, "+", "1.25"]); 4096];
+    rows[1] = json!(["initial-extr", "1e-07", "", null]);
+    let mut request = json!({"rows":rows});
+    let reply = render(op, &request).unwrap();
+    assert_eq!(reply["frames"].as_array().unwrap().len(), 4096);
+    assert_eq!(
+        reply["frames"][0],
+        json!(["- mobile-long- (-0.0s): ", " [overflowX=1.25]"])
+    );
+    assert_eq!(reply["frames"][1], json!(["- initial-extr (1e-07s): ", ""]));
+    request["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["late-x", 1, "+", null]));
+    assert!(render(op, &request).is_none());
+    let mixed = json!({"rows":[{"label":"first","seconds":0,"text":"ok"},["late",1,"+",null]]});
+    assert!(render(op, &mixed).is_none());
+    for bad in [
+        json!(["mobile-x", 1, "+", null]),
+        json!(["late-x", 2, "", 0]),
+        json!(["default-view-", 1, "", null]),
+        json!(["late-x", 1, "raw", null]),
+        json!(["late", false, "", null]),
+        json!(["late", 1, ""]),
+        json!({"label":"late","seconds":1,"text":"+"}),
+    ] {
+        assert!(render(op, &json!({"rows":[["initial",0,"",null],bad]})).is_none());
+    }
 }
 
 fn step_text(rows: Vec<Step>) -> Option<String> {
