@@ -10,6 +10,8 @@ use std::collections::HashSet;
 mod coverage_rows;
 #[path = "figma_prototype_selection.rs"]
 mod prototype_selection;
+#[path = "figma_screen_slots.rs"]
+mod screen_slots;
 
 pub(super) fn compute(text: &str) -> Option<String> {
     let input = Py::parse(text)?;
@@ -27,6 +29,11 @@ pub(super) fn compute(text: &str) -> Option<String> {
         "summary-index" => summary_index(data)?,
         "unique-nodes" => node_indices(data, false)?,
         "visible-nodes" => node_indices(data, true)?,
+        "screen-rows"
+            if data.as_array()?.first().and_then(Value::as_str) == Some("screen-slots") =>
+        {
+            screen_slots::project(data.as_array()?)?
+        }
         "screen-rows" => screens(data)?,
         "prototype-selection" => {
             let [sources, ids, rendered] = data.as_array()?.as_slice() else {

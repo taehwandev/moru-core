@@ -13,6 +13,69 @@ from figma_util import round_number
 
 
 class ScreenRowsTests(unittest.TestCase):
+    def test_dense_screen_slots_round_typed_pairs_once_and_bind_sparse_images(self):
+        pairs = [(2.675, 7.9998), (True, -1.125), (1, -0.0), (8.125, -0.002)]
+        docs = {str(i): {"name": f"private screen {i}", "type": "FRAME",
+                         "absoluteBoundingBox": dict(zip(("width", "height"), pairs[i % 4]))}
+                for i in reversed(range(12000))}
+        docs["0"]["name"] = None
+        docs["3"]["absoluteBoundingBox"] = []
+        images = {str(i): f"private path {i}" for i in range(0, len(docs), 3)}
+        images.update({"0": "", "unused": "extra"})
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = summary._screen_rows(docs, images)
+        self.assertIsNone(_summary_text([list(pair) for pair in pairs] * 3000))
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-projection")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private", text)
+            kind, (tag, table, slots, keys) = json.loads(text)
+            self.assertEqual((kind, tag), ("screen-rows", "screen-slots"))
+            self.assertEqual(list(slots), list(docs))
+            self.assertEqual(len(table), 5)
+            self.assertEqual(keys, list(images))
+            sizes = [[round_number(w), round_number(h)] for w, h in table]
+            lookup = {key: i for i, key in enumerate(keys)}
+            order = [[slot, lookup.get(key)] for key, slot in slots.items()]
+            receipt = {"result_json": json.dumps([tag, sizes, order])}
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024 - 64)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(summary, "_screen_dimensions", side_effect=AssertionError("dimension fallback")), \
+             patch.object(summary, "round_number", wraps=round_number) as verify:
+            actual = summary._screen_rows(docs, images)
+        self.assertEqual(verify.call_count, 10)
+        run.assert_called_once()
+        self.assertTrue(json.dumps(actual) == json.dumps(expected))
+        self.assertIs(actual[-4]["imagePath"], images["3"])
+        self.assertEqual(actual[-1]["imagePath"], "")
+
+    def test_dense_screen_slot_budget_accounts_for_every_key_and_image(self):
+        docs = {str(i): {} for i in range(15995)}
+        packet = summary._screen_slots(docs, {})
+        self.assertIsNotNone(_summary_text(["screen-rows", packet]))
+        self.assertIsNone(summary._screen_slots(docs, {"0": "frame.png"}))
+        docs["extra"] = {}
+        self.assertIsNone(summary._screen_slots(docs, {}))
+
+    def test_dense_screen_slots_reject_stale_dimensions_and_image_positions(self):
+        docs = {str(i): {"absoluteBoundingBox": {"width": 10}} for i in range(6000)}
+        images = {"1": "s.png"}
+        order = [[0, 0 if key == "1" else None] for key in docs]
+        sizes = [[10, None]]
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = summary._screen_rows(docs, images)
+        for table, positions in (([[True, None]], order), ([[99, None]], order), ([], order),
+                                 (sizes, order[:-1]), (sizes, order[::-1]), (sizes, [[False, None], *order[1:]]),
+                                 (sizes, [[0, 0], *order[1:]]), (sizes, [order[0], [0, False], *order[2:]])):
+            with patch.object(summary, "bundle_projection", return_value=["screen-slots", table, positions]), \
+                 patch.object(summary, "_probe", return_value=None):
+                self.assertTrue(summary._screen_rows(docs, images) == expected)
+
     def test_large_screen_set_keeps_geometry_and_sparse_paths_in_one_request(self):
         bounds = {"x": 10, "y": 20, "width": 2.675, "height": 7.9998}
         docs = {str(i): {"name": "홈", "type": "FRAME", "absoluteBoundingBox": bounds}

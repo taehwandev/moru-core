@@ -218,6 +218,72 @@ def _summary_index(documents, rendered):
     return visible, names
 
 
+def _screen_slots(documents, images):
+    # A screen-cells entry alone visits its key, list and four values. Only
+    # switch once those visits would exceed the existing writer budget.
+    if type(images) is not dict or 6 * len(documents) <= 32000:
+        return None
+    remaining = 32000 - 7 - 2 * len(documents) - len(images)
+    if remaining < 3 or not all(type(key) is str for key in images):
+        return None
+    indices, table, slots = {}, [], {}
+    for key, doc in documents.items():
+        bounds = doc.get("absoluteBoundingBox") or {}
+        if type(key) is not str or type(bounds) is not dict:
+            return None
+        pair = [bounds.get("width"), bounds.get("height")]
+        if any(type(n) not in (int, float, bool, type(None)) for n in pair):
+            return None
+        pair = [None if type(n) is bool else n for n in pair]
+        # Preserve distinctions such as 2 (integer) and 2.0 (binary64).
+        slot = indices.setdefault(tuple((type(n), n) for n in pair), len(table))
+        if slot == len(table):
+            remaining -= 3
+            if remaining < 0:
+                return None
+            table.append(pair)
+        slots[key] = slot
+    return ["screen-slots", table, slots, list(images)] if len(table) < len(slots) else None
+
+
+def _restore_screens(packet, result, documents, images):
+    tag, table, slots, paths = packet
+    if type(result) is not list or len(result) != 3 or result[0] != tag:
+        return None
+    _, sizes, order = result
+    if (type(sizes) is not list or len(sizes) != len(table)
+            or type(order) is not list or len(order) != len(documents)):
+        return None
+    for raw, size in zip(table, sizes):
+        if type(size) is not list or len(size) != 2:
+            return None
+        # Verify each distinct result once, including ties, numeric types
+        # and signed zero. A tolerance cannot distinguish the two tie cases.
+        for before, after in zip(raw, size):
+            expected = round_number(before)
+            if type(after) is not type(expected) or repr(after) != repr(expected):
+                return None
+    rows = []
+    for (key, doc), entry in zip(documents.items(), order):
+        if type(entry) is not list or len(entry) != 2:
+            return None
+        slot, image = entry
+        if type(slot) is not int or slot != slots[key]:
+            return None
+        if image is None:
+            if key in images:
+                return None
+            path = None
+        elif type(image) is int and 0 <= image < len(paths) and paths[image] == key:
+            path = images[paths[image]]
+        else:
+            return None
+        width, height = sizes[slot]
+        rows.append(dict(id=key, name=doc.get("name", ""), type=doc.get("type", ""),
+                         width=width, height=height, imagePath=path))
+    return rows
+
+
 def _screen_rows(documents, image_paths):
     if not documents:
         return []
@@ -226,7 +292,10 @@ def _screen_rows(documents, image_paths):
         node_id: {key: document[key] for key in ("name", "type", "absoluteBoundingBox") if key in document}
         for node_id, document in documents.items()
     }
-    native = bundle_projection("screen-rows", [metadata, image_paths], __file__)
+    packet = _screen_slots(metadata, image_paths)
+    native = bundle_projection("screen-rows", packet or [metadata, image_paths], __file__)
+    if packet is not None:
+        native = _restore_screens(packet, native, metadata, image_paths)
     if (native is not None and len(native) == len(documents)
             and all(type(row) is dict and tuple(row) == fields and row["id"] == node_id
                     and all(row[k] is None or type(row[k]) in (int, float) for k in ("width", "height"))
