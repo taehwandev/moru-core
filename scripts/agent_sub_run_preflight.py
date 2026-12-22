@@ -25,6 +25,9 @@ EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
 EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 APPROVAL_REQUIRED_FROM = "git_write"
 ISOLATIONS = ("worktree", "readonly", "shared")
+DEFAULT_START_TIMEOUT_SECONDS = 180
+_START_TIMEOUT_ENV = "MORU_SUB_RUN_START_TIMEOUT_SECONDS"
+_MAX_START_TIMEOUT_SECONDS = 600
 READONLY_ROUTES = frozenset({"review", "triage"})
 RUNTIME_MAP = {"claude": "claude", "codex": "codex", "agy": "antigravity", "antigravity": "antigravity", "grok": "grok"}
 RUNTIME_SESSION_ENV = {
@@ -193,6 +196,22 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _resolve_start_timeout(
+    explicit: float | None, base_env: dict[str, str] | None,
+) -> float:
+    if explicit is not None:
+        return max(1.0, min(float(explicit), float(_MAX_START_TIMEOUT_SECONDS)))
+    raw = (base_env if base_env is not None else os.environ).get(_START_TIMEOUT_ENV, "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = 0.0
+        if parsed >= 1.0:
+            return min(parsed, float(_MAX_START_TIMEOUT_SECONDS))
+    return float(DEFAULT_START_TIMEOUT_SECONDS)
+
+
 def prepare_sub_run_preflight(
     *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
     prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
@@ -200,6 +219,7 @@ def prepare_sub_run_preflight(
     command: str | None = None, intent: str | None = None, target_summary: str | None = None,
     base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
     allow_raw_agents: bool = False, raw_agents_ttl_seconds: int | None = None,
+    start_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
 
@@ -240,11 +260,18 @@ def prepare_sub_run_preflight(
     if EFFECT_RANK[req_eff] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
         argv.extend(["--approved-effect", app_eff])
 
-    done = subprocess.run(
-        argv, cwd=resolved_work,
-        env=_clean_start_env(moru_runtime, bound_session_id, hq_run_id, req_id, base_env),
-        capture_output=True, text=True, timeout=90,
-    )
+    start_timeout = _resolve_start_timeout(start_timeout_seconds, base_env)
+    try:
+        done = subprocess.run(
+            argv, cwd=resolved_work,
+            env=_clean_start_env(moru_runtime, bound_session_id, hq_run_id, req_id, base_env),
+            capture_output=True, text=True, timeout=start_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stderr if isinstance(exc.stderr, str) and exc.stderr.strip() else exc.stdout
+        detail = output.strip()[:200] if isinstance(output, str) else ""
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"Moru sub-run start timed out after {start_timeout:g}s{suffix}") from exc
     if done.returncode != 0:
         raise RuntimeError(f"Moru sub-run start failed (exit {done.returncode}): {(done.stderr or done.stdout or 'unknown').strip()[:400]}")
 

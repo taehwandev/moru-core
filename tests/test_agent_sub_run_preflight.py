@@ -488,6 +488,58 @@ class SubRunPreflightTests(unittest.TestCase):
                 allow_raw_agents=True,
             )
 
+    def test_start_timeout_default_override_and_concise_timeout_error(self):
+        from unittest import mock
+
+        seen_timeouts: list[float] = []
+        real_run = subprocess.run
+
+        def fake_run(argv, *args, **kwargs):
+            if len(argv) >= 3 and str(argv[1]).endswith("agent-hook.py") and argv[2] == "start":
+                seen_timeouts.append(kwargs["timeout"])
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"], stderr="vibeguard still scanning")
+            return real_run(argv, *args, **kwargs)
+
+        with mock.patch.object(preflight.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(RuntimeError) as ctx:
+                preflight.prepare_sub_run_preflight(
+                    requesting_project=self.requesting,
+                    target_repo=self.target,
+                    work_dir=self.work_dir,
+                    rules=ROOT,
+                    runtime="claude",
+                    prompt="Create issue on Madang.",
+                    isolation="worktree",
+                    req_id=self.req_id,
+                    hq_run_id="hqrun-timeout-1",
+                    session_id="sub-sess-timeout-1",
+                    base_env={k: v for k, v in os.environ.items() if k != "MORU_SUB_RUN_START_TIMEOUT_SECONDS"},
+                )
+            self.assertEqual([180.0], seen_timeouts)
+            self.assertIn("timed out after 180s", str(ctx.exception))
+            self.assertIn("vibeguard still scanning", str(ctx.exception))
+            self.assertNotIn("Command '[", str(ctx.exception))
+
+            with self.assertRaisesRegex(RuntimeError, "timed out after 240s"):
+                preflight.prepare_sub_run_preflight(
+                    requesting_project=self.requesting,
+                    target_repo=self.target,
+                    work_dir=self.work_dir,
+                    rules=ROOT,
+                    runtime="claude",
+                    prompt="Create issue on Madang.",
+                    isolation="worktree",
+                    req_id=self.req_id,
+                    hq_run_id="hqrun-timeout-2",
+                    session_id="sub-sess-timeout-2",
+                    base_env={**os.environ, "MORU_SUB_RUN_START_TIMEOUT_SECONDS": "240"},
+                )
+            self.assertEqual([180.0, 240.0], seen_timeouts)
+
+            # Invalid env values fall back to the default 180s timeout.
+            self.assertEqual(180.0, preflight._resolve_start_timeout(None, {"MORU_SUB_RUN_START_TIMEOUT_SECONDS": "nope"}))
+            self.assertEqual(600.0, preflight._resolve_start_timeout(None, {"MORU_SUB_RUN_START_TIMEOUT_SECONDS": "9999"}))
+
 
 if __name__ == "__main__":
     unittest.main()
