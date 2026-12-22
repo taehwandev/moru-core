@@ -73,8 +73,14 @@ fn analysis(payload: Value) -> Option<Value> {
         // without moving them out of the workspace evidence response.
         if let Some(rows) = MemoryAnalysis::project_rows(result.get("items")?.as_array()?.iter()) {
             result["rows"] = rows;
-            // Leave room for the private envelope. A large combined response
-            // can still reuse this selection via the separate output probe.
+            if MemoryJson::projection_fits(&result) {
+                return Some(result);
+            }
+            // Give the selected records their ordinary transport compression
+            // before dropping the exact output costs. Never project slot IDs.
+            let rows = result.as_object_mut()?.remove("rows")?;
+            result = super::MemoryProcess::record_reply(result)?;
+            result["rows"] = rows;
             MemoryAnalysis::bound_projection(&mut result)?;
         }
     }

@@ -760,6 +760,11 @@ def store_profile(operation, path, **fields):
     if "item_texts" in result:
         if operation not in ("recall", "analysis"):
             return None
+        if (operation == "analysis" and fields.get("output") is True
+                and set(result) in ({"items","item_texts","plans"}, {"items","item_texts","rows"})):
+            key = "plans" if "plans" in result else "rows"
+            selected = _selected_response({k:v for k,v in result.items() if k != key}, False)
+            return None if selected is None else {**selected, key:result[key]}
         return _selected_response(result, operation == "recall" and fields.get("raw") is not True)
     if operation in ("recall", "history") and fields.get("render") is True and set(result) == {"text"}:
         text = result["text"]

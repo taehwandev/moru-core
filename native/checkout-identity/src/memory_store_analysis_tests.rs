@@ -147,6 +147,35 @@ fn projection_decline_preserves_entire_selection_for_python() {
 }
 
 #[test]
+fn large_store_response_binds_plans_after_sharing_text_without_reprojecting_slots() {
+    let body = "검".repeat(500);
+    let mut rows = Vec::new();
+    for i in (0..640).rev() {
+        let mut row = candidate(&format!("{i:016x}"));
+        row["body"] = json!(body);
+        rows.push(row);
+    }
+    assert!(!super::MemoryJson::projection_fits(&json!({"items":rows})));
+    let result = analysis(packet(json!(rows))).unwrap();
+    assert!(super::MemoryJson::projection_fits(&result));
+    assert_eq!(result["item_texts"], json!([body, "checked"]));
+    assert_eq!(result["items"].as_array().unwrap().len(), 640);
+    assert_eq!(result["plans"].as_array().unwrap().len(), 640);
+    for (i, original) in rows.iter().rev().enumerate() {
+        let item = &result["items"][i];
+        assert_eq!(item["id"], original["id"]);
+        assert_eq!(item["body"], 0);
+        assert_eq!(item["analysis"], original["analysis"]);
+        assert_eq!(item["source_files"], original["source_files"]);
+        let expected = super::MemoryAnalysis::project_rows(std::iter::once(original)).unwrap();
+        assert_eq!(
+            result["plans"][i],
+            json!([expected[0]["size"], ["id", "digest", "body", "source"]])
+        );
+    }
+}
+
+#[test]
 fn response_limit_drops_only_projection_without_reselecting() {
     let mut row = candidate("a");
     row["body"] = json!("x".repeat(500));

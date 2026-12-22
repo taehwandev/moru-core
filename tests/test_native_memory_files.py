@@ -16,6 +16,51 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_compressed_analysis_keeps_costs_and_checks_evidence_without_an_output_probe(self):
+        from support.native_memory_analysis import store_output
+
+        binding = {"question":"Q", "context":"C"}
+        rows = []
+        for i in range(640):
+            row = self.row(i)
+            row.pop("replaces", None)
+            row["analysis"] = dict(binding, inputs="current" if i in (4,6) else "old")
+            row["source_files"] = [{"path":"guide.md", "blob":"b"*40}]
+            row["digest"] = source._digest(row)
+            rows.append(row)
+        expected = [source._analysis_output_reference(row) for row in rows]
+        plans = [[size,list(item)[:-1]] for item,size in expected]
+        packed = self.packet(rows)
+        response = {"items":packed["records"],"item_texts":packed["scan_texts"],"plans":plans}
+
+        def wire(result):
+            raw = json.dumps({"schema_version":1,"result":result}, ensure_ascii=False, separators=(",", ":"))
+            return NativeProbe._result(raw.encode())
+
+        self.assertIsNone(wire({"items":rows}))
+        self.assertIsNotNone(wire(response))
+        with patch.object(source,"store_dir",return_value=Path("synthetic")), \
+             patch.object(source,"ordered_paths",side_effect=AssertionError("rescan")), \
+             patch.object(source.EvidenceInputs,"capture",return_value="current"), \
+             patch.object(source,"_source_status",side_effect=[{"source_status":"changed"},
+                                                              {"source_status":"unchanged"}]) as status, \
+             patch.object(NativeProbe,"request",side_effect=[wire(response)]) as probe:
+            actual = source._analysis_recall(Path("synthetic"), "task", " Q ", " C ")
+            self.assertEqual([expected[6][0]],actual)
+            self.assertEqual([rows[4],rows[6]],[call.args[1] for call in status.call_args_list])
+            probe.assert_called_once()
+            self.assertEqual("store-analysis", probe.call_args.args[1])
+        projected = [{"item":item, "size":size} for item,size in expected]
+        for changes, result in [
+            ({"plans":plans}, (rows,projected)),
+            ({"plans":[[0,plans[0][1]],*plans[1:]]}, (rows,None)),
+            ({"plans":plans[::-1]}, (rows,None)),
+            ({"plans":[],"rows":[]}, (None,None)),
+            ({"item_texts":[]}, (None,None)),
+        ]:
+            with patch.object(NativeProbe,"request",return_value=wire(dict(response,**changes))):
+                self.assertEqual(result, store_output(Path("synthetic"),"task",date(2026,12,22),binding))
+
     def test_distinct_short_bodies_share_ordered_fields_for_scan_and_selection(self):
         from support.native_memory import store_profile
 
