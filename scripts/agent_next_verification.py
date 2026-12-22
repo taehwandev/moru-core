@@ -17,6 +17,8 @@ from support.native_probe_transport import NativeProbe
 RUNNER_SELECTOR_LIMIT = 64
 COMPILE_TARGET_LIMIT = 64
 MAX_SELECTOR_LENGTH = 240
+_PROBE_PATH_LIMIT = 512
+_STATUS_BYTE_LIMIT = 65_536
 
 _FRAMEWORK_MARKERS: tuple[tuple[str, str], ...] = (
     ("package.json", "npm test"),
@@ -188,11 +190,17 @@ def _discovery_commands(resolved: Path, compile_batch: list[str], matched_module
 
 
 def _discover_native_targets(project: Path, paths: list[str], porcelain: str | None) -> dict[str, Any] | None:
-    if len(paths) > 512 or not NativeProbe.available():
+    if not NativeProbe.available():
+        return None
+    mixed = len(paths) > _PROBE_PATH_LIMIT
+    bounded_status = porcelain and len(porcelain.encode("utf-8", "replace")) <= _STATUS_BYTE_LIMIT
+    if mixed and not bounded_status:
         return None
     if any(type(path) is not str for path in paths):
         return None
     if not any(path.endswith(".py") for path in paths):
+        if mixed:
+            return None
         native = NativeProbe.request("--completion-probe", "next-verification-advice", {
             "kind": "framework_fallback", "project": str(project), "paths": paths,
         })
@@ -204,8 +212,15 @@ def _discover_native_targets(project: Path, paths: list[str], porcelain: str | N
         return None
     # Bind the returned inventory to this same status read, including rename
     # destinations. Never run Git again when an older launcher declines.
-    source = ({"porcelain": porcelain} if porcelain and len(porcelain.encode("utf-8", "replace")) <= 65536
-              else {"paths": paths})
+    if mixed:
+        # Rust must rederive this exact subset from the same status and
+        # return the full inventory. Never trim the validation input.
+        targets = [path for path in paths if path.endswith(".py")]
+        if len(targets) > _PROBE_PATH_LIMIT:
+            return None
+        source = {"mixed_status": {"porcelain": porcelain, "python_paths": targets}}
+    else:
+        source = {"porcelain": porcelain} if bounded_status else {"paths": paths}
     native = NativeProbe.request("--completion-probe", "next-verification-targets", {
         "project": str(project), **source,
     })

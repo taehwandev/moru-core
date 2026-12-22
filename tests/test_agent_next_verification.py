@@ -92,6 +92,53 @@ class AgentNextVerificationTests(unittest.TestCase):
             next_ver.discover_verification_targets(self.project, ["../outside.py"])
         probe.assert_called_once()
 
+    def test_mixed_status_preserves_inventory_and_batches_without_another_git_read(self):
+        import agent_next_action as action
+
+        docs = [f"docs/{i}.md" for i in range(513)]
+        targets = [f"tests/test_{i:02}.py" for i in range(65)]
+        for path in targets:
+            (self.project / path).touch()
+        status = "".join(f" M {p}\n" for p in docs + targets[1:])
+        status += "R  old.py -> tests/test_00.py\n?? .moru/ignored.py\n M tests/test_01.py\n"
+        paths = sorted(docs + targets)
+        with patch.object(next_ver.NativeProbe, "available", return_value=False):
+            expected = next_ver.discover_verification_targets(self.project, paths)
+            missing = next_ver.discover_verification_targets(self.project, paths[:-1])
+        self.assertEqual(expected["remaining_test_selectors"], ["test_64"])
+        self.assertEqual([o["kind"] for o in expected["omissions"]], ["batch_limit", "compile_limit"])
+        for reply in (expected, None, dict(expected, changed_paths=targets), dict(missing, changed_paths=paths),
+                      dict(expected, suggested_commands=["unrelated"]), dict(expected, remaining_test_selectors=[])):
+            with (patch.object(action, "run_git", return_value=subprocess.CompletedProcess([], 0, status)) as git,
+                  patch.object(next_ver.NativeProbe, "available", return_value=True),
+                  patch.object(next_ver.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(next_ver, "_check_selector_eligibility", wraps=next_ver._check_selector_eligibility) as local):
+                self.assertEqual(action.suggest_verification_targets(self.project), expected)
+            git.assert_called_once()
+            self.assertEqual(local.call_count == 0, reply is expected)
+            probe.assert_called_once_with("--completion-probe", "next-verification-targets", {
+                "project": str(self.project),
+                "mixed_status": {"porcelain": status, "python_paths": targets},
+            })
+
+    def test_mixed_status_keeps_path_and_snapshot_limits(self):
+        docs = [f"d{i}.md" for i in range(513)]
+        targets = [f"t{i}.py" for i in range(513)]
+        status = "".join(f"?? {path}\n" for path in docs + targets)
+        with (patch.object(next_ver.NativeProbe, "available", return_value=True),
+              patch.object(next_ver.NativeProbe, "request", return_value=None) as probe):
+            for paths, raw in ((docs, status), (targets, status), (docs + targets[:1], None),
+                               (docs + targets[:1], status + "한" * 22000),
+                               (docs + ["../outside.py"], status), (docs + ["t0.py", "a//b"], status)):
+                self.assertIsNone(next_ver._discover_native_targets(self.project, paths, raw))
+            probe.assert_not_called()
+            paths = sorted(docs[:1] + targets[:512])
+            exact = "".join(f"?? {path}\n" for path in paths).ljust(65_536, "\n")
+            next_ver._discover_native_targets(self.project, paths, exact)
+            next_ver._discover_native_targets(self.project, paths, exact + "\n")
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[2]["mixed_status"]["python_paths"], sorted(targets[:512]))
+
     def test_native_advice_cannot_substitute_commands_or_unrelated_selectors(self):
         (self.project / "tests/test_elsewhere.py").write_text("")
         (self.project / "tests/test_target.py").write_text("")
