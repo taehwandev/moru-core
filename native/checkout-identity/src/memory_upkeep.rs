@@ -61,6 +61,9 @@ impl MemoryUpkeep {
             _ => return None,
         };
         let records = object.get("records")?;
+        if operation == "upkeep-live" && object.len() == 3 && records.is_object() {
+            return Self::live_columns(records, object.get("statuses")?);
+        }
         if operation == "upkeep-replacements" && object.len() == 2 && records.is_object() {
             if records.as_object()?.len() != 1 {
                 return None;
@@ -114,6 +117,53 @@ impl MemoryUpkeep {
             }
             _ => None,
         }
+    }
+
+    fn live_columns(records: &Value, statuses: &Value) -> Option<Value> {
+        let profiles = records.get("profiles")?.as_array()?;
+        if records.as_object()?.len() != 3 || profiles.is_empty() || profiles.len() > 256 {
+            return None;
+        }
+        let allowed = statuses
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<HashSet<_>>>()?;
+        let mut seen = HashSet::new();
+        let mut selected = Vec::with_capacity(profiles.len());
+        for value in profiles {
+            let status = value.as_str()?;
+            if !seen.insert(status) {
+                return None;
+            }
+            selected.push(allowed.contains(status));
+        }
+        let slots = MemoryJson::base64_bytes(records.get("slots")?.as_str()?)?;
+        let ids = MemoryJson::base64_bytes(records.get("ids")?.as_str()?)?;
+        if ids.len() % 8 != 0 {
+            return None;
+        }
+        // Fixed-width lowercase hexadecimal IDs have the same lexical
+        // order as their big-endian bytes. Original indices resolve ties.
+        let mut ids = ids.chunks_exact(8);
+        let mut live = Vec::with_capacity(ids.len());
+        let mut used = 0;
+        for (index, slot) in slots.into_iter().enumerate() {
+            let slot = usize::from(slot);
+            if slot > used {
+                return None;
+            }
+            used = used.max(slot + 1);
+            if *selected.get(slot)? {
+                live.push((ids.next()?, index));
+            }
+        }
+        if ids.next().is_some() || used != profiles.len() {
+            return None;
+        }
+        live.sort_unstable();
+        let indices = live.into_iter().map(|(_, index)| index).collect::<Vec<_>>();
+        Some(json!({"indices":indices}))
     }
 
     fn live(records: &[Value], statuses: &Value) -> Option<Value> {

@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn live_columns_consume_exactly_the_selected_ids_in_original_order() {
+    let run = |p: &Value| MemoryUpkeep::evaluate("upkeep-live", p);
+    let columns = json!({"profiles":["active","retired","pending","approved","ACTIVE"],
+        "slots":"AAECAwQA","ids":"AAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI"});
+    let reference = live(
+        json!([{"status":"active","id":"0000000000000003"},{"status":"retired"},
+        {"status":"pending","id":"0000000000000000"},{"status":"approved","id":"0000000000000000"},
+        {"status":"ACTIVE"},{"status":"active","id":"0000000000000002"}]),
+    );
+    let compact = live(columns);
+    assert_eq!(run(&compact), Some(json!({"indices":[2,3,5,0]})));
+    assert_eq!(run(&compact), run(&reference));
+    assert_eq!(
+        run(&live(
+            json!({"profiles":["retired"],"slots":"AAA","ids":""})
+        )),
+        Some(json!({"indices":[]}))
+    );
+    for (field, bad) in [
+        ("slots", json!("AAIDAQQA")),
+        ("slots", json!("AAECAwQF")),
+        ("slots", json!("AAECAwMA")),
+        (
+            "profiles",
+            json!(["active", "retired", "active", "approved", "ACTIVE"]),
+        ),
+        (
+            "profiles",
+            json!(["active", "retired", "pending", "retired2", "ACTIVE"]),
+        ),
+        ("ids", json!("AAAAAAAAAAA")),
+        ("ids", json!("AAA")),
+        ("extra", json!(false)),
+    ] {
+        let mut invalid = compact.clone();
+        invalid["records"][field] = bad;
+        assert!(run(&invalid).is_none());
+    }
+}
+
+#[test]
 fn replacement_columns_keep_tied_duplicate_targets_and_missing_positions() {
     // 3 -> 0, 0, 1 -> 0, 0 -> 3, 1 -> 0, 4 -> 5 (dangling).
     let column = "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAADAQAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAQAAAAAAAAABQ";

@@ -2,14 +2,36 @@
 Forbidden: aggregation, sorting decisions, store IO/writes/providers.
 Callers/tests: consolidation helpers and native upkeep parity tests.
 """
+import base64
 from datetime import date
 import json
+import re
 import unicodedata
 
 from support.native_memory import _MEMORY_PACKET_BYTES, _oversized_ranking, _pack_identifier_column
 from support.native_probe_transport import NativeProbe
 
 _COUNTS = ("expired", "exact_duplicates", "shared_source", "unfinished")
+
+
+def _live_columns(packet):
+    """Send every status in order. Only selected rows have an identifier."""
+    profiles, slots, ids = {}, bytearray(), bytearray()
+    for row in packet["records"]:
+        slot = profiles.setdefault(row["status"], len(profiles))
+        if slot > 255:
+            return False
+        slots.append(slot)
+        if "id" in row:
+            if not re.fullmatch("[0-9a-f]{16}", row["id"]):
+                return False
+            ids.extend(bytes.fromhex(row["id"]))
+        if len(slots) + len(ids) > _MEMORY_PACKET_BYTES * 3 // 4:
+            return False
+    packet["records"] = {"profiles":list(profiles),
+                         "slots":base64.b64encode(slots).rstrip(b"=").decode("ascii"),
+                         "ids":base64.b64encode(ids).rstrip(b"=").decode("ascii")}
+    return len(json.dumps(packet)) <= _MEMORY_PACKET_BYTES
 
 
 def _replacement_column(packet):
@@ -47,6 +69,8 @@ class NativeMemoryUpkeep:
     def _request(operation, rows, **fields):
         try:
             packet = {"unicode":unicodedata.unidata_version, "records":rows, **fields}
+            if operation == "upkeep-live" and _oversized_ranking(packet) and not _live_columns(packet):
+                return None
             if operation == "upkeep-replacements" and _oversized_ranking(packet):
                 return _replacement_column(packet)
             return NativeProbe.request("--memory-probe", operation, packet)

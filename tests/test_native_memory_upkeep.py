@@ -25,6 +25,55 @@ from support.native_probe_transport import NativeProbe
 TODAY = date(2026, 11, 13)
 
 
+class LiveColumnTests(unittest.TestCase):
+    def test_separate_review_keeps_original_positions_and_ties_through_inactive_gaps(self):
+        import base64
+        from support.native_memory_review import NativeMemoryReview
+
+        statuses = ["active","retired","pending","ACTIVE","approved"]
+        rows = [dict(status=statuses[i%5], id=f"{(99999-i)//5:016x}" if i%5 in (0,2,4) else object(),
+                     extra=object()) for i in range(100000)]
+        expected = source._live_records_reference(rows)
+        positions = {id(row):i for i,row in enumerate(rows)}
+        indices = [positions[id(row)] for row in expected]
+        wire = json.dumps({"schema_version":1,"result":{"indices":indices}}, separators=(",",":")).encode()
+        reply = NativeProbe._result(wire)
+        self.assertIsNotNone(reply)
+        with patch.object(NativeMemoryReview, "findings_inputs", return_value=None), \
+             patch.object(source, "_review_buckets", return_value=([],[])) as dates, \
+             patch.object(source, "_live_records_reference", side_effect=AssertionError("Python sort")), \
+             patch.object(NativeProbe, "request", return_value=reply) as probe:
+            (selected, _, _), _, _, _ = source._report_inputs(rows, TODAY, 7)
+            self.assertEqual(list(map(id,expected)), list(map(id,selected)))
+            self.assertIs(selected, dates.call_args.args[0])
+            probe.assert_called_once()
+            self.assertEqual("upkeep-live", probe.call_args.args[1])
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            columns = packet["records"]
+            self.assertEqual(statuses, columns["profiles"])
+            self.assertEqual(bytes(range(5))*20000, base64.b64decode(columns["slots"]+"==="))
+            self.assertEqual(b"".join(bytes.fromhex(row["id"]) for row in rows
+                                       if row["status"] in source.RECALLABLE_STATUSES),
+                             base64.b64decode(columns["ids"]+"==="))
+
+    def test_oversized_live_declines_wrong_order_bad_members_and_unrepresentable_inputs(self):
+        rows = [dict(status="active",id=f"{i:016x}") for i in range(26000)]
+        rows[0]["id"] = rows[1]["id"]
+        rows.append(dict(status="retired",id=rows[-1]["id"]))
+        order = list(range(26000))
+        for indices in ([1,0,*order[2:]], [False,*order[1:]], order[:-1], [*order[:-1],26000]):
+            with patch.object(NativeProbe, "request", return_value={"indices":indices}) as probe, \
+                 patch.object(source, "_live_records_reference", return_value=["legacy"]) as fallback:
+                self.assertEqual(["legacy"], source._live_records(rows))
+                fallback.assert_called_once_with(rows)
+                self.assertIs(type(probe.call_args.args[2]["records"]), dict)
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("unsafe packet")):
+            for bad in (rows*4, [*rows,dict(status="active",id="A"*16)],
+                        [*rows,*(dict(status=str(i)) for i in range(256))]):
+                self.assertIsNone(NativeMemoryUpkeep.live(bad,source.RECALLABLE_STATUSES))
+
+
 class ReplacementColumnTests(unittest.TestCase):
     def chain(self, count):
         return [dict(id=f"{i:016x}",replaces=f"{i-1:016x}" if i else None,
