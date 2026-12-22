@@ -688,6 +688,24 @@ def _compact_line_order(source, budget):
     return (document, cost) if cost <= budget else None
 
 
+def _block_markdown(source, budget):
+    # A repeated section can contain too many distinct headings for a
+    # printable line index. Keep whole lines together so a block boundary
+    # is always exactly one newline, including next to an empty line.
+    blocks, sequence = {}, []
+    width = 32
+    for start in range(0, len(source), width):
+        block = "\n".join(source[start:start + width])
+        sequence.append(blocks.setdefault(block, len(blocks)))
+        if 3 * len(sequence) > budget:
+            return None
+    if len(blocks) == len(sequence):
+        return None
+    document = {"blocks": list(blocks), "sequence": sequence}
+    cost = len(json.dumps(document))
+    return (document, cost) if cost <= budget else None
+
+
 def _indexed_markdown(text, budget):
     if budget <= 0 or len(text) > 1024 * 1024 or len(text.encode("utf-8")) > 1024 * 1024:
         return None
@@ -707,10 +725,13 @@ def _indexed_markdown(text, budget):
         count = sum(1 for _ in group)
         order.append(slot if count == 1 else (slot, count))
         if 3 * len(order) > budget:
-            return _compact_line_order(source, budget)
-    document = {"lines": list(lines), "order": order}
-    cost = len(json.dumps(document))
-    return (document, cost) if cost <= budget else _compact_line_order(source, budget)
+            break
+    else:
+        document = {"lines": list(lines), "order": order}
+        cost = len(json.dumps(document))
+        if cost <= budget:
+            return document, cost
+    return _compact_line_order(source, budget) or _block_markdown(source, budget)
 
 
 def _rank_markdown(text, budget):
@@ -746,6 +767,10 @@ def _markdown_source(document):
 
 def _recover_markdown(item, text):
     def indexed_lines(document):
+        if "blocks" in document:
+            for slot in document["sequence"]:
+                yield document["blocks"][slot]
+            return
         if isinstance(document["order"], str):
             for code in document["order"]:
                 yield document["lines"][ord(code) - ord(" ")]
@@ -862,7 +887,9 @@ def _pool_large_fields(payload, *, shared=False):
         if isinstance(fields, dict):
             # Keep the existing pair format when each source has one description.
             source = fields["markdown"]
-            if isinstance(source, dict):
+            if isinstance(source, dict) and "blocks" in source:
+                source = ("blocks", tuple(source["blocks"]), tuple(source["sequence"]))
+            elif isinstance(source, dict):
                 source = (tuple(source["segments"]) if "segments" in source
                           else (tuple(source["lines"]), tuple(source["order"])))
             identity = (source, fields["description"])
