@@ -19,6 +19,7 @@ struct Row<K> {
 
 enum SchemaEncoding<'a> {
     Inline,
+    Common(&'a Value),
     Masks(&'a Value),
     Binary(&'a Value),
 }
@@ -319,10 +320,58 @@ impl MemoryHistory {
         Some(expanded)
     }
 
+    // Validate every private field, including disconnected rows. Keep the
+    // shared membership set once and project in caller order only after walking.
+    fn common_positions(
+        common: &Value,
+        rows: &[Value],
+        selected: &[usize],
+        fields: &Value,
+    ) -> Option<Value> {
+        let common: HashSet<_> = Self::field_names(common, Value::as_u64)?
+            .into_iter()
+            .collect();
+        if common.is_empty() || rows.len() < 2 {
+            return None;
+        }
+        let fields = Self::field_names(fields, Value::as_u64)?;
+        let mut projection = HashMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            let row = row.as_array()?;
+            let mut extra = HashSet::with_capacity(row.len());
+            for name in row {
+                let name = name.as_u64()?;
+                if common.contains(&name) || !extra.insert(name) {
+                    return None;
+                }
+            }
+            if selected.contains(&index) {
+                let positions = fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, key)| {
+                        (common.contains(key) || extra.contains(key)).then_some(i)
+                    })
+                    .collect::<Vec<_>>();
+                projection.insert(index, positions);
+            }
+        }
+        let mut result = Vec::with_capacity(selected.len());
+        for index in selected {
+            result.push(json!(projection.get(index)?));
+        }
+        Some(Value::Array(result))
+    }
+
     fn schema_table(payload: &Value) -> Option<(&[Value], SchemaEncoding<'_>)> {
         match (payload.get("fields"), payload.get("schemas")) {
             (Some(_), Some(Value::Object(table))) if table.len() == 2 => {
-                if let Some(width) = table.get("width") {
+                if let Some(common) = table.get("common") {
+                    Some((
+                        table.get("rows")?.as_array()?,
+                        SchemaEncoding::Common(common),
+                    ))
+                } else if let Some(width) = table.get("width") {
                     Some((
                         table.get("rows")?.as_array()?,
                         SchemaEncoding::Binary(width),
@@ -482,6 +531,10 @@ impl MemoryHistory {
                 .collect::<Option<Vec<_>>>()?;
             let expanded;
             let schemas = match encoding {
+                SchemaEncoding::Common(common) => {
+                    result["fields"] = Self::common_positions(common, schemas, &selected, fields)?;
+                    return Some(result);
+                }
                 SchemaEncoding::Inline => schemas,
                 SchemaEncoding::Binary(width) => {
                     expanded = Self::binary_schemas(width, schemas, &mut selected)?;

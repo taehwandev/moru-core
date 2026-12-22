@@ -72,6 +72,27 @@ def _schema_rows(schemas, symbol_count):
     return {"width": width, "rows": rows}
 
 
+def _common_schemas(entries):
+    """Share field membership independently of the requested output keys."""
+    if len(entries) < 2:
+        return None
+    shared = set(entries[0])
+    for names in entries[1:]:
+        shared.intersection_update(names)
+        if not shared:
+            return None
+    common = [key for key in entries[0] if key in shared]
+    rows = []
+    remaining = _MEMORY_PACKET_BYTES - len(json.dumps(common))
+    for names in entries:
+        extra = [key for key in names if key not in shared]
+        remaining -= len(json.dumps(extra)) + 2
+        if remaining < 0:
+            return None
+        rows.append(extra)
+    return {"common":common,"rows":rows}
+
+
 def _history_positions(records, packed_link):
     """Only unique, nonempty ids can be inferred from one-based row positions."""
     positions = {0: 0}
@@ -127,9 +148,15 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
         entries = [packet["records"][first][3] for first in table]
         schema_bytes = len(json.dumps(entries)) - 2
         if sum(widths) * len(records) + len(json.dumps(dense)) + schema_bytes > _MEMORY_PACKET_BYTES:
+            original = entries
             compact = _schema_masks(entries) or _schema_rows(entries, symbol_count)
             if compact is not None and (size := len(json.dumps(compact)) - 2) < schema_bytes:
                 entries, schema_bytes = compact, size
+            # Even the smallest dense row requires one byte before base64.
+            if schema_bytes + (4 * len(records) + 2) // 3 > _MEMORY_PACKET_BYTES:
+                compact = _common_schemas(original)
+                if compact is not None and (size := len(json.dumps(compact)) - 2) < schema_bytes:
+                    entries, schema_bytes = compact, size
     budget = _MEMORY_PACKET_BYTES - schema_bytes
     if sum(widths) * len(records) + len(json.dumps(dense)) > budget:
         # A missing link is symbol zero. Keep any nonempty target, even

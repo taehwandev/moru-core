@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn common_keys_are_projected_once_per_selected_schema_and_checked_on_hidden_rows() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "width":1,"columns":"210110003002","fields":[268,99,10,11],
+        "schemas":{"common":[10,77],"rows":[[11],[268],[]]}});
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0,2],[2,3]]}))
+    );
+    for (path, bad) in [
+        ("/schemas/common", json!([])),
+        ("/schemas/common", json!([10, 10])),
+        ("/schemas/common/1", json!("77")),
+        ("/schemas/rows/2", json!([77])),
+        ("/schemas/rows/2", json!([12, 12])),
+        ("/schemas/rows/2", json!([false])),
+        ("/fields/0", json!(10)),
+        ("/columns", json!("210110003003")),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    packet["columns"] = json!("210110013002");
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0,2],[0,2]]}))
+    );
+}
+
+#[test]
 fn sparse_binary_schemas_validate_hidden_keys_and_share_selected_rows() {
     // Big-endian field codes [10, 11], [10, 268], [10]. Row 3 is disconnected.
     let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,

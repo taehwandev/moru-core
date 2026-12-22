@@ -19,6 +19,54 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_common_keys_across_distinct_wide_schemas_preserve_hidden_fields_and_original_values(self):
+        marker = object()
+        common = {f"opaque{i}":marker for i in range(40)}
+        rows = []
+        for i in range(14000):
+            row = dict(common,id=str(i),replaces=str(i-1),status="active",source=None)
+            row[f"variant{i}"] = marker
+            if i%2:
+                row["body"] = marker
+            rows.append(row)
+        random.Random(811).shuffle(rows)
+        expected = source._history_reference("43",rows)
+        ids = {row["id"]:i for i,row in enumerate(rows)}
+        indices = [ids[item["id"]] for item in expected]
+        fields = source._HISTORY_FIELDS
+        positions = [[i for i,key in enumerate(fields) if key in item] for item in expected]
+        reply = {"indices":indices,"fields":positions}
+        with patch.object(source,"_existing"), patch.object(source,"scan_records",return_value=(rows,0)), \
+             patch.object(NativeProbe,"request",return_value=reply) as probe:
+            with patch.object(source,"_history_reference",side_effect=AssertionError("Python walk")):
+                actual = source._history(Path("."),"43")
+            self.assertEqual(expected,actual)
+            self.assertEqual(list(expected[0]),list(actual[0]))
+            self.assertIs(actual[0]["body"],marker)
+            self.assertIsNone(actual[0]["source"])
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)),1024*1024)
+            table = packet["schemas"]
+            self.assertEqual(44,len(table["common"]))
+            width = packet["width"]
+            unique = set()
+            for i,row in enumerate(rows):
+                start = (4*i+3)*width
+                slot = int(packet["columns"][start:start+width],16)
+                keys = set(table["common"]).union(table["rows"][slot])
+                self.assertEqual(len(row),len(keys))
+                self.assertEqual([k for k in fields if k in row],
+                                 [k for k,code in zip(fields,packet["fields"]) if code in keys])
+                unique.update(keys.difference(table["common"],packet["fields"]))
+            self.assertEqual(len(rows),len(unique))
+            probe.reset_mock()
+            probe.return_value = dict(reply,fields=positions[::-1])
+            with patch.object(source,"_history_reference",wraps=source._history_reference) as fallback:
+                self.assertEqual(expected,source._history(Path("."),"43"))
+                fallback.assert_called_once()
+            probe.assert_called_once()
+
     def test_sparse_schema_keys_keep_history_in_one_request_without_projecting_values(self):
         marker = object()
         rows = []
