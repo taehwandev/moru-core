@@ -167,6 +167,44 @@ class CliParentSelectionTests(unittest.TestCase):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_prepared_alternatives_replace_a_displaced_candidate_without_reading_the_tail(self):
+        from support.native_memory import NativeMemory
+        from support.native_memory_context import _indexed_context
+
+        rows = [row(key, body="문"*260 if key == "a" else '한"😀',
+                    source_files=[{"path":key, "blob":key*40}]) for key in "abcd"]
+        rows[2]["replaces"] = "old"
+        rows.append(row("old", status="retired", body="😀long"))
+        fields = [{k:r[k] for k in ("id","body","source","review_on")} for r in rows[:4]]
+        fields[2]["previously"] = "😀…"
+        bases = [json.dumps(f, ensure_ascii=False) for f in fields]
+        packet = {"indices":[0,1,2,3], "parents":{"old":4}, "bases":bases[:2], "alternatives":bases[2:]}
+        limits = {"items":2, "chars":len(bases[0]), "previous":2}
+        warning = {"source_status":"unavailable", "unverified_sources":["a"],
+                   "warning":"Source evidence unavailable — verify before use"}
+        status = {"blobs":{"a":"", "b":"b"*40, "c":"c"*40},
+                  "result":[warning, {"source_status":"unchanged"}, {"source_status":"unchanged"}]}
+        with patch.object(source, "MAX_RECALL_ITEMS", 2), patch.object(source, "MAX_PREVIOUS_CHARS", 2), \
+             patch.object(source, "MAX_RECALL_CHARS", limits["chars"]), \
+             patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+             patch.object(source, "_source_blob", side_effect=lambda _, path:status["blobs"][path]) as read:
+            expected = source._recall_lines_reference(Path.cwd(),"task",records=rows,_selected=rows[:4])
+            self.assertEqual(["a","b","c"], [call.args[1] for call in read.call_args_list])
+            read.reset_mock()
+            with patch.object(NativeMemory, "_source_profile", return_value=True), \
+                 patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", side_effect=[packet,status]) as probe, \
+                 patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                self.assertEqual(expected, source.recall_lines(Path.cwd(),"task",records=rows))
+            read.assert_not_called()
+            self.assertEqual(["recall-context","source-status"], [c.args[1] for c in probe.call_args_list])
+            self.assertEqual(dict(lengths=list(map(len,bases)), slots=2, remaining=limits["chars"]),
+                             probe.call_args.args[2]["context"])
+        for bad in (None, [], bases[2:3], bases[2:]*2, bases[2:][::-1],
+                    [bases[2].replace("😀…","x…"),bases[3]], [bases[2],False]):
+            self.assertIsNone(_indexed_context(dict(packet, alternatives=bad), rows, limits))
+        self.assertIsNone(_indexed_context(dict(packet, bases=bases[:1], alternatives=bases[1:]), rows, limits))
+
     def test_dense_width_variation_preserves_lazy_context_without_python_sort_or_replay(self):
         import base64
 

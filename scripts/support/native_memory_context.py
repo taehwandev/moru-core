@@ -259,7 +259,8 @@ def _indexed_context(packet, records, limits):
     if "missing_parents" in packet and (packet["missing_parents"] is not True or "parents" not in packet):
         return None
     if set(packet) - {"prefix", "missing_parents"} in (
-            {"indices"}, {"indices", "parents"}, {"indices", "parents", "bases"}):
+            {"indices"}, {"indices", "parents"}, {"indices", "parents", "bases"},
+            {"indices", "parents", "bases", "alternatives"}):
         indices = packet["indices"]
         if (type(indices) is list and indices
                 and all(type(i) is int and 0 <= i < len(records) for i in indices)
@@ -291,9 +292,10 @@ def _indexed_context(packet, records, limits):
             result["parents"] = [records[i] for i in parents.values()]
             result = _with_prefix(packet, result, limits, records)
             if result is not None and "bases" in packet:
-                if not _bound_bases(packet["bases"], result, limits):
+                bases = _bound_bases(packet, result, limits)
+                if bases is None:
                     return None
-                result["bases"] = packet["bases"]
+                result["bases"] = bases
             return result
         return None
     if set(packet) != {"lines"}:
@@ -301,25 +303,32 @@ def _indexed_context(packet, records, limits):
     return _checked_lines(packet["lines"], limits, _plain_ids(records))
 
 
-def _bound_bases(bases, result, limits):
+def _bound_bases(packet, result, limits):
+    bases = packet["bases"]
     rows = result["selected"]
     slots = limits["items"] - len(result.get("prefix", ()))
     if type(bases) is not list or not bases or len(bases) != min(slots, len(rows)):
-        return False
+        return None
+    if "alternatives" in packet:
+        extra = packet["alternatives"]
+        if (not 2 <= slots < 4 or type(extra) is not list or not extra
+                or len(extra) != min(4, len(rows)) - slots):
+            return None
+        bases = bases + extra
     prior = {row["id"]: row["body"] for row in result["parents"]}
     for text, row in zip(bases, rows):
         item = _checked_item(text, limits) if type(text) is str else None
         if item is None or any(item.get(k) != row.get(k) for k in (*_REQUIRED, *_OPTIONAL)):
-            return False
+            return None
         body = prior.get(row.get("replaces"))
         previous = item.get("previously")
         if body is not None and len(body) > limits["previous"]:
             if (previous is None or len(previous) != limits["previous"]
                     or not previous.endswith("…") or not body.startswith(previous[:-1])):
-                return False
+                return None
         elif previous != body:
-            return False
-    return True
+            return None
+    return bases
 
 
 def _checked_lines(lines, limits, plain=None, *, exclude=()):

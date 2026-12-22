@@ -438,9 +438,13 @@ impl MemoryContext {
         reachable
     }
 
-    // Prepare only as many candidates as there are open slots. A status
-    // suffix can displace a candidate, so keep the tail and all parent indices.
-    fn indexed_bases(packet: &Value, records: &[Value], limits: &Value) -> Option<Value> {
+    // Keep the base projection independent of optional alternatives. The
+    // source-status window can examine four rows without filling every slot.
+    fn indexed_bases(
+        packet: &Value,
+        records: &[Value],
+        limits: &Value,
+    ) -> Option<(Value, Option<Value>)> {
         let parents = packet.get("parents")?.as_object()?;
         let count = packet
             .get("prefix")
@@ -449,8 +453,8 @@ impl MemoryContext {
         let slots = Self::limit(&limits["items"], 256)?.checked_sub(count)?;
         let previous = Self::limit(&limits["previous"], 1_000_000)?;
         let mut remaining = PROJECTION_BYTES;
-        let mut bases = Vec::new();
-        for index in packet.get("indices")?.as_array()?.iter().take(slots) {
+        let mut indices = packet.get("indices")?.as_array()?.iter();
+        let mut prepare = |index: &Value| {
             let row = records.get(index.as_u64()? as usize)?;
             let prior = match row.get("replaces").and_then(Value::as_str) {
                 Some(id) if parents.contains_key(id) => {
@@ -461,9 +465,24 @@ impl MemoryContext {
             };
             let text = Self::base(row, prior.as_ref())?;
             remaining = remaining.checked_sub(text.len())?;
-            bases.push(Value::String(text));
-        }
-        (!bases.is_empty()).then_some(Value::Array(bases))
+            Some(Value::String(text))
+        };
+        let bases = indices
+            .by_ref()
+            .take(slots)
+            .map(&mut prepare)
+            .collect::<Option<Vec<_>>>()?;
+        let alternatives = if (2..4).contains(&slots) {
+            indices
+                .take(4 - slots)
+                .map(prepare)
+                .collect::<Option<Vec<_>>>()
+                .filter(|rows| !rows.is_empty())
+                .map(Value::Array)
+        } else {
+            None
+        };
+        (!bases.is_empty()).then_some((Value::Array(bases), alternatives))
     }
 
     fn base(row: &Value, prior: Option<&Value>) -> Option<String> {
@@ -632,8 +651,15 @@ impl MemoryContext {
             packet["prefix"] = Value::Array(lines);
         }
         if prepared && indexed {
-            if let Some(bases) = Self::indexed_bases(&packet, records, limits) {
+            if let Some((bases, alternatives)) = Self::indexed_bases(&packet, records, limits) {
                 packet["bases"] = bases;
+                if let Some(extra) = alternatives {
+                    packet["alternatives"] = extra;
+                    if MemoryJson::projection_fits(&packet) {
+                        return Some(packet);
+                    }
+                    packet.as_object_mut()?.remove("alternatives");
+                }
                 if !MemoryJson::projection_fits(&packet) {
                     packet.as_object_mut()?.remove("bases");
                 }

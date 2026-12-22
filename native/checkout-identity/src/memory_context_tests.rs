@@ -782,6 +782,54 @@ fn prepared_tail_keeps_shorter_fallbacks_and_only_reachable_source_checks() {
 }
 
 #[test]
+fn indexed_status_window_prepares_fallbacks_and_preserves_original_slot_budget() {
+    let mut records = Vec::new();
+    for id in ["a", "b", "c", "d", "e"] {
+        let mut item = row(id, "한\"😀");
+        item["source_files"] = json!([{"path":id,"blob":id.repeat(40)}]);
+        records.push(item);
+    }
+    records[2]["replaces"] = json!("old");
+    records.push(row("old", "😀long"));
+    let mut input = payload(Value::Array(records));
+    for key in [
+        "render", "evidence", "indexed", "parents", "prefix", "prepared",
+    ] {
+        input[key] = json!(true);
+    }
+    input["limits"]["previous"] = json!(2);
+    for slots in 1..=4usize {
+        input["limits"]["items"] = json!(slots);
+        let actual = MemoryContext::evaluate(&input).unwrap();
+        assert_eq!(actual["indices"], json!([0, 1, 2, 3, 4]));
+        assert_eq!(actual["bases"].as_array().unwrap().len(), slots);
+        if (2..4).contains(&slots) {
+            let alternatives = actual["alternatives"].as_array().unwrap();
+            assert_eq!(alternatives.len(), 4 - slots);
+            assert_eq!(
+                alternatives.last().unwrap().as_str(),
+                MemoryContext::base(&input["records"][3], None).as_deref()
+            );
+            if slots == 2 {
+                assert_eq!(
+                    alternatives[0],
+                    MemoryContext::base(&input["records"][2], Some(&json!("😀…"))).unwrap()
+                );
+            }
+        } else {
+            assert!(actual.get("alternatives").is_none());
+        }
+    }
+    // Escaping the wire string a second time overflows only the optional tail.
+    input["limits"]["items"] = json!(2);
+    input["records"][2]["body"] = json!("\\".repeat(PROJECTION_BYTES / 3));
+    let packet = MemoryContext::handoff(&input, &[0, 1, 2], None, Some(HashMap::new())).unwrap();
+    assert_eq!(packet["bases"].as_array().unwrap().len(), 2);
+    assert!(packet.get("alternatives").is_none());
+    assert_eq!(packet["indices"], json!([0, 1, 2]));
+}
+
+#[test]
 fn prepared_indices_bound_projection_without_dropping_later_candidates() {
     let mut current = row("b", "한\n\"");
     current["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
