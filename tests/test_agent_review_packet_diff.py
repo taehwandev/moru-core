@@ -124,6 +124,29 @@ class DisplayChangeTests(unittest.TestCase):
 
 
 class SplitDefinitionTests(unittest.TestCase):
+    def test_uneven_repeated_runs_keep_display_and_exact_deletion_boundaries_separate(self):
+        a = ["def old():", *(["    pass"] * 650), "    a=1", *(["    pass"] * 1440),
+             "    b=2", *(["    pass"] * 3)]
+        b = ["def work():", *(["    pass"] * 900), "    x=3", *(["    pass"] * 1200),
+             "    y=4", *(["    pass"] * 13)]
+        for old, new, symbol, outside in ((a, b, "work", True), (b, a, "old", False)):
+            args = ("p.py", "\n".join(old), "\n".join(new))
+            with (patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None)):
+                _, (diff, _, names, gap), _ = packet._packet_change(*args)
+            self.assertEqual((names, gap), ([symbol], outside))
+            self.assertEqual(len(diff), 3 + len(old) + len(new))
+            ops = [*diff[:3], ["-", len(old)], ["+", len(new)]]
+            good = {"line_ops": ops, "definitions": [0], "unindexed": outside}
+            for result in (good, dict(good, definitions=[1]), dict(good, line_ops=ops[:-1]), None):
+                def respond(_, op, payload):
+                    return {"lines": [old, new], "change": result} if op == "normalize-lines" else None
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond)):
+                    _, (actual, _, selected, gap), combined = packet._packet_change(*args)
+                self.assertEqual((actual, selected, gap, combined), (diff, [symbol], outside, result is good))
+
     def test_sparse_reorder_selects_inserted_and_deletion_neighbors_or_replays(self):
         old = [f"# {i}" for i in range(4100)] + ["def a(): pass", "def b(): pass", "def c(): pass"]
         new = [*old[:-3], old[-2], old[-3], old[-1]]

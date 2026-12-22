@@ -9,6 +9,9 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 
+#[path = "review_repeated_rows.rs"]
+mod repeated_rows;
+
 const CONTEXT: usize = 3;
 type Blocks = Vec<(usize, usize, usize)>;
 
@@ -354,7 +357,31 @@ fn aligned_blocks(
 ) -> Option<(Blocks, bool)> {
     let left = shared_runs(old, |line| indices.contains_key(line));
     let right = shared_runs(new, |line| previous.contains(line));
-    match (left.as_slice(), right.as_slice()) {
+    if let Some(aligned) = paired_runs(old, new, &left, &right) {
+        return Some(aligned);
+    }
+    // Width alone determines the match only for a single shared spelling.
+    // Keep the ordinary pair budget when there are competing anchors.
+    if previous
+        .iter()
+        .copied()
+        .filter(|line| indices.contains_key(*line))
+        .take(2)
+        .count()
+        != 1
+    {
+        return None;
+    }
+    repeated_rows::match_runs(left, right)
+}
+
+fn paired_runs(
+    old: &[&str],
+    new: &[&str],
+    left: &[Range<usize>],
+    right: &[Range<usize>],
+) -> Option<(Blocks, bool)> {
+    match (left, right) {
         ([a], [b]) if a.len() > b.len() => {
             let offset = first_window(&old[a.clone()], &new[b.clone()])?;
             return Some((vec![(a.start + offset, b.start, b.len())], false));
@@ -371,9 +398,9 @@ fn aligned_blocks(
             }
             return Some((blocks, complete));
         }
-        _ if left.len() < right.len() => return partitioned_runs(old, &left, new, &right),
+        _ if left.len() < right.len() => return partitioned_runs(old, left, new, right),
         _ if left.len() > right.len() => {
-            let (mut blocks, complete) = partitioned_runs(new, &right, old, &left)?;
+            let (mut blocks, complete) = partitioned_runs(new, right, old, left)?;
             for (i, j, _) in &mut blocks {
                 std::mem::swap(i, j);
             }
@@ -382,7 +409,7 @@ fn aligned_blocks(
         _ => (),
     }
     let blocks = left
-        .into_iter()
+        .iter()
         .zip(right)
         .map(|(a, b)| (old[a.clone()] == new[b.clone()]).then_some((a.start, b.start, a.len())))
         .collect::<Option<_>>()?;
@@ -818,8 +845,14 @@ mod test {
         assert_eq!(reply["lines"].as_array().unwrap().len(), 4205);
         assert_eq!(reply["definitions"], json!([0]));
         assert_eq!(reply["unindexed"], false);
-        // A hole invalidates the proof. The ordinary work limit still applies.
+        // A hole moves the longest match to the tail. The unmatched old
+        // suffix also makes the deletion boundary fall outside the spans.
         request["new"][100] = json!("hole");
+        let reply = render(&request).unwrap();
+        assert_eq!(reply["definitions"], json!([0, 1]));
+        assert_eq!(reply["unindexed"], true);
+        request["new"][1] = json!("anchor");
+        request["old"][1] = json!("anchor");
         assert!(render(&request).is_none());
         request["allow_definition_overlap"] = json!(1);
         assert!(render(&request).is_none());
@@ -839,9 +872,37 @@ mod test {
         let (display, definitions) = matching_blocks(&old, &new, true, true).unwrap();
         assert!(display.is_empty());
         assert_eq!(definitions.unwrap(), [(1, 1, 1050), (1052, 1053, 1050)]);
-        // The same number of shared lines is insufficient if a boundary moved.
+        // A moved boundary gives the first old run to the longer new tail.
         new.swap(1050, 1052);
+        let (display, exact) = matching_blocks(&old, &new, true, true).unwrap();
+        assert!(display.is_empty());
+        assert_eq!(exact.unwrap(), [(1, 1052, 1050), (1052, 2102, 1)]);
+        old[1] = "anchor";
+        new[1] = "anchor";
         assert!(matching_blocks(&old, &new, true, true).is_none());
+    }
+
+    #[test]
+    fn uneven_fragments_reuse_only_the_unmatched_suffix_on_each_side() {
+        let mut old = vec!["pass"; 2096];
+        let mut new = vec!["pass"; 2116];
+        for i in [0, 651, 2092] {
+            old[i] = "old";
+        }
+        for i in [0, 901, 2102] {
+            new[i] = "new";
+        }
+        let (display, exact) = matching_blocks(&old, &new, true, true).unwrap();
+        assert!(display.is_empty());
+        assert_eq!(
+            exact.unwrap(),
+            [(1, 1, 650), (652, 902, 1200), (1852, 2103, 13)]
+        );
+        let (_, reverse) = matching_blocks(&new, &old, true, true).unwrap();
+        assert_eq!(
+            reverse.unwrap(),
+            [(1, 1, 650), (902, 652, 1200), (2103, 1852, 13)]
+        );
     }
 
     #[test]
