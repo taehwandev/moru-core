@@ -195,7 +195,60 @@ impl MemoryProcess {
             return Some(result);
         }
         Self::share_record_keys(&mut result, column, table)?;
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        Self::share_source_files(&mut result, column, table)?;
         MemoryJson::projection_fits(&result).then_some(result)
+    }
+
+    // Only an oversized key table needs this last step. File order, key
+    // order and the blob expected by each individual record are significant.
+    fn share_source_files(result: &mut Value, column: &str, table: &str) -> Option<()> {
+        let columns = result
+            .get(table)?
+            .get("keys")?
+            .as_array()?
+            .iter()
+            .map(|keys| {
+                Some(
+                    keys.as_array()?
+                        .iter()
+                        .position(|key| key == "source_files"),
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut slots = std::collections::BTreeMap::new();
+        let mut files = Vec::new();
+        let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        for item in result.get_mut(column)?.as_array_mut()? {
+            // After key sharing a flat record starts with its numeric layout.
+            // Only CLI pairs have another array in the first position.
+            let row = if item.get(0)?.is_array() {
+                item.get_mut(0)?
+            } else {
+                item
+            };
+            let layout = usize::try_from(row.get(0)?.as_u64()?).ok()?;
+            let Some(index) = *columns.get(layout)? else {
+                continue;
+            };
+            for file in row.get_mut(index + 1)?.as_array_mut()? {
+                let key = serde_json::to_string(file).ok()?;
+                let size = key.len();
+                let slot = *slots.entry(key).or_insert(files.len());
+                if slot == files.len() {
+                    remaining = remaining.checked_sub(size)?;
+                    files.push(file.take());
+                }
+                *file = json!(slot);
+            }
+        }
+        if files.is_empty() {
+            return None;
+        }
+        result[table]["files"] = Value::Array(files);
+        Some(())
     }
 
     fn reply_record<'a>(item: &'a mut Value, column: &str) -> Option<&'a mut Value> {
@@ -317,6 +370,61 @@ mod scan_tests {
                     );
                 } else {
                     assert_eq!(cell, value);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_source_files_preserve_nested_order_and_pair_positions() {
+        let a = json!({"path":"docs/메".repeat(42),"blob":"a".repeat(40)});
+        let b = json!({"blob":"b".repeat(64),"path":"other"});
+        let c = json!({"blob":"a".repeat(40),"path":"docs/메".repeat(42)});
+        let mut rows = Vec::new();
+        for i in 0..3000 {
+            let mut row = json!({"id":format!("{i:016x}"),"body":"text","source":"docs"});
+            if i % 3 != 0 {
+                row["source_files"] = if i % 3 == 1 {
+                    json!([a, b])
+                } else {
+                    json!([b, c])
+                };
+            }
+            rows.push(row);
+        }
+        for paired in [false, true] {
+            let input = if paired {
+                let pairs = rows
+                    .iter()
+                    .map(|row| json!([row,{"previously":"old"}]))
+                    .collect::<Vec<_>>();
+                json!({"items":pairs})
+            } else {
+                json!({"records":rows,"unreadable":3})
+            };
+            let (column, table) = if paired {
+                ("items", "item_texts")
+            } else {
+                ("records", "scan_texts")
+            };
+            let output = MemoryProcess::record_reply(input).unwrap();
+            assert!(MemoryJson::projection_fits(&output));
+            assert_eq!(
+                output[table]["files"].to_string(),
+                json!([a, b, c]).to_string()
+            );
+            for (i, item) in output[column].as_array().unwrap().iter().enumerate() {
+                let row = if paired {
+                    assert_eq!(item[1]["previously"], "old");
+                    &item[0]
+                } else {
+                    item
+                };
+                assert_eq!(row[1], rows[i]["id"]);
+                match i % 3 {
+                    0 => assert_eq!(row.as_array().unwrap().len(), 4),
+                    1 => assert_eq!(row[4], json!([0, 1])),
+                    _ => assert_eq!(row[4], json!([1, 2])),
                 }
             }
         }

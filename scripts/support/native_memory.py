@@ -436,11 +436,46 @@ def _restore_keys(rows, layouts):
     return records if used == len(layouts) else None
 
 
+def _restore_source_files(rows, files):
+    """Resolve ordered source slots only on freshly reconstructed record dictionaries."""
+    if type(files) is not list or not files:
+        return False
+    seen = set()
+    for file in files:
+        if type(file) is not dict or set(file) != {"path","blob"}:
+            return False
+        path, blob = file["path"], file["blob"]
+        if (type(path) is not str or not 1 <= len(path) <= 300 or not path.isprintable()
+                or "\\" in path or any(p in ("", ".", "..", ".git") for p in path.split("/"))
+                or type(blob) is not str or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", blob)):
+            return False
+        seen.add(tuple(file.items()))
+    if len(seen) != len(files):
+        return False
+    used = 0
+    for row in rows:
+        if "source_files" not in row:
+            continue
+        slots = row["source_files"]
+        if type(slots) is not list or not 1 <= len(slots) <= 4:
+            return False
+        group = []
+        for slot in slots:
+            if type(slot) is not int or not 0 <= slot < len(files) or slot > used:
+                return False
+            used = max(used, slot + 1)
+            group.append(files[slot].copy())
+        if len({entry["path"] for entry in group}) != len(group):
+            return False
+        row["source_files"] = group
+    return used == len(files)
+
+
 def _restore_record_text(rows, texts, *, ordered):
     """Scans are filename-ordered. Selected records retain the supplied relevance order."""
-    if type(texts) is dict and set(texts) == {"keys","values"}:
+    if type(texts) is dict and set(texts) in ({"keys","values"}, {"keys","values","files"}):
         rows = _restore_keys(rows, texts["keys"])
-        if rows is None:
+        if rows is None or "files" in texts and not _restore_source_files(rows, texts["files"]):
             return None
         texts = texts["values"]
     if (type(texts) is not list or not texts

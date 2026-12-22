@@ -16,6 +16,74 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_source_table_keeps_order_and_independent_files_for_scan_recall_and_analysis(self):
+        from support.native_memory import store_profile
+
+        def wire(result):
+            raw = json.dumps({"schema_version":1,"result":result}, ensure_ascii=False, separators=(",",":"))
+            return NativeProbe._result(raw.encode())
+
+        files = [{"path":f"docs/{i}/"+"메"*100, "blob":"b"*40} for i in range(3)]
+        files.append(dict(reversed(list(files[0].items()))))
+        rows = []
+        for i in range(1200):
+            row = self.row(i)
+            if i%4:
+                row["source_files"] = [files[0 if i%2 else 3],files[1],files[2]]
+            row["digest"] = source._digest(row)
+            rows.append(row)
+        for op in ("scan","recall","analysis"):
+            ordered = rows if op == "scan" else rows[::-1]
+            layouts, columns, legacy = {}, [], []
+            prior = [{"previously":str(i)} for i in range(len(ordered))]
+            for row in self.packet(ordered)["records"]:
+                slot = layouts.setdefault(tuple(row), len(layouts))
+                legacy.append([slot,*row.values()])
+                if "source_files" in row:
+                    row["source_files"] = [0 if row["extra"]["index"]%2 else 3,1,2]
+                columns.append([slot,*row.values()])
+            table = {"keys":list(layouts), "values":self.packet([])["scan_texts"]}
+            self.assertIsNone(wire({"items":legacy, "item_texts":table}))
+            table["files"] = files
+            expected = ordered
+            if op == "recall":
+                columns = list(zip(columns,prior))
+                expected = [[row,prev] for row,prev in zip(ordered,prior)]
+            reply = wire({"records":columns,"unreadable":7,"scan_texts":table} if op == "scan"
+                         else {"items":columns,"item_texts":table})
+            self.assertIsNotNone(reply)
+            with patch.object(NativeProbe,"request",return_value=reply) as probe:
+                if op == "scan":
+                    packet = NativeMemory.files("scan",Path("synthetic"))
+                    self.assertIsNotNone(packet)
+                    self.assertEqual(packet["unreadable"],7)
+                    actual = packet["records"]
+                else:
+                    actual = store_profile(op,Path("synthetic"))["items"]
+                probe.assert_called_once()
+            self.assertEqual(json.dumps(expected),json.dumps(actual))
+            if op == "scan":
+                actual[1]["source_files"][0].clear()
+                self.assertEqual(files[0],actual[3]["source_files"][0])
+
+    def test_invalid_source_table_declines_before_returning_any_record(self):
+        from support.native_memory import store_profile
+
+        a = {"path":"a", "blob":"a"*40}
+        b = {"blob":"b"*64, "path":"b"}
+        for files, refs in [
+            ([],[0]), (None,[0]), ([a,b],[1,0]), ([a,b],[0]), ([a,a],[0,1]),
+            ([a,b],[0,True]), ([a],[0,0]), ([a],[]), ([a],-1), ([a],[0,1]),
+            ([a,dict(a,blob=b["blob"])],[0,1]), ([dict(a,path="../outside")],[0]),
+            ([dict(a,blob="x"*40)],[0]), ([dict(a,extra=True)],[0]), ([None],[0]),
+        ]:
+            table = {"keys":[["id","body","source","source_files"]],"values":["text","src"],"files":files}
+            data = [[0,"0"*16,0,1,refs]]
+            with patch.object(NativeProbe,"request",side_effect=[
+                    {"records":data,"unreadable":0,"scan_texts":table},{"items":data,"item_texts":table}]):
+                self.assertIsNone(NativeMemory.files("scan",Path("synthetic")))
+                self.assertIsNone(store_profile("analysis",Path("synthetic")))
+
     def test_compressed_analysis_keeps_costs_and_checks_evidence_without_an_output_probe(self):
         from support.native_memory_analysis import store_output
 
