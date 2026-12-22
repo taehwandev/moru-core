@@ -124,6 +124,32 @@ class DisplayChangeTests(unittest.TestCase):
 
 
 class SplitDefinitionTests(unittest.TestCase):
+    def test_separate_popular_bodies_leave_the_middle_function_unchanged(self):
+        a, b = ([f"def {label}_a():"] + ["    pass"] * x +
+                [f"    x={x}", "def stable():", "    return 3", f"def {label}_z():"] + ["    ..."] * y
+                for label, x, y in (("old", 1600, 1400), ("next", 1500, 1600)))
+        for old, new, i, j, label, outside in ((a, b, 1602, 1502, "next", False),
+                                               (b, a, 1502, 1602, "old", True)):
+            args = ("p.py", "\n".join(old), "\n".join(new))
+            with (patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None)):
+                _, (diff, _, names, gap), _ = packet._packet_change(*args)
+            self.assertEqual((names, gap), ([label + "_a", label + "_z"], outside))
+            ops = [*diff[:3], ["-", i], ["+", j], [" ", 2],
+                   ["-", len(old) - i - 2], ["+", len(new) - j - 2]]
+            valid = {"line_ops": ops, "definitions": [0, 1], "unindexed": outside}
+            for reply in (valid, dict(valid, line_ops=ops[:-1]), None):
+                def respond(_, action, payload):
+                    if action == "normalize-lines":
+                        return {"lines": [old, new], "change": reply}
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond),
+                      patch.object(difflib, "SequenceMatcher", wraps=difflib.SequenceMatcher) as matcher):
+                    _, (actual, _, chosen, missing), combined = packet._packet_change(*args)
+                self.assertEqual((actual, chosen, missing), (diff, names, gap))
+                self.assertEqual((combined, matcher.called), (reply is valid, reply is not valid))
+
     def test_uneven_repeated_runs_keep_display_and_exact_deletion_boundaries_separate(self):
         a = ["def old():", *(["    pass"] * 650), "    a=1", *(["    pass"] * 1440),
              "    b=2", *(["    pass"] * 3)]

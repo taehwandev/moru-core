@@ -1,10 +1,83 @@
-//! owner: exact matching for fragmented runs of one shared review line.
-//! allowed imports: parent block type and std ranges.
+//! owner: exact matching for independent runs of shared review lines.
+//! allowed imports: parent block matcher, std collections and ranges.
 //! forbidden imports: Git, filesystem, policy and display filtering.
 //! callers/tests: review_packet_diff and test_agent_review_packet_diff.
 //! verification: longest match ties, partially consumed runs and Python parity.
-use super::Blocks;
+use super::{paired_runs, Blocks};
+use std::collections::HashMap;
 use std::ops::Range;
+
+fn uniform(lines: &[&str], runs: &[Range<usize>]) -> bool {
+    let Some(first) = runs.first() else {
+        return false;
+    };
+    let line = lines[first.start];
+    runs.iter()
+        .all(|r| lines[r.clone()].iter().all(|&s| s == line))
+}
+
+// Runs on each side are separated by rows absent from the other snapshot.
+// Project each old run onto every new run where any of its rows can match.
+// Merge overlapping or reversed projections until both orders agree. Every
+// right run has a partner, so the resulting intervals cover both inputs.
+pub(super) fn independent_blocks(
+    old: &[&str],
+    new: &[&str],
+    left: Vec<Range<usize>>,
+    right: Vec<Range<usize>>,
+) -> Option<(Blocks, bool)> {
+    if uniform(old, &left) {
+        return match_runs(left, right);
+    }
+    if left.len() < 2 || right.len() < 2 {
+        return None;
+    }
+    let mut occurrences = HashMap::new();
+    for (j, run) in right.iter().enumerate() {
+        for &line in &new[run.clone()] {
+            occurrences.entry(line).or_insert(j..j + 1).end = j + 1;
+        }
+    }
+    let mut groups: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    for (i, run) in left.iter().enumerate() {
+        let (mut start, mut lo, mut hi) = (i, right.len(), 0);
+        for &line in &old[run.clone()] {
+            let range = occurrences.get(line)?;
+            lo = lo.min(range.start);
+            hi = hi.max(range.end);
+        }
+        while groups.last().is_some_and(|(_, b)| b.end > lo) {
+            let (a, b) = groups.pop()?;
+            start = a.start;
+            lo = lo.min(b.start);
+            hi = hi.max(b.end);
+        }
+        groups.push((start..i + 1, lo..hi));
+    }
+    if groups.len() < 2 {
+        return None;
+    }
+
+    // A longest match in one group cannot cut another group. Global ties
+    // therefore leave each local earliest-match decision unchanged. Do not
+    // publish a partial result if even one group has competing anchors.
+    let mut blocks = Vec::new();
+    let mut complete = true;
+    for (a, b) in groups {
+        let (a, b) = (&left[a], &right[b]);
+        let (matches, covered) = if let Some(pair) = paired_runs(old, new, a, b) {
+            pair
+        } else if uniform(old, a) {
+            // Every new row in this group also occurs on its old side.
+            match_runs(a.to_vec(), b.to_vec())?
+        } else {
+            return None;
+        };
+        complete &= covered;
+        blocks.extend(matches);
+    }
+    Some((blocks, complete))
+}
 
 // A segment tree keeps the widest surviving run in each interval. Consuming
 // a prefix changes just one leaf. The iterative work list can be arbitrarily
@@ -79,10 +152,7 @@ impl Runs {
     }
 }
 
-pub(super) fn match_runs(
-    left: Vec<Range<usize>>,
-    right: Vec<Range<usize>>,
-) -> Option<(Blocks, bool)> {
+fn match_runs(left: Vec<Range<usize>>, right: Vec<Range<usize>>) -> Option<(Blocks, bool)> {
     let mut work = vec![(0..left.len(), 0..right.len())];
     let (mut old, mut new) = (Runs::new(left), Runs::new(right));
     let mut blocks = Vec::new();
@@ -109,6 +179,20 @@ pub(super) fn match_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_fragments_share_neither_ties_nor_residual_runs() {
+        let old = ["a", "a", "x", "a", "x", "b", "b"];
+        let new = ["a", "y", "a", "a", "y", "b", "b", "b"];
+        let left = vec![0..2, 3..4, 5..7];
+        let right = vec![0..1, 2..4, 5..8];
+        assert_eq!(
+            independent_blocks(&old, &new, left.clone(), right.clone()),
+            Some((vec![(0, 2, 2), (5, 5, 2)], false))
+        );
+        let reversed = ["b", "y", "b", "b", "y", "a", "a", "a"];
+        assert!(independent_blocks(&old, &reversed, left, right).is_none());
+    }
 
     #[test]
     fn an_earlier_sufficient_run_beats_a_later_wider_run() {
