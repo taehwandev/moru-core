@@ -927,10 +927,29 @@ def _cli_recall(project, args):
         return NativeMemoryStatus.attach_sources(project, selected["items"], _source_status,
             _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]))
     records, blobs = scan_records(project)[0], {}
-    by_id = {record["id"]: record for record in records}
+    from support.native_memory import NativeMemory, _RECALL_BINDING
+    ranked = None
+    parents = records
+    today = None
+    if (date is _CONTEXT_DATE and SCOPE_RE is _CONTEXT_SCOPE and type(args.scope) is str
+            and SCOPE_RE.fullmatch(args.scope) and type(records) is list and type(args.target_path) in (list, tuple)
+            and _context_bound(NativeMemory.recall, _RECALL_BINDING)
+            and all(_context_bound(globals().get(name), mark) for name, mark in _CONTEXT_BINDINGS.items())):
+        today = date.today()
+        selected_parents = []
+        ranked = NativeMemory.recall(args.scope, today, records, args.request, args.target_summary,
+                                     tuple(args.target_path), parent_rows=selected_parents)
+        if ranked is not None:
+            parents = selected_parents
+    by_id = {record["id"]: record for record in parents}
+    if today is None:
+        ranked = _recall(project, args.scope, records=records, request=args.request,
+                         target_summary=args.target_summary, target_paths=tuple(args.target_path))
+    elif ranked is None:
+        ranked = _recall_reference(args.scope, today, records, args.request,
+                                   args.target_summary, tuple(args.target_path))
     return [{**record, **_previously(record, by_id), **_source_status(project, record, blobs)}
-            for record in _recall(project, args.scope, records=records, request=args.request,
-                                  target_summary=args.target_summary, target_paths=tuple(args.target_path))]
+            for record in ranked]
 
 
 def _main(argv: list[str] | None = None) -> int:

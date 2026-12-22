@@ -17,6 +17,26 @@ impl MemoryContext {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         if let Some(ranking) = object.get("ranking") {
+            if let Some(all) = object.get("all_matches") {
+                if object.len() != 2 || !all.as_bool()? {
+                    return None;
+                }
+                // CLI recall has no display cutoff. Still use the exact
+                // ranked positions, including last-wins retired predecessors.
+                let ranking = MemoryRecall::ranking_packet(ranking)?;
+                let records = ranking.get("records")?.as_array()?;
+                if !records.iter().all(|row| {
+                    row.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                }) {
+                    return None;
+                }
+                let indices = MemoryRecall::preloaded(&ranking)?;
+                let targets = Self::targets(records, &indices);
+                let prior = Self::predecessor_map(records, targets, |i, _| i);
+                return Self::candidate_packet(records, indices, &prior);
+            }
             if object.len() != 3 {
                 return None;
             }
@@ -355,6 +375,14 @@ impl MemoryContext {
             }
             candidates.push(index);
         }
+        Self::candidate_packet(records, candidates, &prior)
+    }
+
+    fn candidate_packet(
+        records: &[Value],
+        candidates: Vec<usize>,
+        prior: &HashMap<&str, usize>,
+    ) -> Option<Value> {
         // Original identifiers may be much larger than their ranking codes.
         // Reuse the exact rows charged above, including retired duplicates.
         // Implicit empty-id parents still need the legacy map.
@@ -363,7 +391,7 @@ impl MemoryContext {
             let mut seen = HashSet::new();
             let mut positions = Vec::new();
             for index in candidates {
-                let id = link(index);
+                let id = records[index]["replaces"].as_str().unwrap_or("");
                 if !id.is_empty() && seen.insert(id) {
                     if let Some(&position) = prior.get(id) {
                         positions.push(position);
@@ -879,6 +907,33 @@ impl MemoryContext {
 #[cfg(test)]
 #[path = "memory_context_tests.rs"]
 mod tests;
+
+#[test]
+fn all_matches_skip_display_limits_and_keep_last_and_dangling_targets() {
+    let mut request = json!({"all_matches":true, "ranking":{
+        "scope":"task", "today":"2026-12-22", "unicode":MemoryTerms::version(),
+        "sparse":true, "packed":true, "context":["",""],
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "records":[["old",1,null], ["b",0,"absent"], ["c",0,"old"], ["d",0,null],
+                   ["a",0,"old"], ["old",1,null]]
+    }});
+    assert_eq!(
+        MemoryContext::evaluate(&request),
+        Some(json!({
+            "candidates":[4,1,2,3], "parent_indices":[5], "missing_parents":true
+        }))
+    );
+    for bad in [json!(false), json!(1), Value::Null] {
+        request["all_matches"] = bad;
+        assert!(MemoryContext::evaluate(&request).is_none());
+    }
+    request["all_matches"] = json!(true);
+    request["limits"] = json!({});
+    assert!(MemoryContext::evaluate(&request).is_none());
+    request.as_object_mut().unwrap().remove("limits");
+    request["ranking"]["records"][0][0] = json!("");
+    assert!(MemoryContext::evaluate(&request).is_none());
+}
 
 #[test]
 fn prepared_store_keeps_source_metadata_out_of_json_and_bounds_previous_expansion() {

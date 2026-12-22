@@ -1,6 +1,6 @@
 """Optional native memory reads/ranking; original owner keeps write authority.
 
-Owner: NativeMemory. Allowed: stdlib/NativeProbe. Forbidden: ranking, store
+Owner: NativeMemory. Allowed: stdlib/NativeProbe, context reply decoder. Forbidden: ranking, store
 reads/writes, providers. Callers/tests: project-memory recall, native oracles.
 """
 import base64
@@ -451,6 +451,46 @@ def _selected_response(result, paired):
     return {"items":[[r,p[1]] for r,p in zip(records, items)] if paired else records}
 
 
+def _cli_matches(ranking, rows, records, parent_rows):
+    """Request all selected positions, without applying the context display limits."""
+    from support.native_memory_context import _candidate_context
+
+    if rows is None or type(parent_rows) is not list or parent_rows:
+        return None
+    previous, ordered = "", True
+    for row in rows:
+        key = row.get("id")
+        if (type(key) is not str or not key
+                or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
+            return None
+        ordered = ordered and previous < key
+        previous = key
+    payload = {"ranking":ranking, "all_matches":True}
+    try:
+        _compact_recall(payload)
+        result = NativeProbe.request("--memory-probe", "recall-context", payload)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    decoded = _candidate_context(result, records, {})
+    if not decoded:
+        return decoded
+    parents = decoded.get("parents")
+    if parents is None:
+        # A large reply can omit positions and still retain native ranking.
+        parent_rows.extend(records)
+    else:
+        if parents and not ordered and "missing_parents" not in result:
+            # Unordered preloaded rows may contain an earlier duplicate.
+            pending = {r["id"]: r for r in parents}
+            for row in reversed(records):
+                if pending.pop(row["id"], row) is not row:
+                    return None
+                if not pending:
+                    break
+        parent_rows.extend(parents)
+    return decoded["selected"]
+
+
 class NativeMemory:
     @staticmethod
     def _source_profile():
@@ -521,7 +561,7 @@ class NativeMemory:
         return _scan_response(result)
 
     @staticmethod
-    def recall(scope, today, records, request, summary, paths):
+    def recall(scope, today, records, request, summary, paths, *, parent_rows=None):
         if (type(scope) is not str or type(today) is not date or type(records) is not list
                 or type(request) is not str or type(summary) is not str
                 or type(paths) not in (tuple, list)
@@ -539,6 +579,8 @@ class NativeMemory:
                    "context":context}
         if listing and rows is not None:
             payload["sparse"] = True
+        if parent_rows is not None:
+            return _cli_matches(payload, rows, records, parent_rows)
         try:
             if rows is not None:
                 _compact_recall(payload)
@@ -567,6 +609,8 @@ class NativeMemory:
 
 
 _BLOB_BINDING = (NativeMemory.blob, NativeMemory.blob.__code__, NativeMemory.blob.__defaults__, {})
+_RECALL_BINDING = (NativeMemory.recall, NativeMemory.recall.__code__, NativeMemory.recall.__defaults__,
+                   dict(NativeMemory.recall.__kwdefaults__))
 
 
 def _tracked_batch(project, paths, content):

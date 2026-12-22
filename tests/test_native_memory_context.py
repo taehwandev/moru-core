@@ -24,6 +24,102 @@ def row(name="a", **values):
             "source":"checked", "review_on":"9999-12-31", **values}
 
 
+class CliParentSelectionTests(unittest.TestCase):
+    def setUp(self):
+        from argparse import Namespace
+
+        self.args = Namespace(scope="task", request="", target_summary="", target_path=[])
+        self.rows = [row("old", status="retired", body="earlier"), row("a", replaces="old"),
+                     row("b", replaces="absent"), row("c", replaces="old"), row("d"),
+                     row("old", status="retired", body="한😀" * 100)]
+        self.reply = {"candidates":[1,2,3,4], "parent_indices":[5], "missing_parents":True}
+
+    def run_cli(self, reply):
+        with patch.object(source, "store_dir", return_value=Path("synthetic")), \
+             patch.object(source, "scan_records", return_value=(self.rows, 0)), \
+             patch.object(NativeProbe, "request", side_effect=[None, reply]) as calls:
+            result = source._cli_recall(Path("."), self.args)
+        self.assertEqual(["store-recall", "recall-context"], [c.args[1] for c in calls.call_args_list])
+        packet = calls.call_args.args[2]
+        self.assertEqual({"ranking", "all_matches"}, set(packet))
+        self.assertIs(packet["all_matches"], True)
+        self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+        return result, packet["ranking"]
+
+    def test_cli_selects_every_match_using_only_selected_predecessors(self):
+        expected = [dict(r) for r in self.rows[1:5]]
+        for i in (0, 2):
+            expected[i]["previously"] = self.rows[-1]["body"][:159]+"…"
+        for query in ("", "body"):
+            self.args.request = query
+            with patch.object(source, "_recall_reference", side_effect=AssertionError("replay")):
+                actual, ranking = self.run_cli(self.reply)
+            self.assertEqual(expected, actual)
+            self.assertEqual(not query, bool(ranking.get("sparse")))
+            self.assertEqual([query,""], ranking["context"])
+            if not query:
+                self.assertTrue(all("body" not in r for r in ranking["records"]))
+        self.rows = [row(f"{i:016x}", scope="other") for i in range(12000)]
+        self.rows[-1].update(scope="task", replaces=self.rows[0]["id"])
+        with patch.object(source, "_recall_reference", side_effect=AssertionError("replay")):
+            actual, ranking = self.run_cli({"candidates":[11999], "parent_indices":[0]})
+        self.assertEqual([dict(self.rows[-1], previously=self.rows[0]["body"])], actual)
+
+    def test_cli_declines_invalid_parents_without_repeating_the_probe(self):
+        for reply in (None, dict(self.reply, parent_indices=[0]), dict(self.reply, parent_indices=[False]),
+                      dict(self.reply, parent_indices=[3]), dict(self.reply, candidates=[1,1]),
+                      dict(self.reply, parent_indices=[]), dict(self.reply, missing_parents=False)):
+            with patch.object(source, "_recall_reference", wraps=source._recall_reference) as fallback:
+                result, _ = self.run_cli(reply)
+            fallback.assert_called_once()
+            self.assertEqual(["a","b","c","d"], [r["id"] for r in result])
+            self.assertEqual(self.rows[-1]["body"][:159]+"…", result[0]["previously"])
+
+    def test_no_links_and_duplicate_positions_use_only_validated_records(self):
+        from support.native_memory import NativeMemory
+
+        rows = self.rows
+        rows[2].pop("replaces")
+        expected = rows[1:5]
+        for positions, outcome in (([5], expected), ([0], None), ([5,5], None)):
+            result = {"candidates":[1,2,3,4], "parent_indices":positions}
+            parents = []
+            with patch.object(NativeProbe, "request", return_value=result):
+                actual = NativeMemory.recall("task", date.today(), rows, "", "", (), parent_rows=parents)
+            self.assertEqual(outcome, actual)
+            self.assertEqual([rows[-1]] if outcome else [], parents)
+        for reply, wanted in (({"candidates":[2,3]}, rows), ({"candidates":[2], "parent_indices":[]}, [])):
+            parents = []
+            with patch.object(NativeProbe, "request", return_value=reply):
+                actual = NativeMemory.recall("task", date.today(), rows, "", "", (), parent_rows=parents)
+            self.assertEqual([rows[i] for i in reply["candidates"]], actual)
+            self.assertEqual(wanted, parents)
+
+    def test_source_evidence_stays_with_selected_rows_and_shares_cached_hashes(self):
+        from support.native_memory import NativeMemory
+
+        self.rows[0]["source_files"] = [{"path":"skip", "blob":"a"*40}]
+        self.rows[1]["source_files"] = [{"path":"p", "blob":"a"*40}]
+        self.rows[3]["source_files"] = [{"path":"p", "blob":"b"*40}]
+        with patch.object(NativeMemory, "_source_profile", return_value=False), \
+             patch.object(source, "_source_blob", return_value="a"*40) as read:
+            result, _ = self.run_cli(self.reply)
+        read.assert_called_once_with(Path("."), "p")
+        self.assertEqual(["unchanged",None,"changed",None], [r.get("source_status") for r in result])
+        self.assertEqual(["p"], result[2]["unverified_sources"])
+
+    def test_custom_ranking_keeps_legacy_arguments_and_order(self):
+        from support.native_memory import NativeMemory
+
+        with patch.object(source, "store_dir", return_value=Path("synthetic")), \
+             patch.object(source, "scan_records", return_value=(self.rows, 0)), \
+             patch.object(NativeProbe, "request", return_value=None) as calls, \
+             patch.object(NativeMemory, "recall", return_value=[self.rows[4]]) as custom:
+            self.assertEqual([self.rows[4]], source._cli_recall(Path("."), self.args))
+        self.assertEqual({}, custom.call_args.kwargs)
+        self.assertEqual(1, calls.call_count)
+
+
 class ContextReplyTests(unittest.TestCase):
     def test_dense_width_variation_preserves_lazy_context_without_python_sort_or_replay(self):
         import base64
