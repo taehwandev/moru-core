@@ -943,6 +943,36 @@ fn stored_templates_preserve_dates_replacements_and_first_group_entries() {
 }
 
 #[test]
+fn oversized_members_refer_to_decisions_and_first_group_entries_in_order() {
+    let rows = (0..20_000)
+        .rev()
+        .map(|i| store_row(&format!("{i:016x}"), "one", "guide", "2026-11-16"))
+        .collect();
+    let mut input = store_packet(Value::Array(rows));
+    input["records"][0]["review_on"] = json!("2099-01-01");
+    input["records"][0]["replaces"] = json!("0000000000000000");
+    let reply = MemoryConsolidation::store_report(&input, &json!(3)).unwrap();
+    assert!(MemoryJson::projection_fits(&reply));
+    assert_eq!(reply["templates"]["member_slots"], true);
+    let report = &reply["linked_report"];
+    assert_eq!(report["expired"].as_array().unwrap().len(), 19_999);
+    for key in ["duplicate_groups", "shared_source_groups"] {
+        let group = &report[key][0];
+        assert!(group.get("ids").is_none());
+        assert_eq!(group["records"][0], 0);
+        assert_eq!(group["records"][19_998], 19_998);
+    }
+    assert_eq!(
+        report["duplicate_groups"][0]["records"][19_999],
+        json!(["0000000000004e1f", 2])
+    );
+    assert_eq!(report["shared_source_groups"][0]["records"][19_999], 19_999);
+    let mut invalid = json!({"expired":[["one",0]],"expiring":[],"unfinished_replacements":[],
+        "duplicate_groups":[{"ids":["one","two"], "records":["one","two"]}], "shared_source_groups":[]});
+    assert!(MemoryConsolidation::index_members(&mut invalid).is_none());
+}
+
+#[test]
 fn distinct_decision_conditions_share_only_equal_texts() {
     let body = "한".repeat(490);
     let rows = (0..800)

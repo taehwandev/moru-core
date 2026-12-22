@@ -457,7 +457,50 @@ impl MemoryConsolidation {
         packet["templates"] = json!({});
         packet["templates"]["texts"] = Value::Array(values);
         packet["templates"]["rows"] = Value::Array(templates);
+        if MemoryJson::projection_fits(&packet) {
+            return Some(packet);
+        }
+        Self::index_members(packet.get_mut("linked_report")?)?;
+        packet["templates"]["member_slots"] = Value::Bool(true);
         MemoryJson::projection_fits(&packet).then_some(packet)
+    }
+
+    // A date decision can recur as an unfinished replacement. Number each
+    // identity once, before processing the groups in their presentation order.
+    fn index_members(report: &mut Value) -> Option<()> {
+        let mut slots = BTreeMap::new();
+        for key in ["expired", "expiring", "unfinished_replacements"] {
+            for row in report.get(key)?.as_array()? {
+                let next = slots.len();
+                slots
+                    .entry(row.get(0)?.as_str()?.to_owned())
+                    .or_insert(next);
+            }
+        }
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            for group in report.get_mut(key)?.as_array_mut()? {
+                let ids = group.as_object_mut()?.remove("ids")?;
+                let records = group.get_mut("records")?.as_array_mut()?;
+                if records.len() != ids.as_array()?.len() {
+                    return None;
+                }
+                for (row, id) in records.iter_mut().zip(ids.as_array()?) {
+                    let name = id.as_str()?;
+                    if row.is_string() {
+                        if row.as_str()? != name {
+                            return None;
+                        }
+                        *row = Value::from(*slots.get(name)?);
+                    } else {
+                        let next = slots.len();
+                        if row.get(0)? != id || slots.insert(name.to_owned(), next).is_some() {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Some(())
     }
 
     fn linked_report(mut report: Value) -> Option<Value> {

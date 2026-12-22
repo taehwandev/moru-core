@@ -21,6 +21,68 @@ TODAY = date(2026, 10, 7)
 
 
 class ConsolidateTests(unittest.TestCase):
+    def test_large_group_slots_preserve_order_and_skip_rescanning(self):
+        from agent_project_memory_consolidate import _read_report, findings
+        from support.native_probe_transport import NativeProbe
+
+        def wire():
+            packet = json.dumps({"schema_version":1, "result":{"linked_report":report, "templates":table}},
+                                ensure_ascii=False, separators=(",",":"))
+            return NativeProbe._result(packet.encode())
+
+        ids = [f"{i:016x}" for i in range(20_000)]
+        first = dict(id=ids[0], status="active", scope="task", body="one", source="guide",
+                     review_on=TODAY.isoformat())
+        last = dict(first, id=ids[-1], review_on="2099-01-01", replaces=ids[0])
+        with mock.patch.object(NativeProbe, "available", return_value=False), \
+             mock.patch.object(NativeProbe, "request", return_value=None):
+            small = findings([last, first], 3, today=TODAY)
+        texts = {}
+        rows = [{k:texts.setdefault(v,len(texts)) for k,v in row.items() if k not in ("id","replaced_by")}
+                for row in (small["expired"][0], small["unfinished_replacements"][0],
+                            small["duplicate_groups"][0]["records"][-1])]
+        table = dict(texts=list(texts), rows=rows)
+        report = dict(small, expired=[[name,0] for name in ids[:-1]],
+                      unfinished_replacements=[[ids[0],1,[ids[-1]]]])
+        keys = ("duplicate_groups", "shared_source_groups")
+        for key in keys:
+            report[key] = [dict(small[key][0], ids=ids, records=list(ids))]
+        report[keys[0]][0]["records"][-1] = [ids[-1],2]
+        self.assertIsNone(wire())
+        table["member_slots"] = True
+        for key in keys:
+            report[key] = [dict(reason=small[key][0]["reason"], records=list(range(len(ids))))]
+        report[keys[0]][0]["records"][-1] = [ids[-1],2]
+        reply = wire()
+        self.assertIsNotNone(reply)
+        for render in (False, True):
+            with mock.patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                 mock.patch("support.native_memory.NativeMemory.files", side_effect=AssertionError("rescan")):
+                actual = _read_report(self.project, TODAY, 14, render=render)
+            probe.assert_called_once()
+            self.assertEqual(small["unfinished_replacements"], actual["unfinished_replacements"])
+            self.assertEqual(3, actual["unreadable"])
+            self.assertEqual([row["id"] for row in actual["expired"]], ids[:-1])
+            for key in keys:
+                [group] = actual[key]
+                self.assertEqual(list(group), ["ids","reason","records"])
+                self.assertEqual(group["ids"], ids)
+                self.assertEqual([r["id"] for r in group["records"]], ids)
+                self.assertEqual(small[key][0]["records"], group["records"][::len(ids)-1])
+            actual[keys[0]][0]["records"][-1]["body"] = "changed"
+            self.assertEqual("one", actual[keys[1]][0]["records"][-1]["body"])
+
+    def test_bad_member_slots_fall_back_without_partial_decisions(self):
+        empty = self.report()
+        table = dict(member_slots=True, texts=["task","one","guide",TODAY.isoformat(),"due"],
+                     rows=[dict(scope=0,body=1,source=2,review_on=3,reason=4)])
+        for records in ([0,True], [0,-1], [0,2], [0,"b"], [1,0], [0,0], [0,["b",0]], None):
+            report = dict(empty, expired=[["a",0],["b",0]],
+                          duplicate_groups=[dict(reason="review", records=records)])
+            reply = dict(linked_report=report, templates=table)
+            with mock.patch("support.native_memory.store_profile", return_value=reply):
+                self.assertEqual(empty, self.report())
+
     def test_distinct_template_conditions_share_fields_without_regrouping_or_rescanning(self):
         from agent_project_memory_consolidate import _read_report, findings
         from support.native_probe_transport import NativeProbe

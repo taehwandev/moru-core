@@ -449,8 +449,29 @@ def _template_fields(table):
     return rows if used == len(texts) else None
 
 
+def _member_group(group, identifiers, restore):
+    if set(group) != {"reason", "records"}:
+        raise ValueError
+    ids, members = [], []
+    for entry in group["records"]:
+        if type(entry) is int and 0 <= entry < len(identifiers):
+            member = identifier = identifiers[entry]
+        else:
+            member = restore(entry)
+            identifier = member["id"]
+            identifiers.append(identifier)
+        if ids and identifier <= ids[-1]:
+            raise ValueError
+        ids.append(identifier)
+        members.append(member)
+    return {"ids":ids, "reason":group["reason"], "records":members}
+
+
 def _restore_decisions(report, templates):
     """Expand complete entries before validating backward links and group IDs."""
+    indexed = type(templates) is dict and templates.get("member_slots") is True
+    if indexed:
+        templates = {k:v for k,v in templates.items() if k != "member_slots"}
     if type(templates) is dict:
         templates = _template_fields(templates)
     if type(templates) is not list or not templates:
@@ -485,13 +506,19 @@ def _restore_decisions(report, templates):
 
     expanded = dict(report)
     try:
-        for key in ("expired", "expiring", "unfinished_replacements"):
+        decisions = ("expired", "expiring", "unfinished_replacements")
+        for key in decisions:
             expanded[key] = [restore(entry, key == "unfinished_replacements") for entry in report[key]]
+        if indexed:
+            identifiers = list(dict.fromkeys(row["id"] for key in decisions for row in expanded[key]))
         for key in ("duplicate_groups", "shared_source_groups"):
             expanded[key] = []
             for group in report[key]:
                 if type(group) is not dict or type(group.get("records")) is not list:
                     return None
+                if indexed:
+                    expanded[key].append(_member_group(group, identifiers, restore))
+                    continue
                 members = [entry if type(entry) is str else restore(entry) for entry in group["records"]]
                 expanded[key].append(dict(group, records=members))
     except ValueError:
