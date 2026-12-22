@@ -62,6 +62,33 @@ fn payload(records: Value) -> Value {
         "context":"","records":records,"limits":{"items":3,"chars":1200,"previous":160}})
 }
 
+fn assert_indexed_widths(input: &Value) {
+    let mut packed = input.clone();
+    let columns = &mut packed["widths"]["columns"];
+    columns["body"] = json!({"values":[3,9],"slots":"AAAAAAE"});
+    columns["prefix"] = json!({"values":[null,7],"slots":"AAAAAAE"});
+    columns["sourced"] = json!({"values":[false,true],"slots":"AAEAAAA"});
+    assert_eq!(
+        MemoryContext::evaluate(&packed),
+        MemoryContext::evaluate(input)
+    );
+    for (path, bad) in [
+        ("/body/slots", json!("AA")),
+        ("/body/slots", json!("AAAAAAI")),
+        ("/body/slots", json!("AAAAAAA")),
+        ("/body/slots", json!("AQAAAAA")),
+        ("/body/slots", json!("AAAAAAF")),
+        ("/body/values", json!([3, 3])),
+        ("/body/values/1", json!(1)),
+        ("/prefix/values/1", json!(8)),
+        ("/sourced/values/0", json!(0)),
+    ] {
+        let mut invalid = packed.clone();
+        *invalid["widths"]["columns"].pointer_mut(path).unwrap() = bad;
+        assert!(MemoryContext::evaluate(&invalid).is_none(), "{path}");
+    }
+}
+
 #[test]
 fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
     let fields = json!({"id":3,"body":3,"source":3,"review_on":12});
@@ -120,6 +147,7 @@ fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
             "id":3,"body":[3,3,3,3,9],"source":3,"review_on":12,
             "applies_when":null,"not_when":null,"prefix":[null,null,null,null,7],
             "sourced":[false,true,false,false,false]}});
+        assert_indexed_widths(&packed);
         assert_eq!(
             MemoryContext::evaluate(&packed),
             MemoryContext::evaluate(&packet)

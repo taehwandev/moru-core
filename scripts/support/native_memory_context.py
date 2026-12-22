@@ -3,6 +3,7 @@ Allowed: stdlib, NativeMemory profile guard, NativeProbe. Forbidden: ranking,
 projection/selection algorithms, store IO/writes/providers/authority.
 Caller/tests: recall_lines and test_native_memory_context; verify real probes.
 """
+import base64
 from collections import Counter
 from datetime import date
 import json
@@ -26,6 +27,18 @@ def _sparse_column(values):
     changes = [[i, value] for i, value in enumerate(values) if value != default]
     sparse = {"default":default, "changes":changes}
     return sparse if len(json.dumps(sparse)) < len(json.dumps(values)) else values
+
+
+def _indexed_column(values):
+    """Intern repeating costs in encounter order, without choosing any rows."""
+    codes, slots = {}, bytearray()
+    for value in values:
+        slot = codes.setdefault(value, len(codes))
+        if slot > 255:
+            return values
+        slots.append(slot)
+    indexed = {"values": list(codes), "slots": base64.b64encode(slots).rstrip(b"=").decode("ascii")}
+    return indexed if len(json.dumps(indexed)) < len(json.dumps(values)) else values
 
 
 def _shared_widths(widths):
@@ -53,10 +66,12 @@ def _shared_widths(widths):
     # constant column to be sent once per record.
     minimum = len(widths) * (len(json.dumps([0])) + 2) - 2
     size = len(json.dumps(compact))
-    if minimum + size > _MEMORY_PACKET_BYTES:
+    for encode in (_sparse_column, _indexed_column):
+        if minimum + size <= _MEMORY_PACKET_BYTES:
+            break
         for name, values in columns.items():
             if type(values) is list:
-                columns[name] = _sparse_column(values)
+                columns[name] = encode(values)
         size = len(json.dumps(compact))
     if len(entries) < len(widths):
         shared = {"entries": entries, "slots": slots}

@@ -205,6 +205,36 @@ impl MemoryContext {
         Some(values)
     }
 
+    // A byte identifies a width, not a record. Require first-use order and
+    // complete coverage so field_costs checks every supplied value.
+    fn indexed_column(column: &Value, count: usize) -> Option<Vec<&Value>> {
+        let values = column.get("values")?.as_array()?;
+        if column.as_object()?.len() != 2 || !(2..=256).contains(&values.len()) {
+            return None;
+        }
+        let slots = MemoryJson::base64_bytes(column.get("slots")?.as_str()?)?;
+        if slots.len() != count {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(count);
+        let mut used = 0;
+        for slot in slots {
+            let index = usize::from(slot);
+            if index > used {
+                return None;
+            }
+            let value = values.get(index)?;
+            if index == used {
+                if values[..used].contains(value) {
+                    return None;
+                }
+                used += 1;
+            }
+            rows.push(value);
+        }
+        (used == values.len()).then_some(rows)
+    }
+
     fn column_costs(
         columns: &Value,
         count: usize,
@@ -214,15 +244,17 @@ impl MemoryContext {
         if count == 0 || fields.len() != REQUIRED.len() + OPTIONAL.len() + 2 {
             return None;
         }
-        let mut sparse = HashMap::new();
+        let mut expanded = HashMap::new();
         for key in REQUIRED
             .into_iter()
             .chain(OPTIONAL)
             .chain(["prefix", "sourced"])
         {
             let column = fields.get(key)?;
-            if column.is_object() {
-                sparse.insert(key, Self::sparse_column(column, count)?);
+            if column.get("slots").is_some() {
+                expanded.insert(key, Self::indexed_column(column, count)?);
+            } else if column.is_object() {
+                expanded.insert(key, Self::sparse_column(column, count)?);
             } else if column.as_array().is_some_and(|v| v.len() != count) {
                 return None;
             }
@@ -231,7 +263,7 @@ impl MemoryContext {
             .map(|index| {
                 let cell = |key: &str| {
                     let value = fields.get(key)?;
-                    let value = if let Some(values) = sparse.get(key) {
+                    let value = if let Some(values) = expanded.get(key) {
                         values[index]
                     } else if value.is_array() {
                         value.get(index)?

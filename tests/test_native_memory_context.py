@@ -25,6 +25,50 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_dense_width_variation_preserves_lazy_context_without_python_sort_or_replay(self):
+        import base64
+
+        files = [{"path": "unselected", "blob": "a"*40}]
+        rows = []
+        for i in range(34000):
+            item = row(f"{i:016x}", scope="other", body='"'*(i % 50) + "한"*(100 + i % 53),
+                       source="s"*(100 + i % 149), not_when="x"*(100 + i % 255))
+            if i % 3:
+                item["applies_when"] = "y"*(100 + i % 157)
+            if i % 2:
+                item["source_files"] = files
+            rows.append(item)
+        rows[0].update(status="retired", body='한"\n😀'*60)
+        rows[1] = row(rows[1]["id"], replaces=rows[0]["id"], applies_when="")
+        rows[2] = row(rows[2]["id"])
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 60), patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(source, "_source_blob", side_effect=AssertionError("unselected source")), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(NativeProbe, "request", return_value={"candidates":[1,2], "parent_indices":[0]}) as probe:
+            expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[1:3])
+            with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024 * 1024)
+            columns = dict(packet["widths"]["columns"])
+            self.assertEqual(256, len(columns["not_when"]["values"]))
+            for key in ("body", "source", "applies_when", "not_when", "prefix", "sourced"):
+                table = columns[key]
+                slots = base64.b64decode(table["slots"] + "==")
+                columns[key] = [table["values"][slot] for slot in slots]
+                if key == "sourced":
+                    values = [bool(r.get("source_files")) for r in rows]
+                elif key == "prefix":
+                    values = [len(json.dumps(r["body"][:59], ensure_ascii=False))
+                              if len(r["body"]) > 60 else None for r in rows]
+                else:
+                    values = [len(json.dumps(r[key], ensure_ascii=False)) if key in r else None for r in rows]
+                self.assertEqual(values, columns[key])
+            self.assertGreater(len(json.dumps(dict(packet, widths={"columns": columns}))), 1024 * 1024)
+            probe.return_value = {"candidates": [1, 2], "parent_indices": [True]}
+            self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows))
+
     def test_dangling_link_keeps_prepared_sources_and_last_available_parent(self):
         files = [{"path": "checked", "blob": "a"*40}]
         rows = [row("a", replaces="gone", source_files=files), row("b", replaces="old"),
