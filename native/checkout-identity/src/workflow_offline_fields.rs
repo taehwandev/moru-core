@@ -16,8 +16,8 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
             let row = if let Some(source) = text.as_str() {
                 extract([source])
             } else if let Some(lines) = text.get("lines") {
-                let order = text.get("order")?.as_array()?;
-                if text.as_object()?.len() != 2 || order.is_empty() {
+                let order = text.get("order")?;
+                if text.as_object()?.len() != 2 {
                     return None;
                 }
                 let table = lines
@@ -25,6 +25,11 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
                     .iter()
                     .map(|line| line.as_str().filter(|s| !s.contains('\n')))
                     .collect::<Option<Vec<_>>>()?;
+                if let Some(codes) = order.as_str() {
+                    let row = compact_fields(&table, codes, &mut expanded)?;
+                    return Some(Value::Array(Vec::from(row.map(Value::String))));
+                }
+                let order = order.as_array().filter(|entries| !entries.is_empty())?;
                 // Charge every occurrence and separator across the batch.
                 // Feed borrowed lines through the same Markdown state machine.
                 let mut ordered = Vec::with_capacity(order.len());
@@ -78,6 +83,22 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
     }
 }
 
+fn compact_fields(table: &[&str], codes: &str, remaining: &mut usize) -> Option<[String; 3]> {
+    // Printable ASCII ordinals use the same byte budget as flat indices
+    // and runs. Check every occurrence, including rows beyond the body cap.
+    if table.len() > usize::from(b'~' - b' ' + 1) {
+        return None;
+    }
+    *remaining = remaining.checked_sub(codes.len().checked_sub(1)?)?;
+    for code in codes.bytes() {
+        let line = table.get(usize::from(code.checked_sub(b' ')?))?;
+        *remaining = remaining.checked_sub(line.len())?;
+    }
+    Some(extract(
+        codes.bytes().map(|code| table[usize::from(code - b' ')]),
+    ))
+}
+
 fn extract<'a>(segments: impl IntoIterator<Item = &'a str>) -> [String; 3] {
     let mut title = "";
     let mut headings = Vec::new();
@@ -122,6 +143,27 @@ fn strip(text: &str) -> &str {
 mod tests {
     use super::extract;
     use serde_json::json;
+
+    #[test]
+    fn compact_order_preserves_state_and_shares_the_expansion_budget_with_runs() {
+        let mut doc = json!({
+            "lines":["---","# hidden","## A","### B","# Last","body",""],
+            "order":" ! \"#\"#$$%&"
+        });
+        assert_eq!(
+            super::batch(&json!({"texts":[doc]})),
+            Some(json!({"fields":[["Last","A B A B","# Last body "]]}))
+        );
+        for invalid in ["", "\u{1f}", "'", "한", "\u{7f}"] {
+            doc["order"] = json!(invalid);
+            assert!(super::batch(&json!({"texts":[doc]})).is_none());
+        }
+        let half = json!({"lines":["한",""], "order":format!("{}!", " ".repeat(131072))});
+        let runs = json!({"lines":["한",""], "order":[[0,131072],1]});
+        assert!(super::batch(&json!({"texts":[half,runs]})).is_some());
+        let extra = json!({"lines":[""],"order":"  "});
+        assert!(super::batch(&json!({"texts":[runs,half,extra]})).is_none());
+    }
 
     #[test]
     fn runs_charge_separators_and_preserve_markdown_state_across_boundaries() {

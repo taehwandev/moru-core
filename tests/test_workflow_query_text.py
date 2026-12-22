@@ -34,6 +34,47 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_interleaved_headings_rank_with_one_ordinal_per_line_and_recover_on_decline(self):
+        import workflow_search as search
+
+        text = "---\n# hidden\n---\n" + "## A\n### B\n" * 60000 + "# Last\n# Last\nbody\n"
+        self.assertGreater(text.count("\n") * 3, search._OFFLINE_BATCH_CHARS)
+        args = (Path("."), ["b a", "hidden", "last"], ["body"], [], {}, 1)
+        valid = {"ranked": [[0, []]], "scores": [11], "titles": ["Last"]}
+        for reply in (valid, None, dict(valid, scores=[False], titles=["wrong"])):
+            rows = [({"path": "large.md", "description": "", "title": "", "score": -2}, text)]
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_legacy_search_rows", return_value=rows))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request", return_value={"selected": reply}))
+                local = stack.enter_context(patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields))
+                result = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in result], [("Last", 11)])
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1], "select-offline")
+            doc = probe.call_args.args[2]["deferred"]["fields"][0][1]["markdown"]
+            self.assertIsInstance(doc["order"], str)
+            self.assertEqual("\n".join(doc["lines"][ord(c) - 32] for c in doc["order"]), text)
+            if reply is valid:
+                local.assert_not_called()
+            else:
+                local.assert_called_once_with(text)
+        cost = len(json.dumps(doc))
+        self.assertEqual(search._rank_markdown(text, cost), (doc, cost))
+        self.assertIsNone(search._rank_markdown(text, cost - 1))
+
+    def test_compact_order_counts_escapes_and_declines_unrepresentable_rows(self):
+        import workflow_search as search
+
+        source = [f"## {i} 한" for i in range(95)] * 100
+        doc, cost = search._compact_line_order(source, search._OFFLINE_BATCH_CHARS)
+        self.assertEqual(set(doc["order"]), {chr(i) for i in range(32, 127)})
+        self.assertEqual(cost, len(json.dumps(doc)))
+        self.assertIsNone(search._compact_line_order(source, cost - 1))
+        self.assertIsNone(search._compact_line_order([*source, "other"], search._OFFLINE_BATCH_CHARS))
+        self.assertEqual(search._recover_markdown({"description": ""}, doc)[1:],
+                         search._python_offline_fields("\n".join(source)))
+
     def test_shared_markdown_ranks_distinct_descriptions_and_recovers_one_title(self):
         import workflow_search as search
 

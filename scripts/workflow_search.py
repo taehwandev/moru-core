@@ -665,6 +665,23 @@ def _python_offline_fields(text):
     return title, " ".join(headings), " ".join(body_lines)[:_OFFLINE_BODY_CHARS]
 
 
+def _compact_line_order(source, budget):
+    # Interleaved headings have few distinct lines but no adjacent runs.
+    # One printable ASCII character indexes each row; charge JSON escapes
+    # (notably quotes and backslashes) against the same retention budget.
+    if len(source) > budget:
+        return None
+    table, order = {}, bytearray()
+    for line in source:
+        code = table.setdefault(line, len(table) + ord(" "))
+        if code > ord("~"):
+            return None
+        order.append(code)
+    document = {"lines": list(table), "order": order.decode("ascii")}
+    cost = len(json.dumps(document))
+    return (document, cost) if cost <= budget else None
+
+
 def _indexed_markdown(text, budget):
     if budget <= 0 or len(text) > 1024 * 1024 or len(text.encode("utf-8")) > 1024 * 1024:
         return None
@@ -684,10 +701,10 @@ def _indexed_markdown(text, budget):
         count = sum(1 for _ in group)
         order.append(slot if count == 1 else (slot, count))
         if 3 * len(order) > budget:
-            return None
+            return _compact_line_order(source, budget)
     document = {"lines": list(lines), "order": order}
     cost = len(json.dumps(document))
-    return (document, cost) if cost <= budget else None
+    return (document, cost) if cost <= budget else _compact_line_order(source, budget)
 
 
 def _rank_markdown(text, budget):
@@ -719,6 +736,10 @@ def _rank_markdown(text, budget):
 
 def _recover_markdown(item, text):
     def indexed_lines(document):
+        if isinstance(document["order"], str):
+            for code in document["order"]:
+                yield document["lines"][ord(code) - ord(" ")]
+            return
         for entry in document["order"]:
             if isinstance(entry, int):
                 yield document["lines"][entry]
