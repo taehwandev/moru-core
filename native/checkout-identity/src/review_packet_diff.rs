@@ -360,19 +360,7 @@ fn aligned_blocks(
     if let Some(aligned) = paired_runs(old, new, &left, &right) {
         return Some(aligned);
     }
-    // Width alone determines the match only for a single shared spelling.
-    // Keep the ordinary pair budget when there are competing anchors.
-    if previous
-        .iter()
-        .copied()
-        .filter(|line| indices.contains_key(*line))
-        .take(2)
-        .count()
-        != 1
-    {
-        return None;
-    }
-    repeated_rows::match_runs(left, right)
+    repeated_rows::independent_blocks(old, new, left, right)
 }
 
 fn paired_runs(
@@ -879,6 +867,31 @@ mod test {
         assert_eq!(exact.unwrap(), [(1, 1052, 1050), (1052, 2102, 1)]);
         old[1] = "anchor";
         new[1] = "anchor";
+        assert!(matching_blocks(&old, &new, true, true).is_none());
+    }
+
+    #[test]
+    fn independent_popular_bodies_leave_the_middle_function_unchanged() {
+        let mut old = vec!["pass"; 1601];
+        let mut new = vec!["pass"; 1501];
+        old[0] = "old_a";
+        new[0] = "next_a";
+        old.extend(["x", "stable", "return 3", "old_z"]);
+        new.extend(["y", "stable", "return 3", "next_z"]);
+        old.resize(3005, "...");
+        new.resize(3105, "...");
+        for (a, b, i, j) in [(&old, &new, 1602, 1502), (&new, &old, 1502, 1602)] {
+            assert!(matching_blocks(a, b, true, false).is_none());
+            let (visible, exact) = matching_blocks(a, b, true, true).unwrap();
+            assert_eq!(visible, [(i, j, 2)]);
+            assert_eq!(
+                exact.unwrap(),
+                [(1, 1, 1500), (i, j, 2), (i + 3, j + 3, 1400)]
+            );
+        }
+        // The first spelling now also occurs after the middle function.
+        // The earlier groups must not publish any guessed alignment.
+        new[3104] = "pass";
         assert!(matching_blocks(&old, &new, true, true).is_none());
     }
 
