@@ -9,6 +9,7 @@ use std::collections::HashMap;
 pub(super) struct StructureMoveMatching;
 
 type Blocks = Vec<(usize, usize, usize)>;
+type Run = (usize, std::ops::Range<usize>);
 
 impl super::CompletionProcess {
     // The display diff uses SequenceMatcher's autojunk heuristic. Changed
@@ -18,32 +19,142 @@ impl super::CompletionProcess {
         new: &[&str],
         need_definitions: bool,
     ) -> Option<(Blocks, Option<Blocks>)> {
+        Self::review_snapshot_blocks(old, new, need_definitions, false)
+    }
+
+    pub(crate) fn review_snapshot_blocks(
+        old: &[&str],
+        new: &[&str],
+        need_definitions: bool,
+        allow_runs: bool,
+    ) -> Option<(Blocks, Option<Blocks>)> {
         let mut budget = StructureMoveMatching::WORK_BUDGET;
         let mut positions = StructureMoveMatching::positions(new);
         let threshold = new.len() / 100 + 1;
         let filtered = new.len() >= 200 && positions.values().any(|rows| rows.len() > threshold);
-        let mut collect = |index: &HashMap<&str, Vec<usize>>| {
+        let collect = |index: &HashMap<&str, Vec<usize>>, budget: &mut usize| {
             let mut blocks = Vec::new();
-            StructureMoveMatching::matching_blocks(old, new, index, &mut budget, |i, j, len| {
+            StructureMoveMatching::matching_blocks(old, new, index, budget, |i, j, len| {
                 blocks.push((i, j, len));
             })?;
             blocks.sort_unstable();
             Some(blocks)
         };
         let definitions = if filtered && need_definitions {
-            Some(collect(&positions)?)
+            // Only substitute the full index when even the first row-pair
+            // sweep cannot fit. The display pass shares the remaining budget.
+            let dense = allow_runs
+                && old != new
+                && old
+                    .iter()
+                    .try_fold(budget, |left, line| {
+                        left.checked_sub(1 + positions.get(line).map_or(0, Vec::len))
+                    })
+                    .is_none();
+            Some(if dense {
+                StructureMoveMatching::run_blocks(old, new, &positions, &mut budget)?
+            } else {
+                collect(&positions, &mut budget)?
+            })
         } else {
             None
         };
         if filtered {
             positions.retain(|_, rows| rows.len() <= threshold);
         }
-        Some((collect(&positions)?, definitions))
+        Some((collect(&positions, &mut budget)?, definitions))
     }
 }
 
 impl StructureMoveMatching {
     pub(super) const WORK_BUDGET: usize = 4_000_000;
+
+    fn runs(lines: &[&str], index: &HashMap<&str, Vec<usize>>) -> Vec<Run> {
+        let mut rows: Vec<Run> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            // First new offset identifies a spelling. All absent old rows
+            // can share one sentinel because none can match on the right.
+            let id = index.get(line).map_or(0, |hits| hits[0] + 1);
+            if let Some((_, span)) = rows.last_mut().filter(|(key, _)| *key == id) {
+                span.end += 1;
+            } else {
+                rows.push((id, i..i + 1));
+            }
+        }
+        rows
+    }
+
+    fn clipped(runs: &[Run], lo: usize, hi: usize) -> &[Run] {
+        &runs[runs.partition_point(|(_, r)| r.end <= lo)
+            ..runs.partition_point(|(_, r)| r.start < hi)]
+    }
+
+    fn run_blocks(
+        old: &[&str],
+        new: &[&str],
+        index: &HashMap<&str, Vec<usize>>,
+        budget: &mut usize,
+    ) -> Option<Blocks> {
+        *budget = budget.checked_sub(old.len() + new.len())?;
+        let a = Self::runs(old, index);
+        let b = Self::runs(new, index);
+        let mut work = vec![(0, old.len(), 0, new.len())];
+        let mut blocks = Vec::new();
+        while let Some(bounds @ (lo, hi, start, end)) = work.pop() {
+            let left = Self::clipped(&a, lo, hi);
+            let right = Self::clipped(&b, start, end);
+            *budget = budget.checked_sub(left.len().checked_mul(right.len())?)?;
+            let Some((i, j, size)) = Self::longest_run_match(left, right, bounds) else {
+                continue;
+            };
+            blocks.push((i, j, size));
+            if lo < i && start < j {
+                work.push((lo, i, start, j));
+            }
+            if i + size < hi && j + size < end {
+                work.push((i + size, hi, j + size, end));
+            }
+        }
+        blocks.sort_unstable();
+        Some(blocks)
+    }
+
+    fn longest_run_match(
+        left: &[Run],
+        right: &[Run],
+        (lo, hi, start, end): (usize, usize, usize, usize),
+    ) -> Option<(usize, usize, usize)> {
+        use std::cmp::Reverse;
+        let mut best = None;
+        let mut prefix = vec![0; right.len() + 1];
+        for (x, a) in left.iter().rev() {
+            let a = a.start.max(lo)..a.end.min(hi);
+            for (k, (y, b)) in right.iter().enumerate() {
+                if x != y {
+                    prefix[k] = 0;
+                    continue;
+                }
+                let b = b.start.max(start)..b.end.min(end);
+                let width = a.len().min(b.len());
+                // A match crossing a change of spelling must reach both
+                // run ends together. The untouched next diagonal supplies
+                // exactly the continuation from the next pair of starts.
+                let tail = prefix[k + 1];
+                prefix[k] = if a.len() == b.len() {
+                    width + tail
+                } else {
+                    width
+                };
+                let (i, j) = if tail == 0 {
+                    (a.start, b.start)
+                } else {
+                    (a.end - width, b.end - width)
+                };
+                best = best.max(Some((width + tail, Reverse(i), Reverse(j))));
+            }
+        }
+        best.map(|(size, Reverse(i), Reverse(j))| (i, j, size))
+    }
 
     pub(super) fn compare(input: &Value) -> Option<Value> {
         let current = Self::lines(input.get("current")?)?;
@@ -164,5 +275,40 @@ impl StructureMoveMatching {
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_run_matches_agree_with_the_full_index_for_short_binary_inputs() {
+        let sequences: Vec<Vec<_>> = (1usize..128)
+            .map(|bits| {
+                (0..bits.ilog2())
+                    .map(|i| if bits & (1 << i) == 0 { "a" } else { "b" })
+                    .collect()
+            })
+            .collect();
+        for new in &sequences {
+            let index = StructureMoveMatching::positions(new);
+            for old in &sequences {
+                let mut budget = StructureMoveMatching::WORK_BUDGET;
+                let actual = StructureMoveMatching::run_blocks(old, new, &index, &mut budget);
+                let (expected, _) =
+                    super::super::CompletionProcess::review_line_blocks(old, new, true).unwrap();
+                assert_eq!(actual, Some(expected), "{old:?} -> {new:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_subranges_cannot_reuse_the_first_sweep_allowance() {
+        let old = ["a", "x", "b"];
+        let new = ["a", "y", "b"];
+        let index = StructureMoveMatching::positions(&new);
+        let mut budget = 3 + 3 + 9;
+        assert!(StructureMoveMatching::run_blocks(&old, &new, &index, &mut budget).is_none());
     }
 }

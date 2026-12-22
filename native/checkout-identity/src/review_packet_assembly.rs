@@ -848,14 +848,20 @@ mod tests {
         assert_eq!(unseeded["lines"][1][4097], "    # same");
         let seeds = "# a\n# a\n# b";
         assert_eq!(review(seeds, seeds)["change"], accepted["change"]);
-        // Reordered anchors still cannot justify pairing every repeated
-        // body row, and the full comparison exceeds the shared budget.
+        // Reordered anchors compete with the long body in the exact sweep.
         for (a, b) in [("# a\n# b", "# b\n# a"), (seeds, "# b\n# a\n# a")] {
-            let declined = review(a, b);
-            assert!(declined.get("change").is_none());
-            assert_eq!(declined["lines"][1][1], "    return 1");
-            assert_eq!(declined["lines"][0][4097], "    # same");
+            let result = review(a, b);
+            assert_eq!(result["change"]["definitions"], json!([0]));
+            assert_eq!(result["change"]["unindexed"], true);
+            assert_eq!(result["lines"][1][1], "    return 1");
+            assert_eq!(result["lines"][0][4097], "    # same");
         }
+        let mixed = "# a\n# b\n".repeat(1100);
+        let shifted = "# b\n# a\n".repeat(1100);
+        let declined = review(&mixed, &shifted);
+        assert!(declined.get("change").is_none());
+        assert_eq!(declined["lines"][1][1], "    return 1");
+        assert_eq!(declined["lines"][0][4097], "    # same");
     }
 
     #[test]

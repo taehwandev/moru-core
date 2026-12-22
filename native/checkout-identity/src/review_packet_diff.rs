@@ -342,7 +342,7 @@ fn matching_blocks(
             return Some((display, Some(blocks)));
         }
     }
-    CompletionProcess::review_line_blocks(old, new, need_definitions)
+    CompletionProcess::review_snapshot_blocks(old, new, need_definitions, overlap)
 }
 
 // No match can cross a line absent from the opposite snapshot. With
@@ -534,7 +534,8 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
     let Some((blocks, complete)) = aligned_blocks(&old, &new, &counts, &previous) else {
         // Crossing matches invalidate the linear shortcut. Sparse matches
         // still fit the shared pair budget, including both passes if needed.
-        let (display, definitions) = CompletionProcess::review_line_blocks(&old, &new, true)?;
+        let (display, definitions) =
+            CompletionProcess::review_snapshot_blocks(&old, &new, true, true)?;
         let (exact, visible) = match definitions {
             Some(exact) => (exact, Some(display)),
             None => (display, None),
@@ -727,7 +728,12 @@ mod test {
         // The middle piece could now start at the first pass in the body.
         plain[850] = "pass";
         edited[851] = "pass";
-        assert!(matching_blocks(&plain, &edited, true, true).is_none());
+        let (display, exact) = matching_blocks(&plain, &edited, true, true).unwrap();
+        assert_eq!(display, [(0, 0, 300), (1500, 1502, 800)]);
+        assert_eq!(
+            exact.unwrap(),
+            [(0, 0, 1), (1, 301, 1200), (1500, 1502, 800)]
+        );
     }
 
     #[test]
@@ -841,7 +847,9 @@ mod test {
         assert_eq!(reply["unindexed"], true);
         request["new"][1] = json!("anchor");
         request["old"][1] = json!("anchor");
-        assert!(render(&request).is_none());
+        let reply = render(&request).unwrap();
+        assert_eq!(reply["definitions"], json!([0, 1]));
+        assert_eq!(reply["unindexed"], true);
         request["allow_definition_overlap"] = json!(1);
         assert!(render(&request).is_none());
     }
@@ -867,7 +875,9 @@ mod test {
         assert_eq!(exact.unwrap(), [(1, 1052, 1050), (1052, 2102, 1)]);
         old[1] = "anchor";
         new[1] = "anchor";
-        assert!(matching_blocks(&old, &new, true, true).is_none());
+        let (display, exact) = matching_blocks(&old, &new, true, true).unwrap();
+        assert_eq!(display, [(1, 1, 1049)]);
+        assert_eq!(exact.unwrap(), [(1, 1, 1049), (1052, 1052, 1050)]);
     }
 
     #[test]
@@ -890,9 +900,34 @@ mod test {
             );
         }
         // The first spelling now also occurs after the middle function.
-        // The earlier groups must not publish any guessed alignment.
+        // The independent shortcut declines, but the run sweep can now
+        // compare the competing tail against the entire first group.
         new[3104] = "pass";
-        assert!(matching_blocks(&old, &new, true, true).is_none());
+        let (display, exact) = matching_blocks(&old, &new, true, true).unwrap();
+        assert_eq!(display, [(1602, 1502, 2)]);
+        assert_eq!(
+            exact.unwrap(),
+            [(1, 1, 1500), (1602, 1502, 2), (1605, 1505, 1400)]
+        );
+    }
+
+    #[test]
+    fn crossing_runs_consume_both_edges_of_the_longest_exact_match() {
+        let rows = |label, runs: [(&'static str, usize); 4]| {
+            let mut lines = vec![label];
+            for (name, count) in runs {
+                lines.resize(lines.len() + count, name);
+            }
+            lines
+        };
+        let old = rows("old", [("p", 1300), ("q", 1100), ("p", 900), ("q", 500)]);
+        let new = rows("work", [("q", 800), ("p", 1150), ("q", 1100), ("p", 950)]);
+        for (a, b, i, j) in [(&old, &new, 151, 801), (&new, &old, 801, 151)] {
+            assert!(matching_blocks(a, b, true, false).is_none());
+            let (display, exact) = matching_blocks(a, b, true, true).unwrap();
+            assert!(display.is_empty());
+            assert_eq!(exact.unwrap(), [(i, j, 3150)]);
+        }
     }
 
     #[test]

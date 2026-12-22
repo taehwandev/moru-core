@@ -150,6 +150,33 @@ class SplitDefinitionTests(unittest.TestCase):
                 self.assertEqual((actual, chosen, missing), (diff, names, gap))
                 self.assertEqual((combined, matcher.called), (reply is valid, reply is not valid))
 
+    def test_crossing_popular_runs_keep_exact_selection_and_replay_bad_hunks(self):
+        p, q = "    pass", "    ..."
+        a = ["def old():"] + [p] * 1300 + [q] * 1100 + [p] * 900 + [q] * 500
+        b = ["def work():"] + [q] * 800 + [p] * 1150 + [q] * 1100 + [p] * 950
+        for old, new, symbol, i, j in ((a, b, "work", 151, 801), (b, a, "old", 801, 151)):
+            args = "p.py", "\n".join(old), "\n".join(new)
+            exact = difflib.SequenceMatcher(None, old, new, autojunk=False)
+            self.assertEqual(exact.get_matching_blocks()[:-1], [(i, j, 3150)])
+            with (patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None)):
+                _, (diff, _, names, gap), _ = packet._packet_change(*args)
+            self.assertEqual((names, gap), ([symbol], False))
+            self.assertEqual(len(diff), len(old) + len(new) + 3)
+            ops = [*diff[:3], ["-", len(old)], ["+", len(new)]]
+            valid = {"line_ops": ops, "definitions": [0], "unindexed": False}
+            for reply in (valid, dict(valid, line_ops=ops[:-1]), None):
+                def respond(_, action, payload):
+                    if action == "normalize-lines":
+                        return {"lines": [old, new], "change": reply}
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond),
+                      patch.object(difflib, "SequenceMatcher", wraps=difflib.SequenceMatcher) as matcher):
+                    _, (actual, _, selected, missing), combined = packet._packet_change(*args)
+                self.assertEqual((actual, selected, missing), (diff, names, gap))
+                self.assertEqual((combined, matcher.called), (reply is valid, reply is not valid))
+
     def test_uneven_repeated_runs_keep_display_and_exact_deletion_boundaries_separate(self):
         a = ["def old():", *(["    pass"] * 650), "    a=1", *(["    pass"] * 1440),
              "    b=2", *(["    pass"] * 3)]
