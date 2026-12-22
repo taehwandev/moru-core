@@ -8,6 +8,53 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_menu_evidence_across_windows_keeps_exclusions_and_late_coverage(self):
+        import verify_checklist
+        # The longest coverage term straddles the first boundary, a second
+        # term straddles the next. Neither term is present in a single part.
+        first = "한" * (16_384 - len("x ") - 4) + "atti"
+        second = "tude" + "🎯" * (65_536 - 7 - 4 - 3) + "poi"
+        for request, text, initial, after, final in (
+            ("drone orbit", first + second + "nter" + "한" * 32000, [True, True], [False, True], [False, False]),
+            ("rocket landing and orbit", first + second + "nted" + "한" * 32000,
+             [False, True], [False, True], [False, True]),
+            ("drone orbit", "한" * 180000 + " pıtch ſwipe",
+             [True, True], [True, True], [True, True]),
+        ):
+            items = [dict(id="x", claim=text, private="unrelated")]
+            with patch.object(verify.NativeProbe, "request", return_value=None):
+                expected = verify.ensure_menu_items(request, items)
+            calls = []
+            observed = "x " + text
+            def send(_, op, payload):
+                self.assertEqual(op, "page-verify-menu-coverage")
+                self.assertLessEqual(len(json.dumps(payload)), 1024 * 1024)
+                self.assertNotIn("unrelated", str(payload))
+                prior = len(calls)
+                if not prior:
+                    self.assertEqual(payload["request"], request)
+                else:
+                    self.assertEqual(payload["eligible"], initial if prior == 1 else after)
+                    self.assertNotIn("request", payload)
+                    self.assertEqual(calls[-1][-7:], payload["observed"][:7])
+                calls.append(payload["observed"])
+                return {"flags": initial if not prior else after if prior == 1 else final}
+            with (patch.object(verify.NativeProbe, "request", side_effect=send),
+                  patch.object(verify_checklist, "re", Mock(search=Mock(side_effect=AssertionError)))):
+                self.assertEqual(verify.ensure_menu_items(request, items), expected)
+            self.assertEqual(calls[0] + "".join(part[7:] for part in calls[1:]), observed)
+            self.assertGreaterEqual(len(calls), 3)
+
+    def test_menu_bad_continuation_restarts_from_the_complete_python_text(self):
+        items = [{"id": "x", "claim": "pitch" + "한" * 180000 + "swipe"}]
+        for bad in (None, {"flags": [True, True]}, {"flags": [False, 0]}, {"flags": [False]}):
+            with patch.object(verify.NativeProbe, "request",
+                              side_effect=[{"flags": [False, True]}, bad]) as send:
+                self.assertEqual(verify.ensure_menu_items("drone orbit", items), items)
+                self.assertEqual(send.call_count, 2)
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            self.assertEqual(verify.ensure_menu_items("x" * 65537, items), items)
+
     def test_long_checklist_keeps_ordered_claims_repeated_items_and_late_failures(self):
         import verify_checklist
         first = {"id": "Loads Clean", "claim": {"z": 1, "a": False}, "evidence": {"text": 0, "code": 1}}
