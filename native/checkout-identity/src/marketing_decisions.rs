@@ -802,6 +802,37 @@ mod tests {
     }
 
     #[test]
+    fn plain_profiles_rank_after_cli_precedence_with_or_without_links() {
+        let project = |data: &Value| probe("marketing-profile-ledger", data);
+        let mut data = json!({"version":6,"prefixes":".|.","url_masks":[2,0],
+            "archetypes":[false,false,true,false,true,true],
+            "markers":[true,true,false,false,false,false,false,false,false,false,false],
+            "evidence":vec![false;12],
+            "ledger":{"defaults":[["1"],["2"],["9"],["3"],["8"]],
+                      "tokens":vec!["7";4096]}});
+        let reply = project(&data).unwrap();
+        assert_eq!(reply["kind"], 4);
+        assert_eq!(reply["selected"], json!([1, 0]));
+        assert_eq!(reply["primary"], 1);
+        assert_eq!(reply["intro"], 0);
+        assert_eq!(reply["signals"], json!([false, false, true, false]));
+        data["url_masks"] = json!([]);
+        data["ledger"]["tokens"][1] = json!("4");
+        let offline = project(&data).unwrap();
+        assert_eq!(offline["selected"], json!([2, 1, 0]));
+        assert_eq!(offline["signals"], json!([true, false, false, false]));
+        data["ledger"]["tokens"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("1"));
+        assert!(project(&data).is_none());
+        data["ledger"] = json!({"defaults":["8"], "tokens":["1","2"]});
+        assert!(project(&data).is_none());
+        data.as_object_mut().unwrap().remove("archetypes");
+        assert_eq!(project(&data).unwrap()["selected"], json!([1, 2, 0]));
+    }
+
+    #[test]
     fn mixed_layout_uses_winning_catalog_before_ranking() {
         let project = |data: &Value| probe("marketing-profile-ledger", data);
         let mut data = json!({"version":6,"prefixes":"#.","url_masks":[2,0],

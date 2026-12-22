@@ -224,6 +224,60 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     self.assertEqual(payload["ledger"], {"defaults": base, "runs": tokens})
                     self.assertNotIn("Private", str(payload))
 
+    def test_plain_profile_combines_catalog_numeric_rank_and_link_exclusions(self):
+        from support import marketing_catalog as catalog
+        tokens = ["١,٢٣٤", *map(str, range(75))]
+        urls = "https://localhost https://private.example"
+        with tempfile.TemporaryDirectory() as tmp:
+            for heading, links, kind in (("Android CLI", urls, 4), ("dashboard", urls, None),
+                                         ("Unity SDK", "", 0)):
+                text = f"{heading} hidden\n|---| " + " ".join(tokens) + "\n" + links
+                root = Path(tmp)
+                with (patch.object(catalog.NativeProbe, "available", return_value=False),
+                      patch.object(catalog.NativeProbe, "request", return_value=None)):
+                    expected = catalog._profile_evidence(root, {}, text, text.lower())
+                base = catalog.ARCHETYPES[expected["archetype"]]["defaults"]["verified_numbers"]
+                numbers = base + [n.replace(",", "") for n in tokens]
+                selected = [numbers.index(n) for n in expected["verified_numbers"]]
+                reply = dict(primary=int(bool(links)), signals=[True, False, bool(links), False],
+                             intro=0, evidence=[False, False], selected=selected, widths=list(map(len, tokens)))
+                if kind is not None:
+                    reply["kind"] = kind
+                for answer in (reply, dict(reply, selected=selected[:-1]), dict(reply, widths=[]),
+                               dict(reply, kind=True), None):
+                    with (patch.object(catalog.NativeProbe, "available", return_value=True),
+                          patch.object(catalog.NativeProbe, "request", return_value=answer) as send,
+                          patch.object(catalog, "_numeric_runs", wraps=catalog._numeric_runs) as scan,
+                          patch.object(catalog, "_local_ledger", wraps=catalog._local_ledger) as local):
+                        actual = catalog._profile_evidence(root, {}, text, text.lower())
+                    send.assert_called_once()
+                    scan.assert_called_once()
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(local.call_count, int(answer is not reply))
+                    packet = send.call_args.args[-1]
+                    self.assertEqual(packet["version"], 6)
+                    self.assertEqual(packet["url_masks"], [2, 0] if links else [])
+                    self.assertEqual(packet["prefixes"], ".|." if links else ".|")
+                    self.assertEqual(packet["ledger"]["runs"], tokens)
+                    self.assertEqual("archetypes" in packet, kind is not None)
+                    self.assertNotIn("private", str(packet))
+                    self.assertNotIn("hidden", str(packet))
+
+    def test_plain_profile_preserves_standalone_ledger_boundaries(self):
+        from support import marketing_catalog as catalog
+        with tempfile.TemporaryDirectory() as tmp:
+            for count in (4096, 4097):
+                text = "Android CLI\n" + "7 " * count + "\nhttps://localhost https://private.example"
+                with (patch.object(catalog.NativeProbe, "available", return_value=True),
+                      patch.object(catalog.NativeProbe, "request", return_value=None) as send):
+                    profile = catalog._profile_evidence(Path(tmp), {}, text, text.lower())
+                self.assertEqual(profile["archetype"], "devtool")
+                self.assertIn("7", profile["verified_numbers"])
+                send.assert_called_once()
+                payload = send.call_args.args[-1]
+                self.assertEqual(payload["version"], 6)
+                self.assertEqual("ledger" in payload, count == 4096)
+
     def test_plain_guide_keeps_first_archetype_and_complete_boundary_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "README.md").write_text("Unity dashboard\nNot for private groups", encoding="utf-8")

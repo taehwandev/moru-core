@@ -303,17 +303,22 @@ def _ledger_input(defaults, runs, *, layout=False):
     return {"defaults": defaults, key: runs}
 
 
-def _layout_ledger(defaults, text, dense):
-    runs = _numeric_runs(text)
+def _layout_ledger(defaults, text, dense, *, plain_runs=None):
+    runs = _numeric_runs(text) if plain_runs is None else plain_runs
     # Mixed layouts bind the numeric inventory only after precedence is settled.
     catalog = None
     if defaults is None:
         catalog = [ARCHETYPES[k]["defaults"]["verified_numbers"] for k in _KINDS]
         if not all(_ledger_fits(row, []) for row in catalog):
             return None, None, dense
-    if (runs or catalog) and (ledger := _ledger_input(catalog[0] if catalog else defaults, runs, layout=True)):
+    # Plain guides share the layout decision but retain the standalone token
+    # budget. Never promote an oversized standalone series to the dense reader.
+    base = catalog[0] if catalog else defaults
+    if (runs or catalog) and (ledger := _ledger_input(base, runs, layout=plain_runs is None)):
         if catalog:
             ledger["defaults"] = catalog
+        if plain_runs is not None:
+            return ledger, None, False
         # A single series can expand past the ordinary layout frame. The
         # existing dense reader independently charges every resulting token.
         dense = dense or len(runs) > 4096 or (
@@ -335,13 +340,17 @@ def _ranked_values(ledger, reply, *, dense=False):
     return _ledger_values(defaults, tokens, reply["selected"])
 
 
-def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
+def _needs_ranking(defaults, runs):
+    return len(defaults) + len(runs) > 60 or any("," in n or _needs_groups(n) or not n.isascii() for n in runs)
+
+
+def _profile_ledger(text: str, defaults: List[str], *, runs=None) -> List[str]:
     if not NativeProbe.available():
         return _local_ledger(defaults, _ledger_tokens(text))
-    runs = _numeric_runs(text)
+    if runs is None:
+        runs = _numeric_runs(text)
     ledger = _ledger_input(defaults, runs)
-    if ledger and (len(defaults) + len(runs) > 60
-                   or any("," in n or _needs_groups(n) or not n.isascii() for n in runs)):
+    if ledger and _needs_ranking(defaults, runs):
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", ledger)
         keys = {"selected", "widths"} if "runs" in ledger else {"selected"}
         if type(reply) is dict and set(reply) == keys:
@@ -497,10 +506,18 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults=None):
     dense = len(lines) > 4096 or len(candidates) > 512
     use_layout = 0 < len(lines) <= 72_000 and (
         offline or len(candidates) == 1 or (bool(candidates) and (dense or lines[0][0] in markup)))
-    project_layout = (len(candidates) <= 16_384 and (use_layout or (not dense and len(candidates) >= 2))
-                      and NativeProbe.available())
     hints = _archetype_signals(lower) if defaults is None else None
     mixed = hints is not None and sum(hints[:5]) > 1
+    # Plain multi-link guides otherwise dispatch separately for precedence,
+    # ranking and URL exclusion. Bind all three to the same winning catalog.
+    plain_runs = None
+    project_layout = (len(candidates) <= 16_384 and (use_layout or (not dense and (mixed or len(candidates) >= 2)))
+                      and NativeProbe.available())
+    if project_layout and not use_layout:
+        plain_runs = _numeric_runs(readme_text)
+        if mixed:
+            # A guide with no link or number only needs classification.
+            project_layout = use_layout = bool(candidates or plain_runs)
     combined = mixed and project_layout and use_layout
     archetype = None
     if hints and not combined:
@@ -510,11 +527,13 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults=None):
         archetype = _content_archetype(hints, choice)
         defaults = ARCHETYPES[archetype]["defaults"]
     base = None if combined else defaults["verified_numbers"]
+    if project_layout and not use_layout and plain_runs and _needs_ranking(base, plain_runs):
+        use_layout = True
     ledger = None
     if use_layout and project_layout:
-        ledger, nums, dense = _layout_ledger(base, readme_text, dense)
+        ledger, nums, dense = _layout_ledger(base, readme_text, dense, plain_runs=plain_runs)
     else:
-        nums = _profile_ledger(readme_text, base)
+        nums = _profile_ledger(readme_text, base, runs=plain_runs)
     if project_layout:
         # Keep project text local. Only numeric tokens and structural signals leave it.
         masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
