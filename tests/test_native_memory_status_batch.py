@@ -365,6 +365,44 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.assertEqual(expected, self.run_cli({"blobs": {"a": self.a["blob"]}, "result": None}))
         self.assertEqual(["b"], self.reads)
 
+    def test_distinct_expectations_on_one_path_share_verified_native_statuses(self):
+        changed = {"source_status":"changed","unverified_sources":["a"],
+                   "warning":"Source evidence changed — verify before use"}
+        old = dict(self.a,blob="c"*40)
+        self.groups = [[self.a], [old], [], [self.a], [old]]*800
+        expected = self.run_cli(None,admitted=False)
+        reply = {"blobs":{"a":self.hashes["a"]}, "result":[self.unchanged,changed]*2}
+        with patch.object(memory,"_source_checks",side_effect=AssertionError("Python replay")):
+            self.assertEqual(expected,self.run_cli(reply))
+        packet, = self.calls
+        self.assertEqual([1]*4,packet["sizes"])
+        self.assertEqual([self.a,old]*2,packet["files"])
+        self.assertEqual([],self.reads)
+        self.assertEqual(expected,self.run_cli(dict(reply,result=[self.unchanged]*4)))
+        self.assertEqual(["a"],self.reads)
+        with patch.object(memory,"_source_status",return_value={"custom":True}) as status:
+            result = self.run_cli(reply)
+        self.assertEqual(len(result), status.call_count)
+        self.assertEqual([],self.calls)
+
+    def test_verified_expectations_keep_file_order_and_independent_warning_lists(self):
+        from support.native_memory_status import NativeMemoryStatus
+
+        old = dict(self.a,blob="d"*40)
+        groups = [[old,self.b],[self.b,old],[self.a],[self.b]]*2
+        pairs = [({"id":str(i),"source_files":g},{}) for i,g in enumerate(groups)]
+        statuses = [memory._source_checks(Path("synthetic"),g,self.hashes.copy()) for g in groups]
+        reply = {"blobs":self.hashes,"result":statuses[:4]}
+        with patch.object(NativeMemory,"_source_profile",return_value=True), \
+             patch.object(NativeProbe,"request",side_effect=[reply]) as probe, \
+             patch.object(memory,"_source_checks",side_effect=AssertionError("Python replay")):
+            result = NativeMemoryStatus.attach_sources(Path.cwd(),pairs,memory._source_status,True)
+        probe.assert_called_once()
+        self.assertEqual([{**row,**s} for (row,_),s in zip(pairs,statuses)],result)
+        result[0]["unverified_sources"].clear()
+        self.assertEqual(["a","b"],result[4]["unverified_sources"])
+        self.assertEqual(["b","a"],result[5]["unverified_sources"])
+
     def test_large_selection_batches_at_most_four_fresh_paths(self):
         self.hashes = {c: c * 40 for c in "abcdef"}
         self.groups = [[{"path": c, "blob": c * 40} for c in row]

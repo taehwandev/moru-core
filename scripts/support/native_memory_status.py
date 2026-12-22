@@ -13,7 +13,7 @@ from support.native_memory import NativeMemory
 from support.native_probe_transport import NativeProbe
 
 
-def _source_groups(pairs, blobs, *, analysis_budget=False):
+def _source_groups(pairs, blobs, *, analysis_budget=False, cli=False):
     groups, pending, probes = [], set(), 0
     first_uncached = False
     for record, _ in pairs:
@@ -34,6 +34,10 @@ def _source_groups(pairs, blobs, *, analysis_budget=False):
             probes += 1
         pending.update(fresh)
         groups.append(files)
+    # The first lookup can also compare other expectations for the same
+    # files. Identical CLI groups keep the ordinary single-record request.
+    if cli and first_uncached and any(group != groups[0] for group in groups[1:]):
+        return groups
     # A single uncached lookup already requires a status request. Reuse
     # that trip for the budget, even if all later rows share the same file.
     return groups if probes >= 2 or (analysis_budget and first_uncached) else []
@@ -52,8 +56,21 @@ def _cli_groups(pairs, start, blobs):
         positions.append(index)
         if len(positions) == 4 or not NativeMemoryStatus._files(files):
             break
-    groups = _source_groups((pairs[i] for i in positions), blobs) if len(positions) > 1 else []
+    groups = _source_groups((pairs[i] for i in positions), blobs, cli=True) if len(positions) > 1 else []
     return positions[:len(groups)], groups
+
+
+def _expectation(files):
+    return tuple((file["path"], file["blob"]) for file in files)
+
+
+def _verified_status(verified, files):
+    if not verified or not NativeMemoryStatus._files(files):
+        return None
+    prior = verified.get(_expectation(files))
+    if prior is not None and "unverified_sources" in prior:
+        return dict(prior, unverified_sources=prior["unverified_sources"].copy())
+    return prior
 
 
 def analysis_charge(size, used, limit):
@@ -137,9 +154,10 @@ class NativeMemoryStatus:
     @staticmethod
     def attach_sources(project, pairs, status, trusted):
         """Bind source evidence to original CLI positions, including repeated paths."""
-        output, blobs, pending = [], {}, {}
+        output, blobs, pending, verified = [], {}, {}, {}
         for index, (record, previous) in enumerate(pairs):
-            if trusted and not pending:
+            evidence = _verified_status(verified, record.get("source_files")) if trusted and not pending else None
+            if trusted and not pending and evidence is None:
                 positions, groups = _cli_groups(pairs, index, blobs)
                 if groups:
                     batch = NativeMemoryStatus._request(project, groups, blobs)
@@ -147,8 +165,12 @@ class NativeMemoryStatus:
                         trusted = False
                     else:
                         pending = dict(zip(positions, batch))
+                        # Only reuse the last validated window within this recall.
+                        # Its resolved blobs cannot change in the per-call cache.
+                        verified = {_expectation(g):s for g,s in zip(groups,batch)}
             # A gap inside a verified window is an ordinary unsourced row.
-            evidence = pending.pop(index, {}) if pending else status(project, record, blobs)
+            if evidence is None:
+                evidence = pending.pop(index, {}) if pending else status(project, record, blobs)
             output.append({**record, **previous, **evidence})
         return output
 

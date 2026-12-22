@@ -332,6 +332,26 @@ mod tests {
     }
 
     #[test]
+    fn cli_groups_compare_each_expected_blob_in_original_source_order() {
+        let old = json!({"path":"a","blob":"old"});
+        let now = json!({"path":"a","blob":"now"});
+        let missing = json!({"path":"b","blob":"expected"});
+        let mut request = payload(
+            json!([old, missing, missing, old, now, missing]),
+            json!({"a":"now","b":""}),
+        );
+        request["sizes"] = json!([2, 2, 1, 1]);
+        let reply = MemoryStatus::evaluate(&request).unwrap();
+        let statuses = reply["result"].as_array().unwrap();
+        assert_eq!(reply["blobs"], json!({}));
+        assert_eq!(statuses[0]["unverified_sources"], json!(["a", "b"]));
+        assert_eq!(statuses[1]["unverified_sources"], json!(["b", "a"]));
+        assert_eq!(statuses[0]["source_status"], "changed");
+        assert_eq!(statuses[2], json!({"source_status":"unchanged"}));
+        assert_eq!(statuses[3]["source_status"], "unavailable");
+    }
+
+    #[test]
     fn analysis_batches_return_only_freshness_for_each_source_group() {
         let files = json!([{"path":"a","blob":"now"},{"path":"a","blob":"old"},
             {"path":"b","blob":"expected"},{"path":"a","blob":"now"}]);
