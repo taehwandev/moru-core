@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 pub(super) fn candidates(mut payload: Value) -> Option<Vec<usize>> {
-    if ["directories", "entries", "ignored_entries"]
+    if ["directories", "entries", "ignored_entries", "filenames"]
         .iter()
         .any(|key| payload.get(*key).is_some())
     {
@@ -41,45 +41,121 @@ fn directory_order(payload: Value) -> Option<Vec<usize>> {
     let Value::Object(mut data) = payload else {
         return None;
     };
+    let filenames = data.remove("filenames");
     if data.len() != 4 {
         return None;
     }
     let dirs: Vec<String> = serde_json::from_value(data.remove("directories")?).ok()?;
     let pruned: HashSet<String> = serde_json::from_value(data.remove("pruned")?).ok()?;
+    if dirs.iter().collect::<HashSet<_>>().len() != dirs.len()
+        || dirs.iter().any(|d| !d.is_empty() && !d.ends_with('/'))
+    {
+        return None;
+    }
+    let allowed: Vec<_> = dirs.iter().map(|dir| admitted(dir, &pruned)).collect();
+    if let Some(names) = filenames {
+        let names: Vec<String> = serde_json::from_value(names).ok()?;
+        let rows: Vec<(usize, usize)> = serde_json::from_value(data.remove("entries")?).ok()?;
+        let ignored: HashSet<(usize, usize)> =
+            serde_json::from_value(data.remove("ignored_entries")?).ok()?;
+        if names.iter().collect::<HashSet<_>>().len() != names.len()
+            || names
+                .iter()
+                .any(|name| name.is_empty() || name.contains('/'))
+            || rows
+                .iter()
+                .chain(&ignored)
+                .any(|&(dir, name)| dir >= dirs.len() || name >= names.len())
+        {
+            return None;
+        }
+        let keep: Vec<_> = names.iter().map(|name| !pruned.contains(name)).collect();
+        let order = (0..rows.len())
+            .filter(|&i| {
+                let (dir, name) = rows[i];
+                allowed[dir] && keep[name] && !ignored.contains(&rows[i])
+            })
+            .collect();
+        return Some(sort_paths(&dirs, order, |i| {
+            let (dir, name) = rows[i];
+            (dir, names[name].as_str())
+        }));
+    }
     let rows: Vec<(usize, String)> = serde_json::from_value(data.remove("entries")?).ok()?;
     let ignored: HashSet<(usize, String)> =
         serde_json::from_value(data.remove("ignored_entries")?).ok()?;
-    if dirs.iter().collect::<HashSet<_>>().len() != dirs.len()
-        || dirs.iter().any(|d| !d.is_empty() && !d.ends_with('/'))
-        || rows
-            .iter()
-            .chain(&ignored)
-            .any(|(slot, name)| *slot >= dirs.len() || name.is_empty() || name.contains('/'))
+    if rows
+        .iter()
+        .chain(&ignored)
+        .any(|(slot, name)| *slot >= dirs.len() || name.is_empty() || name.contains('/'))
     {
         return None;
     }
 
-    let allowed: Vec<_> = dirs.iter().map(|dir| admitted(dir, &pruned)).collect();
-    let mut order: Vec<_> = (0..rows.len())
+    let order = (0..rows.len())
         .filter(|&i| {
             let (slot, name) = &rows[i];
             allowed[*slot] && !pruned.contains(name) && !ignored.contains(&rows[i])
         })
         .collect();
+    Some(sort_paths(&dirs, order, |i| {
+        (rows[i].0, rows[i].1.as_str())
+    }))
+}
+
+fn sort_paths<'a>(
+    dirs: &[String],
+    mut order: Vec<usize>,
+    row: impl Fn(usize) -> (usize, &'a str),
+) -> Vec<usize> {
     // A filename can sort on either side of a subdirectory. Compare the
     // complete byte sequences without expanding repeated prefixes in memory.
     order.sort_by(|&a, &b| {
-        let (i, left) = &rows[a];
-        let (j, right) = &rows[b];
+        let (i, left) = row(a);
+        let (j, right) = row(b);
         if i == j {
             return left.cmp(right);
         }
-        dirs[*i]
+        dirs[i]
             .bytes()
             .chain(left.bytes())
-            .cmp(dirs[*j].bytes().chain(right.bytes()))
+            .cmp(dirs[j].bytes().chain(right.bytes()))
     });
-    Some(order)
+    order
+}
+
+#[test]
+fn shared_names_still_exclude_only_exact_pairs() {
+    use serde_json::json;
+    let data = json!({
+        "directories":["z/","a/","a/b/","scripts/","","a/.wikimap/"],
+        "filenames":["한.md","b.md","b~.md","a.md",".."],
+        "entries":[[0,0],[1,0],[1,1],[1,2],[2,0],[4,3],[3,0],[0,0],[1,0],[5,1],[1,4]],
+        "ignored_entries":[[1,0],[4,0]],
+        "pruned":[".wikimap",".."]
+    });
+    assert_eq!(candidates(data.clone()), Some(vec![5, 2, 4, 3, 0, 7]));
+    for (key, invalid) in [
+        (
+            "filenames",
+            json!(["한.md", "b.md", "b~.md", "한.md", ".."]),
+        ),
+        (
+            "filenames",
+            json!(["한.md", "b.md", "b~.md", "a.md", "..", "x/a.md"]),
+        ),
+        ("filenames", json!(null)),
+        ("entries", json!([[6, 0]])),
+        ("entries", json!([[3, 5]])),
+        ("entries", json!([[1, "한.md"]])),
+        ("ignored_entries", json!([[0, 5]])),
+        ("ignored_entries", json!([[false, 0]])),
+        ("raw_paths", json!([])),
+    ] {
+        let mut bad = data.clone();
+        bad[key] = invalid;
+        assert!(candidates(bad).is_none());
+    }
 }
 
 #[test]

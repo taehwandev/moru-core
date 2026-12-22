@@ -229,8 +229,23 @@ def _candidate_payload(paths, ignored, pruned):
 
     entries = [encode(path) for path in paths]
     exclusions = [encode(path) for path in ignored]
-    return {"directories": list(directories), "entries": entries,
-            "ignored_entries": exclusions, "pruned": payload["pruned"]}
+    packed = {"directories": list(directories), "entries": entries,
+              "ignored_entries": exclusions, "pruned": payload["pruned"]}
+    # Repositories can repeat the same guide names across thousands of modules.
+    # Keep the directory-only form for older probes whenever it still fits.
+    size = sum(map(len, directories)) + sum(len(name) for _, name in chain(entries, exclusions))
+    if size <= 1024 * 1024 and len(json.dumps(packed)) <= 1024 * 1024:
+        return packed
+
+    filenames = {}
+
+    def indexed(rows):
+        return [(slot, filenames.setdefault(name, len(filenames))) for slot, name in rows]
+
+    packed["entries"] = indexed(entries)
+    packed["ignored_entries"] = indexed(exclusions)
+    packed["filenames"] = list(filenames)
+    return packed
 
 
 def _searchable_markdown_paths(root: Path) -> List[tuple[str, Path]]:

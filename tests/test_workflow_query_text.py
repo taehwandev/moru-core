@@ -783,6 +783,40 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                     self.assertEqual([directories[i] + name for i, name in data["entries"]], names)
                     self.assertEqual({directories[i] + name for i, name in data["ignored_entries"]}, ignored)
 
+    def test_shared_filenames_keep_ignored_pairs_and_full_path_order(self):
+        import workflow_search as search
+
+        root = Path("/fixture")
+        leaves = ["작업안내" * 12 + str(i) + ".md" for i in range(16)]
+        names = [f"d{d}/{leaf}" for d in reversed(range(256)) for leaf in leaves]
+        names.extend([names[0], names[1], "scripts/a.md", "../a.md", "d1/.wikimap/a.md",
+                      "a/b.md", "a/b/c.md", "a/b~.md", "a.md"])
+        ignored = set(names[::5]) | {"other/skip.md"}
+        paths = [root / name for name in names]
+        self.assertGreater(len(json.dumps([name.split("/")[-1] for name in names])), 1024 * 1024)
+        order = sorted((i for i, name in enumerate(names)
+                        if name not in ignored and not search._is_excluded_search_doc(name)),
+                       key=names.__getitem__)
+        expected = [(names[i], paths[i]) for i in order]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(search, "iter_project_files", return_value=paths))
+            stack.enter_context(patch.object(search, "git_ignored", return_value=ignored))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for reply in ({"order": order}, None, {"order": order[::-1]},
+                          {"order": order + [0]}, {"order": order[:-1] + [False]}):
+                with (patch.object(search.NativeProbe, "request", return_value=reply) as probe,
+                      patch.object(search, "_is_excluded_search_doc",
+                                   wraps=search._is_excluded_search_doc) as local):
+                    self.assertEqual(search._searchable_markdown_paths(root), expected)
+                self.assertEqual(local.called, reply is None or reply["order"] is not order)
+                probe.assert_called_once()
+                data = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(data)), 1024 * 1024)
+                dirs, files = data["directories"], data["filenames"]
+                self.assertEqual(len(files), len(set(files)))
+                self.assertEqual([dirs[i] + files[j] for i, j in data["entries"]], names)
+                self.assertEqual({dirs[i] + files[j] for i, j in data["ignored_entries"]}, ignored)
+
     def test_ascii_score_transport_and_declined_batch(self):
         import workflow_search as search
 
