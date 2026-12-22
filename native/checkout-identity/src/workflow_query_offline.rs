@@ -628,6 +628,26 @@ mod tests {
     }
 
     #[test]
+    fn decoded_batch_scores_all_documents_before_signed_selection() {
+        let mut payload = json!({
+            "ordered_scores":[-3,0], "facet_slots":[], "limit":-1,
+            "deferred":{"raw":[["one"],2], "expanded":[["private"],1],
+                "partial_fields":true, "rank_partial":true,
+                "fields":[
+                    [0,{"description":"One","markdown":"# One\nprivate"}],
+                    [1,{"description":"","markdown":"---\n# One\n---\n# 한\n## One\nprivate"}]
+                ]}
+        });
+        assert_eq!(
+            json!(super::select(payload.clone()).unwrap()),
+            json!({"ranked":[[0,[]]],"titles":["One","한"],"scores":[12,5]})
+        );
+        // A refused second document cannot publish the first title or score.
+        payload["deferred"]["fields"][1][1]["markdown"] = Value::Null;
+        assert!(super::select(payload).is_none());
+    }
+
+    #[test]
     fn markdown_and_lowered_fields_share_signed_selection() {
         let text = format!("---\n# hidden\n---\n# X\n{}x\n## X", "z".repeat(128 * 1024));
         let mut payload = json!({

@@ -643,8 +643,13 @@ def _extract_offline_batch(batch, scoring):
     fields = _offline_batch_rows(reply, len(batch), scoring, file_backed=False)
     if fields is not None:
         yield from ((rel, row) for (rel, _), row in zip(batch, fields))
-        return
-    yield from ((rel, _python_offline_fields(text)) for rel, text in batch)
+    elif scoring is not None:
+        # A malformed batch owns no rows. Let the bounded ranker extract
+        # and score these same decoded snapshots with their original boosts.
+        # It recovers locally if retention or final selection declines.
+        yield from batch
+    else:
+        yield from ((rel, _python_offline_fields(text)) for rel, text in batch)
 
 
 def _python_offline_fields(text):
