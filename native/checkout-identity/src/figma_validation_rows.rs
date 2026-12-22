@@ -348,7 +348,10 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
     if matches!(
         key,
         "assetCandidates" | "assetInventory" | "components" | "screens" | "colors" | "textStyles"
-    ) || (matches!(key, "gradients" | "componentBlueprints") && column.is_object())
+    ) || (matches!(
+        key,
+        "gradients" | "componentBlueprints" | "implementationInventory"
+    ) && column.is_object())
     {
         return columns::restore(key, column, remaining);
     }
@@ -415,6 +418,45 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn dense_visibility_restores_every_reason_and_declines_dangling_operands() {
+        let mut packet = json!([{"schemaVersion":4},[],{
+            "implementationInventory":{"rendered":["h"],"ids":["h",null,"bad","empty","last"],
+                                       "markers":"1.-nf.10x."},
+            "flowEdges":["last"]
+        }]);
+        let legacy = json!([{"schemaVersion":4},[],{
+            "implementationInventory":[["h"],[["h",[8]],null,[null,null],["bad",false],
+                                              ["empty",[]],["last",[8,0,null]]]],
+            "flowEdges":["last"]
+        }]);
+        let actual = restore(&packet.to_string()).unwrap();
+        let expected = restore(&legacy.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        packet[2]["effects"] = json!(31988);
+        assert!(restore(&packet.to_string()).is_some());
+        packet[2]["effects"] = json!(31989);
+        assert!(restore(&packet.to_string()).is_none());
+        packet[2]["effects"] = json!(0);
+        for bad in [
+            "1.-nf.10x",
+            "1.-nf.10x..",
+            "1.-nf.",
+            "1-nf.10x.",
+            "2.-nf.10x.",
+        ] {
+            packet[2]["implementationInventory"]["markers"] = json!(bad);
+            assert!(restore(&packet.to_string()).is_none());
+        }
+    }
 
     #[test]
     fn blueprint_masks_retain_diagnostic_order_and_report_counts() {

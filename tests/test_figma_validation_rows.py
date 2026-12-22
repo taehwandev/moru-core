@@ -589,6 +589,63 @@ class ValidationRows(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         self.assertEqual(hidden["visibilityReasons"], [large])
 
+    def test_dense_exclusions_preserve_order_overlap_and_leaks_for_both_reports(self):
+        hidden = [{"id": str(i), "reasons": ["private"]} for i in range(12000)]
+        hidden.extend([False, {}, {"id": "bad", "reasons": {}}, {"id": "empty", "reasons": []},
+                       {"id": "last", "reasons": ["ok", "", None]}])
+        data = {"layoutNodes": [], "schemaVersion": 4, "flowEdges": [{"fromNodeId": "last"}],
+                "implementationInventory": {"renderedNodeIds": ["0", "0"], "excludedNodes": hidden}}
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("implementationInventory rendered and excluded node ids overlap: 0", expected)
+        self.assertIn("implementationInventory.excludedNodes[12004].reasons missing", expected)
+        self.assertIn("flowEdges includes excluded source node id: last", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+        self.assertEqual(coverage["layoutNodes"]["excluded"], 12004)
+
+        def reply(command, **kwargs):
+            text = json.loads(kwargs["input"])["layout_text"]
+            self.assertNotIn("private", text)
+            rest, rows, sections = json.loads(text)
+            packet = sections["implementationInventory"]
+            self.assertEqual(packet["markers"], "1." * 12000 + "-nf.10x.")
+            self.assertEqual(packet["ids"], [str(i) for i in range(12000)] + [None, "bad", "empty", "last"])
+            reduced = [{"id": key, "reasons": ["+"]} for key in packet["ids"][:12000]]
+            reduced.extend([None, {"id": None}, {"id": "bad", "reasons": False}, {"id": "empty", "reasons": []},
+                            {"id": "last", "reasons": ["+", "", None]}])
+            restored = dict(rest, layoutNodes=rows, flowEdges=[{"fromNodeId": sections["flowEdges"][0]}],
+                            implementationInventory={"renderedNodeIds": packet["rendered"], "excludedNodes": reduced})
+            self.assertEqual(schema._validate_summary_reference(restored), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(restored), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 4)
+        self.assertEqual(hidden[-1]["reasons"], ["ok", "", None])
+
+    def test_dense_exclusions_charge_rows_and_each_reason_without_clipping_ids(self):
+        hidden = [{"id": "h", "reasons": ["a", "b"]}] * 10000
+        data = {"layoutNodes": [], "effects": [None] * 1999,
+                "implementationInventory": {"renderedNodeIds": ["r"], "excludedNodes": hidden}}
+        self.assertIn("layout_text", _validation_payload(data))
+        hidden[-1] = {"id": "h", "reasons": ["a", "b", "c"]}
+        self.assertIsNone(_validation_payload(data))
+        hidden[-1] = {"id": "h" * 1048576, "reasons": []}
+        self.assertIsNone(_validation_payload(data))
+
     def test_visibility_lists_share_budget_and_keep_empty_or_invalid_reasons(self):
         inventory = {"renderedNodeIds": [], "excludedNodes": [
             {"id": "a", "name": "x" * 1048576, "reasons": []}, {"id": "b", "reasons": {}}, {}]}

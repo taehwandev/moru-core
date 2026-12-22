@@ -468,7 +468,30 @@ def _validation_visibility(rest, rows, sections, remaining):
             return None
     del rest["implementationInventory"]
     sections["implementationInventory"] = [rendered, cells]
+    if cells:
+        text = _summary_text([rest, rows, sections])
+        if text is not None:
+            return text
+        sections["implementationInventory"] = _dense_visibility(rendered, cells)
     return _summary_text([rest, rows, sections]) or _validation_geometry(rest, rows, sections, remaining)
+
+
+def _dense_visibility(rendered, cells):
+    # Each row ends with one marker. Lists also carry one marker per
+    # reason, preserving the same cumulative budget as the row format.
+    ids, markers = [], []
+    for cell in cells:
+        if cell is None:
+            markers.append("-")
+            continue
+        key, widths = cell
+        ids.append(key)
+        if type(widths) is list:
+            markers.extend("x" if n is None else "1" if n else "0" for n in widths)
+            markers.append(".")
+        else:
+            markers.append("n" if widths is None else "f")
+    return {"rendered": rendered, "ids": ids, "markers": "".join(markers)}
 
 
 def _blocked_text(value, *, shared=False):

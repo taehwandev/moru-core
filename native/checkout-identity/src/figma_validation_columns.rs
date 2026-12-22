@@ -50,6 +50,7 @@ pub(super) fn restore(key: &str, column: &Value, remaining: &mut usize) -> Optio
             return dense(&["componentId"], &["structure"], column, remaining).map(Value::Array);
         }
         "gradients" => return gradients(column, remaining),
+        "implementationInventory" => return visibility(column, remaining),
         _ => return None,
     };
     if let Some(cells) = column.as_array() {
@@ -103,6 +104,48 @@ fn dense(
         items.push(row(fields, flags, values, mask.into())?);
     }
     operands.is_empty().then_some(items)
+}
+
+fn visibility(column: &Value, remaining: &mut usize) -> Option<Value> {
+    if column.as_object()?.len() != 3 {
+        return None;
+    }
+    let rendered = column["rendered"].as_array()?;
+    let markers = column["markers"].as_str()?;
+    // A reason marker and a row terminator each cost one observation.
+    *remaining = remaining
+        .checked_sub(rendered.len())?
+        .checked_sub(markers.len())?;
+    let mut ids = column["ids"].as_array()?.iter();
+    let mut excluded = Vec::new();
+    let mut reasons = Vec::new();
+    for marker in markers.bytes() {
+        match marker {
+            b'1' => reasons.push(Value::String("+".into())),
+            b'0' => reasons.push(Value::String(String::new())),
+            b'x' => reasons.push(Value::Null),
+            b'-' if reasons.is_empty() => excluded.push(Value::Null),
+            kind => {
+                let value = match kind {
+                    b'.' => Value::Array(std::mem::take(&mut reasons)),
+                    b'n' if reasons.is_empty() => Value::Null,
+                    b'f' if reasons.is_empty() => Value::Bool(false),
+                    _ => return None,
+                };
+                let mut item = Object::new();
+                item.insert("id".into(), ids.next()?.clone());
+                item.insert("reasons".into(), value);
+                excluded.push(Value::Object(item));
+            }
+        }
+    }
+    if ids.next().is_some() || !reasons.is_empty() {
+        return None;
+    }
+    let mut inventory = Object::new();
+    inventory.insert("renderedNodeIds".into(), Value::Array(rendered.clone()));
+    inventory.insert("excludedNodes".into(), Value::Array(excluded));
+    Some(Value::Object(inventory))
 }
 
 fn gradients(column: &Value, remaining: &mut usize) -> Option<Value> {
