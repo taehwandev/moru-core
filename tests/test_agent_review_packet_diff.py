@@ -12,6 +12,35 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_dense_blank_rows_preserve_the_native_hunk_under_the_reply_limit(self):
+        count = 180000
+        old, new = [[""] * count + [tail] for tail in ("old", "new")]
+        self.assertGreater(len(json.dumps([old, new], separators=(",", ":"))), 1024 * 1024)
+        texts = ["\r" * count + tail for tail in ("old", "new")]
+        diff = list(difflib.unified_diff(old, new, "a/n.txt", "b/n.txt", lineterm=""))
+        reply = {"line_runs": [[["", count], tail] for tail in ("old", "new")],
+                 "change": {"line_ops": [*diff[:3], [" ", 3], ["-", 1], ["+", 1]]}}
+        self.assertLess(len(json.dumps(reply)), 1024)
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                patch.object(packet, "_lines", side_effect=AssertionError("normalization replay")), \
+                patch.object(difflib, "unified_diff", side_effect=AssertionError("diff replay")):
+            self.assertEqual(packet._packet_change("n.txt", *texts), (new, (diff, None, [], False), False))
+            probe.assert_called_once()
+
+    def test_row_runs_reject_mixed_shapes_wrong_totals_and_oversized_expansion(self):
+        texts = ("한\r\n한\r\r", "x\nx")
+        expected = [["한", "한", ""], ["x", "x"]]
+        valid = {"line_runs": [[["한", 2], ""], [["x", 2]]]}
+        invalid = [None, [["x", True]], [["x", 1]], [["x", 10**30]], [["x", 3]],
+                   [["xx", 2]], [["", 2]], [["y", 2]], [[1, 2]], ["x", "\n"], [["x", 2, 3]]]
+        for reply in (valid, {**valid, "lines": expected}, {"line_runs": []},
+                      *({"line_runs": [valid["line_runs"][0], bad]} for bad in invalid)):
+            with patch.object(NativeProbe, "request", return_value=reply), \
+                    patch.object(packet, "_lines", wraps=packet._lines) as local:
+                self.assertEqual(packet._source_lines(*texts), expected)
+                self.assertEqual(local.call_count, 0 if reply is valid else 2)
+
     def test_dense_unicode_survives_the_real_json_budget_with_combined_selection(self):
         shared = "# " + "한😀" * 37440
         old, new = ([shared, "def f():", f"    return {value}"] for value in (1, 2))

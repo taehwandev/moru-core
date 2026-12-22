@@ -106,9 +106,17 @@ impl ReviewPacketAssembly {
             return 125;
         };
         let failure = if args[1] == "write-output" { 1 } else { 125 };
-        let Ok(reply) = serde_json::to_vec(&json!({"schema_version": 1, "result": result})) else {
+        let mut envelope = json!({"schema_version": 1});
+        envelope["result"] = result;
+        let Ok(mut reply) = serde_json::to_vec(&envelope) else {
             return failure;
         };
+        if reply.len() > MAX_MESSAGE && args[1] == "normalize-lines" {
+            let Some(compact) = compact_normalized_rows(envelope) else {
+                return failure;
+            };
+            reply = compact;
+        }
         if reply.len() > MAX_MESSAGE {
             return failure;
         }
@@ -525,6 +533,33 @@ fn decode_review_text(encoded: &str, limit: usize) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+// A pair of CR-delimited snapshots can fit on input while the JSON quotes
+// and separators of the normalized rows alone exceed the response limit.
+// Retry serialization only, preserving the already matched change.
+fn compact_normalized_rows(mut envelope: Value) -> Option<Vec<u8>> {
+    let result = envelope.get_mut("result")?.as_object_mut()?;
+    let mut groups = result.remove("lines")?;
+    for group in groups.as_array_mut()? {
+        let mut rows = std::mem::take(group.as_array_mut()?).into_iter().peekable();
+        let mut runs = Vec::new();
+        while let Some(row) = rows.next() {
+            let mut count = 1usize;
+            while rows.peek() == Some(&row) {
+                rows.next();
+                count += 1;
+            }
+            if count == 1 {
+                runs.push(row);
+            } else {
+                runs.push(Value::Array(vec![row, json!(count)]));
+            }
+        }
+        *group = Value::Array(runs);
+    }
+    result.insert("line_runs".into(), groups);
+    serde_json::to_vec(&envelope).ok()
+}
+
 fn normalize_lines(input: Value) -> Option<Value> {
     let (texts, compact) = match (input.get("texts"), input.get("texts_b64")) {
         (Some(rows), None) => (rows.as_array()?, false),
@@ -617,6 +652,22 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_rows_keep_the_change_and_do_not_cross_snapshot_boundaries() {
+        let rows = json!({"schema_version":1,"result":{
+            "lines":[["a","","","한","한"],["한","b","",""],[]],
+            "change":{"line_ops":["--- a","+++ b"]}
+        }});
+        let bytes = compact_normalized_rows(rows.clone()).unwrap();
+        let compact: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(compact["result"]["change"], rows["result"]["change"]);
+        assert!(compact["result"].get("lines").is_none());
+        assert_eq!(
+            compact["result"]["line_runs"],
+            json!([["a", ["", 2], ["한", 2]], ["한", "b", ["", 2]], []])
+        );
+    }
 
     #[test]
     fn compact_snapshots_match_plain_rows_and_change_selection() {

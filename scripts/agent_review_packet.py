@@ -122,13 +122,40 @@ def _source_lines(*texts):
     return _normalized_rows(texts, None)[0]
 
 
+def _expand_normalized_rows(text, runs):
+    if type(runs) is not list:
+        return None
+    # Charge one separator per row, allowing an unterminated final row.
+    remaining = len(text) + 1
+    rows = []
+    for run in runs:
+        if type(run) is str:
+            line, count = run, 1
+        elif type(run) is list and len(run) == 2 and type(run[1]) is int and run[1] >= 2:
+            line, count = run
+        else:
+            return None
+        if type(line) is not str or "\n" in line or "\r" in line or count > remaining:
+            return None
+        remaining -= (len(line) + 1) * count
+        if remaining < 0:
+            return None
+        rows.extend([line] * count)
+    if bool(rows) != bool(text):
+        return None
+    # Bind even same-size substitutions to the original before consuming
+    # the paired diff. Mixed CRLF, CR and LF each represent one separator.
+    joined = "\n".join(rows) + ("\n" if text.endswith(("\r", "\n")) else "")
+    return rows if joined == text.replace("\r\n", "\n").replace("\r", "\n") else None
+
+
 def _normalized_rows(texts, change):
     request = {"texts": texts}
     if change is not None:
         request["change"] = change
     # A non-BMP scalar takes twelve bytes in the transport's ASCII JSON.
     # An old normalizer requires "texts", so it declines the compact form.
-    if (any(not text.isascii() for text in texts) and NativeProbe.available()
+    if (any(not text.isascii() or "\r" in text for text in texts) and NativeProbe.available()
             and len(json.dumps(request)) > _MAX_BYTES):
         try:
             request["texts_b64"] = [base64.b64encode(text.encode()).rstrip(b"=").decode("ascii")
@@ -137,6 +164,14 @@ def _normalized_rows(texts, change):
             return [_lines(text) for text in texts], None
         del request["texts"]
     reply = NativeProbe.request("--review-packet-probe", "normalize-lines", request)
+    if isinstance(reply, dict) and "line_runs" in reply:
+        groups = reply["line_runs"]
+        if (not set(reply) - {"line_runs", "change"} and type(groups) is list
+                and len(groups) == len(texts)):
+            rows = [_expand_normalized_rows(text, runs) for text, runs in zip(texts, groups)]
+            if all(group is not None for group in rows):
+                return rows, reply.get("change")
+        return [_lines(text) for text in texts], None
     rows = reply.get("lines") if isinstance(reply, dict) else None
     if (isinstance(rows, list) and len(rows) == len(texts)
             and all(isinstance(group, list) and all(isinstance(line, str) for line in group) for group in rows)):
