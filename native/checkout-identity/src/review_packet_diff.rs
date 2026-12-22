@@ -346,15 +346,44 @@ fn aligned_blocks(
     indices: &HashMap<&str, usize>,
     previous: &HashSet<&str>,
 ) -> Option<Blocks> {
-    let left = shared_runs(old, |line| indices.contains_key(line));
-    let right = shared_runs(new, |line| previous.contains(line));
-    if left.len() != right.len() {
-        return None;
+    let mut left = shared_runs(old, |line| indices.contains_key(line));
+    let mut right = shared_runs(new, |line| previous.contains(line));
+    match (left.len(), right.len()) {
+        (1, 2) => split_shared_run(old, &mut left, &right)?,
+        (2, 1) => split_shared_run(new, &mut right, &left)?,
+        (a, b) if a != b => return None,
+        _ => (),
     }
     left.into_iter()
         .zip(right)
         .map(|(a, b)| (old[a.clone()] == new[b.clone()]).then_some((a.start, b.start, a.len())))
         .collect()
+}
+
+// An insertion or deletion of entirely unshared lines can split a single
+// matching run. The longer part bounds every match. A leading part wins
+// ties at the earliest possible positions. A longer trailing part needs
+// a unique end to rule out an earlier occurrence in the continuous run.
+// The caller still verifies both slices in full before using these ranges.
+fn split_shared_run(
+    lines: &[&str],
+    continuous: &mut Vec<std::ops::Range<usize>>,
+    split: &[std::ops::Range<usize>],
+) -> Option<()> {
+    let [first, last] = split else {
+        return None;
+    };
+    let whole = continuous.pop()?;
+    if whole.len() != first.len() + last.len() {
+        return None;
+    }
+    let (end, earlier) = lines[whole.clone()].split_last()?;
+    if first.len() < last.len() && earlier.contains(end) {
+        return None;
+    }
+    let middle = whole.start + first.len();
+    continuous.extend([whole.start..middle, middle..whole.end]);
+    Some(())
 }
 
 fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
@@ -408,8 +437,8 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
                 }
             }
             // Without a seed, SequenceMatcher only extends an equal prefix.
-            // Subsequent runs start after at least one unmatched row on
-            // each side, so they cannot extend a preceding match.
+            // Later runs have an unshared row on at least one side, so
+            // they cannot extend a preceding match.
             if anchored || (left == 0 && start == 0) {
                 display.push((left, start, width));
             }
@@ -539,6 +568,33 @@ mod test {
         request["whole_file"] = json!([0, 4097]);
         request["line_ids"] = json!([[], []]);
         assert!(render(&request).is_none());
+    }
+
+    #[test]
+    fn one_sided_gaps_preserve_definition_matches_beyond_the_pair_budget() {
+        let mut plain = vec!["pass"; 2102];
+        plain[0] = "def";
+        plain[2101] = "end";
+        let mut inserted = plain.clone();
+        inserted.insert(600, "insert");
+        for (old, new, expected) in [
+            (&plain, &inserted, [(0, 0, 600), (600, 601, 1502)]),
+            (&inserted, &plain, [(0, 0, 600), (601, 600, 1502)]),
+        ] {
+            assert!(matching_blocks(old, new, true, false).is_none());
+            let (display, definitions) = matching_blocks(old, new, true, true).unwrap();
+            assert_eq!(display, expected);
+            assert_eq!(definitions.unwrap(), expected);
+        }
+        // Without the final anchor the longer tail can match earlier.
+        plain.pop();
+        inserted.pop();
+        assert!(matching_blocks(&plain, &inserted, true, true).is_none());
+        inserted.remove(600);
+        inserted.insert(1500, "insert");
+        let (display, definitions) = matching_blocks(&plain, &inserted, true, true).unwrap();
+        assert_eq!(display, [(0, 0, 1500)]);
+        assert_eq!(definitions.unwrap(), [(0, 0, 1500), (1500, 1501, 601)]);
     }
 
     #[test]

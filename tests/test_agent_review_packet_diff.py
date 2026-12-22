@@ -44,3 +44,44 @@ class DisplayChangeTests(unittest.TestCase):
                 patch.object(NativeProbe, "request", return_value={"lines": [["a"], ["a"]]}) as probe:
             self.assertIsNone(packet._packet_change("readme.md", "a\r\n", "a\n"))
             probe.assert_called_once()
+
+
+class SplitDefinitionTests(unittest.TestCase):
+    def test_repeated_function_keeps_exact_insert_delete_hunks_and_definition(self):
+        plain = ["def work():", *(["    pass"] * 2100), "    return 0"]
+        inserted = [*plain[:600], "    switch = True", *plain[600:]]
+        for old, new, sign in [(plain, inserted, "+"), (inserted, plain, "-")]:
+            args = ("p.py", "\n".join(old), "\n".join(new))
+            with patch.object(NativeProbe, "available", return_value=False), \
+                    patch.object(NativeProbe, "request", return_value=None):
+                _, (diff, _, names, outside), _ = packet._packet_change(*args)
+            self.assertEqual((names, outside), (["work"], False))
+            self.assertEqual(diff[6], sign + "    switch = True")
+            ops = [*diff[:3], [" ", 3], [sign, 1], [" ", 3]]
+            valid = {"line_ops": ops, "definitions": [0], "unindexed": False}
+            for change in (valid, None, {**valid, "line_ops": ops[:-1]}, {**valid, "definitions": [1]}):
+                def request(_, action, payload):
+                    if action == "normalize-lines":
+                        self.assertEqual(payload["change"]["definition_spans"], [(1, len(new))])
+                        return {"lines": [old, new], "change": change}
+                    return None
+
+                with self.subTest(sign=sign, accepted=change is valid), \
+                        patch.object(NativeProbe, "available", return_value=True), \
+                        patch.object(NativeProbe, "request", side_effect=request) as probe:
+                    _, (actual, _, selected, gap), combined = packet._packet_change(*args)
+                    self.assertEqual((actual, selected, gap), (diff, names, outside))
+                    self.assertEqual(combined, change is valid)
+                    if combined:
+                        probe.assert_called_once()
+
+    def test_longer_unanchored_tail_can_match_an_earlier_position(self):
+        plain = ["def work():", *(["    pass"] * 2100)]
+        inserted = [*plain[:600], "    switch = True", *plain[600:]]
+        matcher = difflib.SequenceMatcher(None, plain, inserted, autojunk=False)
+        self.assertEqual(matcher.get_matching_blocks()[1], (1, 601, 1501))
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None):
+            _, (_, _, names, outside), combined = packet._packet_change(
+                "p.py", "\n".join(plain), "\n".join(inserted))
+        self.assertEqual((names, outside, combined), (["work"], True, False))
