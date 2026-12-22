@@ -13,7 +13,7 @@ from support.native_memory import NativeMemory
 from support.native_probe_transport import NativeProbe
 
 
-def _source_groups(pairs, blobs, *, analysis_budget=False, cli=False):
+def _source_groups(pairs, blobs, *, budgeted=False, cli=False):
     groups, pending, probes = [], set(), 0
     first_uncached = False
     for record, _ in pairs:
@@ -40,7 +40,7 @@ def _source_groups(pairs, blobs, *, analysis_budget=False, cli=False):
         return groups
     # A single uncached lookup already requires a status request. Reuse
     # that trip for the budget, even if all later rows share the same file.
-    return groups if probes >= 2 or (analysis_budget and first_uncached) else []
+    return groups if probes >= 2 or (budgeted and first_uncached) else []
 
 
 def _cli_groups(pairs, start, blobs):
@@ -98,7 +98,7 @@ def fresh_analysis(project, candidates, inputs, status, budget, projected, *, re
         rows = list(islice(current, width))
         if not rows:
             return
-        groups = _source_groups(rows, blobs, analysis_budget=bounded) if bounded or len(rows) > 1 else []
+        groups = _source_groups(rows, blobs, budgeted=bounded) if bounded or len(rows) > 1 else []
         flags = plan = None
         if groups and all(groups):
             if bounded:
@@ -124,7 +124,7 @@ def fresh_analysis(project, candidates, inputs, status, budget, projected, *, re
 def _prepared_window(project, rows, bases, slots, remaining, blobs):
     # A warning can displace a line. Look ahead within one four-path
     # request, but never launch a probe for an entirely cached window.
-    groups = _source_groups(zip(rows, bases), blobs)
+    groups = _source_groups(zip(rows, bases), blobs, budgeted=True)
     if not groups or not any(f["path"] not in blobs for group in groups[:slots] for f in group):
         return None
     plan = (bases[:len(groups)], remaining, slots)
@@ -210,11 +210,11 @@ class NativeMemoryStatus:
                        "files":files,"blobs":cached,"stdin_eof":True,"encoding":"utf-8"}
             if len(groups) > 1:
                 payload["sizes"] = list(map(len, groups))
-                if context is not None:
-                    bases, remaining, slots = context
-                    payload["context"] = {"lengths": list(map(len, bases)), "remaining": remaining}
-                    if slots < len(groups):
-                        payload["context"]["slots"] = slots
+            if context is not None:
+                bases, remaining, slots = context
+                payload["context"] = {"lengths": list(map(len, bases)), "remaining": remaining}
+                if slots < len(groups):
+                    payload["context"]["slots"] = slots
             if unchanged_only:
                 payload["unchanged_only"] = True
             if budget is not None:

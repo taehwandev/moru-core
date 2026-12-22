@@ -640,6 +640,58 @@ class PreparedContextStatusTests(unittest.TestCase):
         self.assertEqual(expected, self.render(None, slots=1))
         self.assertFalse(self.calls)
 
+    def test_single_source_uses_its_lookup_for_the_context_cutoff(self):
+        self.rows, self.bases = self.rows[:1], self.bases[:1]
+        exact = self.limit
+        packet = {"blobs":{"a":"a"*40}, "result":[self.fresh]}
+        for limit in (exact, exact-1):
+            self.limit = limit
+            expected = self.render(None)
+            self.assertEqual(["a"], self.reads)
+            self.assertEqual(limit == exact, bool(expected))
+            self.assertEqual(expected, self.render(packet))
+            self.assertFalse(self.reads)
+            call, = self.calls
+            self.assertNotIn("sizes", call)
+            self.assertEqual({"remaining":limit, "lengths":[len(self.bases[0])]}, call["context"])
+            for bad in (dict(packet,result=self.fresh), dict(packet,result=[None]),
+                        dict(packet,result=[]), dict(packet,result=[self.fresh]*2)):
+                self.assertEqual(expected, self.render(bad))
+                self.assertEqual(["a"], self.reads)
+
+    def test_one_lookup_compares_distinct_expectations_and_charges_plain_alternatives(self):
+        changed, = self.displaced("abcd", "a")
+        del self.rows[1]["source_files"]
+        for row in self.rows[2:]:
+            row["source_files"] = [{"path":"a","blob":"a"*40}]
+        expected = self.render(None, slots=2)
+        self.assertEqual(["a"], self.reads)
+        self.assertEqual(["b","c"], [json.loads(line[2:])["id"] for line in expected[1:]])
+        reply = {"blobs":{"a":"a"*40}, "result":[changed,{},self.fresh]}
+        self.assertEqual(expected, self.render(reply, slots=2))
+        self.assertFalse(self.reads)
+        call, = self.calls
+        self.assertEqual([1,0,1,1], call["sizes"])
+        self.assertEqual(2, call["context"]["slots"])
+        self.assertEqual(["0"*40,"a"*40,"a"*40], [f["blob"] for f in call["files"]])
+        for bad in ([changed,{},changed], [changed,{}], [changed,{},self.fresh,self.fresh]):
+            self.assertEqual(expected, self.render(dict(reply,result=bad), slots=2))
+            self.assertEqual(["a"], self.reads)
+
+    def test_single_interrupted_group_resumes_only_missing_paths(self):
+        self.rows, self.bases = self.rows[:1], self.bases[:1]
+        self.rows[0]["source_files"].append({"path":"b","blob":"b"*40})
+        expected = self.render(None)
+        partial = {"blobs":{"a":"a"*40}, "result":[]}
+        self.assertEqual(expected, self.render(partial))
+        self.assertEqual(["b"], self.reads)
+        with self.assertRaises(UnicodeDecodeError):
+            self.render(dict(partial,decode_error=[255]))
+        self.assertFalse(self.reads)
+        for blobs in ({"b":"b"*40}, {"a":"a"*40,"b":"b"*40}):
+            self.assertEqual(expected, self.render(dict(partial,blobs=blobs)))
+            self.assertEqual(["a","b"], self.reads)
+
     def displaced(self, paths, large):
         self.limit *= 3
         self.rows = [dict(self.rows[0], id=p, body="문"*(self.limit-85) if p in large else "한😄",
