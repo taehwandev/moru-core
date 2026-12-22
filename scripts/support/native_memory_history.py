@@ -93,6 +93,24 @@ def _common_schemas(entries):
     return {"common":common,"rows":rows}
 
 
+def _schema_ranges(entries):
+    """Keep all field codes, including consecutive runs of per-record keys."""
+    rows = []
+    remaining = _MEMORY_PACKET_BYTES
+    for names in entries:
+        ends = []
+        for code in sorted(names):
+            if ends and code == ends[-1]:
+                ends[-1] += 1
+            else:
+                ends.extend((code, code + 1))
+        remaining -= len(json.dumps(ends)) + 2
+        if remaining < 0:
+            return None
+        rows.append(ends)
+    return {"ranges": True, "rows": rows}
+
+
 def _history_positions(records, packed_link):
     """Only unique, nonempty ids can be inferred from one-based row positions."""
     positions = {0: 0}
@@ -153,8 +171,10 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
             if compact is not None and (size := len(json.dumps(compact)) - 2) < schema_bytes:
                 entries, schema_bytes = compact, size
             # Even the smallest dense row requires one byte before base64.
-            if schema_bytes + (4 * len(records) + 2) // 3 > _MEMORY_PACKET_BYTES:
-                compact = _common_schemas(original)
+            for encode_table in (_common_schemas, _schema_ranges):
+                if schema_bytes + (4 * len(records) + 2) // 3 <= _MEMORY_PACKET_BYTES:
+                    break
+                compact = encode_table(original)
                 if compact is not None and (size := len(json.dumps(compact)) - 2) < schema_bytes:
                     entries, schema_bytes = compact, size
     budget = _MEMORY_PACKET_BYTES - schema_bytes

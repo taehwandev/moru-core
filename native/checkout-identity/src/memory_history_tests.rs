@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn field_ranges_check_hidden_rows_and_resolve_only_requested_membership() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "width":1,"columns":"210110003002","fields":[268,99,10,11,12,0,9999999999u64],
+        "schemas":{"ranges":true,"rows":[[0,1,10,12],[10,11,268,10000000000u64],[11,12]]}});
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0,2,6],[2,3,5]]}))
+    );
+    for bad in [
+        json!([]),
+        json!([1]),
+        json!([3, 3]),
+        json!([3, 2]),
+        json!([1, 4, 3, 6]),
+        json!([1, 4, 4, 6]),
+        json!([-1, 3]),
+        json!([true, 3]),
+        json!(null),
+    ] {
+        let mut invalid = packet.clone();
+        invalid["schemas"]["rows"][2] = bad;
+        assert!(run(&invalid).is_none());
+    }
+    for bad in [json!(false), json!(1), json!(null)] {
+        let mut invalid = packet.clone();
+        invalid["schemas"]["ranges"] = bad;
+        assert!(run(&invalid).is_none());
+    }
+    packet["columns"] = json!("210110013002");
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0,2,6],[0,2,6]]}))
+    );
+    packet["fields"][0] = json!(10);
+    assert!(run(&packet).is_none());
+}
+
+#[test]
 fn common_keys_are_projected_once_per_selected_schema_and_checked_on_hidden_rows() {
     let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
         "width":1,"columns":"210110003002","fields":[268,99,10,11],

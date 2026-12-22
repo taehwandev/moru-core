@@ -19,6 +19,56 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_distinct_wide_fields_keep_exact_membership_in_one_history_walk(self):
+        marker = object()
+        rows = []
+        for i in range(6000):
+            row = dict(id=str(i), replaces=str(i-1), status="active", source=None)
+            row.update({f"detail{i}-{n}":marker for n in range(40)})
+            if i % 2:
+                row["body"] = marker
+            rows.append(row)
+        random.Random(801).shuffle(rows)
+        expected = source._history_reference("7", rows)
+        indices = {row["id"]:i for i,row in enumerate(rows)}
+        fields = source._HISTORY_FIELDS
+        positions = [[i for i,key in enumerate(fields) if key in row] for row in expected]
+        reply = {"indices":[indices[row["id"]] for row in expected], "fields":positions}
+        with patch.object(source,"_existing"), patch.object(source,"scan_records",return_value=(rows,0)), \
+             patch.object(NativeProbe,"request",return_value=reply) as probe:
+            with patch.object(source,"_history_reference",side_effect=AssertionError("Python traversal")):
+                actual = source._history(Path("."),"7")
+            self.assertEqual(expected,actual)
+            self.assertEqual(20,len(actual))
+            self.assertEqual(list(expected[0]),list(actual[0]))
+            self.assertIs(marker,actual[0]["body"])
+            self.assertIsNone(actual[0]["source"])
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)),1024*1024)
+            self.assertIs(True,packet["schemas"]["ranges"])
+            width = packet["width"]
+            private = set()
+            for i,row in enumerate(rows):
+                start = (4*i+3)*width
+                slot = int(packet["columns"][start:start+width],16)
+                ends = packet["schemas"]["rows"][slot]
+                self.assertEqual(sorted(set(ends)),ends)
+                self.assertEqual(0,len(ends)%2)
+                keys = {k for a,b in zip(ends[::2], ends[1::2]) for k in range(a,b)}
+                self.assertEqual(len(row),len(keys))
+                self.assertEqual([k for k in fields if k in row],
+                                 [k for k,code in zip(fields,packet["fields"]) if code in keys])
+                private.update(keys.difference(packet["fields"]))
+            self.assertEqual(40*len(rows),len(private))
+            for bad in (None,dict(reply, fields=positions[::-1])):
+                probe.reset_mock()
+                probe.return_value = bad
+                with patch.object(source,"_history_reference",wraps=source._history_reference) as fallback:
+                    self.assertEqual(expected,source._history(Path("."),"7"))
+                    fallback.assert_called_once()
+                probe.assert_called_once()
+
     def test_common_keys_across_distinct_wide_schemas_preserve_hidden_fields_and_original_values(self):
         marker = object()
         common = {f"opaque{i}":marker for i in range(40)}

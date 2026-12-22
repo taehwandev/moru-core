@@ -20,6 +20,7 @@ struct Row<K> {
 enum SchemaEncoding<'a> {
     Inline,
     Common(&'a Value),
+    Ranges,
     Masks(&'a Value),
     Binary(&'a Value),
 }
@@ -363,6 +364,38 @@ impl MemoryHistory {
         Some(Value::Array(result))
     }
 
+    // Sorted half-open intervals encode exact membership. Even very large
+    // gaps or runs never allocate storage proportional to the covered codes.
+    fn range_positions(rows: &[Value], selected: &[usize], fields: &Value) -> Option<Value> {
+        let fields = Self::field_names(fields, Value::as_u64)?;
+        let mut projection = HashMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            let ends = row
+                .as_array()?
+                .iter()
+                .map(Value::as_u64)
+                .collect::<Option<Vec<_>>>()?;
+            if ends.is_empty() || ends.len() % 2 != 0 || ends.windows(2).any(|p| p[0] >= p[1]) {
+                return None;
+            }
+            if selected.contains(&index) {
+                let positions = fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, code)| {
+                        (ends.partition_point(|end| end <= code) % 2 == 1).then_some(i)
+                    })
+                    .collect::<Vec<_>>();
+                projection.insert(index, positions);
+            }
+        }
+        let mut result = Vec::with_capacity(selected.len());
+        for index in selected {
+            result.push(json!(projection.get(index)?));
+        }
+        Some(Value::Array(result))
+    }
+
     fn schema_table(payload: &Value) -> Option<(&[Value], SchemaEncoding<'_>)> {
         match (payload.get("fields"), payload.get("schemas")) {
             (Some(_), Some(Value::Object(table))) if table.len() == 2 => {
@@ -371,6 +404,8 @@ impl MemoryHistory {
                         table.get("rows")?.as_array()?,
                         SchemaEncoding::Common(common),
                     ))
+                } else if table.get("ranges").and_then(Value::as_bool) == Some(true) {
+                    Some((table.get("rows")?.as_array()?, SchemaEncoding::Ranges))
                 } else if let Some(width) = table.get("width") {
                     Some((
                         table.get("rows")?.as_array()?,
@@ -531,6 +566,10 @@ impl MemoryHistory {
                 .collect::<Option<Vec<_>>>()?;
             let expanded;
             let schemas = match encoding {
+                SchemaEncoding::Ranges => {
+                    result["fields"] = Self::range_positions(schemas, &selected, fields)?;
+                    return Some(result);
+                }
                 SchemaEncoding::Common(common) => {
                     result["fields"] = Self::common_positions(common, schemas, &selected, fields)?;
                     return Some(result);
