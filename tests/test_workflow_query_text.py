@@ -61,7 +61,48 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 local.assert_called_once_with(text)
         cost = len(json.dumps(doc))
         self.assertEqual(search._rank_markdown(text, cost), (doc, cost))
+        self.assertIsNone(search._compact_line_order(text.split("\n"), cost - 1))
+        smaller, size = search._rank_markdown(text, cost - 1)
+        self.assertLess(size, cost)
+        self.assertEqual(search._recover_markdown({"description": ""}, smaller)[1:],
+                         search._python_offline_fields(text))
+
+    def test_repeated_markdown_blocks_keep_heading_order_and_restore_failed_rank(self):
+        import workflow_search as search
+
+        group = "".join(f"## h{i}\n" for i in range(128))
+        text = "---\n# hidden\n---\n" + group * 740 + "# Last\n# Last\nbody\n"
+        self.assertGreater(text.count("\n") * 3, search._OFFLINE_BATCH_CHARS)
+        self.assertLess(len(text.encode()), 1024 * 1024)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            path = root / "guide.md"
+            path.write_text(text)
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=[(path.name, path)]))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
+            args = (root, ["h127 h0", "hidden", "last"], ["body"], [], {path.name: -2}, 1)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in expected], [("Last", 11)])
+            valid = {"ranked": [[0, []]], "scores": [11], "titles": ["Last"]}
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for reply in (valid, None, dict(valid, scores=[False], titles=["wrong"])):
+                with (patch.object(search.NativeProbe, "request", side_effect=[
+                        {"scored": [None]}, {"selected": reply}]) as probe,
+                      patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as local):
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+                self.assertEqual(local.call_count, int(reply is not valid))
+                if reply is not valid:
+                    local.assert_called_once_with(text)
+                self.assertEqual([c.args[1] for c in probe.call_args_list], ["extract-offline-files", "select-offline"])
+                doc = probe.call_args.args[2]["deferred"]["fields"][0][1]["markdown"]
+                self.assertEqual("\n".join(doc["blocks"][i] for i in doc["sequence"]), text)
+        cost = len(json.dumps(doc))
+        self.assertEqual(search._rank_markdown(text, cost), (doc, cost))
         self.assertIsNone(search._rank_markdown(text, cost - 1))
+        payload = {"deferred": {"fields": [(i, {"markdown": doc, "description": ""}) for i in range(2)]}}
+        self.assertEqual(search._pool_large_fields(payload, shared=True), [0, 0])
+        self.assertEqual(len(payload["deferred"]["document_pool"]), 1)
 
     def test_compact_order_counts_escapes_and_declines_unrepresentable_rows(self):
         import workflow_search as search

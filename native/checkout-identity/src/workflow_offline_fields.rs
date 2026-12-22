@@ -15,6 +15,11 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
         .map(|text| {
             let row = if let Some(source) = text.as_str() {
                 extract([source])
+            } else if let Some(blocks) = text.get("blocks") {
+                if text.as_object()?.len() != 2 {
+                    return None;
+                }
+                block_fields(blocks, text.get("sequence")?, &mut expanded)?
             } else if let Some(lines) = text.get("lines") {
                 let order = text.get("order")?;
                 if text.as_object()?.len() != 2 {
@@ -83,6 +88,27 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
     }
 }
 
+fn block_fields(blocks: &Value, sequence: &Value, remaining: &mut usize) -> Option<[String; 3]> {
+    let table = blocks.as_array()?;
+    let order = sequence.as_array()?;
+    // Validate the entire borrowed sequence before extraction. Charge
+    // internal line breaks as bytes and one separator between blocks.
+    *remaining = remaining.checked_sub(order.len().checked_sub(1)?)?;
+    let mut used = 0;
+    let mut segments = Vec::with_capacity(order.len());
+    for slot in order {
+        let i = usize::try_from(slot.as_u64()?).ok()?;
+        if i > used {
+            return None;
+        }
+        let block = table.get(i)?.as_str()?;
+        used += usize::from(i == used);
+        *remaining = remaining.checked_sub(block.len())?;
+        segments.push(block);
+    }
+    (used == table.len()).then(|| extract(segments))
+}
+
 fn compact_fields(table: &[&str], codes: &str, remaining: &mut usize) -> Option<[String; 3]> {
     // Printable ASCII ordinals use the same byte budget as flat indices
     // and runs. Check every occurrence, including rows beyond the body cap.
@@ -143,6 +169,36 @@ fn strip(text: &str) -> &str {
 mod tests {
     use super::extract;
     use serde_json::json;
+
+    #[test]
+    fn ordered_blocks_share_markdown_state_and_charge_each_occurrence() {
+        let doc = json!({"blocks":["---\n# skip","---\n\n## A","### B\n## C","# X\n# X\n"],
+                         "sequence":[0,1,2,2,3]});
+        assert_eq!(
+            super::batch(&json!({"texts":[doc]})),
+            Some(json!({"fields":[["X","A B C B C"," # X "]]}))
+        );
+        for bad in [
+            json!([]),
+            json!([1, 0, 2, 3]),
+            json!([0, 1, 2]),
+            json!([0, 1, 2, true]),
+            json!([0, 1, 2, 3, 4]),
+            json!([0, 1, 2, -1]),
+        ] {
+            let mut broken = doc.clone();
+            broken["sequence"] = bad;
+            assert!(super::batch(&json!({"texts":[broken]})).is_none());
+        }
+        let mut mixed = doc;
+        mixed["order"] = json!([0]);
+        assert!(super::batch(&json!({"texts":[mixed]})).is_none());
+        let half = json!({"blocks":["한".repeat(43690) + "x",""],"sequence":[0,0,0,0,1]});
+        let lines = json!({"lines":["한",""],"order":[[0,131072],1]});
+        assert!(super::batch(&json!({"texts":[half,lines]})).is_some());
+        let extra = json!({"blocks":[""],"sequence":[0,0]});
+        assert!(super::batch(&json!({"texts":[lines,half,extra]})).is_none());
+    }
 
     #[test]
     fn compact_order_preserves_state_and_shares_the_expansion_budget_with_runs() {
