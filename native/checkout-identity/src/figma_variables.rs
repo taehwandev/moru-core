@@ -1,7 +1,7 @@
 //! owner: offline Figma variable collections and alias resolution;
 //! allowed imports: sibling paint projection, ordered Python JSON and std collections; forbidden: I/O and providers;
 //! callers/tests: guarded Figma variables probe and variable extraction fixtures.
-use crate::python_json::{Object, PythonJson, Value};
+use crate::python_json::{Number, Object, PythonJson, Value};
 use std::collections::HashMap;
 
 fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
@@ -239,13 +239,66 @@ fn project_rows(
     Some(result)
 }
 
+fn variable_slots(rows: Vec<Value>, collections: usize) -> Option<Vec<Value>> {
+    let parts: [Value; 2] = rows.try_into().ok()?;
+    let [Value::Array(templates), Value::Array(refs)] = parts else {
+        return None;
+    };
+    if templates.is_empty() || templates.len() >= refs.len() || refs.len() + collections > 32000 {
+        return None;
+    }
+    // Precompute paints and ordered raw modes once per template. Resolve
+    // aliases only after every occurrence has its original header back.
+    let mut projected = Vec::with_capacity(templates.len());
+    for template in templates {
+        let fields = template.as_object()?;
+        if fields.len() != 3
+            || !["resolvedType", "variableCollectionId", "valuesByMode"]
+                .iter()
+                .all(|key| fields.contains_key(key))
+        {
+            return None;
+        }
+        let row = variable(&template)?;
+        let bytes = PythonJson::render(&row, false, false)?.len();
+        projected.push((row, bytes));
+    }
+    let mut result = Vec::with_capacity(refs.len());
+    let mut remaining = 1024usize * 1024;
+    let mut next = 0usize;
+    for item in refs {
+        let Value::Array(cells) = item else {
+            return None;
+        };
+        let cells: [Value; 3] = cells.try_into().ok()?;
+        let [id, name, Value::Number(Number::Integer(slot))] = cells else {
+            return None;
+        };
+        let index = slot.parse::<usize>().ok()?;
+        if index > next {
+            return None;
+        }
+        next += usize::from(index == next);
+        let (row, bytes) = projected.get(index)?;
+        remaining = remaining.checked_sub(*bytes)?;
+        result.push(object([
+            ("id", id),
+            ("name", name),
+            ("resolvedType", row["resolvedType"].clone()),
+            ("collectionId", row["collectionId"].clone()),
+            ("valuesByMode", row["valuesByMode"].clone()),
+        ]));
+    }
+    (next == projected.len()).then_some(result)
+}
+
 fn project(input: Value) -> Option<(Vec<Value>, Vec<Value>)> {
     if let Value::Array(packet) = input {
         let packet: [Value; 3] = packet.try_into().ok()?;
         let [Value::String(tag), Value::Array(groups), Value::Array(rows)] = packet else {
             return None;
         };
-        if tag != "variableRows" || groups.len() + rows.len() > 32000 {
+        if !matches!(tag.as_str(), "variableRows" | "variableSlots") || groups.len() > 32000 {
             return None;
         }
         // Preserve all embedded IDs in input order. Lookup applies last-wins
@@ -255,6 +308,13 @@ fn project(input: Value) -> Option<(Vec<Value>, Vec<Value>)> {
             &["id", "name", "modes", "defaultModeId"],
             collection,
         )?;
+        if tag == "variableSlots" {
+            let vars = variable_slots(rows, collections.len())?;
+            return Some((collections, vars));
+        }
+        if collections.len() + rows.len() > 32000 {
+            return None;
+        }
         let vars = project_rows(
             rows,
             &[
@@ -335,6 +395,52 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
     ]);
     let encoded = PythonJson::render(&output, false, false)?;
     Some(serde_json::json!({"variables_json":encoded}))
+}
+
+#[test]
+fn shared_modes_preserve_alias_order_and_bound_expansion() {
+    let header = serde_json::json!({"resolvedType":"COLOR","variableCollectionId":"c",
+        "valuesByMode":{"m":{"type":"VARIABLE_ALIAS","id":"b"}}});
+    let color = serde_json::json!({"resolvedType":"COLOR","variableCollectionId":"c",
+        "valuesByMode":{"d":{"r":0,"g":0,"b":1}}});
+    let groups = serde_json::json!([["c", "Palette", [], "d"]]);
+    let mut data = serde_json::json!([
+        "variableSlots",
+        groups,
+        [
+            [header, color],
+            [
+                ["a", "A", 0],
+                ["b", "Old", 0],
+                ["b", "Blue", 1],
+                ["d", "D", 0]
+            ]
+        ]
+    ]);
+    let rows = serde_json::json!([
+        "variableRows",
+        groups,
+        [
+            ["a", "A", "COLOR", "c", header["valuesByMode"]],
+            ["b", "Old", "COLOR", "c", header["valuesByMode"]],
+            ["b", "Blue", "COLOR", "c", color["valuesByMode"]],
+            ["d", "D", "COLOR", "c", header["valuesByMode"]]
+        ]
+    ]);
+    let expected = parse(&rows.to_string()).unwrap();
+    assert_eq!(parse(&data.to_string()).unwrap(), expected);
+    for bad in [
+        serde_json::json!(1),
+        serde_json::json!(false),
+        serde_json::json!(-1),
+        serde_json::json!(3),
+    ] {
+        data[2][1][0][2] = bad;
+        assert!(parse(&data.to_string()).is_none());
+    }
+    data[2][1][0][2] = serde_json::json!(0);
+    data[2][0][0]["valuesByMode"]["x"] = serde_json::json!("x".repeat(360000));
+    assert!(parse(&data.to_string()).is_none());
 }
 
 #[test]

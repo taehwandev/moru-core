@@ -31,6 +31,57 @@ def graph():
 
 
 class VariableRowsTests(unittest.TestCase):
+    def test_mode_templates_keep_distinct_headers_and_last_target_in_one_graph(self):
+        data = graph()
+        rows = data["meta"]["variables"]
+        for i in range(1200):
+            rows[f"more-{i}"] = dict(rows["0"], id=f"new-{i}", name=f"Ink-{i}")
+        reference = variables._parse_variables_reference
+        expected = reference(data)
+        self.assertEqual(expected["variables"][-1]["valuesByMode"]["m"]["resolvedHex"], "#0000FF")
+        self.assertEqual(expected["variables"][-1]["valuesByMode"]["m"]["aliasName"], "팔레트/Blue")
+        keys = ("id", "name", "resolvedType", "variableCollectionId", "valuesByMode")
+        old = [[row.get(k, {} if k == keys[-1] else "") for k in keys] for row in rows.values()]
+        self.assertIsNone(_summary_text(["variableRows", [], old]))
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-variables")
+            tag, groups, (templates, refs) = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(tag, "variableSlots")
+            self.assertEqual(len(templates), 5)
+            self.assertEqual(len(refs), 3204)
+            self.assertEqual(refs[-1], ["new-1199", "Ink-1199", 0])
+            self.assertEqual(groups[-1][-1], "dark")
+            self.assertEqual([[key, name, *templates[slot].values()] for key, name, slot in refs], old)
+            receipt = {"variables_json": json.dumps(expected, ensure_ascii=False, separators=(",", ":"))}
+            body = json.dumps({"schema_version": 1, "result": receipt}, ensure_ascii=False).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+                patch.object(variables, "_parse_variables_reference", side_effect=AssertionError("Python alias graph")):
+            result = parse_variables(data)
+            self.assertTrue(result == expected)
+            run.assert_called_once()
+        self.assertIsNot(result["variables"][0]["valuesByMode"], result["variables"][-1]["valuesByMode"])
+
+    def test_stale_mode_order_and_graph_identity_replay_original_variables(self):
+        data = graph()
+        expected = variables._parse_variables_reference(data)
+        for field, index in (("id", 1), ("name", -1), ("collectionId", 0), ("resolvedType", -1), ("valuesByMode", -1)):
+            result = dict(expected, variables=list(expected["variables"]))
+            value = result["variables"][index][field]
+            bad = dict(reversed(list(value.items()))) if field == "valuesByMode" else "stale"
+            result["variables"][index] = dict(result["variables"][index], **{field: bad})
+            with patch.object(variables, "_probe", return_value={"variables_json": json.dumps(result)}), \
+                    patch.object(variables, "_parse_variables_reference", wraps=variables._parse_variables_reference) as local:
+                self.assertTrue(parse_variables(data) == expected)
+                local.assert_called_once()
+        data["meta"]["variables"]["0"]["valuesByMode"] = None
+        with patch.object(variables, "_probe", return_value=None), self.assertRaises(AttributeError):
+            parse_variables(data)
+
     def test_shared_unresolved_paths_are_mode_specific_and_preserve_each_alias(self):
         def alias(key):
             return {"type": "VARIABLE_ALIAS", "id": key}

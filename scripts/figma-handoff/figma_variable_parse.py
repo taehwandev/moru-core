@@ -9,6 +9,26 @@ from figma_util import _color_dict_to_hex
 __all__ = ["parse_variables"]
 
 
+def _ordered_variables(projected, parsed):
+    for source, row in zip(projected["variableCollections"].values(), parsed["collections"]):
+        if any(row.get(key) != source.get(key, "") for key in ("id", "name", "defaultModeId")):
+            return False
+    for source, row in zip(projected["variables"].values(), parsed["variables"]):
+        modes = source.get("valuesByMode", {})
+        values = row.get("valuesByMode")
+        if (any(row.get(key) != source.get(key, "") for key in ("id", "name", "resolvedType"))
+                or row.get("collectionId") != source.get("variableCollectionId", "")
+                or type(modes) is not dict or type(values) is not dict or list(modes) != list(values)):
+            return False
+        for mode, value in modes.items():
+            if type(value) is dict and value.get("type") == "VARIABLE_ALIAS":
+                alias = values[mode]
+                if (type(alias) is not dict or alias.get("aliasId") != value.get("id", "")
+                        or alias.get("alias") != value.get("id", "")):
+                    return False
+    return True
+
+
 def parse_variables(variables: dict[str, Any]) -> dict[str, Any]:
     if type(variables) is dict and variables:
         # Only the values of these two maps participate in extraction. Preserve
@@ -42,7 +62,8 @@ def parse_variables(variables: dict[str, Any]) -> dict[str, Any]:
                 if (type(parsed) is dict and list(parsed) == ["collections", "variables"]
                         and all(type(rows) is list and all(type(row) is dict for row in rows)
                                 for rows in parsed.values())
-                        and (expected_counts is None or tuple(map(len, parsed.values())) == expected_counts)):
+                        and (expected_counts is None or (tuple(map(len, parsed.values())) == expected_counts
+                             and _ordered_variables(projected, parsed)))):
                     return parsed
     return _parse_variables_reference(variables)
 

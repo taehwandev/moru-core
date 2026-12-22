@@ -712,7 +712,20 @@ def _variable_text(value):
         rows.append([row.get("id", ""), row.get("name", ""), row.get("resolvedType", ""),
                      row.get("variableCollectionId", ""), row.get("valuesByMode", {})])
     # An array is rejected by object-only readers, avoiding a false empty result.
-    return _summary_text(["variableRows", groups, rows])
+    text = _summary_text(["variableRows", groups, rows])
+    if text is not None or len(rows) < 2 or len(rows) * 4 > 32000:
+        return text
+    # The embedded ID and name are occurrence fields. Share the remaining
+    # ordered modes without coalescing duplicates or breaking alias chains.
+    shared = _intern_templates([
+        {"resolvedType": kind, "variableCollectionId": collection, "valuesByMode": modes}
+        for _, _, kind, collection, modes in rows
+    ], charge_repeats=True)
+    if shared is None:
+        return None
+    templates, order = shared
+    refs = [[row[0], row[1], slot] for row, slot in zip(rows, order)]
+    return _summary_text(["variableSlots", groups, [templates, refs]])
 
 
 def _catalog_text(value):
