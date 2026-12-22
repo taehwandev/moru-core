@@ -29,6 +29,78 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_candidate_report_bounds_visible_rows_without_layout_pressure(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        def rows(n, **fields):
+            return [dict(fields, id=str(i), name=str(i), count=i, usageCount=i) for i in range(n)]
+
+        sources = ["첫", "B", "C", "private-source"]
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"), screens=[], flowEdges=[],
+                       layoutMetrics={"z": rows(8500, value=-0.0), "a": rows(2, value=1.5), "empty": []},
+                       colors=rows(2000, hex="#012", sources=sources, boundVariableIds=["id", "private-var"]),
+                       gradients=rows(300, type="LINEAR", sources=sources),
+                       textStyles=rows(21, samples=sources), textRuns=rows(125, nodeId="hi", text="하\n🙂"),
+                       effects=rows(200, type="LAYER_BLUR", sources=sources),
+                       assetInventory=rows(4700, type="VECTOR", nameUnclear=True),
+                       assetCandidates=rows(8500, nearestComponentName="구성"), warnings=["last"])
+        summary["assetCandidates"][50] = None
+        self.assertIsNone(_summary_text({"summary": summary, "markdown_only": True}))
+        candidates, layout = md._markdown_candidates_reference, md._markdown_layout_reference
+        expected = md._render_sections(summary, layout=layout(summary))
+        receipt = dict(layout_rows=[], display_rows=[20, 20, 20, 60, 20, 60, 50, 10, 2, 0],
+                       markdown_candidates=candidates(summary), markdown_layout=layout(summary))
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private-", text)
+            packet = json.loads(text)
+            self.assertEqual(packet["display_totals"], [2000, 300, 21, 125, 200, 4700, 8500, 8500, 2, 0])
+            view = packet["markdown_view"]
+            self.assertEqual(len(view["assetCandidates"]), 50)
+            self.assertEqual(list(map(len, view["layoutMetrics"].values())), [10, 2, 0])
+            self.assertEqual(candidates(view), receipt["markdown_candidates"])
+            self.assertEqual(layout(view), receipt["markdown_layout"])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_markdown_candidates_reference", side_effect=AssertionError("Python candidates")), \
+             patch.object(md, "_markdown_layout_reference", side_effect=AssertionError("Python layout")):
+            self.assertEqual(render_markdown(summary), expected)
+            self.assertEqual(md._render_sections(summary), expected)
+            self.assertEqual(run.call_count, 2)
+        for change in (dict(display_rows=receipt["display_rows"][:-1] + [False]),
+                       dict(display_rows=receipt["display_rows"][:-1]),
+                       dict(markdown_candidates=receipt["markdown_candidates"][:-1]),
+                       dict(markdown_layout=[line.replace("- `49` ", "- `50` ") for line in receipt["markdown_layout"]]),
+                       dict(markdown_layout=[line.replace("- z:", "- a:") for line in receipt["markdown_layout"]])):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=dict(receipt, **change)):
+                self.assertEqual(md._render_sections(summary), expected)
+
+    def test_candidate_report_declines_overflow_and_preserves_bad_visible_rows(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"), screens=[], flowEdges=[],
+                       colors=[], textStyles=[], layoutMetrics={"a": [dict(value=2, count=10)] * 31951},
+                       assetCandidates=[dict(id="ok")] * 50, warnings=[])
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            self.assertEqual(md._dense_sections(summary), {})
+            send.assert_not_called()
+            summary["layoutMetrics"]["a"].pop()
+            summary["assetCandidates"][49] = {}
+            with self.assertRaises(KeyError):
+                md._render_sections(summary)
+            self.assertEqual(send.call_args.args[1]["display_totals"][-1], 31950)
+
     def test_screen_report_keeps_paths_local_and_distinguishes_signed_dimensions(self):
         import subprocess
         from unittest.mock import patch

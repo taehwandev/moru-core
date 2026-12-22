@@ -202,6 +202,45 @@ fn worklist_view(view: &mut Object, packet: &PythonValue) -> Option<Vec<usize>> 
     Some(sizes)
 }
 
+// A sparse layout can still have thousands of distinct measurements or
+// candidate rows. Charge their original counts and require every display row.
+fn display_rows(view: &Object, totals: &PythonValue) -> Option<Vec<usize>> {
+    let groups = [
+        ("colors", 20),
+        ("gradients", 20),
+        ("textStyles", 20),
+        ("textRuns", 60),
+        ("effects", 20),
+        ("assetInventory", 60),
+        ("assetCandidates", 50),
+    ];
+    let mut counts = totals.as_array()?.iter();
+    let mut remaining = 32000usize;
+    let mut cuts = Vec::new();
+    let mut truncated = false;
+    let mut check = |rows: Option<&PythonValue>, limit: usize| -> Option<()> {
+        let n = usize::try_from(scalar(counts.next()?)?.as_u64()?).ok()?;
+        remaining = remaining.checked_sub(n)?;
+        let visible = match rows {
+            Some(rows) => rows.as_array()?.len(),
+            None => 0,
+        };
+        if visible != n.min(limit) {
+            return None;
+        }
+        truncated |= n > visible;
+        cuts.push(visible);
+        Some(())
+    };
+    for (key, cap) in groups {
+        check(view.get(key), cap)?;
+    }
+    for (_, rows) in view.get("layoutMetrics")?.as_object()?.iter() {
+        check(Some(rows), 10)?;
+    }
+    (truncated && counts.next().is_none()).then_some(cuts)
+}
+
 fn markdown_view(input: &PythonValue) -> Option<Value> {
     let mut view = input.get("markdown_view")?.as_object()?.clone();
     let flags = input.get("visibility")?.as_str()?;
@@ -211,6 +250,10 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
     let prototype = input.get("prototype");
     let styles = input.get("style_groups");
     let screens = input.get("screen_groups");
+    let display = match input.get("display_totals") {
+        Some(totals) => Some(display_rows(&view, totals)?),
+        None => None,
+    };
     let variable_total = match input.get("variable_total") {
         Some(count) => {
             let count = usize::try_from(scalar(count)?.as_u64()?).ok()?;
@@ -239,6 +282,7 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
             + usize::from(prototype.is_some())
             + usize::from(styles.is_some())
             + usize::from(screens.is_some())
+            + usize::from(display.is_some())
         || view.get("layoutNodes").is_some()
         || flags.len() > 32000
         || (flags.is_empty()
@@ -246,7 +290,8 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
             && worklist.is_none()
             && prototype.is_none()
             && styles.is_none()
-            && screens.is_none())
+            && screens.is_none()
+            && display.is_none())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
     {
         return None;
@@ -280,6 +325,12 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
         None => None,
     };
     let mut result = markdown_only(&PythonValue::Object(view), variable_total, Some(input))?;
+    if let Some(cuts) = display {
+        if !result["markdown_candidates"].is_array() || !result["markdown_layout"].is_array() {
+            return None;
+        }
+        result["display_rows"] = json!(cuts);
+    }
     if ((prototype.is_some() || screens.is_some()) && !result["markdown_overview"].is_array())
         || (styles.is_some() && !result["markdown_tokens"].is_array())
     {
@@ -412,6 +463,35 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn candidate_and_metric_windows_require_ordered_visible_prefixes() {
+    let mut packet = json!({"markdown_view":{"warnings":[],"colors":[],"textStyles":[],
+        "assetCandidates":vec![json!({"id":"x"});50],
+        "layoutMetrics":{"z":vec![json!({"value":4,"count":1});10],"a":[]}},
+        "visibility":"","samples":{},"display_totals":[0,0,0,0,0,0,10000,22000,0]});
+    let result = prepare(&packet.to_string(), true).unwrap();
+    assert_eq!(result["display_rows"], json!([0, 0, 0, 0, 0, 0, 50, 10, 0]));
+    assert_eq!(
+        result["markdown_layout"][3]
+            .as_str()
+            .unwrap()
+            .matches("4(1)")
+            .count(),
+        10
+    );
+    for counts in [
+        json!([0, 0, 0, 0, 0, 0, 10000, 22001, 0]),
+        json!([0, 0, 0, 0, 0, 0, 10000, 0, 22000]),
+        json!([0, 0, 0, 0, 0, 0, 49, 22000, 0]),
+        json!([0, 0, 0, 0, 0, 0, 10000, 22000]),
+        json!([0, 0, 0, 0, 0, 0, 10000, 22000, 0, 0]),
+        json!([false, 0, 0, 0, 0, 0, 10000, 22000, 0]),
+    ] {
+        packet["display_totals"] = counts;
+        assert!(prepare(&packet.to_string(), true).is_none());
+    }
 }
 
 #[test]

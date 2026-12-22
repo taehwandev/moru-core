@@ -721,6 +721,75 @@ def _bind_screens(lines, screens, preview):
     return bound + lines[end:]
 
 
+_DISPLAY_LIMITS = {"colors": 20, "gradients": 20, "textStyles": 20, "textRuns": 60,
+                   "effects": 20, "assetInventory": 60, "assetCandidates": 50}
+
+
+def _display_totals(summary, metrics):
+    groups = [summary.get(key, []) for key in _DISPLAY_LIMITS]
+    if any(type(rows) is not list for rows in groups):
+        return None
+    if (all(len(rows) <= cap for rows, cap in zip(groups, _DISPLAY_LIMITS.values()))
+            and all(len(rows) <= 10 for rows in metrics.values())):
+        return None
+    totals = list(map(len, groups))
+    totals.extend(map(len, metrics.values()))
+    return totals if sum(totals) <= 32000 else None
+
+
+def _trim_sources(view):
+    for key, limits in (("colors", {"sources": 3, "boundVariableNames": 1, "boundVariableIds": 1}),
+                        ("gradients", {"sources": 3}), ("effects", {"sources": 2}), ("textStyles", {"samples": 2})):
+        for index, row in enumerate(view.get(key, [])):
+            if type(row) is dict:
+                fields = {k: row[k][:n] for k, n in limits.items() if type(row.get(k)) in (list, str)}
+                view[key][index] = {**row, **fields}
+
+
+def _display_sections(receipt, view):
+    cuts = receipt.get("display_rows")
+    expected = [len(view.get(k, [])) for k in _DISPLAY_LIMITS]
+    expected.extend(map(len, view["layoutMetrics"].values()))
+    if type(cuts) is not list or any(type(n) is not int for n in cuts) or cuts != expected:
+        return {}
+    sections = _checked_sections({k: v for k, v in receipt.items() if k not in ("layout_rows", "display_rows")})
+    return sections if _matches_display(sections, view) else {}
+
+
+def _matches_display(sections, view):
+    candidates = sections.get("candidates", [])
+    layout = sections.get("layout", [])
+    titles = ("Rendered Color Candidates (usage order)", "Gradient Candidates (rendered nodes only)",
+              "Text Style Candidates (usage order)", "Text Override Runs", "Effect Candidates",
+              "Unique Icon Inventory (deduplication — avoid duplicate implementations)", "Rendered Asset Candidates")
+    for i, (key, title) in enumerate(zip(_DISPLAY_LIMITS, titles)):
+        lines = layout if key in ("assetInventory", "assetCandidates") else candidates
+        header = "## " + title
+        if lines.count(header) != 1:
+            return False
+        start = lines.index(header) + 2
+        rows = view.get(key, [])
+        end = start + max(1, len(rows))
+        if end > len(lines) or (not rows and lines[start:end] != ["- None"]):
+            return False
+        if key == "effects":
+            if end != len(lines):
+                return False
+        elif lines[end:end + 2] != ["", "## " + (titles[i + 1] if i + 1 < len(titles)
+                                                   else "Platform-neutral Implementation Checklist")]:
+            return False
+        field = {"colors": "hex", "textRuns": "nodeId", "assetCandidates": "id"}.get(key)
+        for line, row in zip(lines[start:end], rows):
+            if type(row) is not dict or not line.startswith("- "):
+                return False
+            if field and (field not in row or not line.startswith(f"- `{row[field]}` ")):
+                return False
+    metrics = view["layoutMetrics"]
+    end = 3 + max(1, len(metrics))
+    return (layout[end:end + 2] == ["", "## Rendered Layout Nodes (implementation allowlist)"]
+            and all(line.startswith(f"- {key}: ") for line, key in zip(layout[3:end], metrics)))
+
+
 def _dense_sections(summary):
     """Project only the display operands of oversized reports."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
@@ -731,12 +800,19 @@ def _dense_sections(summary):
     styles = _style_preview(summary)
     screens = _screen_preview(summary.get("screens"))
     nodes = summary.get("layoutNodes", [])
-    if (type(nodes) is not list or len(nodes) > 32000
+    metrics = summary.get("layoutMetrics")
+    if (type(metrics) is not dict or len(metrics) > 32000
+            or any(type(values) is not list for values in metrics.values())
+            or type(nodes) is not list or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes)
-            or (preview is None and worklist is None and prototype is None and styles is None and screens is None
-                and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
             or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
         return {}
+    totals = None
+    if (preview is None and worklist is None and prototype is None and styles is None and screens is None
+            and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000)):
+        totals = _display_totals(summary, metrics)
+        if totals is None:
+            return {}
     from figma_summary_validate import _probe
 
     if _probe is None:
@@ -752,19 +828,16 @@ def _dense_sections(summary):
     view = {k: summary[k] for k in (
         "meta", "screens", "implementationInventory", "flowEdges", "flowInteractions", "designTokens",
         "referencedStyles", "warnings") if k in summary}
-    metrics = summary.get("layoutMetrics")
-    if (type(metrics) is not dict or len(metrics) > 32000
-            or any(type(values) is not list for values in metrics.values())):
-        return {}
     view["layoutMetrics"] = {key: values[:10] for key, values in metrics.items()}
-    for key, limit in (("components", 60), ("componentBlueprints", 8), ("colors", 20), ("gradients", 20),
-                       ("textStyles", 20), ("textRuns", 60), ("effects", 20), ("assetInventory", 60),
-                       ("assetCandidates", 50)):
+    for key, limit in (("components", 60), ("componentBlueprints", 8), *_DISPLAY_LIMITS.items()):
         if key in summary:
             if type(summary[key]) is not list:
                 return {}
             view[key] = summary[key][:limit]
     packet = {"markdown_view": view, "visibility": flags, "samples": samples}
+    if totals is not None:
+        packet["display_totals"] = totals
+        _trim_sources(view)
     if screens is not None:
         packet["screen_groups"], view["screens"] = screens
     if prototype is not None:
@@ -798,7 +871,8 @@ def _dense_sections(summary):
                 or sizes != [len(worklist[1]), *(len(row["structure"]) for row in worklist[2])]):
             return {}
         receipt = {k: v for k, v in receipt.items() if k != "component_rows"}
-    sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    sections = (_display_sections(receipt, view) if totals is not None
+                else _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"}))
     if screens is not None and "overview" in sections:
         overview = _bind_screens(sections.pop("overview"), summary["screens"], screens)
         if overview is not None:
