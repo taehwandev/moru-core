@@ -14,6 +14,65 @@ from figma_interaction_analysis import _summarize_flow_interactions_reference
 
 
 class PrototypeSelectionTests(unittest.TestCase):
+    def test_dense_edges_keep_aliases_and_restore_actions_without_replaying_visibility(self):
+        action = {"destinationId": "3-4", "private": "raw action"}
+        nodes = [{"id": "1-2", "name": "Open", "interactions": [{"actions": [action]}]}]
+        names = {"3:4": "홈", "3-4": "raw"}
+        rendered = {"1:2", "٣:４"}
+        sources = ["1-2", "1%3A2", "hidden", "٣-４", "1-2"]
+        edges = [{"fromNodeId": sources[i % 5], "extra": [i, "private"],
+                  **({} if i % 5 == 2 else {"toNodeId": "3-4" if i % 2 else "3:4"})} for i in range(32000)]
+        args = nodes, edges, names, rendered
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = summary._flow_links(*args)
+        self.assertEqual(len(expected[1]), 25600)
+        fields = {k: v for k, v in expected[0][0].items()
+                  if k not in ("fromName", "toName", "rawTrigger", "rawAction")}
+        rows = [[[0, 1, 1], fields]]
+        mask = "11011" * 6400
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-projection")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private", text)
+            kind, (indexed, ids, visible) = json.loads(text)
+            self.assertEqual(kind, "prototype-selection")
+            self.assertIn("indexed", indexed)
+            self.assertEqual(set(visible), rendered)
+            self.assertEqual(ids["sources"], sources[:4])
+            self.assertTrue(ids["order"] == "00000001000200030000" * 6400)
+            result = {"result_json": json.dumps(["prototype-indexed", rows, mask])}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(summary, "normalize_node_id", side_effect=AssertionError("edge replay")), \
+             patch.object(summary, "summarize_flow_interactions", side_effect=AssertionError("action replay")):
+            actual = summary._flow_links(*args)
+        run.assert_called_once()
+        self.assertTrue(actual == expected)
+        self.assertIs(actual[0][0]["rawAction"], action)
+        self.assertIs(actual[1][-1]["extra"], edges[-1]["extra"])
+        inconsistent = mask[:-1] + "0"
+        with patch.object(summary, "bundle_projection", return_value=["prototype-indexed", rows, inconsistent]), \
+             patch.object(summary, "summarize_flow_interactions", side_effect=AssertionError("lost actions")):
+            self.assertTrue(summary._flow_links(*args) == expected)
+
+    def test_large_source_index_declines_non_strings_and_over_limit_edges(self):
+        from figma_native_probe import _compact_bundle_text
+
+        edges = [{"fromNodeId": "1-2"}] * 32000
+        packet = ["prototype-links", [[], edges, {}, ["1:2"]]]
+        self.assertIsNotNone(_compact_bundle_text(packet))
+        edges.append(edges[0])
+        self.assertIsNone(_compact_bundle_text(packet))
+        edges.pop()
+        edges[-1] = {"fromNodeId": 1}
+        self.assertIsNone(_compact_bundle_text(packet))
+        edges[:] = [{"fromNodeId": str(i)} for i in range(32000)]
+        self.assertIsNone(_compact_bundle_text(packet))
+
     def test_standalone_repeated_actions_use_one_plan_and_keep_raw_objects(self):
         trigger = {"type": "CLICK", "condition": "x" * 1100000}
         actions = [{"destinationId": "3-4", "tag": n, "transition": {"duration": 125}}

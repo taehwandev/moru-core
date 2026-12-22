@@ -251,9 +251,18 @@ def _selected_links(rows, mask, edges, names):
     ):
         linked = [{**row, "toName": names.get(row["toNodeId"], "")} for row in rows]
     if type(mask) is str and len(mask) == len(edges) and set(mask) <= {"0", "1"}:
-        selected = [edge for edge, bit in zip(edges, mask) if bit == "1"]
-        if all(type(edge) is dict and "toNodeId" in edge for edge in selected):
-            visible = [{**edge, "toName": names.get(edge["toNodeId"], "")} for edge in selected]
+        decisions, selected = {}, []
+        for edge, bit in zip(edges, mask):
+            if type(edge) is not dict:
+                return linked, None
+            source = edge.get("fromNodeId", "")
+            if type(source) is not str or decisions.setdefault(source, bit) != bit:
+                return linked, None
+            if bit == "1":
+                if "toNodeId" not in edge:
+                    return linked, None
+                selected.append(edge)
+        visible = [{**edge, "toName": names.get(edge["toNodeId"], "")} for edge in selected]
     return linked, visible
 
 

@@ -1166,7 +1166,23 @@ def _compact_bundle_text(value):
         if text is not None:
             return text
         packet[0] = _indexed_prototype_sources(nodes)
-        return _summary_text(["prototype-selection", packet]) if packet[0] is not None else None
+        if packet[0] is None:
+            return None
+        text = _summary_text(["prototype-selection", packet])
+        if text is not None or not ids:
+            return text
+        # Intern exact source spellings. Rust normalizes the IDs and tests
+        # visibility before expanding the original edge order.
+        sources, order = {}, bytearray()
+        for source in ids:
+            if type(source) is not str:
+                return None
+            slot = sources.setdefault(source, len(sources))
+            order.extend(slot.to_bytes(2, "big"))
+        if len(sources) == len(ids):
+            return None
+        packet[1] = {"sources": list(sources), "order": order.hex()}
+        return _summary_text(["prototype-selection", packet])
     return _coverage_text(kind, payload)
 
 
