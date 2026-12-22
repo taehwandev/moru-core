@@ -237,16 +237,35 @@ def _pack_identifier_chunks(candidate, *, linked=True):
                     chunks[chunk] = len(chunks)
                 refs.append(chunks[chunk])
             cells[index] = refs
-    table = list(chunks)
+    table = _chunk_table(list(chunks), candidate["records"])
+    if table is not None:
+        candidate["id_chunks"] = table
+        return True
+    # Large dictionaries make decimal indices expensive even when every
+    # piece is shared. Use the smallest whole byte width implied by the
+    # dictionary, keeping the same reference and scalar expansion limits.
+    width = max(1, ((len(chunks) - 1).bit_length() + 7) // 8)
+    for cells in candidate["records"]:
+        for index in ((0, 2) if linked else (0,)):
+            if cells[index] is not None:
+                raw = bytearray()
+                for slot in cells[index]:
+                    raw.extend(slot.to_bytes(width, "big"))
+                cells[index] = base64.b64encode(raw).rstrip(b"=").decode("ascii")
+    table = _chunk_table(list(chunks), candidate["records"])
+    if table is None:
+        return False
+    candidate["id_chunks"] = {"binary": table}
+    return True
+
+
+def _chunk_table(table, records):
     # Distinct non-BMP pieces can cost twelve ASCII bytes per scalar.
     # Preserve boundaries exactly, without applying lexical fragmentation.
-    budget = _MEMORY_PACKET_BYTES - len(json.dumps(candidate["records"]))
-    if len(json.dumps(table)) > budget:
-        table = _utf8_text_table(table, budget)
-        if table is None:
-            return False
-    candidate["id_chunks"] = table
-    return True
+    budget = _MEMORY_PACKET_BYTES - len(json.dumps(records))
+    if budget <= 2:
+        return None
+    return table if len(json.dumps(table)) <= budget else _utf8_text_table(table, budget)
 
 
 def _pack_ranking(packet, ranking, *, coded):
