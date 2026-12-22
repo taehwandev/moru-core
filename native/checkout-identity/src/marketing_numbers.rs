@@ -241,6 +241,36 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn shared_parts_require_the_exact_versioned_envelope() {
+        let op = "marketing-copy-claims";
+        let request = json!({"version":8, "verified":["7"],
+            "claims":{"parts":[["7"],["1"],["2"],[]]},
+            "fields":vec![[1,1,-1,-1,-1,-1,-1,-1];2]});
+        let result = probe(op, &request).unwrap();
+        assert_eq!(result["rejected_fields"], json!([[1], [2]]));
+        for key in ["version", "fields", "claims", "verified"] {
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(probe(op, &missing).is_none());
+        }
+        for wrong in [
+            json!(2),
+            json!(7),
+            json!(9),
+            json!(true),
+            json!("8"),
+            json!(8.0),
+        ] {
+            let mut input = request.clone();
+            input["version"] = wrong;
+            assert!(probe(op, &input).is_none());
+        }
+        let mut extra = request;
+        extra["unexpected"] = json!([]);
+        assert!(probe(op, &extra).is_none());
+    }
+
+    #[test]
     fn shared_ends_segment_once_and_bind_rejections_in_message_order() {
         let op = "marketing-copy-claims";
         let mut data = json!({"version":8, "verified":["١٢٣٤","5"],

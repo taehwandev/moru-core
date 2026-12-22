@@ -33,7 +33,13 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             3 + usize::from(payload.get("paid").is_some())
         }
         ("marketing-funnel-stage", Some(version)) if version == 5 => 5,
-        ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=7)) => 4,
+        // Admit the version and its exact envelope together. Dispatch below
+        // only chooses the representation within this checked version set.
+        ("marketing-copy-claims", Some(version)) => match version.as_u64()? {
+            2 => 2,
+            3..=8 => 4,
+            _ => return None,
+        },
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 6 || version == 7 => {
@@ -115,7 +121,8 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=8)) => {
+        "marketing-copy-claims" if payload.get("version").is_some() => {
+            let version = payload.get("version")?.as_u64()?;
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=COPY_ROWS).contains(&rows.len()) {
                 return None;
@@ -141,13 +148,11 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 }
                 issues.push(mask);
             }
-            if payload["version"] != 2 {
-                if !matches!(payload["version"].as_u64(), Some(6..=8))
-                    && payload.get("claims")?.as_array()?.len() != rows.len()
-                {
+            if version != 2 {
+                if version < 6 && payload.get("claims")?.as_array()?.len() != rows.len() {
                     return None;
                 }
-                let mut result = if matches!(payload["version"].as_u64(), Some(5..=8)) {
+                let mut result = if version >= 5 {
                     NumericRuns::check_copy(payload)?
                 } else {
                     copy_claims(payload)?
