@@ -50,7 +50,12 @@ impl AnswerArray<'_> {
         if value.as_object()?.len() != 1
             || !matches!(
                 payload["kind"].as_str()?,
-                "screen" | "screen-error" | "code" | "code-combined" | "code-repeated"
+                "screen"
+                    | "screen-error"
+                    | "code"
+                    | "code-combined"
+                    | "code-repeated"
+                    | "checklist-indexed"
             )
         {
             return None;
@@ -65,6 +70,10 @@ impl AnswerArray<'_> {
         input.end().ok()
     }
 
+    pub(super) fn retained_budget(&self) -> Option<usize> {
+        long(self.0).then_some(ANSWER_LIMIT)
+    }
+
     pub(super) fn last_answers<'a>(
         self,
         ids: &'a [Value],
@@ -76,7 +85,7 @@ impl AnswerArray<'_> {
         for id in ids {
             slots.insert(id.as_str()?, (Value::Null, 0));
         }
-        let mut budget = long(self.0).then_some(ANSWER_LIMIT);
+        let mut budget = self.retained_budget();
         self.visit(|mut row| {
             match row.get("id") {
                 Some(Value::String(id)) => {

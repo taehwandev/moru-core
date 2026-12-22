@@ -106,6 +106,41 @@ fn indexed_checklist_preserves_repetitions_and_validates_all_definitions() {
 }
 
 #[test]
+fn streamed_definitions_bound_retained_rows_and_validate_the_unused_tail() {
+    let mut data = input("hover and mouse");
+    let mut rows = vec![
+        Value::Null,
+        json!({"id":"Loads Clean","claim":"x".repeat(300)+"pitch"}),
+    ];
+    rows.extend((0..200).map(|i| json!({"id":format!("row-{i}"),"claim":"x".repeat(400)})));
+    rows.push(json!({"id":"input-reaches-controls","claim":"pitch","phase":"p".repeat(70000)}));
+    let mut order = vec![0, 1];
+    order.extend(1..rows.len());
+    data["kind"] = json!("checklist-indexed");
+    data["answer"] = json!({"stream":json!(rows).to_string()});
+    data["order"] = json!(order);
+    let plan = probe(&data).unwrap();
+    assert_eq!(plan["processed"], json!(order.len()));
+    assert_eq!(plan["generic"], json!([1]));
+    assert_eq!(plan["flags"], json!([true, false]));
+    assert_eq!(plan["derived"][0], plan["derived"][1]);
+    assert_eq!(plan["derived"][9]["id"], "row-7");
+    let mut bad = data.clone();
+    bad["order"][3] = json!(3);
+    assert!(probe(&bad).is_none());
+    bad = data.clone();
+    bad["answer"] = json!(json!(rows).to_string());
+    assert!(probe(&bad).is_none());
+    rows.last_mut().unwrap()["evidence"] = json!([{}]);
+    data["answer"] = json!({"stream":json!(rows).to_string()});
+    assert!(probe(&data).is_none());
+    rows.last_mut().unwrap()["evidence"] = json!(["code"]);
+    rows[1]["phase"] = json!("a".repeat(65536));
+    data["answer"] = json!({"stream":json!(rows).to_string()});
+    assert!(probe(&data).is_none());
+}
+
+#[test]
 fn dense_checklist_counts_valid_rows_but_validates_the_tail() {
     let mut data = input("hover");
     let mut rows = vec![Value::Null; 1500];

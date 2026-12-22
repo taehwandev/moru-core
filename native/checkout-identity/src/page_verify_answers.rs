@@ -62,7 +62,12 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("checklist", 3) => checklist(ids, block, None),
         ("checklist-menu", 6) => checklist_menu(payload, ids, block, None),
         ("checklist-indexed", 7) if block == answer => {
-            checklist_menu(payload, ids, block, Some(payload.get("order")?.as_array()?))
+            let order = payload.get("order")?.as_array()?;
+            let mut plan = checklist_menu(payload, ids, block, Some(order))?;
+            if payload["answer"].is_object() {
+                plan["processed"] = json!(order.len());
+            }
+            Some(plan)
         }
         ("code", 3) => adjudicate(ids, block, None),
         (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
@@ -161,13 +166,25 @@ fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<Str
     // Dictionary order is part of claim spelling and evidence iteration.
     // Validate every definition, including those first used past item ten.
     let mut slots = Vec::new();
-    AnswerArray(block).visit(|row| {
+    let input = AnswerArray(block);
+    let mut budget = input.retained_budget();
+    let mut kept = 0;
+    input.visit(|row| {
         if slots.len() >= order.len() {
             return None;
         }
         let mut item = page_verify_offline::DerivedItems::new(Original);
         item.push(&row)?;
-        slots.push(item.into_rows().pop());
+        // First uses must be in slot order (checked below), so the eleventh
+        // valid definition cannot precede any of the first ten displayed rows.
+        let slot = item.into_rows().pop().filter(|_| kept < 10);
+        if let Some(row) = &slot {
+            kept += 1;
+            if let Some(remaining) = &mut budget {
+                *remaining = remaining.checked_sub(serde_json::to_vec(row).ok()?.len())?;
+            }
+        }
+        slots.push(slot);
         Some(())
     })?;
     let mut derived = Vec::new();

@@ -154,12 +154,12 @@ def _planned_items(plan: dict) -> list[dict] | None:
     return [*(GENERIC_ITEMS[i] for i in keep), *derived]
 
 
-def _indexed_checklist(raw: list) -> tuple[str, list[int]] | None:
+def _indexed_checklist(raw: list) -> tuple[str | dict[str, str], list[int]] | None:
     """Intern only observed fields of parsed JSON, keeping nested object order."""
     if not 0 < len(raw) <= 4096:
         return None
     slots, order = {}, []
-    remaining = 65_536 - 2
+    remaining = 1024 * 1024 - 2
     fields = ("id", "claim", "phase", "evidence")
     for entry in raw:
         row = {k: entry[k] for k in fields if k in entry} if type(entry) is dict else None
@@ -173,10 +173,14 @@ def _indexed_checklist(raw: list) -> tuple[str, list[int]] | None:
                 return None
             slots[key] = len(slots)
         order.append(slots[key])
-    return "[" + ",".join(slots) + "]", order
+    text = "[" + ",".join(slots) + "]"
+    # Long definitions require streaming validation of the entire tail.
+    # An older reader must decline rather than process a partial array.
+    return ({"stream": text} if len(text) > 65_536 else text), order
 
 
-def _native_checklist(request: str, answer: str, *, order: list[int] | None = None) -> list[dict] | None:
+def _native_checklist(request: str, answer: str | dict[str, str], *,
+                      order: list[int] | None = None) -> list[dict] | None:
     data = {"answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS]}
     if type(request) is str and len(request) <= 65_536:
         mode = ({"kind": "checklist-menu"} if order is None else
@@ -185,7 +189,13 @@ def _native_checklist(request: str, answer: str, *, order: list[int] | None = No
             **data, **mode, "request": request, "rules": _menu_rules(),
             "claims": [item["claim"] for item in GENERIC_ITEMS],
         })
-        if type(plan) is dict and set(plan) == {"generic", "derived", "flags"}:
+        expected = {"generic", "derived", "flags"}
+        if type(answer) is dict:
+            if (order is None or type(plan) is not dict or type(plan.get("processed")) is not int
+                    or plan["processed"] != len(order)):
+                return None
+            expected.add("processed")
+        if type(plan) is dict and set(plan) == expected:
             flags = plan["flags"]
             if type(flags) is list and len(flags) == len(MENU_ITEMS) and all(type(f) is bool for f in flags):
                 items = _planned_items(plan)

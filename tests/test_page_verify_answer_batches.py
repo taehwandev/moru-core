@@ -50,11 +50,59 @@ class AnswerBatchTests(unittest.TestCase):
     def test_indexed_checklist_budget_counts_definitions_and_all_positions(self):
         from verify_checklist import _indexed_checklist
         self.assertIsNone(_indexed_checklist([None] * 4097))
-        self.assertIsNone(_indexed_checklist([{"claim": "x" * 65536}]))
+        self.assertIsNone(_indexed_checklist([{"claim": "x" * (1024 * 1024)}]))
         self.assertIsNone(_indexed_checklist([{"phase": float("inf")}]))
         row = {"id": "a", "claim": "한" * 40000}
-        self.assertEqual(_indexed_checklist([row] * 2)[1], [0, 0])
-        self.assertIsNone(_indexed_checklist([row, dict(row, id="b")]))
+        text, order = _indexed_checklist([row] * 2)
+        self.assertIs(type(text), str)
+        self.assertEqual(order, [0, 0])
+        unique = [row, dict(row, id="b")]
+        wire, order = _indexed_checklist(unique)
+        self.assertEqual(json.loads(wire["stream"]), unique)
+        self.assertEqual(order, [0, 1])
+
+    def test_distinct_long_checklist_stream_keeps_only_observed_fields_and_checks_receipt(self):
+        import verify_checklist
+        first = {"id": "Loads Clean", "claim": "한" * 300 + "pitch", "evidence": {"text": 1, "code": 0}}
+        raw = [None, first, first] + [
+            {"id": f"row-{i}", "claim": "x" * 400, "unused": "private"} for i in range(200)
+        ]
+        raw.append({"id": "input-reaches-controls", "claim": "pitch"})
+        answer = json.dumps(raw)
+        with (patch.object(verify.NativeProbe, "available", return_value=False),
+              patch.object(verify.NativeProbe, "request", return_value=None)):
+            expected = verify.derive_checklist("hover", ask=Mock(return_value=answer))
+        self.assertEqual(expected[2:4], [expected[2]] * 2)
+        self.assertEqual(expected[-2]["id"], "row-7")
+        self.assertEqual(expected[-1]["source"], "menu")
+        plan = dict(generic=[1, 2], derived=expected[2:-1], flags=[True, False], processed=len(raw))
+        for reply in (plan, dict(plan, processed=True), dict(plan, processed=len(raw)-1),
+                      dict(plan, generic=[]), {k: v for k, v in plan.items() if k != "processed"}, None):
+            ask = Mock(return_value=answer)
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               reply if op == "page-verify-answers" else None) as send,
+                  patch.object(verify_checklist, "_clean_reference", wraps=verify_checklist._clean_reference) as local):
+                self.assertEqual(verify.derive_checklist("hover", ask=ask), expected)
+                ask.assert_called_once()
+                self.assertEqual(local.call_count, int(reply is not plan))
+                wire, = [c.args[-1] for c in send.call_args_list if c.args[1] == "page-verify-answers"]
+                self.assertEqual(wire["kind"], "checklist-indexed")
+                self.assertNotIn("private", wire["answer"]["stream"])
+                definitions = json.loads(wire["answer"]["stream"])
+                self.assertEqual([definitions[i] for i in wire["order"]],
+                                 [{k: v for k, v in row.items() if k != "unused"} if row else None for row in raw])
+                if reply is plan:
+                    send.assert_called_once()
+        raw[-1]["evidence"] = [[]]
+        ask = Mock(return_value=json.dumps(raw))
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value=None) as send,
+              self.assertRaises(TypeError)):
+            verify.derive_checklist("hover", ask=ask)
+        ask.assert_called_once()
+        send.assert_called_once()
+        self.assertEqual(json.loads(send.call_args.args[-1]["answer"]["stream"])[-1], raw[-1])
 
     def test_dense_verdicts_use_the_last_requested_answer_or_replay_locally(self):
         stale = [{"id": "a", "verdict": []}] + [{"id": "other", "verdict": {}}] * 1500
