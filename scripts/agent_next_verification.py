@@ -198,9 +198,8 @@ def _discover_native_targets(project: Path, paths: list[str], porcelain: str | N
         return None
     if any(type(path) is not str for path in paths):
         return None
-    if not any(path.endswith(".py") for path in paths):
-        if mixed:
-            return None
+    python_files = any(path.endswith(".py") for path in paths)
+    if not python_files and not mixed:
         native = NativeProbe.request("--completion-probe", "next-verification-advice", {
             "kind": "framework_fallback", "project": str(project), "paths": paths,
         })
@@ -212,6 +211,18 @@ def _discover_native_targets(project: Path, paths: list[str], porcelain: str | N
         return None
     # Bind the returned inventory to this same status read, including rename
     # destinations. Never run Git again when an older launcher declines.
+    if not python_files:
+        # A status-derived inventory is sorted and unique. An explicit
+        # path list has no snapshot to prove that discovery can be skipped.
+        if any(paths[i - 1] >= paths[i] for i in range(1, len(paths))):
+            return None
+        native = NativeProbe.request("--completion-probe", "next-verification-targets", {
+            "project": str(project), "framework_status": porcelain,
+        })
+        result = _validate_discovery_reply(native, paths, project)
+        if result is not None and not result["omissions"] and not result["coverage_note"]:
+            return result
+        return None
     if mixed:
         # Rust must rederive this exact subset from the same status and
         # return the full inventory. Never trim the validation input.

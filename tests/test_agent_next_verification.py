@@ -121,6 +121,45 @@ class AgentNextVerificationTests(unittest.TestCase):
                 "mixed_status": {"porcelain": status, "python_paths": targets},
             })
 
+    def test_framework_status_preserves_inventory_marker_priority_and_exact_replay(self):
+        import agent_next_action as action
+
+        docs = [f"docs/{n:04}.md" for n in range(512)]
+        status = "".join(f" M {p}\n" for p in reversed(docs))
+        status += "R  old.py -> new.md\n?? .moru/temp.py\n M docs/0000.md\n"
+        paths = [*docs, "new.md"]
+        (self.project / "package.json").touch()
+        (self.project / "go.mod").touch()
+        with patch.object(next_ver.NativeProbe, "available", return_value=False):
+            reference = next_ver.discover_verification_targets(self.project, paths)
+        self.assertEqual(reference["suggested_commands"], ["npm test"])
+        valid = dict(reference)
+        for reply in (valid, None, dict(valid, changed_paths=docs), dict(valid, changed_paths=paths[::-1]),
+                      dict(valid, suggested_commands=["go test ./..."]), dict(valid, test_selectors=["test_other"]),
+                      dict(valid, coverage_note="verified"), dict(valid, omissions=[{"kind": "unsupported_test_file"}])):
+            with (patch.object(action, "run_git", return_value=subprocess.CompletedProcess([], 0, status)) as git,
+                  patch.object(next_ver.NativeProbe, "available", return_value=True),
+                  patch.object(next_ver.NativeProbe, "request", return_value=reply) as probe):
+                result = action.suggest_verification_targets(self.project)
+            git.assert_called_once()
+            probe.assert_called_once_with("--completion-probe", "next-verification-targets", {
+                "project": str(self.project), "framework_status": status,
+            })
+            self.assertEqual(result, reference)
+            self.assertEqual(result is reply, reply is valid)
+
+    def test_framework_status_requires_a_bounded_lexical_snapshot(self):
+        paths = [f"docs/{i:04}.md" for i in range(513)]
+        status = "".join(f"?? {p}\n" for p in paths).ljust(65_536, "\n")
+        with (patch.object(next_ver.NativeProbe, "available", return_value=True),
+              patch.object(next_ver.NativeProbe, "request", return_value=None) as probe):
+            for items, raw in ((paths, None), (paths, status + "\n"), (paths[::-1], status),
+                               (paths + [paths[-1]], status), (["../outside.md", *paths], status)):
+                self.assertIsNone(next_ver._discover_native_targets(self.project, items, raw))
+            probe.assert_not_called()
+            next_ver._discover_native_targets(self.project, paths, status)
+            probe.assert_called_once()
+
     def test_mixed_status_keeps_path_and_snapshot_limits(self):
         docs = [f"d{i}.md" for i in range(513)]
         targets = [f"t{i}.py" for i in range(513)]

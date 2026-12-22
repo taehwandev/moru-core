@@ -35,8 +35,37 @@ fn mixed_inventory(status: &str, candidates: &[Value]) -> Option<Vec<String>> {
     (inventory.len() > PATH_LIMIT && projected.next().is_none()).then_some(inventory)
 }
 
+fn framework_inventory(status: &str) -> Option<Vec<String>> {
+    if status.is_empty() || status.len() > STATUS_BYTES {
+        return None;
+    }
+    // Use the rename destinations and exclusions of ordinary discovery.
+    // No path in this representation can become a filesystem candidate.
+    let inventory = super::changed_paths(status);
+    if inventory.len() <= PATH_LIMIT
+        || inventory
+            .iter()
+            .any(|path| !valid_relative(path) || path.ends_with(".py"))
+    {
+        return None;
+    }
+    Some(inventory)
+}
+
 pub(crate) fn targets(payload: &Value) -> Option<Value> {
     let project = Path::new(payload.get("project")?.as_str()?);
+    if let Some(status) = payload.get("framework_status") {
+        if payload.as_object()?.len() != 2
+            || !project.is_absolute()
+            || project.canonicalize().ok()?.as_path() != project
+        {
+            return None;
+        }
+        let paths = framework_inventory(status.as_str()?)?;
+        LocalState::safe_path(project, &project.join("tests"))?;
+        let advice = Verification::from_collected(project, paths, Default::default())?;
+        return serde_json::from_str(&advice.json()).ok();
+    }
     let parsed;
     let mut inventory = None;
     let paths = match (
@@ -89,6 +118,33 @@ pub(crate) fn targets(payload: &Value) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn framework_status_proves_no_python_candidates_after_rename_and_filtering() {
+        let mut status = String::new();
+        for i in (0..PATH_LIMIT).rev() {
+            status.push_str(&format!(" M docs/{i:04}.md\n"));
+        }
+        assert!(framework_inventory(&status).is_none());
+        status.push_str("R  before.py -> after.md\n?? .moru/temp.py\n M docs/0000.md\n");
+        let paths = framework_inventory(&status).unwrap();
+        assert_eq!(paths.len(), PATH_LIMIT + 1);
+        assert_eq!(paths[0], "after.md");
+        for extra in [
+            "?? a.py\n",
+            "R  old.md -> test_a.py\n",
+            " M ../bad.md\n",
+            "?? a//b\n",
+        ] {
+            assert!(framework_inventory(&format!("{status}{extra}")).is_none());
+        }
+        let mixed = json!({"project":"/","paths":[],"framework_status":status});
+        assert!(targets(&mixed).is_none());
+        status.push_str(&"\n".repeat(STATUS_BYTES - status.len()));
+        assert_eq!(framework_inventory(&status), Some(paths));
+        status.push('한');
+        assert!(framework_inventory(&status).is_none());
+    }
 
     #[test]
     fn exact_candidate_and_status_limits_are_inclusive() {
