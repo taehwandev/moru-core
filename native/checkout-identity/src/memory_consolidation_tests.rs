@@ -943,6 +943,45 @@ fn stored_templates_preserve_dates_replacements_and_first_group_entries() {
 }
 
 #[test]
+fn distinct_decision_conditions_share_only_equal_texts() {
+    let body = "한".repeat(490);
+    let rows = (0..800)
+        .map(|i| {
+            let mut row = store_row(&format!("{i:016x}"), &body, "guide", "2026-11-16");
+            row["applies_when"] = json!(format!("조건 {i}"));
+            row
+        })
+        .collect();
+    let mut input = store_packet(Value::Array(rows));
+    input["records"][799]["replaces"] = json!("0000000000000000");
+    let reply = MemoryConsolidation::store_report(&input, &json!(3)).unwrap();
+    assert!(MemoryJson::projection_fits(&reply));
+    let report = &reply["linked_report"];
+    let table = &reply["templates"];
+    let texts = table["texts"].as_array().unwrap();
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|s| s.as_str() == Some(body.as_str()))
+            .count(),
+        1
+    );
+    assert_eq!(table["rows"].as_array().unwrap().len(), 801);
+    for (i, entry) in report["expired"].as_array().unwrap().iter().enumerate() {
+        let fields = &table["rows"][entry[1].as_u64().unwrap() as usize];
+        assert_eq!(
+            texts[fields["applies_when"].as_u64().unwrap() as usize],
+            format!("조건 {i}")
+        );
+    }
+    assert_eq!(
+        report["unfinished_replacements"][0],
+        json!(["0000000000000000", 800, ["000000000000031f"]])
+    );
+    assert_eq!(report["unreadable"], 3);
+}
+
+#[test]
 fn oversized_index_reply_keeps_review_and_live_relation_positions() {
     let count = 22_000usize;
     let mut rows = vec![json!("retired")];

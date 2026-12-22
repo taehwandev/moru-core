@@ -382,19 +382,47 @@ impl MemoryConsolidation {
     // full fields. Share exact field sets without merging identities or links.
     fn decision_templates(mut packet: Value) -> Option<Value> {
         let mut slots = BTreeMap::new();
+        let mut texts = BTreeMap::new();
         let mut templates = Vec::new();
         let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        let mut plain = Some(Vec::new());
+        let mut plain_remaining = remaining;
         let mut encode = |row: &mut Value| -> Option<()> {
             let mut entry = vec![row.get_mut("id")?.take()];
             let links = row.get_mut("replaced_by").map(Value::take);
             row.as_object_mut()?
                 .retain(|key, _| !matches!(key.as_str(), "id" | "replaced_by"));
-            let fields = serde_json::to_string(row).ok()?;
-            let size = fields.len();
-            let index = *slots.entry(fields).or_insert(templates.len());
+            // Distinct conditions, citations or dates need separate decisions,
+            // even when the bulk of each template is the same long body.
+            let mut fields = json!({});
+            let mut names = 0;
+            for (key, value) in row.as_object()? {
+                let text = value.as_str()?;
+                let next = texts.len();
+                let slot = *texts.entry(text.to_owned()).or_insert(next);
+                if slot == next {
+                    remaining = remaining.checked_sub(text.len())?;
+                }
+                fields[key.as_str()] = Value::from(slot);
+                names += key.len();
+            }
+            let index = *slots
+                .entry(serde_json::to_string(&fields).ok()?)
+                .or_insert(templates.len());
             if index == templates.len() {
-                remaining = remaining.checked_sub(size)?;
-                templates.push(row.take());
+                // Both encodings require these keys and every distinct text.
+                remaining = remaining.checked_sub(names)?;
+                templates.push(fields);
+                if let Some(rows) = &mut plain {
+                    if let Some(left) =
+                        plain_remaining.checked_sub(serde_json::to_vec(row).ok()?.len())
+                    {
+                        plain_remaining = left;
+                        rows.push(row.take());
+                    } else {
+                        plain = None;
+                    }
+                }
             }
             entry.push(Value::from(index));
             entry.extend(links);
@@ -416,7 +444,19 @@ impl MemoryConsolidation {
                 }
             }
         }
-        packet["templates"] = Value::Array(templates);
+        if let Some(rows) = plain {
+            packet["templates"] = Value::Array(rows);
+            if MemoryJson::projection_fits(&packet) {
+                return Some(packet);
+            }
+        }
+        let mut values = vec![Value::Null; texts.len()];
+        for (text, index) in texts {
+            values[index] = Value::String(text);
+        }
+        packet["templates"] = json!({});
+        packet["templates"]["texts"] = Value::Array(values);
+        packet["templates"]["rows"] = Value::Array(templates);
         MemoryJson::projection_fits(&packet).then_some(packet)
     }
 

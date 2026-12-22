@@ -427,8 +427,32 @@ def _store_buckets(report):
     return True
 
 
+def _template_fields(table):
+    if set(table) != {"texts","rows"} or type(table["rows"]) is not list:
+        return None
+    texts = table["texts"]
+    if (type(texts) is not list or not texts
+            or any(type(text) is not str or not 1 <= len(text) <= 500 for text in texts)
+            or len(set(texts)) != len(texts)):
+        return None
+    rows, used = [], 0
+    for fields in table["rows"]:
+        if type(fields) is not dict:
+            return None
+        row = {}
+        for key, slot in fields.items():
+            if type(slot) is not int or not 0 <= slot < len(texts) or slot > used:
+                return None
+            used = max(used, slot + 1)
+            row[key] = texts[slot]
+        rows.append(row)
+    return rows if used == len(texts) else None
+
+
 def _restore_decisions(report, templates):
     """Expand complete entries before validating backward links and group IDs."""
+    if type(templates) is dict:
+        templates = _template_fields(templates)
     if type(templates) is not list or not templates:
         return None
     limits = {"scope":41, "body":500, "source":200, "review_on":10,
