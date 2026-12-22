@@ -97,10 +97,7 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             &read_strings(input.get("invisible_blockers")?)?,
             input.get("probed")?.as_bool()?,
         )?,
-        "page-verify-combine-verdicts" if input.len() == 2 => combine::merge(
-            &read_rows(input.get("results")?)?,
-            input.get("code")?.as_object()?,
-        )?,
+        "page-verify-combine-verdicts" => return combine::merge(input),
         "page-verify-citation-flags" if input.len() == 3 => {
             return Some(json!({"flags": citation::flags(
                 &read_strings(input.get("labels")?)?,

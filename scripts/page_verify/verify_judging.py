@@ -841,6 +841,66 @@ def _merge_decisions(results, code):
         selected[key] = decision
     if not screens:
         return list(results)
+    if 128 < len(screens) <= 4096:
+        rows = _planned_merges(screens, selected)
+    else:
+        rows = _text_merges(screens, selected)
+    if rows is None:
+        return None
+    merged = list(results)
+    for index, position in indexes:
+        merged[index] = {**results[index], **rows[position], "id": results[index]["id"]}
+    return merged
+
+
+def _planned_merges(screens, selected):
+    # Distinct texts can exceed the request or response budget even after
+    # exact deduplication. Equal character counts share a single rendering plan.
+    sources = [selected[row["id"]] for row in screens]
+    shapes = [[row["verdict"], source["verdict"], len(row["reason"]),
+               len(source["reason"]), len(source["evidence"])]
+              for row, source in zip(screens, sources)]
+    groups = native_rows("page-verify-combine-verdicts", {"shapes": shapes})
+    if not groups or len(groups) > len(shapes):
+        return None
+    rows = [None] * len(shapes)
+    seen = set()
+    first = -1
+    for group in groups:
+        if set(group) != {"indices", "verdict", "take"}:
+            return None
+        indices, verdict, take = group["indices"], group["verdict"], group["take"]
+        if (type(indices) is not list or not indices or type(indices[0]) is not int
+                or not first < indices[0] < len(rows) or type(take) is not list or len(take) != 7):
+            return None
+        first = indices[0]
+        shape = tuple(shapes[first])
+        visual, code, a, b, c = shape
+        if shape in seen or verdict != max(visual, code, key=("unobserved", "pass", "fail").index):
+            return None
+        seen.add(shape)
+        screen_label = "screens: " if verdict == visual else ""
+        code_label = (" | code: " if screen_label else "code: ") if verdict == code else ""
+        widths = (len(screen_label), a if screen_label else 0, len(code_label),
+                  b if code_label else 0, 2 if code_label else 0, c if code_label else 0, int(bool(code_label)))
+        left = 600
+        for size, width in zip(take, widths):
+            if type(size) is not int or size != min(left, width):
+                return None
+            left -= size
+        previous = -1
+        for index in indices:
+            if (type(index) is not int or not previous < index < len(rows)
+                    or rows[index] is not None or shapes[index] != shapes[first]):
+                return None
+            previous = index
+            screen, source = screens[index], sources[index]
+            parts = (screen_label, screen["reason"], code_label, source["reason"], " [", source["evidence"], "]")
+            rows[index] = {"verdict": verdict, "reason": "".join(part[:n] for part, n in zip(parts, take))}
+    return rows if all(rows) else None
+
+
+def _text_merges(screens, selected):
     rows = native_rows("page-verify-combine-verdicts", {"results": screens, "code": selected})
     if rows is None or len(rows) != len(screens):
         return None
@@ -857,10 +917,7 @@ def _merge_decisions(results, code):
                 or row["verdict"] != expected
                 or row["reason"] != " | ".join(parts)[:600]):
             return None
-    merged = list(results)
-    for index, position in indexes:
-        merged[index] = {**results[index], **rows[position], "id": results[index]["id"]}
-    return merged
+    return rows
 
 
 def _combine_reference(results, code):
