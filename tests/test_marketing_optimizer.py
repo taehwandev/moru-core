@@ -1380,6 +1380,59 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(check(variants, ledger + ["5"] * 3289), expected)
             send.assert_not_called()
 
+    def test_interleaved_numeric_columns_bind_repeated_rejections_in_every_original_position(self):
+        side, center = ["7"] * 34, ["١,٢٣٤", "1.2.3"] * 17
+        variants, templates, order, plan = [], [], [], []
+        for i in range(128):
+            price, quantity = [str(100 + i)], [str(500 + i)]
+            variants.append(dict(headline="private " + " ".join(side + price + center + quantity + side),
+                                 cta="Try" if i else ""))
+            if i == 0:
+                templates.extend([side, price, center, quantity])
+                row = [0, 1, 2, 3, 0]
+            else:
+                row = [0, len(templates), 2, len(templates) + 1, 0]
+                templates.extend([price, quantity])
+            order.extend(row)
+            plan.append(row)
+        ledger = ["١٢٣٤", "1.2", "unrelated"]
+        expected = [self.mod._local_copy_variant(row, ledger) for row in variants]
+        widths = [list(map(len, row)) for row in templates]
+        widths[2] = [5, 3, 1] * 17
+        bad = [list(range(len(row))) for row in templates]
+        bad[2] = list(range(2, 51, 3))
+        good = dict(issues=[2] + [0] * 127, rejected=bad, widths=widths, rejected_fields=plan)
+        for reply in (good, dict(good, rejected_fields=[plan[0][:-1], *plan[1:]]),
+                      dict(good, rejected_fields=[plan[0][::-1], *plan[1:]]),
+                      dict(good, rejected_fields=[[False, *plan[0][1:]], *plan[1:]]),
+                      dict(good, widths=[*widths[:2], [5, 1, 3] * 17, *widths[3:]]),
+                      dict(good, rejected=[*bad[:2], [], *bad[3:]]), None):
+            with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send, \
+                 patch.object(self.mod, "_local_copy_variant", wraps=self.mod._local_copy_variant) as local:
+                result = self.mod._validate_copy_batch(variants, ledger)
+                self.assertTrue(result == expected)
+                self.assertEqual(local.call_count, 0 if reply is good else 128)
+                self.assertIs(result[1]["variant"], variants[1])
+                send.assert_called_once()
+                data = send.call_args.args[-1]
+                self.assertEqual(data["version"], 9)
+                self.assertEqual(data["claims"], dict(blocks=templates, order=order))
+                self.assertNotIn("private", str(data))
+                self.assertNotIn("unrelated", str(data))
+
+    def test_interleaved_columns_charge_each_reference_and_keep_overflow_local(self):
+        rows = [dict(headline="7 " * 34 + f"{i+100} " + "8 " * 34 + f"{i+500} " + "7 " * 34, cta="Try")
+                for i in range(128)]
+        # 3840 slots minus 640 references, 256 unique values and two shared blocks of 34.
+        ledger = ["7"] * 2876
+        expected = [self.mod._local_copy_variant(row, ledger) for row in rows]
+        with patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
+            self.assertTrue(self.mod._validate_copy_batch(rows, ledger) == expected)
+            send.assert_called_once()
+            send.reset_mock()
+            self.assertTrue(self.mod._validate_copy_batch(rows, ledger + ["7"]) == expected)
+            send.assert_not_called()
+
     def test_shared_body_keeps_numeric_runs_between_distinct_ends_in_one_ledger(self):
         body = ["١,٢٣٤", "1.2.3", "7"] * 12
         ledger = ["١٢٣٤", "1.2", "not numeric"]

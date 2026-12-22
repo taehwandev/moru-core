@@ -524,12 +524,32 @@ def _shared_interior(rows, slots):
     return _shared_claims(parts, slots, by_field=True)
 
 
-def _field_rejections(plan, order, rejected):
-    if type(plan) is not list or len(plan) * 3 != len(order):
+def _claim_columns(rows, slots):
+    """Split aligned numeric runs at changes between shared and varying columns."""
+    if len(rows) < 2 or slots <= 4 * len(rows) or any(len(row) != len(rows[0]) for row in rows):
+        return None
+    cuts, previous = [], None
+    for index, column in enumerate(zip(*rows)):
+        same = all(n == column[0] for n in column)
+        if same != previous:
+            cuts.append(index)
+            if len(cuts) * len(rows) >= slots:
+                return None
+            previous = same
+    if len(cuts) < 4:
+        return None
+    spans = list(zip(cuts, cuts[1:] + [len(rows[0])]))
+    blocks = [row[left:right] for row in rows for left, right in spans]
+    shared = _shared_claims(blocks, slots)
+    return {"blocks": shared["templates"], "order": shared["order"]} if shared else None
+
+
+def _field_rejections(plan, order, rejected, width):
+    if type(plan) is not list or len(plan) * width != len(order):
         return False
-    for start, slots in zip(range(0, len(order), 3), plan):
-        if (type(slots) is not list or len(slots) > 3 or any(type(i) is not int for i in slots)
-                or slots != [i for i in order[start:start + 3] if rejected[i]]):
+    for start, slots in zip(range(0, len(order), width), plan):
+        if (type(slots) is not list or len(slots) > width or any(type(i) is not int for i in slots)
+                or slots != [i for i in order[start:start + width] if rejected[i]]):
             return False
     return True
 
@@ -579,11 +599,10 @@ def _validate_copy_batch(variants, allowed_numbers):
                 shared = _shared_claims(parts, slots, by_field=True)
                 by_field = True
             if shared is None:
-                shared = _claim_parts(claims, slots)
+                shared = (_claim_parts(claims, slots) or _shared_interior(claims, slots)
+                          or _claim_columns(claims, slots))
                 if shared is None:
-                    shared = _shared_interior(claims, slots)
-                    if shared is None:
-                        return [_local_copy_variant(v, allowed_numbers) for v in variants]
+                    return [_local_copy_variant(v, allowed_numbers) for v in variants]
                 by_field = True
             if "parts" in shared:
                 slots -= 2 * len(fields)
@@ -592,14 +611,14 @@ def _validate_copy_batch(variants, allowed_numbers):
             else:
                 order = shared["order"]
                 slots -= len(order)
-                claims = shared["templates"]
+                claims = shared["blocks"] if "blocks" in shared else shared["templates"]
         # Only strings can equal normalized claims. Mask impossible matches
         # without dropping their slots or disclosing unrelated ledger text.
         ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
         punctuated = any("." in n or "," in n for row in claims for n in row)
         version = 5 if punctuated else (4 if None in ledger else 3)
         if shared:
-            version = 8 if "parts" in shared else 7 if by_field else 6
+            version = 9 if "blocks" in shared else 8 if "parts" in shared else 7 if by_field else 6
         payload.update(version=version, claims=shared or claims, verified=ledger)
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
@@ -611,7 +630,7 @@ def _validate_copy_batch(variants, allowed_numbers):
         positions = _claim_positions(shared["order"], groups, len(claims))
         if positions is None:
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
-    if payload["version"] in (5, 6, 7, 8):
+    if payload["version"] in (5, 6, 7, 8, 9):
         keys.add("widths")
         widths = reply.get("widths") if type(reply) is dict else None
         if type(widths) is not list or len(widths) != len(claims):
@@ -639,7 +658,7 @@ def _validate_copy_batch(variants, allowed_numbers):
             ):
                 if by_field:
                     plan = reply["rejected_fields"]
-                    if not _field_rejections(plan, order, rows):
+                    if not _field_rejections(plan, order, rows, len(order) // len(variants)):
                         return [_local_copy_variant(v, allowed_numbers) for v in variants]
                 else:
                     plan = ((slot,) for slot in positions)

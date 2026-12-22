@@ -41,7 +41,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         // only chooses the representation within this checked version set.
         ("marketing-copy-claims", Some(version)) => match version.as_u64()? {
             2 => 2,
-            3..=8 => 4,
+            3..=9 => 4,
             _ => return None,
         },
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,

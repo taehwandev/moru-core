@@ -134,7 +134,25 @@ impl NumericRuns {
         let mut groups = None;
         let by_field = payload["version"] == 7;
         let by_part = payload["version"] == 8;
-        let claims = if by_part {
+        let by_column = payload["version"] == 9;
+        let mut width = 3;
+        let claims = if by_column {
+            let blocks = input.get("blocks")?.as_array()?;
+            let order = input.get("order")?.as_array()?;
+            slots = slots.checked_sub(order.len())?;
+            if count < 2
+                || input.as_object()?.len() != 2
+                || blocks.len() >= order.len()
+                || order.len() % count != 0
+                || order.len() / count < 4
+            {
+                return None;
+            }
+            width = order.len() / count;
+            groups = Some(claim_groups(order, blocks.len())?);
+            column_layout(blocks, order, width)?;
+            blocks
+        } else if by_part {
             let parts = input.get("parts")?.as_array()?;
             if count < 2
                 || input.as_object()?.len() != 1
@@ -180,8 +198,8 @@ impl NumericRuns {
         // charge on the expanded occurrences, including wide grouped numbers.
         let mut result = check_claim_tokens(&rows, verified, true, true, slots)?;
         if let Some(groups) = groups {
-            if by_field || by_part {
-                let plan = rejected_fields(&groups, result["rejected"].as_array()?, count)?;
+            if by_field || by_part || by_column {
+                let plan = rejected_fields(&groups, result["rejected"].as_array()?, count, width)?;
                 result["rejected_fields"] = json!(plan);
             } else {
                 result["groups"] = json!(groups);
@@ -190,6 +208,31 @@ impl NumericRuns {
         result["widths"] = json!(widths);
         Some(result)
     }
+}
+
+// Compare raw run counts before splitting punctuation. Each column is
+// either shared by all variants or carries their individual numeric runs.
+fn column_layout(blocks: &[Value], order: &[Value], width: usize) -> Option<()> {
+    let mut previous = None;
+    for column in 0..width {
+        let first = order[column].as_u64()?;
+        let mut shared = true;
+        let mut length = None;
+        for slot in order[column..].iter().step_by(width) {
+            let index = slot.as_u64()?;
+            let size = blocks.get(usize::try_from(index).ok()?)?.as_array()?.len();
+            if size == 0 || length.is_some_and(|n| n != size) {
+                return None;
+            }
+            length = Some(size);
+            shared &= index == first;
+        }
+        if previous == Some(shared) {
+            return None;
+        }
+        previous = Some(shared);
+    }
+    Some(())
 }
 
 fn part_groups(count: usize) -> Vec<Vec<usize>> {
@@ -206,12 +249,13 @@ fn rejected_fields(
     groups: &[Vec<usize>],
     rejected: &[Value],
     count: usize,
+    width: usize,
 ) -> Option<Vec<Vec<usize>>> {
-    let mut fields = vec![[None; 3]; count];
+    let mut fields = vec![vec![None; width]; count];
     for (slot, positions) in groups.iter().enumerate() {
         if !rejected.get(slot)?.as_array()?.is_empty() {
             for &index in positions {
-                fields.get_mut(index / 3)?[index % 3] = Some(slot);
+                fields.get_mut(index / width)?[index % width] = Some(slot);
             }
         }
     }
@@ -296,6 +340,41 @@ mod tests {
             data["claims"]["parts"] = bad;
             assert!(probe(op, &data).is_none());
         }
+    }
+
+    #[test]
+    fn interleaved_columns_validate_raw_shape_and_replay_every_rejection() {
+        let op = "marketing-copy-claims";
+        let mut data = json!({"version":9, "verified":["١٢٣٤", "1.2"],
+            "claims":{"blocks":[["7"],["100"],["١,٢٣٤","1.2.3"],["500"],["101"],["501"]],
+                      "order":[0,1,2,3,0,0,4,2,5,0]},
+            "fields":[[1,0,-1,-1,-1,-1,-1,-1],[1,1,-1,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe(op, &data).unwrap(),
+            json!({
+                "issues":[2,0],"widths":[[1],[3],[5,3,1],[3],[3],[3]],
+                "rejected":[[0],[0],[2],[0],[0],[0]],"rejected_fields":[[0,1,2,3,0],[0,4,2,5,0]]
+            })
+        );
+        for bad in [
+            json!([0, 1, 2, 3, 0, 0, 4, 2, 5]),
+            json!([0, 1, 2, 3, 0, 0, 4, 2, 5, true]),
+            json!([0, 1, 2, 3, 0, 0, 1, 2, 4, 5]),
+            json!([0, 1, 2, 3, 0, 0, 5, 2, 4, 0]),
+        ] {
+            let mut broken = data.clone();
+            broken["claims"]["order"] = bad;
+            assert!(probe(op, &broken).is_none());
+        }
+        for bad in [json!([]), json!(["102", "103"])] {
+            let mut broken = data.clone();
+            broken["claims"]["blocks"][4] = bad;
+            assert!(probe(op, &broken).is_none());
+        }
+        data["verified"] = json!(vec!["7"; 4334]);
+        assert!(probe(op, &data).is_some());
+        data["verified"] = json!(vec!["7"; 4335]);
+        assert!(probe(op, &data).is_none());
     }
 
     #[test]
