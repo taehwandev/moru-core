@@ -140,7 +140,8 @@ def _fit_group_identifiers(candidate):
 def _share_group_text(packet):
     if not _oversized_ranking(packet):
         return
-    # Only request decisions. Original conditions stay with the renderer.
+    # Original conditions stay with the renderer. Keep the lexical table
+    # before any fragment/UTF-8 compression for binding projected entries.
     table = {}
     for row in packet["records"]:
         for key in ("body", "source"):
@@ -148,12 +149,50 @@ def _share_group_text(packet):
                 row[key] = table.setdefault(row[key], len(table))
         for key in _CONDITIONS:
             row.pop(key, None)
-    packet["texts"] = list(table)
+    texts = packet["texts"] = list(table)
     packet.pop("assemble", None)
-    if "review" in packet:
-        packet["review"].pop("render_days", None)
-    if not _fit_group_rows(packet) and _encode_ordered_ids(packet["records"]):
-        _fit_group_rows(packet)
+    days = packet.get("review", {}).pop("render_days", None)
+    if not _fit_group_rows(packet):
+        # Ordered codes can select rows but cannot render original IDs.
+        if _encode_ordered_ids(packet["records"]):
+            _fit_group_rows(packet)
+    elif days is not None and len(json.dumps({**packet, "entry_days": days})) <= _MEMORY_PACKET_BYTES:
+        packet["entry_days"] = days
+        return texts
+    return None
+
+
+def _restore_entry_text(result, texts):
+    """Resolve private text slots before the existing per-record field checks."""
+    if type(result) is not dict:
+        return None
+    if set(result) == {"review", "relations"}:
+        return result
+    if texts is None or set(result) != {"review", "relations", "date_entries",
+                                        "group_entries", "replacement_entries"}:
+        return None
+
+    def entries(rows):
+        if type(rows) is not list:
+            raise ValueError
+        restored = []
+        for row in rows:
+            if type(row) is not dict or any(type(row.get(k)) is not int or not 0 <= row[k] < len(texts)
+                                             for k in ("body", "source")):
+                raise ValueError
+            restored.append(dict(row, body=texts[row["body"]], source=texts[row["source"]]))
+        return restored
+
+    dates, groups = result["date_entries"], result["group_entries"]
+    if (type(dates) is not dict or set(dates) != {"expired", "expiring"}
+            or type(groups) is not dict or set(groups) != {"duplicate_groups", "shared_source_groups"}
+            or any(type(bucket) is not list or any(type(g) is not dict or "records" not in g for g in bucket)
+                   for bucket in groups.values())):
+        return None
+    return dict(result, date_entries={k:entries(v) for k, v in dates.items()},
+                replacement_entries=entries(result["replacement_entries"]),
+                group_entries={k:[dict(g, records=entries(g["records"])) for g in bucket]
+                               for k, bucket in groups.items()})
 
 
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):
@@ -195,10 +234,10 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
                 row.update((key, record[key]) for key in _CONDITIONS if key in record)
         packet = {"unicode":unicodedata.unidata_version,"records":rows,
                   **({"assemble":True} if assemble else {}), "review":review_fields}
-        _share_group_text(packet)
+        texts = _share_group_text(packet)
         result = NativeProbe.request("--memory-probe", "report-text-groups", packet)
-        if "texts" in packet and (type(result) is not dict or set(result) != {"review", "relations"}):
-            return None, True
+        if "texts" in packet:
+            result = _restore_entry_text(result, texts)
     except (OSError, ValueError, RuntimeError):
         return None, True
     return result, True

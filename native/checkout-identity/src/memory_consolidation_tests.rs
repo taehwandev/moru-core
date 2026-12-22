@@ -453,6 +453,65 @@ fn fragments_preserve_ordered_sources_across_punctuation_whitespace_and_case() {
 }
 
 #[test]
+fn projected_shared_entries_keep_slots_and_indices_across_inactive_rows() {
+    let mut input = plan_payload(json!([
+        ["b", "review", 1, 2, "a", "active", "2026-11-16"],
+        "retired",
+        ["a", "all", 0, 3, null, "pending", "2026-11-17"]
+    ]));
+    input["texts"] = json!(["one two", "One TWO!", "Guide!", "guide"]);
+    input["packed"] = json!(true);
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    let decisions = run(&input).unwrap();
+    input["entry_days"] = json!(14);
+    let result = run(&input).unwrap();
+    for key in ["review", "relations"] {
+        assert_eq!(result[key], decisions[key]);
+    }
+    assert_eq!(result["date_entries"]["expired"][0]["body"], 1);
+    let soon = &result["date_entries"]["expiring"][0];
+    assert_eq!(soon["source"], 3);
+    assert!(soon["reason"].as_str().unwrap().contains("14 days"));
+    for key in ["duplicate_groups", "shared_source_groups"] {
+        let group = &result["group_entries"][key][0];
+        assert_eq!(group["ids"], json!(["a", "b"]));
+        assert_eq!(group["records"][0]["body"], 0);
+        assert_eq!(group["records"][1]["source"], 2);
+    }
+    let replacement = &result["replacement_entries"][0];
+    assert_eq!(replacement["body"], 0);
+    assert_eq!(replacement["replaced_by"], json!(["b"]));
+    for bad in [json!(false), json!(-1), json!("14"), Value::Null] {
+        input["entry_days"] = bad;
+        assert!(run(&input).is_none());
+    }
+}
+
+#[test]
+fn indexed_entry_overflow_preserves_decisions_without_partial_entries() {
+    let rows = (0..3000)
+        .map(|i| {
+            json!([
+                format!("{i:016x}"),
+                "task",
+                0,
+                1,
+                null,
+                "active",
+                "2026-11-16"
+            ])
+        })
+        .collect();
+    let mut input = plan_payload(Value::Array(rows));
+    input["texts"] = json!(["one two", "guide"]);
+    input["packed"] = json!(true);
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p).unwrap();
+    let decisions = run(&input);
+    input["entry_days"] = json!(14);
+    assert_eq!(run(&input), decisions);
+}
+
+#[test]
 fn shared_text_plan_matches_inline_scope_bridges_dates_and_replacements() {
     let mut input = plan_payload(json!([
         {"id":"b","status":"active","scope":"review","body":0,"source":2,

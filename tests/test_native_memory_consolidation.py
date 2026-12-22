@@ -18,6 +18,52 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_large_shared_text_projects_decisions_without_rebuilding_groups(self):
+        from support.native_probe_transport import NativeProbe
+
+        today = date(2026, 12, 22)
+        rows = [dict(self.records()[0], id=f"{i:016x}", body="한"*490,
+                     source="Guide!", review_on="2099-01-01") for i in reversed(range(350))]
+        rows[0].update(review_on="2026-12-22", replaces=rows[-1]["id"], applies_when="")
+        rows[-1].update(review_on="2026-12-23", not_when="제외")
+        rows.insert(1, {"status":"retired", "body":object()})
+        with patch.object(NativeProbe, "available", return_value=False), \
+             patch.object(NativeProbe, "request", return_value=None):
+            expected = source.findings(rows, 7, today=today)
+
+        def slots(items):
+            return [{k: (0 if k == "body" else 1 if k == "source" else v)
+                     for k, v in row.items() if k not in ("applies_when", "not_when")} for row in items]
+
+        live = list(reversed(range(2, 351))) + [0]
+        group = list(range(350))
+        reply = {"review":{"live":live,"expired":[0],"expiring":[350]},
+                 "relations":{"duplicates":[group],"shared_sources":[group],
+                              "findings":[{"index":0,"replacements":[349]}]},
+                 "date_entries":{k:slots(expected[k]) for k in ("expired", "expiring")},
+                 "replacement_entries":slots(expected["unfinished_replacements"]),
+                 "group_entries":{k:[dict(g, records=slots(g["records"])) for g in expected[k]]
+                                  for k in ("duplicate_groups", "shared_source_groups")}}
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=reply) as probe:
+            with patch.object(source, "_ordered_group", side_effect=AssertionError("group replay")), \
+                 patch.object(source, "_materialize_report_entries",
+                              wraps=source._materialize_report_entries) as materialize:
+                actual = source.findings(rows, 7, today=today)
+                self.assertEqual(5, materialize.call_count)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertEqual(14, packet["entry_days"])
+            self.assertEqual(["한"*490, "Guide!"], packet["texts"])
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual(json.dumps(expected), json.dumps(actual))
+            self.assertEqual(0, reply["date_entries"]["expired"][0]["body"])
+            for bad in (False, -1, 2, "0", 1):
+                probe.reset_mock()
+                reply["date_entries"]["expired"][0]["body"] = bad
+                self.assertEqual(expected, source.findings(rows, 7, today=today))
+                probe.assert_called_once()
+
     def test_pooled_report_preserves_live_order_and_zero_target_across_inactive_rows(self):
         from support import native_memory_consolidation as owner
 

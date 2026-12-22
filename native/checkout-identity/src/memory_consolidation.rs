@@ -81,17 +81,25 @@ impl MemoryConsolidation {
         };
         if operation == "report-text-groups" && object.contains_key("review") {
             if let Some(texts) = object.get("texts") {
+                let days = object.get("entry_days");
                 if object.len()
                     != 4 + usize::from(packed)
                         + usize::from(profiles.is_some())
                         + usize::from(encoded)
+                        + usize::from(days.is_some())
                     || object.get("review")?.get("render_days").is_some()
                 {
                     return None;
                 }
+                let mut review = object.get("review")?.clone();
+                if let Some(days) = days {
+                    review
+                        .as_object_mut()?
+                        .insert("render_days".into(), json!(days.as_u64()?));
+                }
                 return Self::build_plan(
                     records,
-                    object.get("review")?,
+                    &review,
                     "review",
                     false,
                     Some(Self::text_slots(texts)?),
@@ -421,21 +429,47 @@ impl MemoryConsolidation {
             .iter()
             .map(|row| row.get("id")?.as_str())
             .collect::<Option<Vec<_>>>()?;
+        let indexed = texts.is_some();
         let relations = match texts {
             Some(table) => Self::indexed_groups("report-text-groups", &live, &ids, table, true)?,
             None => Self::relations(live.iter().copied(), &ids)?,
         };
         let mut result = json!({});
         if let Some(Some(days)) = render_days {
-            result["date_entries"] = Self::review_entries(records, &expired, &expiring, days)?;
-            result["replacement_entries"] = Self::replacement_entries(&live, &relations)?;
-            result["group_entries"] = Self::group_entries(&live, &relations)?;
+            // Keep the input text slots in each decision, even when many
+            // groups cite the same long body. Do not inflate the text table.
+            if !indexed || Self::entries_may_fit(&relations, expired.len() + expiring.len())? {
+                result["date_entries"] = Self::review_entries(records, &expired, &expiring, days)?;
+                result["replacement_entries"] = Self::replacement_entries(&live, &relations)?;
+                result["group_entries"] = Self::group_entries(&live, &relations)?;
+            }
         }
         if date_key == "review" {
             result["review"] = json!({"live": indices, "expired": expired, "expiring": expiring});
             result["relations"] = relations;
+            if indexed
+                && result.get("date_entries").is_some()
+                && !MemoryJson::projection_fits(&result)
+            {
+                result
+                    .as_object_mut()?
+                    .retain(|key, _| matches!(key.as_str(), "review" | "relations"));
+            }
         }
         Some(result)
+    }
+
+    // Count every occurrence, not unique rows. Even empty strings and
+    // single-digit slots must pay for the five mandatory fields.
+    fn entries_may_fit(relations: &Value, dates: usize) -> Option<bool> {
+        let minimum = r#"{"id":"","scope":"","body":0,"source":0,"review_on":""}"#.len();
+        let mut count = dates.checked_add(relations.get("findings")?.as_array()?.len())?;
+        for key in ["duplicates", "shared_sources"] {
+            for group in relations.get(key)?.as_array()? {
+                count = count.checked_add(group.as_array()?.len())?;
+            }
+        }
+        Some(count <= crate::memory_json::PROJECTION_BYTES / minimum)
     }
 
     fn review_entries(
