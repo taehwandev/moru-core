@@ -1,7 +1,7 @@
 """Effects of standalone HQ leader commands.
 
 A leader may not change anything itself, so the commands that hand work out must pass: `agent_sub_run.py` with one of
-the actions below, on the leader's own registered primary checkout, spelled literally. Request and brief text may
+the actions below, on the leader's own primary checkout, spelled literally. Request and brief text may
 arrive on stdin from a quoted here-document or one literal `printf`/`echo` pipe; nothing else may surround it.
 
 Owner: HQ leader shell admission. Allowed imports: stdlib, shell syntax and
@@ -161,14 +161,35 @@ def _literal_writer(tokens: list[str]) -> bool:
     return bool(words) and not words[0].startswith("-") and "%" not in words[0].replace("%%", "").replace("%s", "")
 
 
-def _registered_leader_root(raw: str) -> Path | None:
+def _current_checkout(project: Path, cwd: Path) -> bool:
+    """Do not inherit the parent leader across a nested repository or linked worktree."""
+    folder = cwd
+    if not folder.is_dir() or not folder.is_relative_to(project):
+        return False
+    while folder != project:
+        try:
+            (folder / ".git").lstat()
+        except FileNotFoundError:
+            folder = folder.parent
+            continue
+        return False
+    return True
+
+
+def _leader_root(raw: str, cwd: Path | None) -> Path | None:
     try:
         project = Path(raw)
         if not project.is_absolute():
             return None
         project = project.resolve(strict=True)
-        if not (project / ".git").is_dir():
+        if not (project / ".git").is_dir() or (project / ".git").is_symlink():
             return None
+        # Control already bound this session to its project. Discovery aliases are
+        # only needed to prove a project outside the current checkout.
+        if cwd is not None and cwd.is_absolute():
+            current = cwd.resolve(strict=True)
+            if _current_checkout(project, current):
+                return project if leader_project(os.environ, current) == project else None
         for entry in load_registry().get("projects", []):
             path = registry_project_path(entry)
             if path is not None and path.resolve() == project:
@@ -199,8 +220,8 @@ def _without_stdin_heredoc(command: str) -> tuple[str, bool] | None:
     return lines[0][:start].rstrip(), True
 
 
-def hq_lead_effect(command: str) -> tuple[str, Path] | None:
-    """Prove a literal invocation against this session's registered primary root."""
+def hq_lead_effect(command: str, *, cwd: Path | None = None) -> tuple[str, Path] | None:
+    """Prove a literal invocation against this session's current or registered primary root."""
     if "agent_sub_run.py" not in command or (split := _without_stdin_heredoc(command)) is None:
         return None
     command, fed = split
@@ -240,6 +261,6 @@ def hq_lead_effect(command: str) -> tuple[str, Path] | None:
         kind = _control_effect(action, args, fed=fed)
     else:
         kind = None if fed else _effect(action, args)
-    if kind and (root := _registered_leader_root(project)) is not None:
+    if kind and (root := _leader_root(project, cwd)) is not None:
         return kind, root
     return None

@@ -36,6 +36,63 @@ from test_claude_pretool_gate import (
 
 
 class TargetProtectionTests(unittest.TestCase):
+    def test_unlisted_leader_can_manage_only_its_current_primary_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            project = _opt_in_project(base / "fresh project")
+            _require_linked_worktree(project)
+            session = "current-leader"
+            hq = project / ".moru" / "hq"
+            hq.mkdir()
+            owner = {"schema": 1, "kind": "leader", "state": "running", "sessionId": session}
+            (hq / "owner.json").write_text(json.dumps(owner))
+            subdir = project / "src"
+            subdir.mkdir()
+            nested = _opt_in_project(subdir / "nested")
+            _require_linked_worktree(nested, linked=True)
+            registry = base / "projects.json"
+            cli = Path(gate.__file__).resolve().with_name("agent_sub_run.py")
+            prefix = shlex.join(["python3", str(cli), "--project", str(project)])
+            intake = f"printf '%s' 'task' | {prefix} intake --request-file -"
+            start = f"{prefix} start --for leadreq-test --runtime codex --brief-file - <<'END'\nwork\nEND"
+            close = f"{prefix} inbox-done --id leadreq-test --record-only --summary 'verified'"
+
+            def verdict(command, cwd):
+                return _decision_of(_decide({
+                    "tool_name": "Bash", "cwd": str(cwd), "session_id": session,
+                    "tool_input": {"command": command},
+                })[1])
+
+            with patch.dict(os.environ, {"MORU_PROJECT_REGISTRY": str(registry), "MORU_SESSION_ID": session,
+                                         "MORU_PRETOOL_RUNTIME": "codex"}):
+                for command in (intake, start, f"{prefix} status --run-id hqrun-test", close):
+                    for cwd in (project, subdir):
+                        with self.subTest(cwd=cwd, command=command):
+                            self.assertEqual(project.resolve(), gate.hq_lead_effect(command, cwd=cwd)[1])
+                            self.assertEqual("allow", verdict(command, cwd))
+                    for cwd in (base, nested):
+                        self.assertIsNone(gate.hq_lead_effect(command, cwd=cwd))
+                        self.assertNotEqual("allow", verdict(command, cwd))
+                self.assertFalse(registry.exists())
+                registry.write_text('{"projects":[]}')
+                self.assertEqual("allow", verdict(close, project))
+                self.assertEqual("deny", verdict("touch source", project))
+                # Ordinary interpreter calls may defer to the provider. They must
+                # never receive the HQ exemption, including under a read-only run.
+                evidence = base / "readonly.json"
+                evidence.write_text(json.dumps({"route": {"command": "analysis"}, "execution_mode": {"read_only": True}}))
+                for command in (close.replace("--record-only", ""), start + "\ntouch unsafe",
+                                f"{prefix} start --for leadreq-test --target /another"):
+                    with self.subTest(rejected=command):
+                        self.assertIsNone(gate.hq_lead_effect(command, cwd=project))
+                with patch.object(gate, "session_evidence", return_value=evidence):
+                    for command in (start, close, close.replace("--record-only", "")):
+                        self.assertEqual("deny", verdict(command, project))
+                for change in ({"state": "failed"}, {"sessionId": "another"}, {"kind": "worker"}):
+                    (hq / "owner.json").write_text(json.dumps({**owner, **change}))
+                    self.assertIsNone(gate.hq_lead_effect(close, cwd=project))
+                    self.assertNotEqual("allow", verdict(intake, project))
+
     def test_hq_leader_commands_keep_receipts_separate_from_checkout_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

@@ -33,8 +33,11 @@ CLI="python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT>
 cannot see what a shell variable holds, so `$CLI start ...` is refused while
 `python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> start ...` runs.
 
-`<REQUESTING_PROJECT>` is the registered lead checkout that owns
-`.moru/hq/lead-inbox` for this request. Keep that same absolute path for
+`<REQUESTING_PROJECT>` is the lead checkout that owns `.moru/hq/lead-inbox`.
+Use the running leader's primary checkout for local requests, including new
+projects and group leaders. No additional `projects.json` alias is required
+there. For member work, keep the base as the requester and use the member
+target or delegation described below. Keep the same absolute requester path for
 `inbox`, `start --for`, `followup`, `wait`, `report`, and `inbox-done`.
 The ticket worktree is where the sub run executes. Omitting `--project`
 uses the current Git checkout, so calling from the ticket worktree can show
