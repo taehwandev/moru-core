@@ -67,9 +67,31 @@ def _compact_diff_indices(request):
     return request
 
 
+def _contract_bodies(groups):
+    # Keep grouping by span and choosing the first rendering in the assembler.
+    # Only identical redacted bodies share storage, even on the same line.
+    rows = groups.get("contract_excerpts", ())
+    if len(rows) <= 512:
+        return groups
+    bodies = {}
+    for ordinal, row in enumerate(rows):
+        if "symbol" not in row or "occurrences" in row or "symbols" in row:
+            return groups
+        body = dict(row)
+        symbol = body.pop("symbol")
+        key = json.dumps(body, ensure_ascii=False, sort_keys=True)
+        bodies.setdefault(key, dict(body, occurrences=[]))["occurrences"].append([ordinal, symbol])
+        if len(bodies) > 512:
+            return groups
+    return dict(groups, contract_excerpts=list(bodies.values()))
+
+
 def _assembly_request(packet, groups, fixed, render_output, added_rows):
+    available = NativeProbe.available()
+    if available:
+        groups = _contract_bodies(groups)
     request = {"packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output}
-    if not NativeProbe.available() or _fits_transport(request):
+    if not available or _fits_transport(request):
         return request
 
     # Index only lines already admitted for this packet. An old assembler

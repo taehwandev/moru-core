@@ -37,6 +37,46 @@ fn group_indices(rows: impl ExactSizeIterator<Item = Option<Excerpt>>) -> Option
     Some(groups)
 }
 
+// A packet selects up to 25 changed files, each contributing at most 32
+// mentions. The independent 512-row limit still applies to body storage.
+fn indexed_mentions(rows: &[Value]) -> Option<Vec<Vec<(usize, &str)>>> {
+    let mut slots = HashSet::new();
+    let mut first = None;
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.get("symbol").is_some() {
+            return None;
+        }
+        let mut mentions = Vec::new();
+        let mut previous = None;
+        for pair in row.get("occurrences")?.as_array()? {
+            let [slot, symbol] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            let slot = usize::try_from(slot.as_u64()?).ok()?;
+            let symbol = symbol.as_str()?;
+            if slot >= 25 * 32
+                || symbol.is_empty()
+                || !slots.insert(slot)
+                || previous.is_some_and(|p| p >= slot)
+            {
+                return None;
+            }
+            previous = Some(slot);
+            mentions.push((slot, symbol));
+        }
+        let start = mentions.first()?.0;
+        if first.is_some_and(|p| p >= start) {
+            return None;
+        }
+        first = Some(start);
+        result.push(mentions);
+    }
+    (0..slots.len())
+        .all(|slot| slots.contains(&slot))
+        .then_some(result)
+}
+
 pub(super) struct ContractGroups;
 
 impl ContractGroups {
@@ -61,7 +101,7 @@ impl ContractGroups {
         let mut paths = HashMap::new();
         let groups = group_indices(rows.iter().enumerate().map(|(i, row)| {
             let path = row.get("path")?.as_str()?;
-            if row.get("symbol")?.as_str()?.is_empty() || row.get("symbols").is_some() {
+            if row.get("symbols").is_some() {
                 return None;
             }
             Some(Excerpt(
@@ -71,13 +111,34 @@ impl ContractGroups {
                 serde_json::from_value(row.get("role")?.clone()).ok()?,
             ))
         }))?;
+        let indexed = if rows.iter().any(|row| row.get("occurrences").is_some()) {
+            Some(indexed_mentions(rows)?)
+        } else {
+            None
+        };
         let mut result = Vec::with_capacity(groups.len());
         for group in groups {
             let mut body = rows[group[0]].clone();
             let mut seen = HashSet::new();
             let mut symbols = Vec::new();
+            let mut ordered = Vec::new();
             for i in group {
-                let symbol = rows[i]["symbol"].as_str()?;
+                if let Some(table) = &indexed {
+                    ordered.extend_from_slice(&table[i]);
+                } else {
+                    let symbol = rows[i].get("symbol")?.as_str()?;
+                    if symbol.is_empty() {
+                        return None;
+                    }
+                    ordered.push((i, symbol));
+                }
+            }
+            if indexed.is_some() {
+                ordered.sort_unstable_by_key(|item| item.0);
+                body.as_object_mut()?.remove("occurrences")?;
+                body["symbol"] = json!(ordered.first()?.1);
+            }
+            for (_, symbol) in ordered {
                 if seen.insert(symbol) {
                     symbols.push(symbol);
                 }
@@ -117,6 +178,36 @@ mod tests {
         assert!(ContractGroups::assemble(&vec![a; 513]).is_none());
         assert!(ContractGroups::assemble(&[result[0][1].clone()]).is_none());
         assert!(ContractGroups::assemble(&[row("a.py", "")]).is_none());
+    }
+
+    #[test]
+    fn replays_interleaved_renderings_in_original_order_or_declines_the_table() {
+        let row = |line: &str, mentions: Value| {
+            json!({"path":"a.py", "start_line":1, "end_line":1,
+            "role":"constant_declaration", "lines":[line], "occurrences":mentions})
+        };
+        let first = row("b,c=1,2", json!([[0, "b"], [2, "c"], [3, "b"]]));
+        let later = row("a=3", json!([[1, "a"]]));
+        let result = ContractGroups::assemble(&[first.clone(), later.clone()]).unwrap();
+        assert_eq!(result[0][1]["lines"], first["lines"]);
+        assert_eq!(result[0][1]["symbols"], json!(["b", "a", "c"]));
+        assert_eq!(result[0][2]["symbol"], "b");
+        assert!(result[0][1].get("occurrences").is_none());
+        assert!(ContractGroups::assemble(&[later, first.clone()]).is_none());
+        for bad in [
+            json!([]),
+            json!([[0, "x"]]),
+            json!([[4, "x"]]),
+            json!([[1, ""]]),
+            json!([[true, "a"]]),
+            json!([[1, "a"], [1, "b"]]),
+            json!([[4, "x"], [1, "a"]]),
+        ] {
+            assert!(ContractGroups::assemble(&[first.clone(), row("x", bad)]).is_none());
+        }
+        let mut mixed = row("x", json!([[1, "x"]]));
+        mixed["symbol"] = json!("x");
+        assert!(ContractGroups::assemble(&[first, mixed]).is_none());
     }
 
     #[test]

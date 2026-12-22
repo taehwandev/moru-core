@@ -688,6 +688,41 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(ops.count('assemble'), 1)
             self.assertEqual(ops.count('contract-groups'), int(reply != {"packet": expected}))
 
+    def test_shared_contract_bodies_replay_every_mention_across_changed_files(self):
+        constants = [f'ITEM{i}' for i in range(31)]
+        self.write('api.py', ', '.join(constants) + ' = ' + ', '.join(map(str, range(31))) +
+                   '\ndef run(): pass\n')
+        paths = [f'client{i}.py' for i in range(17)]
+        for i, path in enumerate(paths):
+            names = ', '.join(constants[i:] + constants[:i])
+            self.write(path, f'from api import run, {names}\ndef use(): return run(), {names}\n')
+        fixture.git(self.root, 'add', 'api.py', *paths)
+        with patch.object(fixture.NativeProbe, 'available', return_value=False), \
+                patch.object(fixture.NativeProbe, 'request', return_value=None):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=500000)
+        self.assertEqual(len(expected['contracts']), 2)
+        self.assertEqual(sorted(len(row['symbols']) for row in expected['contracts']), [1, 31])
+
+        for reply in ({"packet": expected}, None, {"packet": {}}):
+            tables = []
+            def respond(_, operation, payload):
+                if operation == 'assemble':
+                    tables.append(payload['groups']['contract_excerpts'])
+                    return reply
+                return None
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond)):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=500000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(len(tables), 1)
+            self.assertEqual(len(tables[0]), 2)
+            for row, body in zip(tables[0], expected['contracts']):
+                self.assertNotIn('symbol', row)
+                self.assertEqual(list(dict.fromkeys(s for _, s in row['occurrences'])), body['symbols'])
+            slots = sorted(i for row in tables[0] for i, _ in row['occurrences'])
+            self.assertEqual(slots, list(range(17 * 32)))
+
     def test_untracked_and_symlink_import_sources_are_omitted_not_read(self):
         self.write('unsafe.py', 'LIMIT = "hidden-contract-marker"\n')
         self.write('app.py', 'from unsafe import LIMIT\ndef run():\n    return LIMIT\n')
