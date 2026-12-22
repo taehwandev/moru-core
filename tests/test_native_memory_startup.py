@@ -25,6 +25,63 @@ def record(name="a", **values):
 
 
 class StartupSelectionContractTests(unittest.TestCase):
+    def test_large_summary_preserves_unicode_slots_status_order_and_reference_notice(self):
+        import base64
+        import json
+
+        for repeated in (True, False):
+            rows = [record(str(i), body="정"*480 + ("" if repeated else str(i)),
+                           source="Docs!" if i%2 else " docs ", scope="task" if i%2 else "docs")
+                    for i in range(400)]
+            rows[0].update(status="approved", review_on=TODAY.isoformat())
+            rows[-1].update(status="pending", scope="all", replaces="0")
+            rows.insert(11, {"status":"retired","body":object(),"review_on":object()})
+            project = Path("synthetic project")
+            expected = source._startup_summary_line_reference(rows, project, "launcher", today=TODAY)
+            counts = {"expired":1, "exact_duplicates":int(repeated), "shared_source":1, "unfinished":1}
+            reply = {"counts":counts, "text":expected.split(" -> ")[0]}
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value=reply) as request, \
+                 patch.object(source, "_startup_summary_line_reference", side_effect=AssertionError("replay")):
+                self.assertEqual(expected, source.startup_summary_line(rows, project, "launcher", today=TODAY))
+            request.assert_called_once()
+            _, operation, packet = request.call_args.args
+            self.assertEqual("upkeep-startup-text", operation)
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual({"status":"retired"}, packet["records"][11])
+            self.assertEqual([r["status"] for r in rows], [r["status"] for r in packet["records"]])
+            texts = json.loads(base64.b64decode(packet["texts"]+"=="))
+            self.assertEqual(3 if repeated else 402, len(texts))
+            for original, sent in zip(rows, packet["records"]):
+                if original["status"] != "retired":
+                    for key in ("body", "source"):
+                        self.assertEqual(original[key], texts[sent[key]])
+                    self.assertEqual(original.get("replaces"), sent["replaces"])
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value=None) as request:
+                self.assertEqual(expected, source.startup_summary_line(rows, project, "launcher", today=TODAY))
+                request.assert_called_once()
+
+    def test_unrepresentable_summary_declines_before_probe_and_preserves_input(self):
+        rows = [record(str(i), body="정"*480+str(i)) for i in range(600)]
+        before = [dict(row) for row in rows]
+        expected = source._startup_summary_line_reference(rows, Path("."), "launcher", today=TODAY)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", side_effect=AssertionError("overflow")):
+            self.assertEqual(expected, source.startup_summary_line(rows, Path("."), "launcher", today=TODAY))
+        self.assertEqual(before, rows)
+
+    def test_large_custom_request_keeps_original_signature_and_text(self):
+        rows = [record(str(i), body="정"*480) for i in range(400)]
+        expected = source._startup_summary_line_reference(rows, Path("."), "launcher", today=TODAY)
+
+        def custom(operation, records, *, today, statuses):
+            self.assertEqual(rows[-1]["body"], records[-1]["body"])
+            return None
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeMemoryUpkeep, "_request", custom):
+            self.assertEqual(expected, source.startup_summary_line(rows, Path("."), "launcher", today=TODAY))
+
     def test_notice_binds_each_count_and_rejects_unrelated_text(self):
         counts = {"expired": 1, "exact_duplicates": 0, "shared_source": 0, "unfinished": 0}
         line = "Project memory upkeep: expired=1 exact_duplicates=0 shared_source=0 unfinished=0"

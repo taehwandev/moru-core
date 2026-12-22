@@ -1,11 +1,42 @@
-"""Owner: NativeMemoryStartup; allowed: stdlib, NativeProbe, upkeep profile guards.
+"""Owner: NativeMemoryStartup; allowed: stdlib, NativeProbe, memory wire helpers, upkeep profile guards.
 Forbidden: normalization/count algorithms, store IO, writes, providers/authority.
 Callers/tests: canonical startup_summary_line and native startup-text parity tests.
 """
 from datetime import date
+import json
+import unicodedata
 
-from support.native_memory_upkeep import NativeMemoryUpkeep, _COUNTS
+from support.native_memory_upkeep import NativeMemoryUpkeep, _COUNTS, _STARTUP_RENDER_BINDINGS
 from support.native_probe_transport import NativeProbe
+
+
+def _summary_request(rows, **fields):
+    # Custom adapters must still receive exactly their original arguments.
+    original, code, defaults, keywords = _STARTUP_RENDER_BINDINGS["_request"]
+    request = NativeMemoryUpkeep._request
+    if (request is original and request.__code__ is code and request.__defaults__ is defaults
+            and (request.__kwdefaults__ or {}) == keywords):
+        from support.native_memory import _MEMORY_PACKET_BYTES, _oversized_ranking, _utf8_text_table
+
+        packet = {"unicode":unicodedata.unidata_version, "records":rows, **fields}
+        if _oversized_ranking(packet):
+            texts = {}
+            budget = _MEMORY_PACKET_BYTES - len(json.dumps(dict(packet, records=[], texts=""))) + 2
+            for index, row in enumerate(rows):
+                if "id" in row:
+                    for key in ("body", "source"):
+                        text = row[key]
+                        if len(text) > 500:
+                            return None
+                        row[key] = texts.setdefault(text, len(texts))
+                budget -= len(json.dumps(row)) + (2 if index else 0)
+                if budget <= 2:
+                    return None
+            encoded = _utf8_text_table(list(texts), budget)
+            if encoded is None:
+                return None
+            fields["texts"] = encoded
+    return request("upkeep-startup-text", rows, **fields)
 
 
 class NativeMemoryStartup:
@@ -37,8 +68,8 @@ class NativeMemoryStartup:
                 row.update({key:record[key] for key in ("id", "body", "scope", "source")},
                            review=record["review_on"],replaces=record.get("replaces"))
             rows.append(row)
-        result = NativeMemoryUpkeep._request("upkeep-startup-text", rows, today=today.isoformat(),
-                                            statuses=sorted(statuses), **({"render":True} if render else {}))
+        result = _summary_request(rows, today=today.isoformat(), statuses=sorted(statuses),
+                                  **({"render":True} if render else {}))
         keys = ({"counts"},{"counts","text"}) if render else ({"counts"},)
         counts = result.get("counts") if type(result) is dict and set(result) in keys else None
         if (type(counts) is dict and set(counts) == set(_COUNTS)
