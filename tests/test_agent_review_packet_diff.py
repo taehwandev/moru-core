@@ -12,6 +12,36 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_moved_singletons_preserve_definition_edges_around_repeated_comments(self):
+        from itertools import groupby
+
+        old, new = [], []
+        for i in range(300):
+            body = [f"def f{i}():", f"    return {i}"]
+            old.extend(["# shared", "# old", *body, "# old"])
+            new.extend([*body, "# new", "# shared", "# new"])
+        texts = ["\n".join(rows) for rows in (old, new)]
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request", return_value=None)):
+            _, (diff, _, names, outside), _ = packet._packet_change("p.py", *texts)
+        # Deletion at the start touches line one, other edits stay outside.
+        self.assertEqual((names, outside), (["f0"], True))
+        self.assertNotIn(" # shared", diff)
+        ops = diff[:3] + [[sign, len(list(rows))]
+                          for sign, rows in groupby(diff[3:], key=lambda line: line[0])]
+        for definitions in ([0], [300], [False]):
+            def respond(_, action, payload):
+                if action == "normalize-lines":
+                    self.assertEqual(len(payload["change"]["definition_spans"]), 300)
+                    return {"lines": [old, new], "change": {
+                        "line_ops": ops, "definitions": definitions, "unindexed": True}}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond)):
+                rows, (actual, _, found, unindexed), combined = packet._packet_change("p.py", *texts)
+            self.assertEqual((rows, actual, found, unindexed), (new, diff, names, outside))
+            self.assertEqual(combined, type(definitions[0]) is int and definitions[0] == 0)
+
     def test_insertions_alone_bound_crossing_pairs_with_an_unbroken_old_file(self):
         old = [line for i in range(1200) for line in (str(i % 150), str(150 + i % 150))]
         new = [line for i in range(1, 1201) for line in

@@ -17,6 +17,54 @@ fn uniform(lines: &[&str], runs: &[Range<usize>]) -> bool {
 }
 
 // Runs on each side are separated by rows absent from the other snapshot.
+// If every multi-line run is identical in order, the first widest one
+// wins on both sides. Each subproblem inherits the same property. Rows
+// left between these anchors can match only at width one.
+fn anchored_singles(
+    old: &[&str],
+    new: &[&str],
+    left: &[Range<usize>],
+    right: &[Range<usize>],
+) -> Option<(Blocks, bool)> {
+    let (mut a, mut b) = (0, 0);
+    let mut blocks = Vec::new();
+    while a < left.len() || b < right.len() {
+        let (i, j) = (a, b);
+        a += left[a..].iter().take_while(|r| r.len() == 1).count();
+        b += right[b..].iter().take_while(|r| r.len() == 1).count();
+        // Earliest old row wins, then its earliest unused new position.
+        // Discard all earlier positions, even for other spellings.
+        let mut hits: HashMap<&str, Vec<usize>> = HashMap::new();
+        for r in right[j..b].iter().rev() {
+            hits.entry(new[r.start]).or_default().push(r.start);
+        }
+        let mut next = 0;
+        for r in &left[i..a] {
+            if let Some(starts) = hits.get_mut(old[r.start]) {
+                while let Some(pos) = starts.pop() {
+                    if pos >= next {
+                        blocks.push((r.start, pos, 1));
+                        next = pos + 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if a == left.len() && b == right.len() {
+            break;
+        }
+        let (x, y) = (left.get(a)?, right.get(b)?);
+        if old[x.clone()] != new[y.clone()] {
+            return None;
+        }
+        blocks.push((x.start, y.start, x.len()));
+        a += 1;
+        b += 1;
+    }
+    let complete = blocks.len() == left.len() && blocks.len() == right.len();
+    Some((blocks, complete))
+}
+
 // Project each old run onto every new run where any of its rows can match.
 // Merge overlapping or reversed projections until both orders agree. Every
 // right run has a partner, so the resulting intervals cover both inputs.
@@ -28,6 +76,9 @@ pub(super) fn independent_blocks(
 ) -> Option<(Blocks, bool)> {
     if uniform(old, &left) {
         return match_runs(left, right);
+    }
+    if let Some(matched) = anchored_singles(old, new, &left, &right) {
+        return Some(matched);
     }
     if left.len() < 2 || right.len() < 2 {
         return None;
@@ -179,6 +230,45 @@ fn match_runs(left: Vec<Range<usize>>, right: Vec<Range<usize>>) -> Option<(Bloc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn common_comments_cross_function_boundaries_only_in_the_exact_diff() {
+        let names: Vec<_> = (0..600).map(|i| i.to_string()).collect();
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        let mut visible = Vec::new();
+        let mut exact = Vec::new();
+        for i in 0..300 {
+            let (a, b) = (names[i].as_str(), names[i + 300].as_str());
+            old.extend(["shared", "old", a, b, "old"]);
+            new.extend([a, b, "new", "shared", "new"]);
+            if i > 0 {
+                exact.push((5 * i, 5 * i - 2, 1));
+            }
+            visible.push((5 * i + 2, 5 * i, 2));
+            exact.push((5 * i + 2, 5 * i, 2));
+        }
+        assert!(super::super::matching_blocks(&old, &new, true, false).is_none());
+        assert_eq!(
+            super::super::matching_blocks(&old, &new, true, true),
+            Some((visible, Some(exact)))
+        );
+    }
+
+    #[test]
+    fn crossing_singletons_discard_stale_positions_and_reject_inconsistent_anchors() {
+        let old = ["a", "old", "b", "old", "a", "old", "x", "y"];
+        let new = ["b", "new", "a", "new", "b", "new", "x", "y"];
+        let runs = [0..1, 2..3, 4..5, 6..8];
+        assert_eq!(
+            anchored_singles(&old, &new, &runs, &runs),
+            Some((vec![(0, 2, 1), (2, 4, 1), (6, 6, 2)], false))
+        );
+        assert!(anchored_singles(&old, &new, &runs, &runs[..3]).is_none());
+        let mut swapped = new;
+        swapped.swap(6, 7);
+        assert!(anchored_singles(&old, &swapped, &runs, &runs).is_none());
+    }
 
     #[test]
     fn independent_fragments_share_neither_ties_nor_residual_runs() {
