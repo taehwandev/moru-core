@@ -18,7 +18,8 @@ impl MemoryContext {
         let object = payload.as_object()?;
         if let Some(ranking) = object.get("ranking") {
             if let Some(all) = object.get("all_matches") {
-                if object.len() != 2 || !all.as_bool()? {
+                let ends = object.get("body_ends");
+                if object.len() != 2 + usize::from(ends.is_some()) || !all.as_bool()? {
                     return None;
                 }
                 // CLI recall has no display cutoff. Still use the exact
@@ -36,7 +37,7 @@ impl MemoryContext {
                 let targets = Self::targets(records, &indices);
                 let prior = Self::predecessor_map(records, targets, |i, _| i);
                 let mut result = Self::candidate_packet(records, indices, &prior)?;
-                if let Some(previous) = Self::cli_previous(&ranking, records, &result) {
+                if let Some(previous) = Self::cli_previous(&ranking, records, &result, ends) {
                     result["previous"] = previous;
                     if !MemoryJson::projection_fits(&result) {
                         result.as_object_mut()?.remove("previous");
@@ -881,17 +882,78 @@ impl MemoryContext {
 
     // The lexical query already supplied body text. Clip once per unique
     // predecessor. Sparse listings and joined terms have no body boundary.
-    fn cli_previous(ranking: &Value, records: &[Value], result: &Value) -> Option<Value> {
+    // Preloaded ranking already validated the joined text and bounded every
+    // fragment expansion. Resolve only slots used by selected predecessors.
+    fn joined_body(
+        table: &Value,
+        decoded: Option<&[String]>,
+        slot: usize,
+        end: &Value,
+    ) -> Option<String> {
+        let joined;
+        let text = if let Some(texts) = decoded {
+            texts.get(slot)?.as_str()
+        } else {
+            let parts = table.get("parts")?.as_array()?;
+            joined = table
+                .get("entries")?
+                .get(slot)?
+                .as_array()?
+                .iter()
+                .map(|i| parts.get(usize::try_from(i.as_u64()?).ok()?)?.as_str())
+                .collect::<Option<Vec<_>>>()?
+                .join(" ");
+            joined.as_str()
+        };
+        let mut chars = text.chars();
+        let end = usize::try_from(end.as_u64()?).ok()?;
+        let body = chars.by_ref().take(end).collect::<String>();
+        (chars.next()? == ' ' && chars.any(|c| c == ' ')).then_some(body)
+    }
+
+    fn cli_previous(
+        ranking: &Value,
+        records: &[Value],
+        result: &Value,
+        ends: Option<&Value>,
+    ) -> Option<Value> {
         let positions = result.get("parent_indices")?.as_array()?;
         if positions.is_empty() {
             return None;
         }
+        let mut decoded = None;
+        let joined = if let Some(ends) = ends {
+            let ends = ends.as_array()?;
+            let table = ranking.get("lexical")?;
+            let count = if let Some(encoded) = table.as_str() {
+                let texts: Vec<String> =
+                    serde_json::from_slice(&MemoryJson::base64_bytes(encoded)?).ok()?;
+                let count = texts.len();
+                decoded = Some(texts);
+                count
+            } else {
+                table.get("entries")?.as_array()?.len()
+            };
+            if ends.len() != count || !ends.iter().all(Value::is_u64) {
+                return None;
+            }
+            Some((table, ends))
+        } else {
+            None
+        };
         let mut previous = Vec::with_capacity(positions.len());
         let mut remaining = PROJECTION_BYTES;
         for position in positions {
             let row = records.get(usize::try_from(position.as_u64()?).ok()?)?;
-            let body = match row.get("slot") {
-                Some(slot) => {
+            let body_text;
+            let body = match (row.get("slot"), joined) {
+                (Some(slot), Some((table, ends))) => {
+                    let slot = usize::try_from(slot.as_u64()?).ok()?;
+                    body_text =
+                        Self::joined_body(table, decoded.as_deref(), slot, ends.get(slot)?)?;
+                    body_text.as_str()
+                }
+                (Some(slot), None) => {
                     let slot = usize::try_from(slot.as_u64()?).ok()?;
                     ranking
                         .get("lexical")?
@@ -901,7 +963,8 @@ impl MemoryContext {
                         .first()?
                         .as_str()?
                 }
-                None => row.get("body")?.as_str()?,
+                (None, None) => row.get("body")?.as_str()?,
+                (None, Some(_)) => return None,
             };
             let clipped = Self::clip_body(body, 160)?;
             remaining = remaining.checked_sub(clipped.as_str()?.len() + 3)?;

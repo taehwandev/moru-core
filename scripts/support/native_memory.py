@@ -487,6 +487,20 @@ def _selected_response(result, paired):
     return {"items":[[r,p[1]] for r,p in zip(records, items)] if paired else records}
 
 
+def _cli_body_ends(payload, rows, records):
+    # Joined lexical slots lose the separator between the original body and
+    # source. Preserve that offset once per tuple, including trailing spaces.
+    if (type(payload["ranking"].get("lexical")) not in (str, dict)
+            or not any(row.get("replaces") for row in rows)):
+        return
+    ends = []
+    for row, record in zip(rows, records):
+        if row["slot"] == len(ends):
+            ends.append(len(record["body"]))
+    if len(json.dumps({**payload, "body_ends":ends})) <= _MEMORY_PACKET_BYTES:
+        payload["body_ends"] = ends
+
+
 def _cli_matches(ranking, rows, records, parent_rows, previous):
     """Request all selected positions, without applying the context display limits."""
     from support.native_memory_context import _candidate_context
@@ -505,6 +519,8 @@ def _cli_matches(ranking, rows, records, parent_rows, previous):
     payload = {"ranking":ranking, "all_matches":True}
     try:
         _compact_recall(payload)
+        if previous is not None:
+            _cli_body_ends(payload, rows, records)
         result = NativeProbe.request("--memory-probe", "recall-context", payload)
     except (OSError, ValueError, RuntimeError):
         return None

@@ -25,6 +25,51 @@ def row(name="a", **values):
 
 
 class CliParentSelectionTests(unittest.TestCase):
+    def test_compressed_search_preserves_lexical_body_end_for_shared_parent_clipping(self):
+        import base64
+
+        for fragmented in (False, True):
+            rows = [row(f"{i:016x}", body=(("근거자료에  " * 68) if fragmented else chr(0xac00+i)*465) + str(i),
+                        source="docs guide") for i in range(550 if fragmented else 460)]
+            self.assertGreater(len(json.dumps(rows)),1024*1024)
+            rows[0].update(status="retired", body=' 한  😀  ' + "긴"*200 + " ")
+            rows[1].update(body="retry", replaces=rows[0]["id"])
+            rows[2].update(body="retry", replaces=rows[0]["id"])
+            rows[3].update(body="retry docs", source="guide", status="retired")
+            self.args.request = "retry"
+            previous = rows[0]["body"][:159] + "…"
+            reply = {"candidates":[1,2], "parent_indices":[0], "previous":[previous]}
+            with patch.object(source, "store_dir", return_value=Path("synthetic")), \
+                 patch.object(source, "scan_records", return_value=(rows,0)), \
+                 patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")), \
+                 patch.object(NativeProbe, "request", side_effect=[None,reply]) as calls:
+                actual = source._cli_recall(Path("."), self.args)
+            self.assertEqual([dict(r, previously=previous) for r in rows[1:3]], actual)
+            self.assertIs(previous, actual[0]["previously"])
+            self.assertIs(previous, actual[1]["previously"])
+            self.assertEqual(2, calls.call_count)
+            packet = calls.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)),1024*1024)
+            table = packet["ranking"]["lexical"]
+            if fragmented:
+                texts = [" ".join(table["parts"][n] for n in entry) for entry in table["entries"]]
+            else:
+                texts = json.loads(base64.b64decode(table+"==="))
+            self.assertEqual(texts[1], texts[2])
+            self.assertEqual([len(r["body"]) for r in [*rows[:2], *rows[3:]]], packet["body_ends"])
+            for text, end, record in zip(texts, packet["body_ends"], [*rows[:2], *rows[3:]]):
+                self.assertEqual(record["body"],text[:end])
+                self.assertEqual(" "+record["source"]+" ", text[end:])
+
+    def test_optional_body_offsets_cannot_displace_a_fitting_ranking(self):
+        from support.native_memory import _cli_body_ends
+        rows = [{"slot":0, "replaces":"old"}]
+        packet = {"ranking":{"lexical":""}, "all_matches":True}
+        packet["ranking"]["lexical"] = "A" * (1024*1024-len(json.dumps(packet)))
+        _cli_body_ends(packet, rows, [row("a")])
+        self.assertNotIn("body_ends", packet)
+        self.assertEqual(1024*1024, len(json.dumps(packet)))
+
     def setUp(self):
         from argparse import Namespace
 
