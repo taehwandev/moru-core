@@ -54,7 +54,7 @@ impl StructureDeclarationRecords {
             ".js" | ".jsx" => StructureJsDeclarations::request(input),
             ".kt" | ".kts" => StructureKotlinDeclarations::scan(input),
             ".rs" => StructureRustDeclarations::scan(input),
-            ".swift" | ".dart" => StructureBraceDeclarations::scan(input),
+            ".swift" | ".dart" | ".java" | ".cs" => StructureBraceDeclarations::scan(input),
             ".py" => StructurePythonBlocks::top_level_classes(input),
             ".go" => StructureGoDeclarations::scan(input),
             _ => None,
@@ -198,5 +198,50 @@ impl StructureDeclarationRecords {
             "receiver": header.receiver, "role": role, "private": private,
             "internal": internal, "exported": exported, "owner": owner, "source": Text::py_strip(source),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_and_csharp_keep_raw_depth_visibility_and_row_fallback() {
+        let batch = StructureDeclarationRecords::batch(json!({
+            "mode": "declarations", "unicode": "ascii-only",
+            "rules": [["state", ["controller", "store"]]], "function_excluded": [],
+            "files": [
+                {"suffix": ".java", "lines": [
+                    "package shop.cart; // {", "public class Hidden {}", "// }",
+                    "@Deprecated public final class CheckoutController {",
+                    "    private class Nested {}", "}", "interface CheckoutApi {}"
+                ]},
+                {"suffix": ".cs", "lines": [
+                    "namespace Shop.Cart;", "internal sealed class CartStore {}",
+                    "public record Cart(int Count);"
+                ]},
+                {"suffix": ".java", "lines": ["package class Legacy {}"]},
+                {"suffix": ".cs", "lines": ["export default class Legacy {}"]}
+            ]
+        }))
+        .unwrap();
+        let rows = &batch["rows"];
+        let java = rows[0]["records"].as_array().unwrap();
+        assert_eq!(java.len(), 2);
+        assert_eq!(java[0]["name"], "CheckoutController");
+        assert_eq!(java[0]["line"], 4);
+        assert_eq!(java[0]["exported"], true);
+        assert_eq!(java[0]["role"], "state");
+        assert_eq!(java[1]["kind"], "interface");
+        assert_eq!(java[1]["exported"], false);
+        let cs = rows[1]["records"].as_array().unwrap();
+        assert_eq!(cs.len(), 2);
+        assert_eq!(cs[0]["internal"], true);
+        assert_eq!(cs[0]["role"], "state");
+        assert_eq!(cs[1]["kind"], "record");
+        assert_eq!(cs[1]["name"], "Cart");
+        assert_eq!(cs[1]["exported"], true);
+        assert_eq!(rows[2]["records"][0]["name"], "Legacy");
+        assert!(rows[3].is_null());
     }
 }

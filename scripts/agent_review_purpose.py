@@ -54,7 +54,7 @@ BRACE_TOP_LEVEL_CONST_FUNCTION_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*="
     r"\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>"
 )
-NATIVE_DECLARATION_SUFFIXES = {".py", ".go", ".kt", ".kts", ".rs", ".swift", ".dart"}
+NATIVE_DECLARATION_SUFFIXES = {".py", ".go", ".kt", ".kts", ".rs", ".swift", ".dart", ".java", ".cs"}
 TYPE_OWNER_KINDS = {"actor", "class", "enum", "interface", "object", "protocol", "record", "struct", "trait", "type", "typealias"}
 MAX_TOP_LEVEL_OWNERS = 4
 MAX_PUBLIC_TOP_LEVEL_OWNERS = 1

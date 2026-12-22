@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import agent_review_purpose as purpose
 import agent_review_structure as structure
 from agent_review_purpose import top_level_type_declarations
 from support.native_probe_transport import _process_environment
@@ -146,6 +147,54 @@ class StructureDeclarationBatchTests(unittest.TestCase):
         self.source = {Path("empty.rs"): ([], False)}
         self.collect(None)
         self.assertEqual(["structure-declaration-records"], self.calls)
+
+    def test_java_and_csharp_scan_current_and_previous_declarations_together(self):
+        java, cs = Path("src/Checkout.JAVA"), Path("src/Cart.CS")
+        self.source = {
+            java: (["package shop.cart;", "@Deprecated public final class CheckoutController {",
+                    "    private class Nested {}", "}", "interface CheckoutApi {}"], False),
+            cs: (["namespace Shop.Cart;", "internal sealed class CartStore {}",
+                  "public record Cart(int Count);"], False),
+        }
+        self.baselines = {java: "package shop.cart;\r\nclass CheckoutController {}\r\n",
+                          cs: "namespace Shop.Cart;\npublic record Cart(int Count);\n"}
+        self.files = [{"suffix": path.suffix.lower(), "lines": lines}
+                      for path in self.source
+                      for lines in (self.source[path][0], self.baselines[path].splitlines())]
+        expected = self.collect(None)
+        self.assertEqual(4, self.calls.count("structure-declaration-records"))
+        owners, _ = expected
+        self.assertEqual(["CheckoutController", "CheckoutApi"], [row["name"] for row in owners[0]["declarations"]])
+        self.assertTrue(owners[1]["declarations"][0]["internal"])
+        self.assertTrue(all(row["default_export"] for row in owners))
+        self.calls.clear()
+        rows = self.records()
+        with patch.object(purpose, "type_declaration", side_effect=AssertionError("Python rebuilt owners")):
+            self.assertEqual(expected, self.collect({"rows": rows}))
+        self.assertEqual(["structure-declaration-batch"], self.calls)
+        rows[1] = None
+        self.calls.clear()
+        self.assertEqual(expected, self.collect({"rows": rows}))
+        self.assertEqual(["structure-declaration-batch", "structure-declaration-records",
+                          "structure-declaration-roles"], self.calls)
+
+    def test_java_and_csharp_single_scan_keeps_failures_on_invalid_records(self):
+        for suffix in (".java", ".cs"):
+            path = Path("src/Screen" + suffix)
+            lines = ["public class Screen {}", "public interface Store {}"]
+            with patch.object(structure.NativeProbe, "request", return_value=None):
+                records = top_level_type_declarations(path, lines)
+                self.assertTrue(purpose.top_level_declaration_failures(path, records))
+            with patch.object(structure.NativeProbe, "request", return_value={"records": records}) as probe, (
+                patch.object(purpose, "type_declaration", side_effect=AssertionError("Python rebuilt owners"))
+            ):
+                self.assertEqual(records, top_level_type_declarations(path, lines))
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1], "structure-declaration-records")
+            self.assertEqual(probe.call_args.args[2]["suffix"], suffix)
+            for malformed in (None, {"records": [records[0], dict(records[1], line=True)]}):
+                with patch.object(structure.NativeProbe, "request", return_value=malformed):
+                    self.assertEqual(records, top_level_type_declarations(path, lines))
 
     def test_batch_transport_uses_isolated_environment(self):
         with patch.dict(os.environ, {"UNRELATED": "ignored"}, clear=True):

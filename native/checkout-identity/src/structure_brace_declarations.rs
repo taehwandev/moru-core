@@ -1,4 +1,4 @@
-//! owner: top-level Swift and Dart declaration headers from the shared brace heuristic.
+//! owner: top-level Swift, Dart, Java and C# headers from the shared brace heuristic.
 //! allowed imports: Python-compatible text and JSON.
 //! forbidden imports: filesystem, Git and owner policy.
 //! callers/tests: structural review completion probe and forced-Python parity.
@@ -11,23 +11,44 @@ pub(super) struct StructureBraceDeclarations;
 impl StructureBraceDeclarations {
     pub(super) fn scan(input: &Value) -> Option<Value> {
         let unicode = PythonText::matches_unicode_version(input.get("unicode")?.as_str()?);
+        let java = input.get("suffix").and_then(Value::as_str) == Some(".java");
         let mut rows = Vec::new();
         let mut depth = 0usize;
         for (index, value) in input.get("lines")?.as_array()?.iter().enumerate() {
             let line = value.as_str()?;
-            if depth == 0 {
-                if !unicode && !line.is_ascii() {
-                    return None;
-                }
-                if let Some((kind, name, modifiers)) = Self::declaration(Text::py_strip(line))? {
-                    rows.push((index, kind, name, modifiers));
-                }
-            }
+            let top_level = depth == 0;
             // The reference counts raw braces even inside comments and strings.
             depth = (depth + line.bytes().filter(|&byte| byte == b'{').count())
                 .saturating_sub(line.bytes().filter(|&byte| byte == b'}').count());
+            if !top_level {
+                continue;
+            }
+            if !unicode && !line.is_ascii() {
+                return None;
+            }
+            let stripped = Text::py_strip(line);
+            if java && Self::package_clause(stripped) {
+                continue;
+            }
+            if let Some((kind, name, modifiers)) = Self::declaration(stripped)? {
+                rows.push((index, kind, name, modifiers));
+            }
         }
         Some(json!({"declarations": rows}))
+    }
+
+    // A qualified package name is not a declaration. Keep the legacy
+    // `package class Name` modifier case and count raw braces on every line.
+    fn package_clause(line: &str) -> bool {
+        let (keyword, rest) = Self::split(line);
+        keyword == "package"
+            && rest.split_once(';').is_some_and(|(name, _)| {
+                let name = name.trim_end_matches(Text::is_py_space);
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._$".contains(&b))
+            })
     }
 
     fn declaration(mut line: &str) -> Option<Option<(&str, &str, String)>> {
