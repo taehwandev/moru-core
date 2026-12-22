@@ -1215,6 +1215,69 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                              expected + [self.mod.validate_copy_variant(extra, iter(allowed))])
             probe.assert_not_called()
 
+    def test_keyword_campaigns_bind_private_terms_and_merge_duplicate_query_keys_once(self):
+        import urllib.parse
+
+        profile = self.mod.resolve_profile(archetype="devtool")
+        profile.update(name="비밀 {A} + C", pain="private & café / 😀\0", category="x\ny",
+                       url="https://example.invalid/a?x=%2F&utm_term=old&lang=한&blank=&%78=new+item"
+                           "&utm_source=custom&Lang=Other&utm_term=old2#place")
+        generate = self.mod.generate_keywords_for_profile
+        for tier, lang, indices in (("all", "all", list(range(8))), ("all", "ko", [1, 3, 5, 7]),
+                                    ("comparison", "all", [4, 5]), ("activation", "all", [6, 7])):
+            with patch.object(self.mod.NativeProbe, "available", return_value=False), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=None):
+                expected = generate(profile, tier, lang)
+            plan = {"selected": indices, "order": [7, 3, 6, 0, 9, 1, 2]}
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=plan) as send, \
+                 patch.object(self.mod, "build_utm_url", side_effect=AssertionError("per-link merge")), \
+                 patch.object(urllib.parse, "parse_qsl", wraps=urllib.parse.parse_qsl) as parse:
+                self.assertEqual(generate(profile, tier, lang), expected)
+                parse.assert_called_once()
+                send.assert_called_once_with("--completion-probe", "marketing-keyword-templates",
+                                             {"campaign": [4, 3, 5, 4, 0, 6, 3], "filters": [tier, lang]})
+
+    def test_campaign_query_rejects_stale_overwrites_and_invalid_routes(self):
+        profile = self.mod.resolve_profile(archetype="saas")
+        profile["url"] = "https://example.invalid/?utm_medium=old&x=1&x=2&y=3"
+        generate = self.mod.generate_keywords_for_profile
+        with patch.object(self.mod.NativeProbe, "available", return_value=False), \
+             patch.object(self.mod.NativeProbe, "request", return_value=None):
+            expected = generate(profile, "workflow")
+        plan = {"selected": [2, 3], "order": [1, 6, 7, 0, 2, 3]}
+        for bad in (None, {}, dict(plan, selected=[2]), dict(plan, selected=[3, 2]),
+                    dict(plan, order=[1, 5, 7, 0, 2, 3]), dict(plan, order=[1, 6, 7, 2, 0, 3]),
+                    dict(plan, order=[1, 7, 6, 0, 2, 3]), dict(plan, order=[1, 6, 7, False, 2, 3]),
+                    dict(plan, order=[1, 6, 7, 0, 2, -1]), dict(plan, order=[1, 6, 7, 0, 2, 8]),
+                    dict(plan, order=[1, 6, 7, 0, 2, 2]), dict(plan, order=[1, 6, 7, 0, 2])):
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=bad) as send, \
+                 patch.object(self.mod, "build_utm_url", wraps=self.mod.build_utm_url) as render:
+                self.assertEqual(generate(profile, "workflow"), expected)
+                self.assertEqual(render.call_count, 2)
+                self.assertEqual(send.call_args_list[0].args[-1]["campaign"], [1, 4, 4, 5])
+
+    def test_campaign_query_boundary_and_unknown_filters_keep_python_semantics(self):
+        profile = self.mod.resolve_profile(archetype="game")
+        generate = self.mod.generate_keywords_for_profile
+        for size in (0, 512, 513):
+            profile["url"] = "/start?" + "&".join(f"k={i}" for i in range(size))
+            with patch.object(self.mod.NativeProbe, "available", return_value=False), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=None):
+                expected = generate(profile, lang="en")
+            plan = {"selected": [0, 2, 4, 6], "order": ([size + 3] if size else []) + [0, 1, 2, 3]}
+            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch.object(self.mod.NativeProbe, "request", return_value=plan) as send, \
+                 patch.object(self.mod, "build_utm_url", wraps=self.mod.build_utm_url) as render:
+                self.assertEqual(generate(profile, lang="en"), expected)
+                self.assertEqual(render.call_count, 4 if size > 512 else 0)
+                self.assertEqual("campaign" in send.call_args_list[0].args[-1], size <= 512)
+        profile["url"] = "https://[invalid"
+        with patch.object(self.mod.NativeProbe, "available", return_value=True), \
+             patch.object(self.mod.NativeProbe, "request", return_value=None):
+            self.assertEqual(generate(profile, "unknown"), [])
+
     def test_keywords_cli_batches_template_filters_and_keeps_utm_rendering(self):
         args = ["keywords", "--archetype", "ecommerce", "--name", "Desk Craft",
                 "--tier", "comparison", "--lang", "ko", "--url", "https://example.com/?source=A#trial"]
