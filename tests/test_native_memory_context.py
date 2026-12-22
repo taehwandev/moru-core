@@ -212,6 +212,57 @@ class CliParentSelectionTests(unittest.TestCase):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_prepared_groups_retain_prior_and_prefix_without_reading_displaced_tail(self):
+        def wire(obj):
+            raw = json.dumps({"schema_version":1,"result":obj},ensure_ascii=False,separators=(",",":"))
+            return NativeProbe._result(raw.encode())
+
+        paths = [str(i)+"한"*245 for i in range(3)]
+        groups = [[{"path":path, "blob":"a"*40}] for path in paths]
+        prefix = ['- '+json.dumps({"id":"p","body":"prefix","source":"s","review_on":"9999-12-31"})]
+        records, pairs = [], []
+        prior = row("old", body="old"*65)
+        for i in range(1500):
+            slot = 1 if i == 2 else min(i,2)
+            fields = {"id":f"{i:016x}", "body":'한"😀', "source":"s", "review_on":"9999-12-31"}
+            if i == 0:
+                fields["not_when"] = "x"*120
+            records.append(dict(fields, replaces="old", source_files=groups[slot]))
+            fields.update(source._previously(records[-1], {"old":prior}))
+            pairs.append([json.dumps(fields, ensure_ascii=False),slot])
+        self.assertIsNone(wire({"prepared":[[text,groups[slot]] for text,slot in pairs],"prefix":prefix}))
+        reply = wire({"prepared":{"rows":pairs,"groups":groups},"prefix":prefix})
+        self.assertIsNotNone(reply)
+        project = Path("synthetic")
+        with patch.object(source,"MAX_RECALL_ITEMS",3), patch.object(source,"MAX_RECALL_CHARS",760), \
+             patch.object(source,"store_dir",return_value=project), \
+             patch.object(NativeMemoryStatus,"evaluate",return_value=None), \
+             patch.object(source,"_source_blob",side_effect=lambda _,p:"" if p==paths[0] else "a"*40) as read:
+            expected = source._recall_lines_reference(project,"task",records=[prior],_selected=records,_prefix=prefix)
+            self.assertEqual([paths[0],paths[1]],[c.args[1] for c in read.call_args_list])
+            self.assertEqual([records[1]["id"],records[2]["id"]],[json.loads(line[2:])["id"] for line in expected[2:]])
+            read.reset_mock()
+            with patch.object(NativeProbe,"request",side_effect=[reply]) as request, \
+                 patch.object(source,"ordered_paths",side_effect=AssertionError("unexpected scan")):
+                self.assertEqual(expected,source.recall_lines(project,"task"))
+                self.assertEqual([paths[0],paths[1]],[c.args[1] for c in read.call_args_list])
+                request.assert_called_once()
+
+    def test_prepared_groups_reject_unconsumed_files_and_unbound_positions_before_reads(self):
+        base = json.dumps({"id":"a","body":"b","source":"s","review_on":"9999-12-31"})
+        files = [{"path":"a","blob":"a"*40}]
+        for groups, slots in [([], [0]), ([files], [0,True]), ([files], [0,-1]), ([files], [0,1]),
+                              ([files,[]],[1,0,1]), ([files,[]],[0,0,0]), ([files,files],[0,1,0]),
+                              ([files,None],[0,1,0]), ([files,[dict(files[0],path="../x")]],[0,1,0])]:
+            packet = {"prepared":{"rows":[[base,i] for i in slots],"groups":groups}}
+            with patch.object(source,"store_dir",return_value=Path("synthetic")), \
+                 patch("support.native_memory.store_profile",return_value=packet), \
+                 patch("support.native_memory.NativeMemory.files",return_value={"records":[],"unreadable":0}) as scan, \
+                 patch.object(source,"_source_blob",side_effect=AssertionError("invalid packet")), \
+                 patch.object(NativeMemoryStatus,"evaluate",side_effect=AssertionError("invalid packet")):
+                self.assertEqual([],source.recall_lines(Path("synthetic"),"task"))
+                scan.assert_called_once()
+
     def test_prepared_alternatives_replace_a_displaced_candidate_without_reading_the_tail(self):
         from support.native_memory import NativeMemory
         from support.native_memory_context import _indexed_context

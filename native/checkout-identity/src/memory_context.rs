@@ -567,9 +567,37 @@ impl MemoryContext {
             }
             packet
         };
-        // Repeated predecessors and escaping can inflate the wire representation.
-        // On overflow retain the original compact handoff without reranking.
-        MemoryJson::projection_fits(&result).then_some(result)
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        Self::share_prepared_groups(result)
+    }
+
+    // The same ordered evidence can occur on every reachable alternative.
+    // Keep each prepared string and its position, including unsourced rows.
+    fn share_prepared_groups(mut packet: Value) -> Option<Value> {
+        let mut rows = packet.get_mut("prepared")?.take();
+        let mut groups = Vec::new();
+        let mut slots = HashMap::new();
+        let mut remaining = PROJECTION_BYTES;
+        for pair in rows.as_array_mut()? {
+            let files = pair.get_mut(1)?;
+            let key = serde_json::to_string(files).ok()?;
+            let size = key.len();
+            let slot = *slots.entry(key).or_insert(groups.len());
+            if slot == groups.len() {
+                remaining = remaining.checked_sub(size)?;
+                groups.push(files.take());
+            }
+            *files = json!(slot);
+        }
+        if groups.len() == rows.as_array()?.len() {
+            return None;
+        }
+        packet["prepared"] = json!({});
+        packet["prepared"]["rows"] = rows;
+        packet["prepared"]["groups"] = Value::Array(groups);
+        MemoryJson::projection_fits(&packet).then_some(packet)
     }
 
     fn targets<'a>(records: &'a [Value], indices: &[usize]) -> HashSet<&'a str> {
@@ -1093,6 +1121,35 @@ fn cli_previous_preserves_last_duplicate_and_clips_exact_unicode_boundaries() {
     rows[3]["body"] = json!("한".repeat(160));
     let result = MemoryContext::evaluate(&request).unwrap();
     assert_eq!(result["previous"], json!(["한".repeat(160)]));
+}
+
+#[test]
+fn oversized_prepared_evidence_keeps_all_reachable_rows_and_bounded_text() {
+    let first = json!([{"path":"한".repeat(260),"blob":"a".repeat(40)}]);
+    let other = json!([{"blob":"b".repeat(64),"path":"docs"}]);
+    let mut selected = Vec::new();
+    for i in 0..1500 {
+        let mut row = json!({"id":format!("{i:016x}"),"body":"한","source":"s",
+            "review_on":"2099-01-01","replaces":"old"});
+        row["source_files"] = if i == 1 { other.clone() } else { first.clone() };
+        selected.push(row);
+    }
+    let prefix =
+        json!([r#"- {"id": "prefix", "body": "ok", "source": "s", "review_on": "2099-01-01"}"#]);
+    let input = json!({"selected":selected,"previous":{"old":"한…"},"prefix":prefix});
+    let limits = json!({"items":3,"chars":1200,"previous":2});
+    let output = MemoryContext::prepare_store(&input, &limits).unwrap();
+    assert!(MemoryJson::projection_fits(&output));
+    assert_eq!(output["prefix"], prefix);
+    assert_eq!(output["prepared"]["groups"], json!([first, other]));
+    let rows = output["prepared"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), selected.len());
+    for (i, pair) in rows.iter().enumerate() {
+        let fields: Value = serde_json::from_str(pair[0].as_str().unwrap()).unwrap();
+        assert_eq!(fields["id"], selected[i]["id"]);
+        assert_eq!(fields["previously"], "한…");
+        assert_eq!(pair[1], usize::from(i == 1));
+    }
 }
 
 #[test]

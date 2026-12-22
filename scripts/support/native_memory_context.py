@@ -359,8 +359,39 @@ def _checked_item(text, limits):
     return item
 
 
+def _prepared_groups(table):
+    if set(table) != {"rows","groups"}:
+        return None
+    pairs, groups = table["rows"], table["groups"]
+    if (type(pairs) is not list or type(groups) is not list
+            or not 0 < len(groups) < len(pairs)):
+        return None
+    seen = set()
+    for group in groups:
+        if (type(group) is not list or len(group) > 4 or any(
+                type(f) is not dict or set(f) != {"path","blob"}
+                or type(f["path"]) is not str or len(f["path"]) > 300
+                or type(f["blob"]) is not str or len(f["blob"]) > 64 for f in group)):
+            return None
+        seen.add(tuple(tuple(f.items()) for f in group))
+    if len(seen) != len(groups):
+        return None
+    restored, used = [], 0
+    for pair in pairs:
+        if type(pair) is not list or len(pair) != 2:
+            return None
+        text, slot = pair
+        if type(slot) is not int or not 0 <= slot < len(groups) or slot > used:
+            return None
+        used = max(used, slot + 1)
+        restored.append([text, [f.copy() for f in groups[slot]]])
+    return restored if used == len(groups) else None
+
+
 def _prepared_store(packet, limits):
     pairs = packet["prepared"]
+    if type(pairs) is dict:
+        pairs = _prepared_groups(pairs)
     if type(pairs) is not list or not pairs:
         return None
     rows, bases = [], []
