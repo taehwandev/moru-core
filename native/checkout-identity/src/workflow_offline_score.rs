@@ -206,7 +206,8 @@ impl<'a> OfflineScore<'a> {
     fn description_scores(&self, table: &Value) -> Option<Vec<Option<i64>>> {
         // Moving this contribution before the other columns preserves
         // checked sums only for nonnegative weights and nonempty terms.
-        if table.as_object()?.len() != 2
+        let alphabet = table.get("alphabet");
+        if table.as_object()?.len() != 2 + usize::from(alphabet.is_some())
             || self.pooled.is_some()
             || self
                 .groups
@@ -215,18 +216,18 @@ impl<'a> OfflineScore<'a> {
         {
             return None;
         }
-        table
-            .get("descriptions")?
-            .as_array()?
-            .iter()
-            .map(|value| {
-                let field = json!({"raw":value.as_str()?});
-                match normalized(&field, self.matching_unicode) {
-                    Some(text) => Some(Some(self.weighted(0, &[(&text, DESCRIPTION_POINTS)])?)),
-                    None => Some(None), // preserve Python whole-string casing for this column
-                }
-            })
-            .collect()
+        let descriptions = table.get("descriptions")?.as_array()?;
+        let points = |raw: &str| {
+            let field = json!({"raw":raw});
+            match normalized(&field, self.matching_unicode) {
+                Some(text) => Some(Some(self.weighted(0, &[(&text, DESCRIPTION_POINTS)])?)),
+                None => Some(None), // preserve Python whole-string casing for this column
+            }
+        };
+        if let Some(alphabet) = alphabet {
+            return scalars::scores(alphabet.as_str()?, descriptions, points);
+        }
+        descriptions.iter().map(|v| points(v.as_str()?)).collect()
     }
 
     pub(crate) fn score_rows(
@@ -396,6 +397,38 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
         .map(Value::as_str)
         .collect::<Option<_>>()?;
     Some((words, weight.as_i64()?))
+}
+
+#[test]
+fn scalar_descriptions_share_prefix_scoring_and_legacy_casing_recovery() {
+    let mut query = json!({"raw":[["x","ος"],2],"expanded":[["한😀"],1],"partial_fields":true,
+        "unicode_version":"0.0.0","metadata":[["X한😀",-2],["ΟΣ",1],["X한😀",5]]});
+    let rows = [
+        json!(["A", "", ""]),
+        json!(["X", "", ""]),
+        json!(["Y", "", ""]),
+    ];
+    let score = |q: &Value, n: usize| OfflineScore::score_rows(q, rows[..n].to_vec(), 3);
+    let mut compact = query.clone();
+    compact["metadata"] = json!({"alphabet":"X한😀ΟΣ","rows":[[0,-2],[1,1],[0,5]],
+        "descriptions":[{"order":"   ! \""},{"order":" # $"}]});
+    for partial in [true, false] {
+        compact["partial_fields"] = json!(partial);
+        query["partial_fields"] = json!(partial);
+        for n in 1..=3 {
+            assert_eq!(score(&compact, n), Some(score(&query, n).unwrap()));
+        }
+    }
+    for bad in [
+        json!("ΟΣ"),
+        json!({"order":" #"}),
+        json!({"order":" $ #"}),
+        json!({"order":" # $" ,"other":0}),
+    ] {
+        let mut invalid = compact.clone();
+        invalid["metadata"]["descriptions"][1] = bad;
+        assert!(score(&invalid, 1).is_none());
+    }
 }
 
 #[test]

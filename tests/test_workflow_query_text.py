@@ -34,6 +34,46 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_distinct_index_metadata_keeps_bounded_file_and_decoded_scoring(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(f"{i:02}.md", root / f"{i:02}.md") for i in range(16)]
+            for name, path in paths:
+                path.write_text("# " + name)
+            desc = {name: "한😀" * 4300 + name + " ΟΣ" for name, _ in paths}
+            boosts = {name: i - 3 for i, (name, _) in enumerate(paths)}
+            self.assertGreater(len(json.dumps(list(desc.values()))), 1024 * 1024)
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value=desc))
+            args = (root, ["ος"], [], [], boosts, -1)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for mode in ("files", "decoded", "malformed"):
+                seen = []
+
+                def respond(_, operation, payload):
+                    if operation not in ("extract-offline-files", "extract-offline"):
+                        return None
+                    seen.append(operation)
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    meta = payload["scoring"]["metadata"]
+                    alphabet = meta["alphabet"]
+                    for (slot, boost), (name, _) in zip(meta["rows"], paths):
+                        order = iter(meta["descriptions"][slot]["order"])
+                        value = "".join(alphabet[95 * (ord(a) - 32) + ord(b) - 32] for a, b in zip(order, order))
+                        self.assertEqual((value, boost), (desc[name], boosts[name]))
+                    if mode == "malformed":
+                        return {"scored": [], "consumed": False}
+                    if mode == "files" or operation == "extract-offline":
+                        return {"scored": [[name, boosts[name] + 8] for name, _ in paths]}
+
+                with patch.object(search.NativeProbe, "request", side_effect=respond):
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+                self.assertEqual(seen, ["extract-offline-files"] + ([] if mode == "files" else ["extract-offline"]))
+
     def test_relative_offline_walk_and_scoring_share_root_without_rereading_files(self):
         import workflow_search as search
 

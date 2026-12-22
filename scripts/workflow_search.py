@@ -581,14 +581,25 @@ def _offline_metadata(batch, descriptions, boosts):
     # A single index bullet can describe many paths. Keep the legacy array
     # whenever it fits, even when file reads return a shorter prefix.
     chars = sum(len(desc) for desc, _ in rows)
-    if (len(rows) < 2 or chars * 12 < 1024 * 1024
+    if (chars * 12 < 1024 * 1024
             or (chars <= 1024 * 1024 and len(json.dumps(rows)) <= 1024 * 1024)):
         return rows
     slots = {}
     ordered = [[slots.setdefault(desc, len(slots)), boost] for desc, boost in rows]
-    if len(slots) == len(rows):
-        return rows
-    return {"descriptions": list(slots), "rows": ordered}
+    metadata = rows if len(slots) == len(rows) else {"descriptions": list(slots), "rows": ordered}
+    # Distinct index bullets may overflow solely from JSON escaping.
+    # Send uncased spelling, leaving normalization and scoring together.
+    if sum(map(len, slots)) <= _OFFLINE_BATCH_CHARS and (
+            metadata is rows or len(json.dumps(metadata)) > 1024 * 1024):
+        alphabet, values = {}, []
+        for desc in slots:
+            order = _pair_codes(desc, alphabet)
+            if order is None:
+                return metadata
+            values.append({"order": order})
+        if alphabet:
+            return {"descriptions": values, "alphabet": "".join(alphabet), "rows": ordered}
+    return metadata
 
 
 def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):

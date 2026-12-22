@@ -1,4 +1,4 @@
-//! owner: score distinct lowered search fields indexed by Unicode scalar;
+//! owner: decode and score distinct search fields indexed by Unicode scalar;
 //! allowed imports: serde_json and std collections;
 //! forbidden imports: filesystem, retrieval, processes and ranking policy;
 //! callers/tests: OfflineScore and OfflineFieldPoolTests;
@@ -14,13 +14,13 @@ fn digit(byte: u8) -> Option<usize> {
         .then(|| usize::from(byte - b' '))
 }
 
-// Score one complete field at a time. The caller has already applied
-// whole-string casing, so adjacent characters must not be folded again.
-pub(super) fn scores(
+// Pass a complete field to its scorer. Only the metadata scorer needs
+// whole-string casing, and may defer an incompatible description.
+pub(super) fn scores<T>(
     alphabet: &str,
     pool: &[Value],
-    score: impl Fn(&str) -> Option<i64>,
-) -> Option<Vec<i64>> {
+    score: impl Fn(&str) -> Option<T>,
+) -> Option<Vec<T>> {
     let table: Vec<_> = alphabet.chars().take(RADIX * RADIX + 1).collect();
     if table.is_empty()
         || table.len() > RADIX * RADIX
