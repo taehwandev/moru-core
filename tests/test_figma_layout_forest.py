@@ -25,6 +25,71 @@ def nested(depth):
 
 
 class LayoutForestTests(unittest.TestCase):
+    def test_shared_property_tables_keep_typed_values_with_independent_paints(self):
+        props = [{"Size": {"value": size}, "Label": {"value": "button"}, "On": {"value": False},
+                  "empty": {}, "bad": 1} for size in (1, 1.0)]
+        docs = [dict(id=f"2:{i}", type="INSTANCE", componentId="3-4", componentProperties=props[i % 2],
+                     fills=[{"type": "IMAGE", "imageRef": str(i % 3)}]) for i in range(1400)]
+        docs.insert(0, None)
+        docs.append({"id": "2-1", "visible": False})
+        self.assertIsNone(_summary_text(docs))
+        rows = layout._summarize_layout_nodes_reference(docs)
+        self.assertFalse(rows[1]["effectiveVisible"])
+        self.assertEqual(list(rows[1]["componentProperties"]), ["Size", "Label", "On", "empty"])
+        paths = [[i + 1] for i in range(len(rows))]
+        inventory = _build_inventory_reference(rows)
+
+        def reply(command, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            combined = "documents" in packet
+            if combined:
+                packet = packet["documents"]
+            restored = self.unpack(packet["propertyForest"])
+            for key, count in (("property", 3), ("paint", 4)):
+                definitions = packet[key + "Rows"]
+                self.assertEqual(len(definitions), count)
+                order = iter(packet[key + "Order"])
+                for node in restored:
+                    if node is not None:
+                        template = definitions[next(order)]
+                        self.assertFalse(node.keys() & template.keys())
+                        node.update(template)
+                self.assertEqual(list(order), [])
+            self.assertEqual(json.dumps(restored, sort_keys=True), json.dumps(docs, sort_keys=True))
+            actual = layout._summarize_layout_nodes_reference(restored)
+            self.assertEqual(json.dumps(actual), json.dumps(rows))
+            result = {"layout_nodes_json": json.dumps(actual)}
+            if combined:
+                result.update(inventory_json=json.dumps(inventory), source_paths_json=json.dumps(paths),
+                              metrics_json="{}")
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(layout.LayoutAnalysis.layout_snapshot(docs), (rows, inventory, paths, {}))
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs), rows)
+            self.assertEqual(run.call_count, 2)
+        self.assertIs(docs[1]["componentProperties"], props[0])
+
+    def test_property_only_packet_decline_and_byte_limit_keep_original_values(self):
+        props = {"Size": {"value": "L", "type": "VARIANT"}, "Label": {"type": "TEXT", "value": "button"},
+                 "On": {"value": True, "type": "BOOLEAN"}}
+        docs = [dict(id=str(i), type="INSTANCE", componentId="1:2", componentProperties=props) for i in range(1400)]
+        expected = layout._summarize_layout_nodes_reference(docs)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs), expected)
+            packet = json.loads(json.loads(run.call_args.kwargs["input"])["text"])
+            self.assertEqual(set(packet), {"propertyRows", "propertyOrder", "propertyForest"})
+            self.assertEqual(packet["propertyRows"], [{"componentProperties": props}])
+            self.assertEqual(packet["propertyOrder"], [0] * len(docs))
+            props["Label"]["value"] = "x" * 1024
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs),
+                             layout._summarize_layout_nodes_reference(docs))
+            run.assert_called_once()
+
     def test_repeated_paints_share_one_snapshot_without_shifting_overlaps(self):
         color = {"r": 1, "g": 0.125, "b": 0}
         children = [dict(id=f"2-{i}", itemSpacing=i % 3, backgroundColor=color,

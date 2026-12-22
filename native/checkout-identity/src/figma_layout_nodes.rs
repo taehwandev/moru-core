@@ -9,7 +9,7 @@ pub(super) mod forest;
 #[path = "figma_rendered_paints.rs"]
 mod paints;
 #[path = "figma_layout_paints.rs"]
-mod shared_paints;
+mod shared;
 
 const MAX_DEPTH: usize = 128;
 const FIELDS: &[&str] = &[
@@ -115,21 +115,11 @@ fn entry(
     if let Some(c) = node["componentId"].as_str().filter(|s| !s.is_empty()) {
         out.insert("componentId".into(), Value::String(Target::offline_id(c)?));
     }
-    if let Some(props) = node["componentProperties"].as_object() {
-        let mut flat = Object::new();
-        for (k, v) in props.iter() {
-            if v.is_object() {
-                flat.insert(k.clone(), v["value"].clone());
-            }
-        }
-        if !flat.is_empty() {
-            out.insert("componentProperties".into(), Value::Object(flat));
-        }
-    }
     Some(out)
 }
 struct Layout<'a> {
-    shared_paints: Option<shared_paints::Shared>,
+    shared_paints: Option<shared::Shared>,
+    shared_properties: Option<shared::Shared>,
     sources: Option<Vec<&'a Value>>,
     rows: Vec<Object>,
     by_id: HashMap<String, usize>,
@@ -194,7 +184,11 @@ impl<'a> Layout<'a> {
         self.budget = self.budget.checked_sub(
             ancestors.iter().map(|s| s.len() + 1).sum::<usize>() + parent.map_or(0, str::len) + 48,
         )?;
-        let shared = match &mut self.shared_paints {
+        let shared_paints = match &mut self.shared_paints {
+            Some(table) => Some(table.take(node)?),
+            None => None,
+        };
+        let shared_properties = match &mut self.shared_properties {
             Some(table) => Some(table.take(node)?),
             None => None,
         };
@@ -202,7 +196,13 @@ impl<'a> Layout<'a> {
             self.merge(index, ancestors)?;
         } else {
             let mut row = entry(node, &id, parent, depth, ancestors)?;
-            let paints = match shared {
+            let props = shared_properties
+                .cloned()
+                .unwrap_or_else(|| shared::Shared::properties(node));
+            if !props.as_object()?.is_empty() {
+                row.insert("componentProperties".into(), props);
+            }
+            let paints = match shared_paints {
                 Some(value) => value.clone(),
                 None => Value::Object(paints::render(node)?),
             };
@@ -287,6 +287,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
     let mut layout = Layout {
         shared_paints: None,
+        shared_properties: None,
         sources: matches!(input.get("includeMetrics"), Some(Value::Bool(true))).then(Vec::new),
         rows: Vec::new(),
         by_id: HashMap::new(),
@@ -305,8 +306,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let roots = if let Some(rows) = documents.as_array() {
         rows
     } else {
-        restored = if let Some(forest) = documents.get("paintForest") {
-            layout.shared_paints = Some(shared_paints::Shared::parse(documents)?);
+        let properties = documents.get("propertyForest");
+        restored = if let Some(forest) = properties.or_else(|| documents.get("paintForest")) {
+            (layout.shared_paints, layout.shared_properties) = shared::Shared::parse(documents)?;
             forest::restore(forest)?
         } else {
             forest::restore(documents)?
@@ -324,6 +326,10 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         .shared_paints
         .as_ref()
         .is_some_and(|p| !p.exhausted())
+        || layout
+            .shared_properties
+            .as_ref()
+            .is_some_and(|p| !p.exhausted())
     {
         return None;
     }
