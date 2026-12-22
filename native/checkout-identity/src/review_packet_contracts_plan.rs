@@ -9,6 +9,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[path = "review_scope_bindings.rs"]
+mod review_scope_bindings;
+use review_scope_bindings::ScopeBindings;
+
 const MAX_CONTRACTS: usize = 32;
 type Imports<'a> = HashMap<&'a str, (&'a str, &'a str, usize)>;
 type TargetNodes<'a> = HashMap<(usize, &'a str), Option<usize>>;
@@ -444,32 +448,6 @@ impl ReviewPacketContractsPlan {
         Some(bindings)
     }
 
-    fn scope_bindings<'a>(scope: &'a Value, words: Option<&[&'a str]>) -> Option<HashSet<&'a str>> {
-        match (scope.get("bindings"), scope.get("binding_counts")) {
-            (Some(rows), None) => rows
-                .as_array()?
-                .iter()
-                .map(|value| Self::word(value, words))
-                .collect(),
-            (None, Some(rows)) => {
-                let mut names = HashSet::new();
-                for row in rows.as_array()? {
-                    let [key, count] = row.as_array()?.as_slice() else {
-                        return None;
-                    };
-                    // Every positive count shadows the name in this scope.
-                    // Never allocate or iterate according to its multiplicity.
-                    let name = Self::word(key, words)?;
-                    if count.as_u64()? == 0 || name.is_empty() || !names.insert(name) {
-                        return None;
-                    }
-                }
-                (!names.is_empty()).then_some(names)
-            }
-            _ => None,
-        }
-    }
-
     fn references<'a>(
         payload: &'a Value,
         excluded: &HashSet<usize>,
@@ -508,12 +486,13 @@ impl ReviewPacketContractsPlan {
             None => None,
         };
         let sequences = payload.get("scope_sequences");
+        let slots = ScopeBindings::word_index(payload.get("scopes"), words.as_deref())?;
         let scopes = match (payload.get("scopes"), payload.get("references")) {
             (Some(scopes), None) => scopes
                 .as_array()?
                 .iter()
                 .map(|scope| {
-                    let bindings = Self::scope_bindings(scope, words.as_deref())?;
+                    let bindings = ScopeBindings::parse(scope, words.as_deref(), &slots)?;
                     let loads = match (
                         sequences,
                         scope.get("loads"),
@@ -531,7 +510,9 @@ impl ReviewPacketContractsPlan {
                 })
                 .collect::<Option<Vec<_>>>()?,
             // Legacy clients already removed shadowed loads.
-            (None, Some(rows)) if sequences.is_none() => vec![(HashSet::new(), rows)],
+            (None, Some(rows)) if sequences.is_none() => {
+                vec![(ScopeBindings::Names(HashSet::new()), rows)]
+            }
             _ => return None,
         };
         if let Some(table) = sequences {
@@ -560,7 +541,7 @@ impl ReviewPacketContractsPlan {
     fn sequence_references<'a>(
         sequences: &[Value],
         pairs: &[(&'a str, &'a str)],
-        scopes: Vec<(HashSet<&'a str>, &Value)>,
+        scopes: Vec<(ScopeBindings<'a, '_>, &Value)>,
         excluded: &HashSet<usize>,
     ) -> Option<Vec<(&'a str, &'a str)>> {
         // Reserve output positions in scope and fragment order, independent
