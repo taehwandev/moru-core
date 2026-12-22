@@ -47,6 +47,35 @@ class DisplayChangeTests(unittest.TestCase):
 
 
 class SplitDefinitionTests(unittest.TestCase):
+    def test_separated_edits_replay_both_hunks_or_recover_the_whole_change(self):
+        plain = ["def work():", *(["    pass"] * 2298), "    return 0"]
+        plain[850] = "    middle = 1"
+        edited = [*plain[:300], "    left = 2", *plain[300:1500], "    right = 3", *plain[1500:]]
+        for old, new, sign in [(plain, edited, "+"), (edited, plain, "-")]:
+            diff = list(difflib.unified_diff(old, new, "a/p.py", "b/p.py", lineterm=""))
+            headers = [row for row in diff if row.startswith("@@")]
+            self.assertEqual(len(headers), 2)
+            ops = diff[:2]
+            for header in headers:
+                ops.extend([header, [" ", 3], [sign, 1], [" ", 3]])
+            valid = {"line_ops": ops, "definitions": [0], "unindexed": False}
+            for change in (valid, None, {**valid, "line_ops": ops[:-4]},
+                           {**valid, "definitions": [0, 0]}):
+                def request(_, op, payload):
+                    if op == "normalize-lines":
+                        self.assertEqual(payload["change"]["definition_spans"], [(1, len(new))])
+                        return {"lines": [old, new], "change": change}
+                    return None
+
+                with self.subTest(sign=sign, change=change), \
+                        patch.object(NativeProbe, "available", return_value=True), \
+                        patch.object(NativeProbe, "request", side_effect=request) as probe:
+                    _, (actual, _, names, outside), combined = packet._packet_change(
+                        "p.py", "\n".join(old), "\n".join(new))
+                    self.assertEqual((actual, names, outside, combined), (diff, ["work"], False, change is valid))
+                    if combined:
+                        probe.assert_called_once()
+
     def test_unequal_runs_choose_first_complete_window_in_source_order(self):
         long = ["a", "b", "a", "b", "a", "a", "b", "a", "a"]
         short = ["a", "b", "a", "a"]

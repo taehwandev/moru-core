@@ -371,7 +371,14 @@ fn aligned_blocks(
             }
             return Some((blocks, complete));
         }
-        _ if left.len() != right.len() => return None,
+        _ if left.len() < right.len() => return partitioned_runs(old, &left, new, &right),
+        _ if left.len() > right.len() => {
+            let (mut blocks, complete) = partitioned_runs(new, &right, old, &left)?;
+            for (i, j, _) in &mut blocks {
+                std::mem::swap(i, j);
+            }
+            return Some((blocks, complete));
+        }
         _ => (),
     }
     let blocks = left
@@ -380,6 +387,43 @@ fn aligned_blocks(
         .map(|(a, b)| (old[a.clone()] == new[b.clone()]).then_some((a.start, b.start, a.len())))
         .collect::<Option<_>>()?;
     Some((blocks, true))
+}
+
+// A run on the more fragmented side bounds the length of any match.
+// Require each piece to tile the opposite runs exactly, never crossing
+// a gap. A row not seen in earlier pieces proves its piece cannot match
+// earlier, even across a join. Without that witness a piece no longer
+// than every predecessor is still safe: whenever it ties for longest in
+// a subproblem, the first remaining piece also ties and wins at the start.
+fn partitioned_runs(
+    source: &[&str],
+    runs: &[Range<usize>],
+    other: &[&str],
+    pieces: &[Range<usize>],
+) -> Option<(Blocks, bool)> {
+    let mut pieces = pieces.iter();
+    let mut seen = HashSet::new();
+    let mut shortest = usize::MAX;
+    let mut blocks = Vec::with_capacity(pieces.len());
+    for run in runs {
+        let mut pos = run.start;
+        while pos < run.end {
+            let piece = pieces.next()?;
+            let end = pos + piece.len();
+            if end > run.end || source[pos..end] != other[piece.clone()] {
+                return None;
+            }
+            let prior = seen.len();
+            seen.extend(source[pos..end].iter().copied());
+            if piece.len() > shortest && seen.len() == prior {
+                return None;
+            }
+            shortest = shortest.min(piece.len());
+            blocks.push((pos, piece.start, piece.len()));
+            pos = end;
+        }
+    }
+    pieces.next().is_none().then_some((blocks, true))
 }
 
 // The longer part bounds every match. A leading part wins ties. If
@@ -630,6 +674,56 @@ mod test {
         request["whole_file"] = json!([0, 4097]);
         request["line_ids"] = json!([[], []]);
         assert!(render(&request).is_none());
+    }
+
+    #[test]
+    fn multiple_gaps_tile_repeated_runs_in_both_directions() {
+        let mut plain = vec!["pass"; 2300];
+        plain[0] = "def";
+        plain[850] = "branch";
+        plain[2299] = "end";
+        let mut edited = plain.clone();
+        edited.insert(1500, "second");
+        edited.insert(300, "first");
+        for (old, new, expected) in [
+            (
+                &plain,
+                &edited,
+                [(0, 0, 300), (300, 301, 1200), (1500, 1502, 800)],
+            ),
+            (
+                &edited,
+                &plain,
+                [(0, 0, 300), (301, 300, 1200), (1502, 1500, 800)],
+            ),
+        ] {
+            assert!(matching_blocks(old, new, true, false).is_none());
+            let (display, definitions) = matching_blocks(old, new, true, true).unwrap();
+            assert_eq!(display, expected);
+            assert_eq!(definitions.unwrap(), expected);
+        }
+        // The middle piece could now start at the first pass in the body.
+        plain[850] = "pass";
+        edited[851] = "pass";
+        assert!(matching_blocks(&plain, &edited, true, true).is_none());
+    }
+
+    #[test]
+    fn pieces_must_respect_opposite_boundaries_and_cover_both_sides() {
+        let old = ["a", "a", "old", "a", "a"];
+        for new in [
+            &["a", "x", "a", "y", "a", "a"][..],
+            &["a", "x", "a", "a", "y", "a"],
+            &["a", "x", "a", "y", "a"],
+            &["a", "x", "a", "y", "a", "a", "z", "a"],
+        ] {
+            let a = shared_runs(&old, |s| s == "a");
+            let b = shared_runs(new, |s| s == "a");
+            assert!(partitioned_runs(&old, &a, new, &b).is_none());
+        }
+        let new = ["a", "a", "x", "a", "y", "a"];
+        let (blocks, _) = matching_blocks(&old, &new, true, true).unwrap();
+        assert_eq!(blocks, [(0, 0, 2), (3, 3, 1), (4, 5, 1)]);
     }
 
     #[test]
