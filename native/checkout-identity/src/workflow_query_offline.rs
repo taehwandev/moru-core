@@ -559,6 +559,22 @@ mod tests {
     }
 
     #[test]
+    fn one_large_source_preserves_description_boosts_and_signed_limit() {
+        let markdown = format!("# X\n#### {}", "y".repeat(128 * 1024));
+        let input = json!({
+            "ordered_scores":[0,1,2,3], "facet_slots":[], "limit":-1,
+            "deferred":{"raw":[["x"],2], "expanded":[[],1], "field_pool":["","x"],
+                "document_pool":[{"markdown":markdown,"description":""}],
+                "fields":[[0,{"document":0,"description":0}], [1,{"document":0,"description":1}],
+                          [2,{"document":0,"description":0}], [3,{"document":0,"description":1}]]}
+        });
+        assert_eq!(
+            json!(super::select(input).unwrap()),
+            json!({"ranked":[[3,[]],[1,[]],[2,[]]], "scores":[6,15,8,17], "titles":["X"]})
+        );
+    }
+
+    #[test]
     fn pooled_markdown_reuses_scores_but_keeps_row_boosts_and_unique_titles() {
         let input = json!({
             "ordered_scores":[-1,2,3,2], "facet_slots":[], "limit":4,

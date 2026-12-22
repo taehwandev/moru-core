@@ -328,14 +328,58 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                     (1, {"markdown": body, "description": "X"}), (2, ["", "x", "", ""]),
                 ])
 
+    def test_repeated_large_markdown_uses_one_source_without_losing_row_metadata(self):
+        import workflow_search as search
+
+        text = "# X\n#### " + "y" * (128 * 1024)
+        scores = [i + 6 + (8 if i % 2 else 0) for i in range(8)]
+        ranked = sorted(range(8), key=lambda i: -scores[i])[:-1]
+        valid = {"ranked": [[i, []] for i in ranked], "scores": scores, "titles": ["X"]}
+        for reply in (valid, None, dict(valid, titles=[]), dict(valid, scores=scores[:-1])):
+            rows = [({"path": str(i), "title": "", "description": "X" if i % 2 else "", "score": i},
+                     text.encode().decode()) for i in range(8)]
+            with (patch.object(search, "_legacy_search_rows", return_value=rows),
+                  patch.object(search.NativeProbe, "available", return_value=True),
+                  patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe,
+                  patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as extract):
+                result = search._legacy_search_docs(Path("."), ["x"], [], [], {}, -1)
+            self.assertEqual([(r["path"], r["title"], r["score"]) for r in result],
+                             [(str(i), "X", scores[i]) for i in ranked])
+            self.assertEqual(extract.call_count, 0 if reply is valid else 8)
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), search._OFFLINE_BATCH_CHARS)
+            query = payload["deferred"]
+            self.assertEqual(query["document_pool"], [{"markdown": text, "description": ""}])
+            self.assertEqual(query["field_pool"], ["", "x"])
+            self.assertEqual(query["fields"], [(i, {"document": 0, "description": i % 2}) for i in range(8)])
+
+    def test_shared_markdown_still_charges_row_overhead_and_declines_empty_terms(self):
+        import workflow_search as search
+
+        text = "# X\n#### " + "y" * 1000
+        for remaining, terms, expanded, expected in (
+                (33, ["x"], [], True), (32, ["x"], [], False),
+                (33, [""], [], False), (33, ["x"], [""], False)):
+            rows = [({"path": "a", "title": "", "description": "", "score": 0}, text),
+                    ({"path": "b", "title": "", "description": "X", "score": 0}, text)]
+            deferred = {}
+            with (patch.object(search, "_OFFLINE_BATCH_CHARS", len(text) + 32 + remaining),
+                  patch.object(search.NativeProbe, "available", return_value=True),
+                  patch.object(search.NativeProbe, "request", return_value=None),
+                  patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as extract):
+                list(search._scored_offline_rows(rows, terms, expanded, deferred))
+            self.assertEqual(extract.call_count, int(not expected))
+            self.assertEqual(1 in deferred, expected)
+
     def test_declined_markdown_respects_remaining_rank_budget(self):
         import workflow_search as search
 
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
             paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
-            for _, path in paths:
-                path.write_text("# X\n#### " + "y" * (128 * 1024))
+            for name, path in paths:
+                path.write_text("# X\n#### " + "y" * (128 * 1024) + name)
             stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
             stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
             stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
