@@ -23,6 +23,50 @@ fn projected_samples_keep_the_first_usable_reference_per_style() {
 }
 
 #[test]
+fn shared_style_values_bind_fields_in_reference_order() {
+    let styles = json!({"1:1":{"styleType":"FILL","name":"Ink"},
+        "1:2":{"styleType":"FILL","name":"Edge"},"2:1":{"styleType":"TEXT"},
+        "3:1":{"styleType":"EFFECT"},"1:3":{"styleType":"FILL","name":"Copy"}});
+    let template = json!({"fills":[{"type":"SOLID","color":{"r":0,"g":0,"b":1}}],
+        "strokes":[{"type":"SOLID","color":{"r":1,"g":0,"b":0}}],
+        "style":{"fontFamily":"Inter"},"effects":[{"type":"LAYER_BLUR","radius":5}]});
+    let fields = [
+        json!({"fill":"1-1"}),
+        json!({"stroke":"1:2","text":"2:1"}),
+        json!({"effect":"3:1","fill":"1:3"}),
+        json!({"stroke":"1:1"}),
+    ];
+    let mut sources = vec![json!({"styles":{"fill":"1:1"},"fills":[]})];
+    let mut uses = vec![json!([0,{"fill":"1:1"}])];
+    for row in fields {
+        let mut source = template.clone();
+        source["styles"] = row.clone();
+        sources.push(source);
+        uses.push(json!([1, row]));
+    }
+    let expanded = json!({"file_styles":styles,"styleSources":sources});
+    let input = json!({"file_styles":styles,"styleSlots":[[{"fills":[]},template],uses]});
+    assert_eq!(
+        build(&input.to_string()).unwrap(),
+        build(&expanded.to_string()).unwrap()
+    );
+    let mut extra = input.clone();
+    extra["documents"] = json!({});
+    assert!(build(&extra.to_string()).is_none());
+    for bad in [
+        json!([[{}], [[0, {}], [true, {}]]]),
+        json!([[{}, {}], [[1, {}], [0, {}], [1, {}]]]),
+        json!([[{}, {}], [[0, {}], [0, {}], [0, {}]]]),
+        json!([[{"children":[]}],[[0,{}],[0,{}]]]),
+        json!([[{"style":{"fontFamily":"x".repeat(400_000)}}],[[0,{}],[0,{}],[0,{}]]]),
+    ] {
+        let mut invalid = input.clone();
+        invalid["styleSlots"] = bad;
+        assert!(build(&invalid.to_string()).is_none());
+    }
+}
+
+#[test]
 fn malformed_or_ambiguous_sample_sources_decline() {
     let row = json!({"styles":{"fill":"1:1"}});
     for rows in [

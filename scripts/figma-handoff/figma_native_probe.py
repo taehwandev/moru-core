@@ -898,10 +898,22 @@ def _referenced_style_text(value):
     if text is not None:
         return text
     shared = _paint_templates(sources)
+    if shared is not None:
+        packet["styleSources"] = shared
+        text = _summary_text(packet)
+        if text is not None:
+            return text
+    # Style IDs can differ even when the paint, text or effect is identical.
+    # Keep each ordered reference map separate from its reusable source.
+    if 3 * len(sources) > 32000:
+        return None
+    definitions = [{k: v for k, v in source.items() if k != "styles"} for source in sources]
+    shared = _intern_templates(definitions, charge_repeats=True)
     if shared is None:
         return None
-    packet["styleSources"] = shared
-    return _summary_text(packet)
+    templates, order = shared
+    uses = [[slot, source["styles"]] for slot, source in zip(order, sources)]
+    return _summary_text({"file_styles": value["file_styles"], "styleSlots": [templates, uses]})
 
 
 def _blueprint_rows(value):

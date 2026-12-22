@@ -138,6 +138,47 @@ class ReferencedStyleCatalogTests(unittest.TestCase):
             self.assertEqual(build(self.file_styles, docs), expected)
             run.assert_called_once()
 
+    def test_distinct_references_share_values_without_losing_the_first_usable_sample(self):
+        import figma_native_probe as bridge
+        build = style_parse.StyleParser.build_referenced_styles
+        fields = ("fill", "text", "effect")
+        samples = self.documents["s1"]["children"]
+        styles, nodes = {}, [{"styles": {"fill": "5-0"}, "fills": []}]
+        for i in range(2000):
+            styles[f"5:{i}"] = dict(key=str(i), name=f"토큰{i}", remote=i % 2 == 0,
+                                    styleType=("FILL", "TEXT", "EFFECT")[i % 3])
+            nodes.append(dict(samples[i % 3], styles={fields[i % 3]: f"5-{i}"}))
+        nodes.append(dict(nodes[1], fills=[{"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}]))
+        docs = {"root": {"children": nodes}}
+        self.assertIsNone(bridge._summary_text({"file_styles": styles, "documents": docs}))
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = build(styles, docs)
+        self.assertEqual(expected["colorStyles"][0]["hex"], "#0080FF")
+        self.assertEqual(sum(map(len, expected.values())), 2000)
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-referenced-styles")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            templates, uses = packet["styleSlots"]
+            self.assertEqual(len(templates), 5)
+            self.assertEqual(len(uses), len(nodes))
+            self.assertTrue(all("styles" not in template for template in templates))
+            rebuilt = [dict(templates[i], styles=refs) for i, refs in uses]
+            with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+                actual = build(packet["file_styles"], {"s": {"children": rebuilt}})
+            self.assertEqual(actual, expected)
+            body = json.dumps({"schema_version": 1, "result": {"catalogs_json": json.dumps(actual)}}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(build(styles, docs), expected)
+            run.assert_called_once()
+        for node in nodes:
+            node["style"] = {"fontFamily": "x" * 600}
+        self.assertIsNone(bridge._referenced_style_text({"file_styles": styles, "documents": docs}))
+
     def test_deep_sparse_references_preserve_field_order_and_defer_invalid_trees(self):
         import figma_native_probe as bridge
 

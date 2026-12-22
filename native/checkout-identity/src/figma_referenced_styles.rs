@@ -3,7 +3,7 @@
 //! collections; forbidden imports: I/O and providers; callers/tests: FigmaProcess
 //! and referenced-style parity fixtures; verification: sampling, dedup, order.
 use super::{effect_projection, paint::Paint, target::Target, text_style};
-use crate::python_json::{Object, PythonJson, Value};
+use crate::python_json::{Number, Object, PythonJson, Value};
 use std::collections::{HashMap, HashSet};
 
 fn paint_fields(style_field: &str) -> &'static [&'static str] {
@@ -84,7 +84,108 @@ fn sample_roots(input: &Value) -> Option<Vec<&Value>> {
     }
 }
 
+fn sample(node: &Value, field_name: &str, kind: &str) -> Option<Option<Object>> {
+    match kind {
+        "FILL" => return collect_paint_sample(node, field_name),
+        "TEXT" if PythonJson::truthy(&node["style"]) => {
+            let style = node["style"].as_object()?;
+            if style.get("fontFamily").is_some_and(PythonJson::truthy) {
+                return Some(Some(text_style::project(style, None)?));
+            }
+        }
+        "EFFECT" if PythonJson::truthy(&node["effects"]) => {
+            let mut effects = Vec::new();
+            for effect in Paint::items(&node["effects"])? {
+                if effect.is_object() && !matches!(effect["visible"], Value::Bool(false)) {
+                    effects.push(Value::Object(effect_projection::project(effect)?));
+                }
+            }
+            if !effects.is_empty() {
+                let mut result = Object::new();
+                result.insert("effects".into(), Value::Array(effects));
+                return Some(Some(result));
+            }
+        }
+        _ => {}
+    }
+    Some(None)
+}
+
+fn slot_samples(file_styles: &Object, slots: &Value) -> Option<HashMap<String, Object>> {
+    let [Value::Array(templates), Value::Array(uses)] = slots.as_array()?.as_slice() else {
+        return None;
+    };
+    if templates.len() >= uses.len() || uses.len() > 32000 / 3 {
+        return None;
+    }
+    let mut costs = Vec::new();
+    let mut cache = HashMap::new();
+    let mut samples = HashMap::new();
+    let mut input_left = 1024usize * 1024;
+    let mut output_left = 1024usize * 1024;
+    for binding in uses {
+        let [Value::Number(Number::Integer(index)), Value::Object(fields)] =
+            binding.as_array()?.as_slice()
+        else {
+            return None;
+        };
+        let index = index.parse::<usize>().ok()?;
+        let node = templates.get(index)?;
+        if index == costs.len() {
+            if !node.is_object() || node.get("children").is_some() || node.get("styles").is_some() {
+                return None;
+            }
+            costs.push(PythonJson::render(node, false, false)?.len());
+        }
+        input_left = input_left.checked_sub(*costs.get(index)?)?;
+        for (field, raw) in fields.iter() {
+            let Some(raw) = raw.as_str() else { continue };
+            let id = Target::offline_id(raw)?;
+            if samples.contains_key(&id) {
+                continue;
+            }
+            let Some(meta) = file_styles.get(&id) else {
+                continue;
+            };
+            let Some(kind) = meta.as_object()?.get("styleType").and_then(Value::as_str) else {
+                continue;
+            };
+            // Only paint projections depend on the field selector.
+            let fields = match kind {
+                "FILL" => paint_fields(field),
+                "TEXT" | "EFFECT" => &[][..],
+                _ => continue,
+            };
+            let key = (index, kind, fields);
+            let entry = match cache.entry(key) {
+                std::collections::hash_map::Entry::Occupied(found) => found.into_mut(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let projected = sample(node, field, kind)?;
+                    let cost = match &projected {
+                        Some(row) => {
+                            PythonJson::render(&Value::Object(row.clone()), false, false)?.len()
+                        }
+                        None => 0,
+                    };
+                    slot.insert((projected, cost))
+                }
+            };
+            if let (Some(value), cost) = entry {
+                output_left = output_left.checked_sub(*cost)?;
+                samples.insert(id, value.clone());
+            }
+        }
+    }
+    (costs.len() == templates.len()).then_some(samples)
+}
+
 fn collect_samples(file_styles: &Object, input: &Value) -> Option<HashMap<String, Object>> {
+    if let Some(slots) = input.get("styleSlots") {
+        if input.as_object()?.iter().count() != 2 {
+            return None;
+        }
+        return slot_samples(file_styles, slots);
+    }
     let mut samples: HashMap<String, Object> = HashMap::new();
     for document in sample_roots(input)? {
         let mut stack = vec![document];
@@ -113,40 +214,10 @@ fn collect_samples(file_styles: &Object, input: &Value) -> Option<HashMap<String
                 let Some(meta) = file_styles.get(style_id.as_str()) else {
                     continue;
                 };
-                match meta.as_object()?.get("styleType").and_then(Value::as_str) {
-                    Some("FILL") => {
-                        if let Some(sample) = collect_paint_sample(node, field_name)? {
-                            samples.insert(style_id, sample);
-                        }
+                if let Some(kind) = meta.as_object()?.get("styleType").and_then(Value::as_str) {
+                    if let Some(value) = sample(node, field_name, kind)? {
+                        samples.insert(style_id, value);
                     }
-                    Some("TEXT") => {
-                        let style = &node["style"];
-                        if PythonJson::truthy(style) {
-                            let style_obj = style.as_object()?;
-                            if style_obj.get("fontFamily").is_some_and(PythonJson::truthy) {
-                                samples.insert(style_id, text_style::project(style_obj, None)?);
-                            }
-                        }
-                    }
-                    Some("EFFECT") => {
-                        if PythonJson::truthy(&node["effects"]) {
-                            let mut effects = Vec::new();
-                            for effect in Paint::items(&node["effects"])? {
-                                if effect.is_object()
-                                    && !matches!(effect["visible"], Value::Bool(false))
-                                {
-                                    effects
-                                        .push(Value::Object(effect_projection::project(effect)?));
-                                }
-                            }
-                            if !effects.is_empty() {
-                                let mut sample = Object::new();
-                                sample.insert("effects".into(), Value::Array(effects));
-                                samples.insert(style_id, sample);
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
         }
