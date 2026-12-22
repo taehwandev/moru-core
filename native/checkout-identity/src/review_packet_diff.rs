@@ -338,11 +338,15 @@ fn matching_blocks(
                 return Some((blocks, None));
             }
             // Popular lines can still produce a different display diff.
-            let (display, _) = CompletionProcess::review_line_blocks(old, new, false)?;
+            let (display, _) = CompletionProcess::review_snapshot_blocks(old, new, false, true)?;
             return Some((display, Some(blocks)));
         }
     }
-    CompletionProcess::review_snapshot_blocks(old, new, need_definitions, overlap)
+    if overlap {
+        CompletionProcess::review_snapshot_blocks(old, new, need_definitions, true)
+    } else {
+        CompletionProcess::review_line_blocks(old, new, need_definitions)
+    }
 }
 
 // No match can cross a line absent from the opposite snapshot. With
@@ -519,7 +523,7 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
     // With no syntax index only the display matcher is needed. It can
     // handle reordered and repeated lines within its existing work budget.
     let Some(spans) = spans else {
-        let (blocks, _) = matching_blocks(&old, &new, false, false)?;
+        let (blocks, _) = matching_blocks(&old, &new, false, true)?;
         let changes = block_gaps(blocks, old.len(), new.len());
         return hunks(request, old.len(), &changes, None);
     };
@@ -556,7 +560,7 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
                 .iter()
                 .any(|(&line, &n)| (2..=threshold).contains(&n) && previous.contains(line)))
     {
-        let (display, _) = CompletionProcess::review_line_blocks(&old, &new, false)?;
+        let (display, _) = CompletionProcess::review_snapshot_blocks(&old, &new, false, true)?;
         return render_aligned(request, old.len(), new.len(), blocks, Some(display));
     }
     if filtered {

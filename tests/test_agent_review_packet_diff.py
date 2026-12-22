@@ -12,6 +12,34 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_dense_display_extends_popular_edges_without_seeding_a_second_match(self):
+        seeds = [str(i) for i in range(100)] * 201
+        self.assertGreater(100 * 201 ** 2, 4_000_000)
+        for popular in (False, True):
+            edge = ["p"] * (400 if popular else 0)
+            gap = ["p"] * (700 if popular else 0)
+            old, new = ([label, *gap, label, *edge, *seeds, *edge, label] for label in ("a", "b"))
+            texts = ["\r".join(rows) for rows in (old, new)]
+            self.assertLess(max(map(len, texts)), 256 * 1024)
+            expected = list(difflib.unified_diff(old, new, "a/d.txt", "b/d.txt", lineterm=""))
+            width = len(gap) + 2
+            ops = [*expected[:3], ["-", width], ["+", width], [" ", 3],
+                   expected[-6], [" ", 3], ["-", 1], ["+", 1]]
+            for reply in (ops, ops[:-1], [*ops[:3], ["-", False], *ops[4:]]):
+                def respond(_, action, payload):
+                    if action == "normalize-lines":
+                        return {"lines": [old, new], "change": {"line_ops": reply}}
+                    return None
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond) as probe,
+                      patch.object(difflib, "unified_diff", wraps=difflib.unified_diff) as local):
+                    actual = packet._packet_change("d.txt", *texts)
+                self.assertEqual(actual, (new, (expected, None, [], False), False))
+                self.assertEqual(local.call_count, int(reply is not ops))
+                if reply is ops:
+                    probe.assert_called_once()
+
     def test_alternating_short_rows_keep_the_combined_hunk_after_run_overflow(self):
         count = 85_000
         old, new = [["", "x"] * count + [tail] for tail in ("old", "new")]

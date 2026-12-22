@@ -36,6 +36,20 @@ impl super::CompletionProcess {
         let threshold = new.len() / 100 + 1;
         let filtered = new.len() >= 200 && positions.values().any(|rows| rows.len() > threshold);
         let collect = |index: &HashMap<&str, Vec<usize>>, budget: &mut usize| {
+            // Decide before consuming any pairs. The display index may
+            // have fewer seeds, and shares the exact pass's remainder.
+            if allow_runs
+                && old.len().saturating_mul(new.len() + 1) > *budget
+                && old != new
+                && old
+                    .iter()
+                    .try_fold(*budget, |left, line| {
+                        left.checked_sub(1 + index.get(line).map_or(0, Vec::len))
+                    })
+                    .is_none()
+            {
+                return StructureMoveMatching::run_blocks(old, new, index, budget);
+            }
             let mut blocks = Vec::new();
             StructureMoveMatching::matching_blocks(old, new, index, budget, |i, j, len| {
                 blocks.push((i, j, len));
@@ -44,21 +58,7 @@ impl super::CompletionProcess {
             Some(blocks)
         };
         let definitions = if filtered && need_definitions {
-            // Only substitute the full index when even the first row-pair
-            // sweep cannot fit. The display pass shares the remaining budget.
-            let dense = allow_runs
-                && old != new
-                && old
-                    .iter()
-                    .try_fold(budget, |left, line| {
-                        left.checked_sub(1 + positions.get(line).map_or(0, Vec::len))
-                    })
-                    .is_none();
-            Some(if dense {
-                StructureMoveMatching::run_blocks(old, new, &positions, &mut budget)?
-            } else {
-                collect(&positions, &mut budget)?
-            })
+            Some(collect(&positions, &mut budget)?)
         } else {
             None
         };
@@ -75,8 +75,8 @@ impl StructureMoveMatching {
     fn runs(lines: &[&str], index: &HashMap<&str, Vec<usize>>) -> Vec<Run> {
         let mut rows: Vec<Run> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
-            // First new offset identifies a spelling. All absent old rows
-            // can share one sentinel because none can match on the right.
+            // First new offset identifies a spelling. Zero represents
+            // missing or filtered rows and cannot be a shared seed.
             let id = index.get(line).map_or(0, |hits| hits[0] + 1);
             if let Some((_, span)) = rows.last_mut().filter(|(key, _)| *key == id) {
                 span.end += 1;
@@ -100,21 +100,28 @@ impl StructureMoveMatching {
     ) -> Option<Blocks> {
         *budget = budget.checked_sub(old.len() + new.len())?;
         let a = Self::runs(old, index);
-        let b = Self::runs(new, index);
+        let mut b = Self::runs(new, index);
+        // The display index omits popular rows from both sides. Distinct
+        // sentinels let the exact algorithms search only for allowed seeds.
+        for (id, _) in &mut b {
+            if *id == 0 {
+                *id = usize::MAX;
+            }
+        }
         let mut work = vec![(0, old.len(), 0, new.len())];
         let mut blocks = Vec::new();
         while let Some(bounds @ (lo, hi, start, end)) = work.pop() {
             let left = Self::clipped(&a, lo, hi);
             let right = Self::clipped(&b, start, end);
             let grid = left.len().checked_mul(right.len());
-            let (i, j, size) = if let Some(cost) = grid.filter(|cost| *cost <= *budget) {
+            let seed = if let Some(cost) = grid.filter(|cost| *cost <= *budget) {
                 *budget -= cost;
                 Self::longest_run_match(left, right, bounds).unwrap_or((lo, start, 0))
             } else {
-                // Interleaved popular lines may not coalesce into runs.
-                // Only exact review matching uses this alternative index.
+                // Interleaved seeds may not coalesce into runs.
                 review_suffix_match::longest(left, right, bounds, budget)?
             };
+            let (i, j, size) = Self::extend_seed(old, new, bounds, seed);
             if size == 0 {
                 continue;
             }
@@ -218,6 +225,26 @@ impl StructureMoveMatching {
         positions
     }
 
+    // Use original rows for both edges. With no seed, a common prefix
+    // still counts, even if every row in the window was filtered.
+    fn extend_seed(
+        previous: &[&str],
+        current: &[&str],
+        (left, left_end, right, right_end): (usize, usize, usize, usize),
+        (mut i, mut j, mut size): (usize, usize, usize),
+    ) -> (usize, usize, usize) {
+        while i > left && j > right && previous[i - 1] == current[j - 1] {
+            i -= 1;
+            j -= 1;
+            size += 1;
+        }
+        while i + size < left_end && j + size < right_end && previous[i + size] == current[j + size]
+        {
+            size += 1;
+        }
+        (i, j, size)
+    }
+
     pub(super) fn matching_blocks(
         previous: &[&str],
         current: &[&str],
@@ -257,22 +284,12 @@ impl StructureMoveMatching {
                 }
                 std::mem::swap(&mut row, &mut prior_row);
             }
-            // Popular lines cannot seed a match but can extend either edge.
-            // With no seed the forward loop still consumes a common prefix.
-            while best_left > left
-                && best_right > right
-                && previous[best_left - 1] == current[best_right - 1]
-            {
-                best_left -= 1;
-                best_right -= 1;
-                best_size += 1;
-            }
-            while best_left + best_size < left_end
-                && best_right + best_size < right_end
-                && previous[best_left + best_size] == current[best_right + best_size]
-            {
-                best_size += 1;
-            }
+            let (best_left, best_right, best_size) = Self::extend_seed(
+                previous,
+                current,
+                (left, left_end, right, right_end),
+                (best_left, best_right, best_size),
+            );
             if best_size == 0 {
                 continue;
             }
@@ -325,6 +342,50 @@ mod tests {
         let (visible, exact) = compare(&a, &b, true, true).unwrap();
         assert!(visible.is_empty());
         assert_eq!(exact.unwrap(), [(1, 2, 2999)]);
+    }
+
+    #[test]
+    fn dense_display_extends_filtered_edges_and_never_uses_them_as_seeds() {
+        let names: Vec<_> = (0..100).map(|n| n.to_string()).collect();
+        let seeds: Vec<_> = names.iter().map(String::as_str).collect();
+        for popular in [false, true] {
+            let gap = if popular { 700 } else { 0 };
+            let edge = if popular { 400 } else { 0 };
+            let mut a = vec!["a"];
+            a.extend(vec!["p"; gap]);
+            a.push("a");
+            a.extend(vec!["p"; edge]);
+            a.extend(seeds.repeat(201));
+            a.extend(vec!["p"; edge]);
+            a.push("a");
+            let b: Vec<_> = a.iter().map(|&s| if s == "a" { "b" } else { s }).collect();
+            let compare = super::super::CompletionProcess::review_snapshot_blocks;
+            assert!(compare(&a, &b, false, false).is_none());
+            let (display, exact) = compare(&a, &b, false, true).unwrap();
+            assert_eq!(display, [(gap + 2, gap + 2, 20100 + 2 * edge)]);
+            assert_eq!(exact, None);
+            let (display, exact) = compare(&a, &b, true, true).unwrap();
+            assert_eq!(display, [(gap + 2, gap + 2, 20100 + 2 * edge)]);
+            if popular {
+                assert_eq!(exact.unwrap(), [(1, 1, 700), (702, 702, 20900)]);
+            } else {
+                assert_eq!(exact, None);
+            }
+        }
+    }
+
+    #[test]
+    fn filtered_run_windows_extend_a_seedless_prefix_but_skip_later_popular_rows() {
+        let a = ["p", "x", "p", "q", "z", "p", "s", "q", "p"];
+        let b = ["p", "y", "p", "q", "w", "p", "s", "q", "p"];
+        let mut index = StructureMoveMatching::positions(&b);
+        index.remove("p");
+        index.remove("q");
+        let mut budget = StructureMoveMatching::WORK_BUDGET;
+        assert_eq!(
+            StructureMoveMatching::run_blocks(&a, &b, &index, &mut budget),
+            Some(vec![(0, 0, 1), (5, 5, 4)])
+        );
     }
 
     #[test]
