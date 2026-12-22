@@ -19,22 +19,29 @@ def _fits_transport(request):
     return True
 
 
+def _encoded_json(value):
+    # Bound the temporary UTF-8 buffer before encoding. The transport
+    # separately checks the complete request including its wrapper.
+    raw = bytearray()
+    try:
+        for part in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(value):
+            raw.extend(part.encode())
+            if len(raw) * 4 > 3 * 1024 * 1024:
+                return None
+    except UnicodeEncodeError:
+        return None
+    return base64.b64encode(raw).rstrip(b"=").decode("ascii")
+
+
 def _compact_pool(request):
-    # The escaped pool can overflow even after dropping all provably
-    # oversized bodies. Bound the temporary UTF-8 buffer before encoding.
     pool = request["line_pool"]
     if not any(not line.isascii() for line in pool) or _fits_transport(request):
         return request
-    raw = bytearray()
-    try:
-        for part in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(pool):
-            raw.extend(part.encode())
-            if len(raw) * 4 > 3 * 1024 * 1024:
-                return request
-    except UnicodeEncodeError:
+    encoded = _encoded_json(pool)
+    if encoded is None:
         return request
     # Old assemblers require line_pool alongside bounded_groups and decline.
-    request["line_pool_b64"] = base64.b64encode(raw).rstrip(b"=").decode("ascii")
+    request["line_pool_b64"] = encoded
     del request["line_pool"]
     return request
 
@@ -80,7 +87,41 @@ def _assembly_request(packet, groups, fixed, render_output, added_rows):
     return request
 
 
+def _matches_packet(value, expected):
+    # JSON equality must distinguish true from 1 and reject rounded numbers.
+    if isinstance(expected, dict):
+        return (type(value) is dict and value.keys() == expected.keys()
+                and all(_matches_packet(value[key], item) for key, item in expected.items()))
+    if isinstance(expected, (list, tuple)):
+        return (type(value) is list and len(value) == len(expected)
+                and all(_matches_packet(a, b) for a, b in zip(value, expected)))
+    return type(value) is type(expected) and value == expected
+
+
 class ReviewAssembly:
+    @staticmethod
+    def render_native(packet):
+        reply = NativeProbe.request("--review-packet-probe", "render-packet", packet)
+        if reply is not None:
+            return reply["text"] if isinstance(reply, dict) and isinstance(reply.get("text"), str) else None
+        # Oversized ASCII JSON is declined before process launch. Never
+        # retry ordinary declines or each intermediate section-size probe.
+        if packet.get("packet_sha256") == "0" * 64 or _fits_transport(packet):
+            return None
+        encoded = _encoded_json(packet)
+        if encoded is None:
+            return None
+        reply = NativeProbe.request("--review-packet-probe", "render-packet-utf8", {"packet_b64": encoded})
+        if not isinstance(reply, dict) or set(reply) != {"text"}:
+            return None
+        text = reply["text"]
+        if not isinstance(text, str) or not text.startswith("{\n") or not text.endswith("}\n"):
+            return None
+        try:
+            return text if _matches_packet(json.loads(text), packet) else None
+        except (ValueError, RecursionError):
+            return None
+
     @staticmethod
     def materialize(section, added_rows):
         if "lines" in section:

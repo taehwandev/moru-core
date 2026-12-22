@@ -49,6 +49,7 @@ impl ReviewPacketAssembly {
                         | "normalize-lines"
                         | "parse-metadata"
                         | "render-packet"
+                        | "render-packet-utf8"
                         | "doc-reference-read"
                         | "doc-reference-read-batch"
                         | "route-advisory-markdown"
@@ -98,6 +99,7 @@ impl ReviewPacketAssembly {
                 .filter(integral_json)
                 .and_then(render)
                 .map(|text| json!({"text": text})),
+            Some("render-packet-utf8") => Self::read_json().and_then(render_utf8),
             _ => Self::read_json()
                 .filter(integral_json)
                 .and_then(Self::build),
@@ -481,6 +483,20 @@ fn packet_size(
     Some(render(packet.clone())?.len())
 }
 
+fn render_utf8(input: Value) -> Option<Value> {
+    // A separate operation prevents older renderers from pretty-printing
+    // the transport envelope as if it were an ordinary packet.
+    if input.as_object()?.len() != 1 {
+        return None;
+    }
+    let raw = decode_review_text(input.get("packet_b64")?.as_str()?, MAX_MESSAGE)?;
+    let packet: Value = serde_json::from_str(&raw).ok()?;
+    if packet.get("schema_version")?.as_u64()? != 1 || !integral_json(&packet) {
+        return None;
+    }
+    Some(json!({"text": render(packet)?}))
+}
+
 fn render(mut value: Value) -> Option<String> {
     value.sort_all_objects();
     let text = serde_json::to_string_pretty(&value).ok()?;
@@ -652,6 +668,27 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_render_uses_canonical_order_and_rejects_invalid_packets() {
+        let raw = "eyJ6Ijoi7ZWc8J+YgCIsInNjaGVtYV92ZXJzaW9uIjoxLCJhIjpbdHJ1ZSwyXX0";
+        let expected = render(json!({"z":"한😀","schema_version":1,"a":[true,2]})).unwrap();
+        assert_eq!(
+            render_utf8(json!({"packet_b64":raw})),
+            Some(json!({"text":expected}))
+        );
+        for invalid in [
+            "eyJzY2hlbWFfdmVyc2lvbiI6Mn0",
+            "eyJzY2hlbWFfdmVyc2lvbiI6MSwiYSI6MS4yNX0",
+            "W10",
+            "not/base64!",
+            "YQ",
+            "/w",
+        ] {
+            assert!(render_utf8(json!({"packet_b64":invalid})).is_none());
+        }
+        assert!(render_utf8(json!({"packet_b64":raw,"packet":{}})).is_none());
+    }
 
     #[test]
     fn compact_rows_keep_the_change_and_do_not_cross_snapshot_boundaries() {
