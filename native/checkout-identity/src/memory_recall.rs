@@ -197,6 +197,35 @@ impl MemoryRecall {
         targets.is_empty().then_some(stream)
     }
 
+    // Sparse links bind one original position to a literal target ID.
+    // Zero is a valid source position and a valid target, including forks.
+    fn sparse_identifiers(ids: &Value, links: &Value) -> Option<Vec<u8>> {
+        let ids = MemoryJson::base64_bytes(ids.as_str()?)?;
+        let links = MemoryJson::base64_bytes(links.as_str()?)?;
+        if ids.is_empty() || ids.len() % 8 != 0 || links.len() % 11 != 0 {
+            return None;
+        }
+        let mut pending = links.chunks_exact(11).peekable();
+        let mut stream = Vec::with_capacity(ids.len() / 8 * 9 + links.len() / 11 * 8);
+        for (index, id) in ids.chunks_exact(8).enumerate() {
+            let linked = if let Some(link) = pending.peek() {
+                let position = u32::from_be_bytes([0, link[0], link[1], link[2]]) as usize;
+                if position < index {
+                    return None;
+                }
+                position == index
+            } else {
+                false
+            };
+            stream.push(u8::from(linked));
+            stream.extend_from_slice(id);
+            if linked {
+                stream.extend_from_slice(&pending.next()?[3..]);
+            }
+        }
+        pending.next().is_none().then_some(stream)
+    }
+
     // Each pair uses one-based u16 slots in first-appearance order. Expand
     // to the existing byte stream so every caller keeps its row validation.
     fn identifier_stream(encoded: &Value) -> Option<Vec<u8>> {
@@ -207,6 +236,9 @@ impl MemoryRecall {
             return None;
         }
         if let Some(ids) = encoded.get("by_row") {
+            if let Some(links) = encoded.get("sparse") {
+                return Self::sparse_identifiers(ids, links);
+            }
             return Self::row_identifiers(ids, encoded.get("targets")?);
         }
         let pool = MemoryJson::base64_bytes(encoded.get("pool")?.as_str()?)?;
@@ -888,6 +920,35 @@ fn row_positions_keep_missing_dangling_and_zero_links_distinct() {
     assert_eq!(ranking["records"][5]["replaces"], "ffffffffffffffff");
     assert_eq!(ranking["records"][1]["replaces"], "0000000000000000");
     assert_eq!(run(&query), Some(json!({"indices":[4,1,2]})));
+}
+
+#[test]
+fn sparse_targets_preserve_duplicate_ids_zero_and_dangling_references() {
+    let ids = "AAAAAAAAAAAAAAAAAAAADwAAAAAAAAAPAAAAAAAAAAAAAAAAAAAABwAAAAAAAAAK";
+    let decode =
+        |links: Value| MemoryRecall::replacement_rows(&json!({"by_row":ids,"sparse":links}));
+    let rows = decode(json!("AAABAAAAAAAAAAAAAAX//////////w")).unwrap();
+    assert_eq!(rows[1]["id"], rows[2]["id"]);
+    assert_eq!(rows[1]["replaces"], "0000000000000000");
+    assert!(rows[2]["replaces"].is_null());
+    assert_eq!(rows[5]["replaces"], "ffffffffffffffff");
+    let first = decode(json!("AAAAAAAAAAAAAAAAAAEAAAAAAAAADw")).unwrap();
+    assert_eq!(first[0]["replaces"], "0000000000000000");
+    assert!(decode(json!(""))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["replaces"].is_null()));
+    for bad in [
+        json!("AAAGAAAAAAAAAAE"),
+        json!("AAAAAAAAAAAAAAEAAAAAAAAAAAAAAQ"),
+        json!("AAACAAAAAAAAAAEAAAEAAAAAAAAAAQ"),
+        json!("AA"),
+        json!(null),
+    ] {
+        assert!(decode(bad).is_none());
+    }
 }
 
 #[test]

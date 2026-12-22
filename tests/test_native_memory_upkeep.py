@@ -75,6 +75,47 @@ class LiveColumnTests(unittest.TestCase):
 
 
 class ReplacementColumnTests(unittest.TestCase):
+    def test_sparse_replacements_keep_forks_dangling_targets_and_original_positions_for_recall(self):
+        import base64
+        from support import native_memory as owner
+
+        rows = self.chain(90000)
+        members = [[] for _ in rows]
+        for i,row in enumerate(rows):
+            row.update(status="active",replaces=None)
+            if i and i%20 == 0:
+                row["replaces"] = rows[i+1]["id"]
+                members[i+1] = [i]
+        for i in (0,1):
+            rows[i]["replaces"] = rows[-1]["id"]
+        members[-1] = [1,0]
+        rows[2]["replaces"] = "f"*16
+        expected = source._unfinished_replacements_reference(rows)
+        today = date(2026,12,22)
+        ranked = memory._recall_reference("task",today,rows)
+        indices = [i for i in reversed(range(len(rows))) if not members[i]]
+        self.assertEqual(ranked,[rows[i] for i in indices])
+        response = {"members":members,"count":len(expected)}
+        with patch.object(NativeProbe,"request",side_effect=[response,{"indices":indices}]) as probe, \
+             patch.object(NativeProbe,"available",return_value=True), \
+             patch.object(owner,"_encode_ordered_ids",side_effect=AssertionError("Python ID sort")), \
+             patch.object(source,"_unfinished_replacements_reference",side_effect=AssertionError("regrouped")):
+            self.assertEqual(expected,source._unfinished_replacements(rows))
+            self.assertEqual(ranked,owner.NativeMemory.recall("task",today,rows,"","",()))
+        self.assertEqual(["upkeep-replacements","recall"],[c.args[1] for c in probe.call_args_list])
+        packet, listing = [c.args[2] for c in probe.call_args_list]
+        self.assertLessEqual(max(len(json.dumps(p)) for p in (packet,listing)),1024*1024)
+        column = packet["records"]["id_bytes"]
+        self.assertEqual(column,listing["id_bytes"]["ids"])
+        ids = base64.b64decode(column["by_row"]+"==")
+        links = base64.b64decode(column["sparse"]+"==")
+        self.assertEqual(b"".join(bytes.fromhex(row["id"]) for row in rows),ids)
+        self.assertEqual([(i,r["replaces"]) for i,r in enumerate(rows) if r["replaces"]],
+                         [(int.from_bytes(links[j:j+3],"big"),links[j+3:j+11].hex())
+                          for j in range(0,len(links),11)])
+        with patch.object(NativeProbe,"request",return_value=dict(response,count=False)):
+            self.assertEqual(expected,source._unfinished_replacements(rows))
+
     def chain(self, count):
         return [dict(id=f"{i:016x}",replaces=f"{i-1:016x}" if i else None,
                      scope="task",body="entry",source="docs",review_on="2099-01-01")

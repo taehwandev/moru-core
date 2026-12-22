@@ -206,6 +206,24 @@ def _row_identifiers(rows, original_size):
             "targets": base64.b64encode(targets).rstrip(b"=").decode("ascii")}
 
 
+def _sparse_identifiers(rows, original_size):
+    """Keep all IDs and only the positions that actually carry a target."""
+    remaining = min(original_size - 1, _MEMORY_PACKET_BYTES * 3 // 4) - 8 * len(rows)
+    if remaining < 0:
+        return None
+    links = bytearray()
+    for index, cells in enumerate(rows):
+        if cells[2] is not None:
+            remaining -= 11
+            if remaining < 0:
+                return None
+            links.extend(index.to_bytes(3, "big"))
+            links.extend(bytes.fromhex(cells[2]))
+    identifiers = b"".join(bytes.fromhex(cells[0]) for cells in rows)
+    return {"by_row":base64.b64encode(identifiers).rstrip(b"=").decode("ascii"),
+            "sparse":base64.b64encode(links).rstrip(b"=").decode("ascii")}
+
+
 def _pack_identifier_column(candidate, *, linked=True):
     """Encode canonical store ids losslessly, keeping zero distinct from a missing link."""
     raw = bytearray()
@@ -230,7 +248,7 @@ def _pack_identifier_column(candidate, *, linked=True):
         pooled = _identifier_pool(rows, len(raw))
         if (len(raw) * 4 > _MEMORY_PACKET_BYTES * 3
                 and (pooled is None or len(json.dumps(pooled)) > _MEMORY_PACKET_BYTES)):
-            pooled = _row_identifiers(rows, len(raw)) or pooled
+            pooled = _row_identifiers(rows, len(raw)) or _sparse_identifiers(rows, len(raw)) or pooled
     for cells in rows:
         del cells[2], cells[0]
     candidate["id_bytes"] = pooled or base64.b64encode(raw).rstrip(b"=").decode("ascii")
