@@ -29,6 +29,75 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_exclusion_inventory_binds_all_reasons_without_sending_hidden_text(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        reasons = [[], [""], ["", ""], ["hidden\0{}"], ["private", "\n상위"]]
+        excluded = [dict(id=f"hidden-{i}", type="FRAME", name="private\n{}", reasons=reasons[i % 5])
+                    for i in range(8000)]
+        excluded[-1]["id"] = excluded[0]["id"]
+        inventory = dict(renderedNodeIds=[str(i) for i in range(8000)], excludedNodes=excluded)
+        self.assertIsNone(_summary_text(inventory))
+        nodes = [dict(id=str(i), type="FRAME", name="shown", effectiveVisible=i < 8000) for i in range(16000)]
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"),
+                       screens=[], flowEdges=[], layoutMetrics={}, colors=[], textStyles=[],
+                       layoutNodes=nodes, assetCandidates=[], warnings=[], implementationInventory=inventory)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = render_markdown(summary)
+        slots = [dict(id="\0", type="\0", name="\0",
+                      reasons=["\0"] * len(row["reasons"]) if row["reasons"] != [""] else [""])
+                 for row in excluded]
+        view = dict(summary, implementationInventory=dict(inventory, excludedNodes=slots))
+        receipt = {"layout_rows": list(range(120))}
+        for key in ("overview", "tokens", "candidates", "layout"):
+            receipt["markdown_" + key] = getattr(md, "_markdown_" + key + "_reference")(view)
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private", text)
+            self.assertNotIn("hidden-", text)
+            packet = json.loads(text)
+            self.assertNotIn("implementationInventory", packet["markdown_view"])
+            self.assertEqual(packet["exclusions"], [8000, [0, -1, 2, 1, 2] * 1600])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_format_excluded_node", side_effect=AssertionError("Python inventory")):
+            self.assertTrue(render_markdown(summary) == expected)
+            self.assertTrue(md._render_sections(summary) == expected)
+            self.assertEqual(run.call_count, 2)
+        lines = receipt["markdown_overview"]
+        start = lines.index("## Do Not Implement — Excluded Nodes") + 2
+        wrong = list(lines)
+        wrong[start + 1] = wrong[start + 2]
+        for stale in (wrong, lines[:start] + lines[start + 1:],
+                      [line.replace("only the 8000", "only the 8") for line in lines]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=dict(receipt, markdown_overview=stale)):
+                self.assertTrue(md._render_sections(summary) == expected)
+
+    def test_over_budget_or_non_string_exclusions_stay_local(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        nodes = [dict(id="1", type="FRAME", name="shown")] * 5000
+        base = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"),
+                    screens=[], flowEdges=[], layoutMetrics={}, colors=[], textStyles=[],
+                    layoutNodes=nodes, assetCandidates=[], warnings=[])
+        for last in ([False], [None], ["x"] * 24000):
+            summary = dict(base, implementationInventory={"excludedNodes": [{}] * 8000 + [{"reasons": last}]})
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=None) as send:
+                self.assertEqual(md._dense_sections(summary), {})
+                self.assertNotIn("exclusions", send.call_args.args[1])
+
     def test_dense_markdown_binds_visible_samples_and_rejects_stale_sections(self):
         import subprocess
         from contextlib import ExitStack

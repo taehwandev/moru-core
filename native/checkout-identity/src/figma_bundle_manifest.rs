@@ -111,11 +111,49 @@ fn markdown_sections(receipt: &mut Value, summary: &PythonValue, warnings: &[Str
     }
 }
 
+fn exclusion_inventory(packet: &PythonValue) -> Option<PythonValue> {
+    let [rendered, widths] = packet.as_array()?.as_slice() else {
+        return None;
+    };
+    let count = usize::try_from(scalar(rendered)?.as_u64()?).ok()?;
+    let widths = widths.as_array()?;
+    let mut remaining = 32000usize.checked_sub(count)?.checked_sub(widths.len())?;
+    if widths.is_empty() {
+        return None;
+    }
+    // Reuse the literal visibility renderer, including its empty-reason
+    // default. Only the length of the rendered ID list is ever displayed.
+    let slot = PythonValue::String("\0".into());
+    let mut nodes = Vec::with_capacity(widths.len());
+    for width in widths {
+        let width = scalar(width)?.as_i64()?;
+        let (length, value) = match width {
+            -1 => (1, PythonValue::String(String::new())),
+            n => (usize::try_from(n).ok()?, slot.clone()),
+        };
+        remaining = remaining.checked_sub(length)?;
+        let mut row = Object::new();
+        for field in ["id", "name", "type"] {
+            row.insert(field.into(), slot.clone());
+        }
+        row.insert("reasons".into(), PythonValue::Array(vec![value; length]));
+        nodes.push(PythonValue::Object(row));
+    }
+    let mut inventory = Object::new();
+    inventory.insert(
+        "renderedNodeIds".into(),
+        PythonValue::Array(vec![PythonValue::Null; count]),
+    );
+    inventory.insert("excludedNodes".into(), PythonValue::Array(nodes));
+    Some(PythonValue::Object(inventory))
+}
+
 fn markdown_view(input: &PythonValue) -> Option<Value> {
     let mut view = input.get("markdown_view")?.as_object()?.clone();
     let flags = input.get("visibility")?.as_str()?;
     let samples = input.get("samples")?.as_object()?;
-    if input.as_object()?.len() != 3
+    let exclusions = input.get("exclusions");
+    if input.as_object()?.len() != 3 + usize::from(exclusions.is_some())
         || view.get("layoutNodes").is_some()
         || !(1..=32000).contains(&flags.len())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
@@ -137,6 +175,15 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
         nodes.push(row.clone());
     }
     view.insert("layoutNodes".into(), PythonValue::Array(nodes));
+    if let Some(packet) = exclusions {
+        if view.contains_key("implementationInventory") {
+            return None;
+        }
+        view.insert(
+            "implementationInventory".into(),
+            exclusion_inventory(packet)?,
+        );
+    }
     let mut result = markdown_only(&PythonValue::Object(view))?;
     result["layout_rows"] = json!(positions);
     Some(result)
@@ -195,6 +242,35 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn dense_visibility_reuses_the_literal_gate_and_bounds_reason_expansion() {
+    let mut input = json!({"markdown_view":{"meta":{"fileKey":"k","startNodeId":"a","generatedAt":"t"},
+        "screens":[],"flowEdges":[],"colors":[],"textStyles":[],"layoutMetrics":{},
+        "assetCandidates":[],"warnings":[]},"visibility":"0","samples":{},"exclusions":[2,[0,-1,2]]});
+    let receipt = prepare(&input.to_string(), true).unwrap();
+    let lines = receipt["markdown_overview"].as_array().unwrap();
+    let start = lines
+        .iter()
+        .position(|line| line == "## Do Not Implement — Excluded Nodes")
+        .unwrap()
+        + 2;
+    assert_eq!(lines[start], "- `\0` \0 (\0) — reason unavailable");
+    assert_eq!(lines[start + 1], lines[start]);
+    assert_eq!(lines[start + 2], "- `\0` \0 (\0) — \0, \0");
+    for packet in [
+        json!([2, [-2]]),
+        json!([true, [1]]),
+        json!([31999, [-1]]),
+        json!([0, [32000]]),
+    ] {
+        input["exclusions"] = packet;
+        assert!(prepare(&input.to_string(), true).is_none());
+    }
+    input["exclusions"] = json!([0, [1]]);
+    input["markdown_view"]["implementationInventory"] = json!({});
+    assert!(prepare(&input.to_string(), true).is_none());
 }
 
 #[test]

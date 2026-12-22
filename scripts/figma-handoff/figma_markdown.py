@@ -180,19 +180,21 @@ def _render_visibility_gate(lines: list[str], summary: dict[str, Any]) -> None:
 
     rendered_node_ids = inventory.get("renderedNodeIds", [])
     excluded_nodes = inventory.get("excludedNodes", [])
-    lines.extend([
-        "",
-        "## Implementation Visibility Gate",
-        "",
-        f"- Implement only the {len(rendered_node_ids)} nodes in `implementationInventory.renderedNodeIds`.",
-        f"- Do not implement the {len(excluded_nodes)} nodes listed under `excludedNodes`, including their controls, callbacks, actions, assets, or styles.",
-        "- A listed component or raw layout node is not implementation evidence unless it is effectively visible in the rendered state.",
-    ])
+    lines.extend(_visibility_policy(len(rendered_node_ids), len(excluded_nodes)))
     _section(
         lines,
         "Do Not Implement — Excluded Nodes",
         (_format_excluded_node(node) for node in excluded_nodes),
     )
+
+
+def _visibility_policy(rendered, excluded):
+    return [
+        "", "## Implementation Visibility Gate", "",
+        f"- Implement only the {rendered} nodes in `implementationInventory.renderedNodeIds`.",
+        f"- Do not implement the {excluded} nodes listed under `excludedNodes`, including their controls, callbacks, actions, assets, or styles.",
+        "- A listed component or raw layout node is not implementation evidence unless it is effectively visible in the rendered state.",
+    ]
 
 
 def _render_implementation_checklist(lines: list[str]) -> None:
@@ -364,6 +366,54 @@ def _checked_sections(receipt):
     return result
 
 
+def _exclusion_slots(inventory):
+    if type(inventory) is not dict:
+        return None
+    rendered = inventory.get("renderedNodeIds", [])
+    excluded = inventory.get("excludedNodes")
+    if type(rendered) is not list or type(excluded) is not list or not excluded:
+        return None
+    remaining = 32000 - len(rendered) - len(excluded)
+    if remaining < 0:
+        return None
+    visits = len(rendered)
+    widths = []
+    for node in excluded:
+        if type(node) is not dict or any(type(node.get(k, "")) is not str for k in ("id", "name", "type")):
+            return None
+        reasons = node.get("reasons", [])
+        if type(reasons) is not list or len(reasons) > remaining or any(type(r) is not str for r in reasons):
+            return None
+        remaining -= len(reasons)
+        visits += 1 + 2 * len(node) + len(reasons)
+        # One empty reason produces the default text. Two empty reasons
+        # produce the separator, so both slots must be kept.
+        widths.append(-1 if reasons == [""] else len(reasons))
+    return [len(rendered), widths] if visits > 32000 else None
+
+
+def _bind_exclusions(lines, excluded, slots):
+    title = "## Implementation Visibility Gate"
+    if lines.count(title) != 1:
+        return None
+    start = lines.index(title) - 1
+    header = _visibility_policy(slots[0], len(excluded)) + ["", "## Do Not Implement — Excluded Nodes", ""]
+    first = start + len(header)
+    end = first + len(excluded)
+    if lines[start:first] != header or lines[end:end + 2] != ["", "## Prototype Flow Edges"]:
+        return None
+    bound = lines[:first]
+    for line, node, width in zip(lines[first:end], excluded, slots[1]):
+        reasons = ", ".join(["\0"] * width) if width > 0 else "reason unavailable"
+        if line != "- `\0` \0 (\0) — " + reasons:
+            return None
+        fields = [node.get(key, "") for key in ("id", "name", "type")]
+        if width > 0:
+            fields.extend(node["reasons"])
+        bound.append(line.replace("\0", "{}").format(*fields))
+    return bound + lines[end:]
+
+
 def _dense_sections(summary):
     """Project only display operands when the layout alone exhausts the JSON visit budget."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
@@ -401,14 +451,21 @@ def _dense_sections(summary):
             if type(summary[key]) is not list:
                 return {}
             view[key] = summary[key][:limit]
-    receipt = _probe("figma-bundle-prepare", {
-        "markdown_view": view, "visibility": flags, "samples": samples,
-    }, __file__)
+    packet = {"markdown_view": view, "visibility": flags, "samples": samples}
+    slots = _exclusion_slots(view.get("implementationInventory"))
+    if slots is not None:
+        del view["implementationInventory"]
+        packet["exclusions"] = slots
+    receipt = _probe("figma-bundle-prepare", packet, __file__)
     positions = receipt.get("layout_rows") if type(receipt) is dict else None
     if (type(positions) is not list or any(type(i) is not int for i in positions)
             or positions != list(map(int, samples))):
         return {}
     sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    if slots is not None and "overview" in sections:
+        overview = _bind_exclusions(sections.pop("overview"), summary["implementationInventory"]["excludedNodes"], slots)
+        if overview is not None:
+            sections["overview"] = overview
     lines = sections.get("layout", [])
     title = "## Rendered Layout Nodes (implementation allowlist)"
     if title not in lines:
