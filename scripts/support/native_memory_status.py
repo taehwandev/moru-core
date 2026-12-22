@@ -87,18 +87,35 @@ def fresh_analysis(project, candidates, inputs, status, budget, projected, *, re
                 yield record, index, None
 
 
+def _prepared_window(project, rows, bases, slots, remaining, blobs):
+    # A warning can displace a line. Look ahead within one four-path
+    # request, but never launch a probe for an entirely cached window.
+    groups = _source_groups(zip(rows, bases), blobs)
+    if not groups or not any(f["path"] not in blobs for group in groups[:slots] for f in group):
+        return None
+    plan = (bases[:len(groups)], remaining, slots)
+    return NativeMemoryStatus._request(project, groups, blobs, context=plan)
+
+
 class NativeMemoryStatus:
     @staticmethod
     def context(project, rows, bases, slots, remaining, blobs):
-        width = min(4, slots, len(bases))
-        if width < 2:
+        if slots < 2:
             return 0, []
-        groups = _source_groups(zip(rows[:width], bases), blobs)
-        if not groups:
-            return 0, []
-        plan = (bases[:len(groups)], remaining)
-        lines = NativeMemoryStatus._request(project, groups, blobs, context=plan)
-        return (0, []) if lines is None else (len(groups), lines)
+        start, lines = 0, []
+        while start < len(bases) and slots and remaining:
+            if len(bases[start]) > remaining:
+                start += 1
+                continue
+            batch = _prepared_window(project, rows[start:start+4], bases[start:start+4], slots, remaining, blobs)
+            if batch is None:
+                break
+            consumed, rendered = batch
+            start += consumed
+            slots -= len(rendered)
+            remaining -= sum(len(line)-2 for line in rendered)
+            lines.extend(rendered)
+        return start, lines
 
     @staticmethod
     def attach_sources(project, pairs, status, trusted):
@@ -162,8 +179,10 @@ class NativeMemoryStatus:
             if len(groups) > 1:
                 payload["sizes"] = list(map(len, groups))
                 if context is not None:
-                    bases, remaining = context
+                    bases, remaining, slots = context
                     payload["context"] = {"lengths": list(map(len, bases)), "remaining": remaining}
+                    if slots < len(groups):
+                        payload["context"]["slots"] = slots
             if unchanged_only:
                 payload["unchanged_only"] = True
             if budget is not None:
@@ -196,13 +215,17 @@ class NativeMemoryStatus:
                           "warning": f"Source evidence {state} — verify before use"}
 
 
-def _context_reply(reply, groups, cached, blobs, bases, remaining):
+def _context_reply(reply, groups, cached, blobs, bases, remaining, slots):
     if (type(reply) is not dict or set(reply) not in ({"blobs", "result"}, {"blobs", "result", "decode_error"})
             or type(reply["result"]) is not list or len(reply["result"]) > len(groups)):
         return None
     statuses = reply["result"]
     lines, pending = [], {}
     for index, (base, group) in enumerate(zip(bases, groups)):
+        if len(lines) == slots:
+            if len(statuses) != index:
+                return None
+            break
         if len(base) > remaining:
             if index >= len(statuses) or statuses[index] is not None:
                 return None
@@ -234,7 +257,7 @@ def _context_reply(reply, groups, cached, blobs, bases, remaining):
             or len(reply["blobs"]) != len(pending)):
         return None
     blobs.update(reply["blobs"])
-    return lines
+    return len(statuses), lines
 
 
 def _valid_added(added, pending):

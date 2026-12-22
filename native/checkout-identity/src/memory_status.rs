@@ -50,9 +50,10 @@ impl AnalysisBudget {
     }
 }
 
-// Prepared bases are bounded by the remaining display slots. Their text
-// stays in Python; only the lengths are needed to decide which files to read.
+// A warning can displace an otherwise eligible line. Prepared text stays
+// in Python. Stop reading as soon as the last display slot is occupied.
 struct ContextBudget {
+    slots: usize,
     remaining: u64,
     lengths: Vec<u64>,
 }
@@ -60,10 +61,19 @@ struct ContextBudget {
 impl ContextBudget {
     fn parse(value: &Value, count: usize) -> Option<Self> {
         let lengths = value.get("lengths")?.as_array()?;
-        if value.as_object()?.len() != 2 || lengths.len() != count {
+        let slots = value.get("slots");
+        if value.as_object()?.len() != 2 + usize::from(slots.is_some()) || lengths.len() != count {
             return None;
         }
+        let slots = match slots {
+            Some(value) => {
+                let n = usize::try_from(value.as_u64()?).ok()?;
+                (1..count).contains(&n).then_some(n)?
+            }
+            None => count,
+        };
         Some(Self {
+            slots,
             remaining: value.get("remaining")?.as_u64()?,
             lengths: lengths
                 .iter()
@@ -83,6 +93,7 @@ impl ContextBudget {
         let left = self.remaining.checked_sub(self.lengths[index])?;
         if let Some(rest) = left.checked_sub(suffix) {
             self.remaining = rest;
+            self.slots = self.slots.checked_sub(1)?;
         }
         Some(())
     }
@@ -172,6 +183,9 @@ impl MemoryStatus {
         // Resolve only the current row. Later paths may fail decoding and must
         // not be observed once the caller has filled its last output slot.
         for row in groups {
+            if context.as_ref().is_some_and(|plan| plan.slots == 0) {
+                break;
+            }
             if context
                 .as_ref()
                 .is_some_and(|plan| plan.lengths[results.len()] > plan.remaining)
@@ -416,6 +430,30 @@ mod tests {
         request["context"] = json!({"remaining":50,"lengths":[1,2,3,4]});
         request["unchanged_only"] = json!(true);
         assert!(MemoryStatus::evaluate(&request).is_none());
+    }
+
+    #[test]
+    fn warning_overflow_keeps_a_slot_and_accepted_rows_end_reads_before_the_tail() {
+        let mut request = payload(
+            json!([{"path":"a","blob":"old"},{"path":"b","blob":"ok"},
+                   {"path":"never","blob":"x"}]),
+            json!({"a":"changed","b":"ok"}),
+        );
+        request["sizes"] = json!([1, 0, 1, 1]);
+        request["context"] = json!({"slots":2,"remaining":100,"lengths":[98,1,2,1]});
+        let result = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(result["result"].as_array().unwrap().len(), 3);
+        assert_eq!(result["result"][0]["source_status"], "changed");
+        assert_eq!(result["result"][1], json!({}));
+        assert_eq!(result["result"][2]["source_status"], "unchanged");
+        assert_eq!(result["blobs"], json!({}));
+        request["context"]["slots"] = json!(1);
+        let result = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(result["result"].as_array().unwrap().len(), 2);
+        for invalid in [json!(0), json!(4), json!(false), json!(null), json!(-1)] {
+            request["context"]["slots"] = invalid;
+            assert!(MemoryStatus::evaluate(&request).is_none());
+        }
     }
 
     #[test]

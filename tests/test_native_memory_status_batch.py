@@ -366,7 +366,7 @@ class PreparedContextStatusTests(unittest.TestCase):
             self.assertEqual("source-status", operation)
             if "context" in payload:
                 self.calls.append(payload)
-                return reply
+                return next(reply) if hasattr(reply, "__next__") else reply
 
         def read(project, path):
             self.reads.append(path)
@@ -391,6 +391,52 @@ class PreparedContextStatusTests(unittest.TestCase):
         self.assertEqual(expected, self.render(None, slots=1))
         self.assertFalse(self.calls)
 
+    def displaced(self, paths, large):
+        self.limit *= 3
+        self.rows = [dict(self.rows[0], id=p, body="문"*(self.limit-85) if p in large else "한😄",
+                          source_files=[{"path":p,"blob":("0" if p in large else p)*40}])
+                     for p in paths]
+        self.bases = [json.dumps({k:v for k,v in row.items() if k != "source_files"}, ensure_ascii=False)
+                      for row in self.rows]
+        self.assertTrue(all(len(base) <= self.limit for base in self.bases))
+        return [{"source_status":"changed","unverified_sources":[p],
+                 "warning":"Source evidence changed — verify before use"} for p in large]
+
+    def test_warning_displaces_first_row_but_last_slot_suppresses_fourth_read(self):
+        changed, = self.displaced("abcd", "a")
+        expected = self.render(None, slots=2)
+        self.assertEqual(["a","b","c"], self.reads)
+        self.assertEqual(["b","c"], [json.loads(line[2:])["id"] for line in expected[1:]])
+        packet = {"blobs":{p:p*40 for p in "abc"}, "result":[changed,self.fresh,self.fresh]}
+        self.assertEqual(expected, self.render(packet, slots=2))
+        self.assertEqual([], self.reads)
+        call, = self.calls
+        self.assertEqual({"slots":2,"remaining":self.limit,"lengths":list(map(len,self.bases))}, call["context"])
+        self.assertNotIn("문", str(call))
+        for bad in (dict(packet, result=packet["result"]+[None]),
+                    dict(packet, blobs=dict(packet["blobs"], d="d"*40)),
+                    dict(packet, decode_error=[255]), dict(packet, result=packet["result"][:-1])):
+            self.assertEqual(expected, self.render(bad, slots=2))
+            self.assertEqual(["a","b","c"], self.reads)
+
+    def test_displaced_candidates_continue_with_cached_prefix_and_remaining_characters(self):
+        changed = self.displaced("abcdef", "abc")
+        self.rows[4]["source_files"].append({"path":"a","blob":"a"*40})
+        expected = self.render(None)
+        self.assertEqual(list("abcdef"), self.reads)
+        self.assertEqual(list("def"), [json.loads(line[2:])["id"] for line in expected[1:]])
+        first = {"blobs":{p:p*40 for p in "abcd"}, "result":[*changed,self.fresh]}
+        last = {"blobs":{p:p*40 for p in "ef"}, "result":[self.fresh,self.fresh]}
+        for tail, reads in ((last, []), (None, ["e","f"]),
+                            ({"blobs":{"e":"e"*40},"result":[self.fresh]}, ["f"])):
+            self.assertEqual(expected, self.render(iter([first,tail])))
+            self.assertEqual(reads, self.reads)
+            start, end = self.calls
+            self.assertEqual([1,1,1,1], start["sizes"])
+            self.assertEqual([2,1], end["sizes"])
+            self.assertEqual({"a":"a"*40}, end["blobs"])
+            self.assertEqual(self.limit-len(expected[1])+2, end["context"]["remaining"])
+
     def test_skipped_middle_and_interrupted_tail_do_not_replay_the_first_hash(self):
         self.limit *= 2
         self.bases[1] += " " * self.limit
@@ -404,6 +450,15 @@ class PreparedContextStatusTests(unittest.TestCase):
         self.assertEqual([], self.reads)
         self.assertEqual(expected, self.render({"result": [self.fresh, None, self.fresh],
                                                "blobs": {"a": "a"*40, "c": "c"*40}}))
+        self.assertEqual([], self.reads)
+
+    def test_two_plain_lines_fill_all_slots_without_a_speculative_source_probe(self):
+        self.displaced("abcd", "")
+        for row in self.rows[:2]:
+            del row["source_files"]
+        result = self.render(None, slots=2)
+        self.assertEqual(["a","b"], [json.loads(line[2:])["id"] for line in result[1:]])
+        self.assertEqual([], self.calls)
         self.assertEqual([], self.reads)
 
     def test_plain_rows_and_oversized_warning_preserve_the_remaining_budget(self):
