@@ -34,6 +34,39 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_sparse_inventory_recovers_zero_bases_before_boosts_and_signed_ranking(self):
+        import workflow_search as search
+
+        size = 350_000
+        self.assertGreater(len(json.dumps([0] * size)), 1024 * 1024)
+        for reply in ({"weighted": [[size - 1, ["topic"], 80], [0, [], 6]], "titles": ["X"]},
+                      None, {"weighted": [[size, [], 80]], "titles": ["X"]}):
+            def inventory(rows, raw, expanded, deferred):
+                deferred[size - 2] = "# X"
+                empty = dict(path="b.md", score=0)
+                return ([dict(path="a.md", score=6)] + [empty] * (size - 3)
+                        + [dict(path="c.md", score=0, description="", title=""),
+                           dict(path="z.md", score=0)])
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_scored_offline_rows", side_effect=inventory))
+                stack.enter_context(patch.object(search, "facet_docs", return_value=set()))
+                stack.enter_context(patch.object(search, "CONCERNS", {"topic": ("z.md",)}))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request", return_value={"selected": reply}))
+                recover = stack.enter_context(patch.object(search, "_recover_markdown", wraps=search._recover_markdown))
+                result = search._legacy_search_docs(Path("."), ["x"], [], ["topic"], {}, -1,
+                                                    weighting=([], [("z.md",)]))
+            self.assertEqual([(row["path"], row["score"], row["matched_facets"]) for row in result],
+                             [("z.md", 80, ["topic"]), ("a.md", 6, [])])
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertEqual(payload["ordered_scores"], {"size": size, "nonzero": [(0, 6)]})
+            self.assertEqual(payload["boosts"]["members"], [(size - 1, 0)])
+            self.assertEqual(payload["deferred"]["fields"][0][0], size - 2)
+            self.assertEqual(recover.call_count, int(reply is None or reply["weighted"][0][0] == size))
+
     def test_interleaved_headings_rank_with_one_ordinal_per_line_and_recover_on_decline(self):
         import workflow_search as search
 
