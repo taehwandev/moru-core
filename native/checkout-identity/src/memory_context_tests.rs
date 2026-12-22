@@ -2,6 +2,32 @@ use super::*;
 use crate::memory_terms::MemoryTerms;
 
 #[test]
+fn joined_cli_body_boundaries_preserve_spaces_and_never_return_source_text() {
+    let mut input = json!({"all_matches":true,"body_ends":[5,5],"ranking":{
+        "scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "context":["retry",""], "lexical":{"parts":["한","","😀","docs","retry","notes"],
+            "entries":[[0,1,2,1,3,1],[4,5,1]]},
+        "records":[{"id":"old","status":"retired","scope":"task","review_on":"2099-01-01","slot":0},
+                   {"id":"a","status":"active","scope":"task","review_on":"2099-01-01","slot":1,"replaces":"old"}]
+    }});
+    let run = |p: &Value| MemoryContext::evaluate(p).unwrap();
+    let expected = json!({"candidates":[1],"parent_indices":[0],"previous":["한  😀 "]});
+    assert_eq!(run(&input), expected);
+    input["ranking"]["lexical"] = json!("WyLtlZwgIPCfmIAgIGRvY3MgIiwicmV0cnkgbm90ZXMgIl0");
+    assert_eq!(run(&input), expected);
+    for bad in [
+        json!([5]),
+        json!([true, 5]),
+        json!([6, 5]),
+        json!([10, 5]),
+        json!([99999, 5]),
+    ] {
+        input["body_ends"] = bad;
+        assert_eq!(run(&input), json!({"candidates":[1],"parent_indices":[0]}));
+    }
+}
+
+#[test]
 fn evidence_handoff_skips_only_rows_that_cannot_fit_without_status() {
     let mut large = row("a", "short");
     large["not_when"] = json!("\u{0}".repeat(210));
