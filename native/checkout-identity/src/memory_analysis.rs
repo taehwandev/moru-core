@@ -48,7 +48,7 @@ impl MemoryAnalysis {
             return Some(());
         }
         let mut shared = packet.as_object_mut()?.remove("plans")?;
-        if Self::share_costs(&mut shared).is_some() {
+        if Self::share_costs(&mut shared, None).is_some() {
             packet["plans"] = shared;
             if !MemoryJson::projection_fits(packet) {
                 packet.as_object_mut()?.remove("plans");
@@ -59,7 +59,7 @@ impl MemoryAnalysis {
 
     // Wide selections can leave too little space for one pair per index.
     // Intern the exact pair, never an identifier or a rounded cost.
-    fn share_costs(plans: &mut Value) -> Option<()> {
+    fn share_costs(plans: &mut Value, positions: Option<&[usize]>) -> Option<()> {
         let rows = plans.get_mut("rows")?.as_array_mut()?;
         let mut slots = BTreeMap::new();
         let mut unique = Vec::new();
@@ -75,7 +75,13 @@ impl MemoryAnalysis {
             }
             order.push(Value::from(slot));
         }
-        if unique.len() == order.len() {
+        if let Some(positions) = positions {
+            // Different field widths can still produce the same total.
+            order = positions
+                .iter()
+                .map(|&i| order.get(i).cloned())
+                .collect::<Option<Vec<_>>>()?;
+        } else if unique.len() == order.len() {
             return None;
         }
         *rows = unique;
@@ -289,13 +295,38 @@ impl MemoryAnalysis {
         Some(rows)
     }
 
+    // No run counts or caller-provided expansion sizes. Each input slot
+    // accounts for one position and references a row in first-use order.
+    fn column_order(value: &Value, count: usize) -> Option<Vec<usize>> {
+        let slots = value.as_array()?;
+        if count == 0 || slots.len() <= count {
+            return None;
+        }
+        let mut positions = Vec::with_capacity(slots.len());
+        let mut used = 0;
+        for value in slots {
+            let slot = usize::try_from(value.as_u64()?).ok()?;
+            if slot > used || slot >= count {
+                return None;
+            }
+            used += usize::from(slot == used);
+            positions.push(slot);
+        }
+        (used == count).then_some(positions)
+    }
+
     fn output(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         let widths = object.contains_key("widths");
         let columns = object.contains_key("columns");
         let bytes = object.get("column_bytes");
+        let order = object.get("column_order");
         if object.len()
-            != 2 + usize::from(widths) + usize::from(columns) + usize::from(bytes.is_some())
+            != 2 + usize::from(widths)
+                + usize::from(columns)
+                + usize::from(bytes.is_some())
+                + usize::from(order.is_some())
+            || (order.is_some() && (!columns || bytes.is_some()))
             || (columns && (!widths || !object.get("columns")?.as_bool()?))
             || (widths && !object.get("widths")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
@@ -319,6 +350,13 @@ impl MemoryAnalysis {
             Some(_) => return None,
             None => records.as_array()?,
         };
+        if let Some(order) = order {
+            let positions = Self::column_order(order, rows.len())?;
+            let mut plans = Self::share_layouts(&Self::projection(rows.iter(), format)?)?;
+            Self::share_costs(&mut plans, Some(&positions))?;
+            let packet = json!({"plans":plans});
+            return MemoryJson::projection_fits(&packet).then_some(packet);
+        }
         let mut packet = json!({});
         packet[if widths { "plans" } else { "rows" }] = Self::projection(rows.iter(), format)?;
         Self::bound_projection(&mut packet)?;
@@ -519,11 +557,14 @@ impl MemoryAnalysis {
         let presence = object.contains_key("presence");
         let coded = object.contains_key("binding_codes");
         let columns = object.contains_key("candidate_columns");
+        let order = object.get("column_order");
         if object.len()
             != 4 + usize::from(sparse)
                 + usize::from(presence)
                 + usize::from(coded)
                 + usize::from(columns)
+                + usize::from(order.is_some())
+            || (order.is_some() && !columns)
             || (columns && (!(coded || presence) || !object.get("candidate_columns")?.as_bool()?))
             || (coded && (!sparse || presence || !object.get("binding_codes")?.as_bool()?))
             || (presence && (!sparse || !object.get("presence")?.as_bool()?))
@@ -600,6 +641,18 @@ impl MemoryAnalysis {
             if matched {
                 indices.push(index);
             }
+        }
+        if let Some(order) = order {
+            let positions = Self::column_order(order, records.len())?;
+            let mut matched = vec![false; records.len()];
+            for index in indices {
+                matched[index] = true;
+            }
+            indices = positions
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, slot)| matched[slot].then_some(i))
+                .collect();
         }
         Some(json!({ "indices": indices }))
     }

@@ -212,6 +212,56 @@ fn packed_shortlist_retains_non_analysis_edges_and_original_output_widths() {
 }
 
 #[test]
+fn shared_analysis_columns_match_original_positions_and_combine_equal_costs() {
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-candidates", p);
+    let mut input = json!({"unicode":MemoryTerms::version(),"scope":0,
+        "sparse":true,"binding_codes":true,"candidate_columns":true,
+        "binding":{"question":0,"context":null},
+        "records":[[0,0,null],[0],[null,null],[1,null],[0,1,null]],
+        "column_order":[0,1,2,3,4,0,3,0]});
+    assert_eq!(run(&input), Some(json!({"indices":[0,5,7]})));
+    input["records"][3][0] = json!(0);
+    assert!(run(&input).is_none());
+    let presence = json!({"unicode":MemoryTerms::version(),"scope":0,
+        "sparse":true,"presence":true,"candidate_columns":true,"binding":{},
+        "records":[[0,true],[0],[null,true],[1,true]],"column_order":[0,1,2,3,0,0]});
+    assert_eq!(run(&presence), Some(json!({"indices":[0,4,5]})));
+
+    let project = |p: &Value| MemoryAnalysis::evaluate("analysis-output", p);
+    let mut output = json!({"unicode":MemoryTerms::version(),"widths":true,"columns":true,
+        "records":[[3,null,4,null,null,null],[4,null,3,null,null,null],[null,null,null,4,null,null]],
+        "column_order":[0,1,2,0,2,1]});
+    let rows = [
+        json!({"id":"a","body":"xy"}),
+        json!({"id":"한한","body":"😀"}),
+        json!({"source":"\""}),
+    ];
+    let expected = MemoryAnalysis::project_rows(rows.iter()).unwrap();
+    assert_eq!(
+        project(&output),
+        Some(json!({"plans":{
+        "layouts":[["id","body"],["source"]],
+        "rows":[[expected[0]["size"],0],[expected[2]["size"],1]],
+        "order":[0,0,1,0,1,0]}}))
+    );
+    for bad in [
+        json!(null),
+        json!([0, 1, 2]),
+        json!([0, 2, 1, 0, 3]),
+        json!([0, 1, 0, 0, 1]),
+        json!([0, 1, 2, 3, 4]),
+        json!([0, 1, 2, 3, false]),
+        json!([0, 1, 2, 3, -1]),
+    ] {
+        let mut invalid = presence.clone();
+        invalid["column_order"] = bad.clone();
+        assert!(run(&invalid).is_none());
+        output["column_order"] = bad;
+        assert!(project(&output).is_none());
+    }
+}
+
+#[test]
 fn candidate_columns_preserve_scope_nulls_and_opaque_short_circuiting() {
     let input = json!({"unicode":MemoryTerms::version(),"scope":0,
         "sparse":true,"binding_codes":true,"candidate_columns":true,

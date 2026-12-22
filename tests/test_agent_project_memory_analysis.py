@@ -18,6 +18,58 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_repeated_candidate_columns_keep_presence_null_scope_and_original_order(self):
+        from support import native_memory_analysis as owner
+
+        examples = [{"scope":"task", "analysis":{"question":"q"}}, {"scope":"task"},
+                    {"scope":None, "analysis":object()}, {"scope":"Task", "analysis":object()},
+                    {"scope":"task", "analysis":{"question":"Q"}},
+                    {"scope":"task", "analysis":{"context":None, "question":"q"}}]
+        rows = [dict(examples[i % 6]) for i in range(150000)]
+        for binding, matches in (({"question":"q","context":None}, (0,5)), ({}, (0,4,5))):
+            expected = memory._analysis_candidates_reference("task", binding, rows)
+            indices = [i for i in range(len(rows)) if i % 6 in matches]
+            reply = {"indices":indices}
+            self.assertIsNotNone(owner.NativeProbe._result(json.dumps(
+                {"schema_version":1,"result":reply}, separators=(",", ":")).encode()))
+            with patch.object(owner.NativeProbe, "request", return_value=reply) as probe, \
+                 patch.object(memory, "_analysis_candidates_reference", side_effect=AssertionError("replay")):
+                actual = memory._analysis_candidates("task", binding, rows)
+                self.assertEqual(list(map(id, expected)), list(map(id, actual)))
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+                slots = [0,1,2,3,4,0] if binding else [0,1,2,3,0,0]
+                self.assertEqual(slots*25000, packet["column_order"])
+                self.assertEqual([[0,0,None],[0],[None,None],[1,None],[0,1,None]] if binding else
+                                 [[0,True],[0],[None,True],[1,True]], packet["records"])
+                probe.return_value = {"indices":[1]}
+                self.assertIsNone(owner.NativeMemoryAnalysis.candidates("task", binding, rows))
+
+    def test_repeated_output_columns_share_widths_without_losing_original_fields(self):
+        from support import native_memory_analysis as owner
+
+        examples = [{"id":"a","body":"xy"}, {"id":"한한","body":"😀"}, {"source":'"'}]
+        rows = [dict(examples[i % 3]) for i in range(135000)]
+        expected = [memory._analysis_output_reference(r) for r in examples]
+        plans = {"layouts":[["id","body"],["source"]], "rows":[[expected[0][1],0],[expected[2][1],1]],
+                 "order":[0,0,1]*45000}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", return_value={"plans":plans}) as probe:
+            projected = owner.project_output(rows)
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertNotIn("column_bytes", packet)
+            self.assertEqual([0,1,2]*45000, packet["column_order"])
+            self.assertEqual([[3,None,4,None,None,None],[4,None,3,None,None,None],
+                              [None,None,None,4,None,None]], packet["records"])
+            self.assertEqual(len(rows), len(projected))
+            for i in (0,1,2,-1):
+                item, size = expected[i]
+                self.assertEqual({"item":item,"size":size}, projected[i])
+            plans["order"][-1] = 0
+            self.assertIsNone(owner.project_output(rows))
+
     def test_ranked_cost_dictionary_keeps_all_positions_in_one_reply(self):
         from support import native_memory_analysis as owner
 
