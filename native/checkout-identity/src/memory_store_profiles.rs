@@ -179,15 +179,21 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
 // Put status in the same sorted suffix. Unknown interleaved keys, floats
 // and over-budget text retain the original, unmodified pair response.
 fn source_rows(pairs: &[Value]) -> Option<Value> {
-    if !pairs
+    let mut sourced = pairs
         .iter()
-        .any(|pair| pair[0].get("source_files").is_some())
-    {
-        return None;
-    }
+        .filter(|pair| pair[0].get("source_files").is_some());
+    sourced.next()?;
+    source_packet(pairs, false).or_else(|| {
+        sourced.next()?;
+        source_packet(pairs, true)
+    })
+}
+
+fn source_packet(pairs: &[Value], share_files: bool) -> Option<Value> {
     let mut remaining = crate::memory_json::PROJECTION_BYTES;
     let mut rows = Vec::with_capacity(pairs.len());
     let mut groups = std::collections::BTreeMap::new();
+    let mut table = Vec::new();
     let mut slots = Vec::with_capacity(pairs.len());
     let mut repeated = false;
     for pair in pairs {
@@ -206,6 +212,20 @@ fn source_rows(pairs: &[Value]) -> Option<Value> {
                 .collect::<Option<Vec<_>>>()?;
             let next = groups.len();
             let slot = *groups.entry(key).or_insert(next);
+            if share_files {
+                // Move this field into the sorted workspace suffix only when
+                // no stored key would have to follow it in the rendered row.
+                let value = fields.remove("source_files")?;
+                if fields.keys().any(|key| key.as_str() >= "source_files") {
+                    return None;
+                }
+                if slot == next {
+                    remaining = remaining.checked_sub(serde_json::to_vec(&value).ok()?.len())?;
+                    table.push(value);
+                } else if table.get(slot)? != &value {
+                    return None;
+                }
+            }
             repeated |= slot != next;
             slots.push(Value::from(slot));
             state
@@ -219,6 +239,14 @@ fn source_rows(pairs: &[Value]) -> Option<Value> {
     }
     let mut result = json!({});
     result["source_rows"] = Value::Array(rows);
+    if share_files {
+        if !repeated {
+            return None;
+        }
+        result["source_groups"] = Value::Array(table);
+        result["source_slots"] = Value::Array(slots);
+        return MemoryJson::projection_fits(&result).then_some(result);
+    }
     if repeated {
         result["source_slots"] = Value::Array(slots);
         if MemoryJson::projection_fits(&result) {

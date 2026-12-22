@@ -166,6 +166,35 @@ fn mixed_sources_preserve_all_pairs_for_ordered_python_verification() {
 }
 
 #[test]
+fn overflow_shares_ordered_source_lists_without_interleaving_stored_keys() {
+    let files = json!([{"path":vec!["문".repeat(58); 4].join("/"),"blob":"a".repeat(40)},
+                       {"path":"b","blob":"b".repeat(64)}]);
+    let mut pairs = Vec::new();
+    for i in 0..1500 {
+        let mut item = row(&format!("{i:016x}"), "한글");
+        item["source_files"] = files.clone();
+        if i % 2 == 1 {
+            item["source_files"][0]["blob"] = json!("c".repeat(40));
+        }
+        pairs.push(json!([item, {"previously":"prior"}]));
+    }
+    pairs.push(json!([row("plain", "ready"), {}]));
+    assert!(super::source_packet(&pairs, false).is_none());
+    let reply = super::source_rows(&pairs).unwrap();
+    assert!(super::MemoryJson::projection_fits(&reply));
+    assert_eq!(reply["source_groups"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["source_groups"][0], files);
+    assert_eq!(reply["source_groups"][1], pairs[1][0]["source_files"]);
+    assert_eq!(reply["source_slots"][1499], 1);
+    assert_eq!(reply["source_slots"][1500], Value::Null);
+    let row = reply["source_rows"][1499][0].as_str().unwrap();
+    assert!(row.contains("prior"));
+    assert!(!row.contains("source_files"));
+    pairs[1499][0]["source_label"] = json!("retain key order");
+    assert!(super::source_rows(&pairs).is_none());
+}
+
+#[test]
 fn rendered_evidence_slots_preserve_order_expected_hash_and_per_row_state() {
     let a = json!({"path":"a","blob":"a".repeat(40)});
     let b = json!({"path":"b","blob":"b".repeat(64)});

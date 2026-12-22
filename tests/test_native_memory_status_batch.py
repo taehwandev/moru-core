@@ -196,6 +196,64 @@ class AnalysisSourceBatchTests(unittest.TestCase):
 
 
 class RecallSourceBatchTests(unittest.TestCase):
+    def test_cli_shares_oversized_file_lists_across_rendered_states(self):
+        from types import SimpleNamespace
+
+        def wire(reply):
+            data = json.dumps({"schema_version":1,"result":reply}, ensure_ascii=False, separators=(",",":"))
+            return NativeProbe._result(data.encode())
+
+        def render(row):
+            return json.dumps(row, sort_keys=True, ensure_ascii=False)
+
+        args = SimpleNamespace(scope="task",request="",target_summary="",target_path=[])
+        first = dict(self.a, path="/".join(["문"*58]*4))
+        hashes = {first["path"]:first["blob"], "b":""}
+        groups = [[first,self.b], [dict(first,blob="c"*40),self.b]]
+        statuses = [memory._source_checks(Path("synthetic"),g,hashes.copy()) for g in groups]
+        slots = [0,1,None,1,0]*400
+        rows, verbose, expected = [], [], []
+        for i,slot in enumerate(slots):
+            state = "pending" if i%2 else "active"
+            item = dict(id=f"{i:016x}", body=f"한글 {i}", previously="prior")
+            if slot is None:
+                item["status"] = state
+                rows.append([render(item),None])
+                verbose.append(rows[-1])
+                expected.append(item)
+            else:
+                rows.append([render(item),state])
+                item["source_files"] = groups[slot]
+                verbose.append([render(item),state])
+                expected.append(dict(item,status=state,**statuses[slot]))
+        self.assertIsNone(wire(dict(source_rows=verbose)))
+        packet = wire(dict(source_rows=rows,source_slots=slots,source_groups=groups))
+        self.assertIsNotNone(packet)
+        with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+             patch.object(NativeMemory,"_source_profile",return_value=True), \
+             patch.object(NativeProbe,"request",side_effect=[packet,dict(blobs=hashes,result=statuses)]) as probe, \
+             patch.object(memory,"scan_records",side_effect=AssertionError("rescan")), \
+             patch.object(memory,"_source_checks",side_effect=AssertionError("status replay")):
+            self.assertEqual(render(expected), memory._cli_recall(Path.cwd(),args))
+        self.assertEqual(["store-recall","source-status"], [call.args[1] for call in probe.call_args_list])
+        self.assertEqual(groups[0]+groups[1], probe.call_args.args[2]["files"])
+
+    def test_bad_shared_groups_reject_before_reading_any_file(self):
+        rows = [['{"id": "first"}',"active"], ['{"id": "second"}',"pending"]]
+        packet = dict(source_rows=rows, source_slots=[0,0], source_groups=[[self.a]])
+        with patch.object(memory,"_source_blob",side_effect=AssertionError("unexpected read")), \
+             patch.object(NativeProbe,"request",side_effect=AssertionError("unexpected request")):
+            for groups in (None, [], [[self.a],[self.b]], [[self.a,self.a]], [[dict(self.a,path="../a")]],
+                           [[dict(self.a,blob="wrong")]]):
+                self.assertIsNone(memory._cli_source_text(Path.cwd(),dict(packet,source_groups=groups)))
+            for groups in ([[self.a]], [[self.a],[self.a]]):
+                bad = dict(packet,source_slots=[0,1],source_groups=groups)
+                self.assertIsNone(memory._cli_source_text(Path.cwd(),bad))
+            for name in ("source_files","source_label","source_status","warning"):
+                text = json.dumps({"id":"second",name:[self.a]},sort_keys=True)
+                broken = dict(packet,source_rows=[rows[0],[text,"active"]])
+                self.assertIsNone(memory._cli_source_text(Path.cwd(),broken))
+
     def test_cli_reuses_rendered_evidence_once_per_ordered_expectation(self):
         from types import SimpleNamespace
 

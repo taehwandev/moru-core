@@ -931,6 +931,17 @@ def _cli_sorted_object(pairs):
     return dict(pairs)
 
 
+def _cli_source_groups(groups):
+    if type(groups) is not list or not groups:
+        return False
+    seen = set()
+    for files in groups:
+        if not _valid_source_files(files):
+            return False
+        seen.add(tuple((item["path"], item["blob"]) for item in files))
+    return len(seen) == len(groups)
+
+
 def _cli_source_text(project, packet):
     from support.native_memory_status import NativeMemoryStatus
 
@@ -940,6 +951,10 @@ def _cli_source_text(project, packet):
     slots = packet.get("source_slots",range(len(rows)))
     if "source_slots" in packet and (type(slots) is not list or len(slots) != len(rows)):
         return None
+    groups = packet.get("source_groups")
+    if "source_groups" in packet and ("source_slots" not in packet or not _cli_source_groups(groups)):
+        return None
+    boundary = "source_files" if groups is not None else "source_status"
     checks = []
     for row, slot in zip(rows,slots):
         if type(row) is not list or len(row) != 2:
@@ -961,15 +976,23 @@ def _cli_source_text(project, packet):
                 checks.append(({}, {}))
         else:
             if (type(state) is not str or state not in RECALLABLE_STATUSES
-                    or any(key >= "source_status" for key in item)
-                    or type(slot) is not int or not 0 <= slot <= len(checks)
-                    or not _valid_source_files(item.get("source_files"))):
+                    or any(key >= boundary for key in item)
+                    or type(slot) is not int or not 0 <= slot <= len(checks)):
                 return None
+            if groups is not None:
+                if slot >= len(groups):
+                    return None
+                files = groups[slot]
+            else:
+                files = item.get("source_files")
+                if not _valid_source_files(files):
+                    return None
             if slot == len(checks):
-                checks.append(({"source_files":item["source_files"]}, {}))
-            elif checks[slot][0].get("source_files") != item["source_files"]:
+                checks.append(({"source_files":files}, {}))
+            elif groups is None and checks[slot][0].get("source_files") != files:
                 return None
-    if not any(record for record, _ in checks):
+    if (not any(record for record, _ in checks)
+            or groups is not None and len(groups) != len(checks)):
         return None
     # All rows must be valid before the first workspace read. The existing
     # callback only needs the source list, never the body or predecessor.
@@ -980,7 +1003,8 @@ def _cli_source_text(project, packet):
             key = (slot,state)
             if key not in suffixes:
                 evidence = statuses[slot].copy()
-                del evidence["source_files"]
+                if groups is None:
+                    del evidence["source_files"]
                 evidence["status"] = state
                 suffixes[key] = json.dumps(evidence, ensure_ascii=False, sort_keys=True)[1:]
             text = text[:-1] + ", " + suffixes[key]
@@ -1001,7 +1025,8 @@ def _cli_recall(project, args):
         if render and type(selected) is str:
             return selected
         if (render and type(selected) is dict
-                and set(selected) in ({"source_rows"},{"source_rows","source_slots"})):
+                and set(selected) in ({"source_rows"},{"source_rows","source_slots"},
+                                      {"source_rows","source_slots","source_groups"})):
             text = _cli_source_text(project, selected)
             if text is not None:
                 return text
