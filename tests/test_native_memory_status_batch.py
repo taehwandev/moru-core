@@ -12,6 +12,82 @@ from support.native_probe_transport import NativeProbe
 
 
 class AnalysisSourceBatchTests(unittest.TestCase):
+    def projected_recall(self, groups, reply, *, slots=3, limit=1200):
+        self.reads = []
+        rows = [{"id":str(i), "body":"결과😀", "analysis":{"inputs":"current"},
+                 "source_files":[{"path":p, "blob":expected*40} for p, expected in group]}
+                for i, group in enumerate(groups)]
+        projected = [dict(zip(("item","size"), memory._analysis_output_reference(row))) for row in rows]
+
+        def read(project, path):
+            self.reads.append(path)
+            return path * 40
+
+        with patch.object(memory, "_analysis_lookup", return_value=(rows, projected)), \
+             patch.object(memory.EvidenceInputs, "capture", return_value="current"), \
+             patch.object(memory, "MAX_RECALL_ITEMS", slots), \
+             patch.object(memory, "MAX_RECALL_CHARS", limit), \
+             patch.object(NativeMemory, "_source_profile", return_value=True), \
+             patch.object(NativeProbe, "request", side_effect=reply) as request, \
+             patch.object(memory, "_source_blob", side_effect=read):
+            result = memory._analysis_recall(Path.cwd(), "analysis", "Q", "C")
+        request.assert_called_once()
+        return [r["id"] for r in result]
+
+    def test_single_and_shared_source_apply_native_costs_and_stop_at_last_slot(self):
+        def respond(protocol, operation, packet):
+            self.assertEqual("source-status", operation)
+            self.assertIs(True, packet["unchanged_only"])
+            self.assertNotIn("current", str(packet))
+            self.assertNotIn("결과", str(packet))
+            plan = packet["budget"]
+            costs = plan["lengths"]
+            if len(costs) == 1:
+                self.assertNotIn("sizes", packet)
+                charges = [costs[0] if costs[0]+2 <= plan["limit"] else 0]
+            else:
+                self.assertEqual([1,1,1,1], packet["sizes"])
+                charges = [costs[0],0,costs[2]+2]
+            return {"result":charges, "blobs":{"a":"a"*40}}
+
+        with patch.object(memory, "_source_status", wraps=memory._source_status) as custom:
+            # Use the existing custom callback path as an independent oracle.
+            self.assertEqual(["0"], self.projected_recall([["aa"]], lambda *args: None))
+            custom.assert_called_once()
+        self.assertEqual(["0"], self.projected_recall([["aa"]], respond))
+        self.assertEqual([], self.reads)
+        self.assertEqual([], self.projected_recall([["aa"]], respond, limit=2))
+        self.assertEqual([], self.reads)
+        self.assertEqual(["0","2"], self.projected_recall([["aa"],["ab"],["aa"],["aa"]], respond, slots=2))
+        self.assertEqual([], self.reads)
+
+    def test_cached_tail_needs_no_new_request_and_changed_single_stays_hidden(self):
+        def cached_tail(protocol, operation, packet):
+            sizes = packet["budget"]["lengths"]
+            self.assertEqual(4, len(sizes))
+            return {"result":[sizes[0], *(n+2 for n in sizes[1:])], "blobs":{"a":"a"*40}}
+
+        self.assertEqual(list("01234"), self.projected_recall([["aa"]]*5, cached_tail, slots=5))
+        self.assertEqual([], self.reads)
+        for blob in ("", "a"*40):
+            self.assertEqual([], self.projected_recall(
+                [["ab"]], lambda *args: {"result":[0],"blobs":{"a":blob}}))
+            self.assertEqual([], self.reads)
+
+    def test_single_status_rejects_bad_charges_and_reuses_only_a_verified_prefix(self):
+        for answer in (None, {"result":[True],"blobs":{"a":"a"*40,"b":"b"*40}},
+                       {"result":[0],"blobs":{"a":"a"*40,"b":"b"*40}},
+                       {"result":[1],"blobs":{"b":"b"*40,"a":"a"*40}},
+                       {"result":[1],"blobs":{"a":"a"*40}}):
+            self.assertEqual(["0"], self.projected_recall([["aa","bb"]], lambda *args: answer))
+            self.assertEqual(["a","b"], self.reads)
+        prefix = {"blobs":{"a":"a"*40},"result":None}
+        self.assertEqual(["0"], self.projected_recall([["aa","bb"]], lambda *args: prefix))
+        self.assertEqual(["b"], self.reads)
+        with self.assertRaises(UnicodeDecodeError):
+            self.projected_recall([["aa","bb"]], lambda *args: {"blobs":{"a":"a"*40},"decode_error":[255]})
+        self.assertFalse(self.reads)
+
     def recall(self, reply, *, limit=3, admitted=True, oversized=False):
         self.calls, self.reads = [], []
         hashes = {key: key * 40 for key in "abcdef"}

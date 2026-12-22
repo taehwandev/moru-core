@@ -164,6 +164,11 @@ def _source_status(project: Path, record: dict[str, Any],
     native = NativeMemoryStatus.evaluate(project, files, blobs)
     if native is not None:
         return native
+    return _source_checks(project, files, blobs)
+
+
+def _source_checks(project, files, blobs):
+    """Continue at the first uncached source after a declined status request."""
     statuses = []
     for item in files:
         if item["path"] not in blobs:
@@ -605,7 +610,8 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
     batch = (projected is not None and type(MAX_RECALL_ITEMS) is int
              and _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]))
     budget = (lambda: (MAX_RECALL_ITEMS - len(result), used, MAX_RECALL_CHARS)) if batch else None
-    for record, index, charge in fresh_analysis(project, candidates, inputs, _source_status, budget, projected):
+    for record, index, charge in fresh_analysis(project, candidates, inputs, _source_status, budget, projected,
+                                                resume=_source_checks if batch else None):
         if projected is None:
             item, size = _analysis_output_reference(record)
         else:

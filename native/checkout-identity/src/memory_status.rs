@@ -102,7 +102,8 @@ impl MemoryStatus {
                 + usize::from(context.is_some())
             || (context.is_some() && (sizes.is_none() || unchanged_only.is_some()))
             || (budget.is_some() && unchanged_only.is_none())
-            || unchanged_only.is_some_and(|v| sizes.is_none() || v.as_bool() != Some(true))
+            || unchanged_only
+                .is_some_and(|v| (sizes.is_none() && budget.is_none()) || v.as_bool() != Some(true))
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
             || payload.get("stdin_eof")?.as_bool()? != true
             || payload.get("encoding")?.as_str()? != "utf-8"
@@ -140,7 +141,10 @@ impl MemoryStatus {
             return None;
         };
         let budget = match budget {
-            Some(value) => Some(AnalysisBudget::parse(value, groups.as_ref()?.len())?),
+            Some(value) => Some(AnalysisBudget::parse(
+                value,
+                groups.as_ref().map_or(1, Vec::len),
+            )?),
             None => None,
         };
         Self::resolve(
@@ -217,7 +221,7 @@ impl MemoryStatus {
                 results.push(status);
             }
         }
-        let result = if payload.get("sizes").is_some() {
+        let result = if payload.get("sizes").is_some() || budget.is_some() {
             Value::Array(results)
         } else {
             results.pop()?
@@ -329,6 +333,29 @@ mod tests {
             request["unchanged_only"] = bad;
             assert!(MemoryStatus::evaluate(&request).is_none());
         }
+    }
+
+    #[test]
+    fn one_analysis_group_counts_a_separator_and_checks_every_source() {
+        let files = json!([{"path":"a","blob":"current"}, {"path":"b","blob":"same"}]);
+        let mut request = payload(files, json!({"a":"current", "b":"same"}));
+        request["unchanged_only"] = json!(true);
+        request["budget"] = json!({"slots":1,"used":8,"limit":20,"lengths":[10]});
+        let run = |p: &Value| MemoryStatus::evaluate(p);
+        assert_eq!(run(&request), Some(json!({"blobs":{}, "result":[12]})));
+        request["budget"]["limit"] = json!(19);
+        assert_eq!(run(&request), Some(json!({"blobs":{}, "result":[0]})));
+        request["budget"]["used"] = json!(2);
+        assert_eq!(run(&request), Some(json!({"blobs":{}, "result":[10]})));
+        for blob in ["", "changed"] {
+            request["blobs"]["b"] = json!(blob);
+            assert_eq!(run(&request), Some(json!({"blobs":{}, "result":[0]})));
+        }
+        request["budget"]["lengths"] = json!([10, 10]);
+        assert!(run(&request).is_none());
+        request["budget"]["lengths"] = json!([10]);
+        request.as_object_mut().unwrap().remove("unchanged_only");
+        assert!(run(&request).is_none());
     }
 
     #[test]

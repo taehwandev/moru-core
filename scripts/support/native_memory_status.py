@@ -13,8 +13,9 @@ from support.native_memory import NativeMemory
 from support.native_probe_transport import NativeProbe
 
 
-def _source_groups(pairs, blobs):
+def _source_groups(pairs, blobs, *, analysis_budget=False):
     groups, pending, probes = [], set(), 0
+    first_uncached = False
     for record, _ in pairs:
         files = record.get("source_files", [])
         if type(files) is list and not files:
@@ -28,10 +29,14 @@ def _source_groups(pairs, blobs):
             break
         # Repeated paths still need independent comparisons.
         if fresh:
+            if not groups:
+                first_uncached = True
             probes += 1
         pending.update(fresh)
         groups.append(files)
-    return groups if probes >= 2 else []
+    # A single uncached lookup already requires a status request. Reuse
+    # that trip for the budget, even if all later rows share the same file.
+    return groups if probes >= 2 or (analysis_budget and first_uncached) else []
 
 
 def analysis_charge(size, used, limit):
@@ -39,7 +44,7 @@ def analysis_charge(size, used, limit):
     return None if used + charge > limit else charge
 
 
-def fresh_analysis(project, candidates, inputs, status, budget, projected):
+def fresh_analysis(project, candidates, inputs, status, budget, projected, *, resume=None):
     """Never hash past the earliest possible result cutoff, even for oversized rows."""
     blobs = {}
     if (not budget or type(inputs) is not str or type(candidates) is not list
@@ -59,7 +64,7 @@ def fresh_analysis(project, candidates, inputs, status, budget, projected):
         rows = list(islice(current, width))
         if not rows:
             return
-        groups = _source_groups(rows, blobs) if len(rows) > 1 else []
+        groups = _source_groups(rows, blobs, analysis_budget=bounded) if bounded or len(rows) > 1 else []
         flags = plan = None
         if groups and all(groups):
             if bounded:
@@ -73,8 +78,11 @@ def fresh_analysis(project, candidates, inputs, status, budget, projected):
                 if flags[offset]:
                     yield record, index, flags[offset]
                 continue
-            unchanged = (flags[offset] if flags is not None and offset < len(flags)
-                         else status(project, record, blobs).get("source_status") == "unchanged")
+            if flags is None and plan and resume is not None and offset < len(groups):
+                unchanged = resume(project, groups[offset], blobs).get("source_status") == "unchanged"
+            else:
+                unchanged = (flags[offset] if flags is not None and offset < len(flags)
+                             else status(project, record, blobs).get("source_status") == "unchanged")
             if unchanged:
                 yield record, index, None
 
@@ -153,13 +161,13 @@ class NativeMemoryStatus:
                        "files":files,"blobs":cached,"stdin_eof":True,"encoding":"utf-8"}
             if len(groups) > 1:
                 payload["sizes"] = list(map(len, groups))
-                if unchanged_only:
-                    payload["unchanged_only"] = True
-                if budget is not None:
-                    payload["budget"] = budget
                 if context is not None:
                     bases, remaining = context
                     payload["context"] = {"lengths": list(map(len, bases)), "remaining": remaining}
+            if unchanged_only:
+                payload["unchanged_only"] = True
+            if budget is not None:
+                payload["budget"] = budget
             result = NativeProbe.request("--memory-probe", "source-status", payload)
         except (OSError, ValueError, RuntimeError):
             return None
