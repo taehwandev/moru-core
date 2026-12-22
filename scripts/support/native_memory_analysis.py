@@ -190,6 +190,25 @@ def _bound_candidate(item, scope, binding):
             and all(analysis.get(k) == v for k, v in binding.items()))
 
 
+def _input_groups(groups, records):
+    # Strict order within a fingerprint and exact membership make the
+    # groups disjoint. Check total coverage before allowing any selection.
+    if type(groups) is not dict or len(groups) < 2:
+        return False
+    count = 0
+    for digest, positions in groups.items():
+        if type(digest) is not str or type(positions) is not list or not positions:
+            return False
+        previous = -1
+        for index in positions:
+            if (type(index) is not int or not previous < index < len(records)
+                    or records[index]["analysis"]["inputs"] != digest):
+                return False
+            previous = index
+        count += len(positions)
+    return count == len(records)
+
+
 def store_output(path, scope, today, binding, *, query=False):
     from support.native_memory import store_profile
 
@@ -204,6 +223,13 @@ def store_output(path, scope, today, binding, *, query=False):
             or not _bound_candidate(item, scope, expected) or type(item["analysis"].get("inputs")) is not str
             for item in records):
         return None, None
+    rows = packet.get("rows")
+    if query and type(rows) is dict and set(rows) == {"values","groups"}:
+        values = rows["values"]
+        if (type(values) is list and len(values) == len(records)
+                and _input_groups(rows["groups"], records)):
+            return records, rows
+        packet = {"rows":values}
     return records, _matching_rows(packet, records)
 
 

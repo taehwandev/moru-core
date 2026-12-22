@@ -18,6 +18,66 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_query_evidence_groups_only_measure_current_rows_after_snapshot(self):
+        from support import native_memory_analysis as owner
+
+        current, stale = "a"*64, "b"*64
+        active = [2, 17, 99]
+        records = [dict(id=f"{i:016x}",scope="analysis",body=f"answer {i}",source="guide",
+                        analysis={"question":"Q","context":"C","inputs":current if i in active else stale})
+                   for i in range(120)]
+        outputs = [dict(zip(("item","size"),memory._analysis_output_reference(row))) for row in records]
+        groups = {current:active,stale:[i for i in range(len(records)) if i not in active]}
+        packet = {"items":records,"rows":{"values":outputs,"groups":groups}}
+        events = []
+        def measure(value):
+            events.append(value)
+            return json.encoder.encode_basestring(value)
+        def status(_, row, cache):
+            events.append(("status",row["id"]))
+            return {"source_status":"changed" if row is records[2] else "unchanged"}
+        with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+             patch.object(owner.NativeProbe,"request",return_value=packet) as probe, \
+             patch.object(memory.EvidenceInputs,"capture",side_effect=lambda *_:events.append("snapshot") or current), \
+             patch.object(memory,"_source_status",side_effect=status), \
+             patch.object(owner,"encode_basestring",side_effect=measure), \
+             patch.object(memory,"ordered_paths",side_effect=AssertionError("rescan")):
+            actual = memory._analysis_recall(Path("."),"analysis"," Q "," C ")
+            self.assertEqual([outputs[i]["item"] for i in active[1:]],actual)
+            self.assertEqual("snapshot",events[0])
+            self.assertEqual([records[i]["body"] for i in active],[v for v in events if str(v).startswith("answer ")])
+            self.assertEqual([("status",records[i]["id"]) for i in active],events[-3:])
+            probe.assert_called_once()
+            events.clear()
+            for inputs in ("c"*64, OSError("snapshot unavailable")):
+                with patch.object(memory.EvidenceInputs,"capture",side_effect=[inputs]):
+                    self.assertEqual([],memory._analysis_recall(Path("."),"analysis","Q","C"))
+                self.assertEqual([],events)
+            outputs[17] = outputs[0]
+            with patch.object(owner.NativeProbe,"available",return_value=False):
+                self.assertEqual(actual,memory._analysis_recall(Path("."),"analysis","Q","C"))
+            self.assertEqual(4,probe.call_count)
+
+    def test_bad_evidence_partitions_cannot_drop_reorder_or_promote_candidates(self):
+        from support import native_memory_analysis as owner
+
+        a,b = "a"*64,"b"*64
+        records = [dict(id=str(i),scope="analysis",body=str(i),source="s",
+                        analysis={"question":"Q","context":"C","inputs":digest})
+                   for i,digest in enumerate([a,b,a])]
+        outputs = [dict(zip(("item","size"),memory._analysis_output_reference(row))) for row in records]
+        for groups in (None,{}, {a:[0],b:[1]}, {a:[2,0],b:[1]}, {a:[0,0,2],b:[1]},
+                       {a:[0,1],b:[2]}, {a:[0,2],b:[True]}, {a:[0,3],b:[1]}, {a:[0,2],b:None}):
+            packet = {"items":records,"rows":{"values":outputs,"groups":groups}}
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(owner.NativeProbe,"request",side_effect=[packet]) as request, \
+                 patch.object(memory.EvidenceInputs,"capture",return_value=a), \
+                 patch.object(memory,"_source_status",return_value={"source_status":"unchanged"}) as status:
+                self.assertEqual([outputs[0]["item"],outputs[2]["item"]],
+                                 memory._analysis_recall(Path("."),"analysis","Q","C"))
+                self.assertEqual([records[0],records[2]],[call.args[1] for call in status.call_args_list])
+                request.assert_called_once()
+
     def test_repeated_candidate_columns_keep_presence_null_scope_and_original_order(self):
         from support import native_memory_analysis as owner
 

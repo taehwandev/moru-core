@@ -53,6 +53,28 @@ fn raw_store_query_trims_without_folding_and_declines_invalid_bindings() {
 }
 
 #[test]
+fn raw_queries_partition_ranked_rows_without_reordering_or_losing_an_output() {
+    let mut first = candidate("a");
+    let mut third = candidate("c");
+    first["analysis"]["inputs"] = json!("other");
+    third["analysis"]["inputs"] = json!("other");
+    let plain = analysis(packet(json!([third, candidate("b"), first]))).unwrap();
+    let grouped = super::grouped_inputs(plain.clone()).unwrap();
+    assert_eq!(grouped["items"], plain["items"]);
+    assert_eq!(grouped["rows"]["values"], plain["rows"]);
+    assert_eq!(
+        grouped["rows"]["groups"],
+        json!({"other":[0,2],"snapshot":[1]})
+    );
+    let one = analysis(packet(json!([first, third]))).unwrap();
+    assert_eq!(super::grouped_inputs(one.clone()), Some(one));
+    let mut large = plain;
+    large["items"][0]["analysis"]["inputs"] = json!("a".repeat(530_000));
+    assert!(super::MemoryJson::projection_fits(&large));
+    assert_eq!(super::grouped_inputs(large.clone()), Some(large));
+}
+
+#[test]
 fn oversized_shared_query_keeps_ranked_evidence_and_output_costs() {
     let question = "문".repeat(300);
     let context = "답".repeat(300);

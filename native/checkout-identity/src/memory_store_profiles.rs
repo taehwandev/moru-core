@@ -23,7 +23,8 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
         let record = record.as_object()?;
         return Some(json!({"text":MemoryJson::command_output(&Value::Object(record.clone()))?}));
     }
-    if operation == "store-analysis" && fields.contains_key("query") {
+    let query = operation == "store-analysis" && fields.contains_key("query");
+    if query {
         if fields.contains_key("binding") || fields.get("output")?.as_bool()? != true {
             return None;
         }
@@ -47,10 +48,37 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
     fields.insert("records".into(), records);
     match operation {
         "store-recall" | "store-history" | "store-context" => listing(operation, payload),
+        "store-analysis" if query => grouped_inputs(analysis(payload)?),
         "store-analysis" => analysis(payload),
         "store-consolidate" => MemoryConsolidation::store_report(&payload, scan.get("unreadable")?),
         _ => None,
     }
+}
+
+// The workspace captures its current inputs only after finding candidates.
+// Preserve rank within each exact fingerprint without reading the workspace.
+fn grouped_inputs(mut result: Value) -> Option<Value> {
+    if result.get("item_texts").is_some() || !result["rows"].is_array() {
+        return Some(result);
+    }
+    let mut groups = std::collections::BTreeMap::<&str, Vec<usize>>::new();
+    for (i, item) in result.get("items")?.as_array()?.iter().enumerate() {
+        let inputs = item.get("analysis")?.get("inputs")?.as_str()?;
+        groups.entry(inputs).or_default().push(i);
+    }
+    if groups.len() < 2 {
+        return Some(result);
+    }
+    let groups = serde_json::to_value(groups).ok()?;
+    let rows = result["rows"].take();
+    result["rows"] = json!({});
+    result["rows"]["values"] = rows;
+    result["rows"]["groups"] = groups;
+    if !MemoryJson::projection_fits(&result) {
+        let rows = result["rows"]["values"].take();
+        result["rows"] = rows;
+    }
+    Some(result)
 }
 
 fn query_binding(query: Value, unicode: &Value) -> Option<Value> {

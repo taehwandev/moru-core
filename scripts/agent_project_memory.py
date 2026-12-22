@@ -601,6 +601,15 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         inputs = EvidenceInputs.capture(project.resolve(), [])
     except (OSError, ValueError, RuntimeError):
         return []  # Unavailable inputs never mean unchanged inputs.
+    if type(projected) is dict:
+        rows = projected["values"]
+        if type(inputs) is str:
+            positions = projected["groups"].get(inputs)
+            if not positions:
+                return []
+            candidates = [candidates[i] for i in positions]
+            rows = [rows[i] for i in positions]
+        projected = owner._matching_rows({"rows":rows}, candidates)
     if APPLICABILITY_FIELDS is not _CONTEXT_APPLICABILITY or not _default_context_encoder():
         projected = None
     elif projected is None:
