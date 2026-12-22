@@ -196,6 +196,65 @@ class AnalysisSourceBatchTests(unittest.TestCase):
 
 
 class RecallSourceBatchTests(unittest.TestCase):
+    def test_cli_reuses_rendered_evidence_once_per_ordered_expectation(self):
+        from types import SimpleNamespace
+
+        old = dict(self.a,blob="c"*40)
+        files = [[self.b,self.a],[self.a,self.b],[old]]
+        statuses = [memory._source_checks(Path("synthetic"),group,self.hashes.copy()) for group in files]
+        args = SimpleNamespace(scope="task",request="",target_summary="",target_path=[])
+        for slots in ([0,0,None,0]*500,[0,1,None,2,0,1,2]*300):
+            rows, expected = [], []
+            for i,slot in enumerate(slots):
+                state = "active" if i%3 else "pending"
+                row = {"id":str(i),"body":"한글"}
+                if slot is not None:
+                    row["source_files"] = files[slot]
+                    expected.append(dict(row,status=state,**statuses[slot]))
+                else:
+                    row["status"] = state
+                    expected.append(row)
+                rows.append([json.dumps(row,sort_keys=True,ensure_ascii=False),state if slot is not None else None])
+            count = max(slot for slot in slots if slot is not None)+1
+            result = statuses[0] if count == 1 else statuses
+            reply = {"source_rows":rows,"source_slots":slots}
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(NativeMemory,"_source_profile",return_value=True), \
+                 patch.object(NativeProbe,"request",side_effect=[reply,{"blobs":{"b":"","a":self.hashes["a"]},
+                                                                        "result":result}]) as probe, \
+                 patch.object(memory,"_source_checks",side_effect=AssertionError("status replay")), \
+                 patch.object(memory,"ordered_paths",side_effect=AssertionError("rescan")):
+                text = memory._cli_recall(Path.cwd(),args)
+            self.assertEqual(json.dumps(expected,ensure_ascii=False,sort_keys=True),text)
+            self.assertEqual(["store-recall","source-status"],[call.args[1] for call in probe.call_args_list])
+            packet = probe.call_args.args[2]
+            self.assertEqual([f for group in files[:count] for f in group],packet["files"])
+            self.assertEqual(None if count == 1 else [2,2,1],packet.get("sizes"))
+        with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+             patch.object(NativeMemory,"_source_profile",return_value=True), \
+             patch.object(NativeProbe,"request",side_effect=[reply,{"blobs":{"b":""},"result":None},None]), \
+             patch.object(memory,"_source_blob",return_value=self.hashes["a"]) as read:
+            self.assertEqual(text,memory._cli_recall(Path.cwd(),args))
+            read.assert_called_once_with(Path.cwd(),"a")
+
+    def test_bad_source_slots_cannot_reuse_an_unrelated_hash_before_rescan(self):
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(scope="task",request="",target_summary="",target_path=[])
+        groups = [[self.a,self.b],[self.b,self.a],[dict(self.a,blob="c"*40),self.b]]
+        rows = [[json.dumps({"id":str(i),"source_files":g},sort_keys=True),"active"] for i,g in enumerate(groups)]
+        rows.append(['{"id":"empty"}',None])
+        for slots in (None,[],[0,1,2],[1,0,2,None],[0,0,1,None],[0,1,0,None],[0,1,True,None],
+                      [0,1,-1,None],[0,1,2,0],[0,None,1,None]):
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch("support.native_memory.store_profile",return_value={"source_rows":rows,"source_slots":slots}), \
+                 patch.object(memory,"scan_records",return_value=([],0)) as scan, \
+                 patch.object(memory,"_recall",return_value=[]), \
+                 patch.object(memory,"_source_blob",side_effect=AssertionError("untrusted read")), \
+                 patch.object(NativeProbe,"request",side_effect=AssertionError("untrusted probe")):
+                self.assertEqual([],memory._cli_recall(Path.cwd(),args))
+                scan.assert_called_once()
+
     def setUp(self):
         self.a = {"path": "a", "blob": "a" * 40}
         self.b = {"path": "b", "blob": "b" * 64}

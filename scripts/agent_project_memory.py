@@ -931,13 +931,17 @@ def _cli_sorted_object(pairs):
     return dict(pairs)
 
 
-def _cli_source_text(project, rows):
+def _cli_source_text(project, packet):
     from support.native_memory_status import NativeMemoryStatus
 
+    rows = packet["source_rows"]
     if type(rows) is not list or not rows:
         return None
+    slots = packet.get("source_slots",range(len(rows)))
+    if "source_slots" in packet and (type(slots) is not list or len(slots) != len(rows)):
+        return None
     checks = []
-    for row in rows:
+    for row, slot in zip(rows,slots):
         if type(row) is not list or len(row) != 2:
             return None
         text, state = row
@@ -951,27 +955,35 @@ def _cli_source_text(project, rows):
         if type(item.get("id")) is not str:
             return None
         if state is None:
-            if "source_files" in item:
+            if "source_files" in item or "source_slots" in packet and slot is not None:
                 return None
-            checks.append(({}, {}))
+            if "source_slots" not in packet:
+                checks.append(({}, {}))
         else:
             if (type(state) is not str or state not in RECALLABLE_STATUSES
                     or any(key >= "source_status" for key in item)
+                    or type(slot) is not int or not 0 <= slot <= len(checks)
                     or not _valid_source_files(item.get("source_files"))):
                 return None
-            checks.append(({"source_files":item["source_files"]}, {}))
+            if slot == len(checks):
+                checks.append(({"source_files":item["source_files"]}, {}))
+            elif checks[slot][0].get("source_files") != item["source_files"]:
+                return None
     if not any(record for record, _ in checks):
         return None
     # All rows must be valid before the first workspace read. The existing
     # callback only needs the source list, never the body or predecessor.
     statuses = NativeMemoryStatus.attach_sources(project, checks, _source_status, True)
-    output = []
-    for (text,state), evidence in zip(rows,statuses):
+    output, suffixes = [], {}
+    for (text,state), slot in zip(rows,slots):
         if state is not None:
-            del evidence["source_files"]
-            evidence["status"] = state
-            suffix = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
-            text = text[:-1] + ", " + suffix[1:]
+            key = (slot,state)
+            if key not in suffixes:
+                evidence = statuses[slot].copy()
+                del evidence["source_files"]
+                evidence["status"] = state
+                suffixes[key] = json.dumps(evidence, ensure_ascii=False, sort_keys=True)[1:]
+            text = text[:-1] + ", " + suffixes[key]
         output.append(text)
     return "[" + ", ".join(output) + "]"
 
@@ -988,8 +1000,9 @@ def _cli_recall(project, args):
             **({"render": True, "prepare_sources": True} if render else {}))
         if render and type(selected) is str:
             return selected
-        if render and type(selected) is dict and set(selected) == {"source_rows"}:
-            text = _cli_source_text(project, selected["source_rows"])
+        if (render and type(selected) is dict
+                and set(selected) in ({"source_rows"},{"source_rows","source_slots"})):
+            text = _cli_source_text(project, selected)
             if text is not None:
                 return text
     if (type(selected) is dict and set(selected) == {"items"} and type(selected["items"]) is list

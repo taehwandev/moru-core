@@ -187,16 +187,30 @@ fn source_rows(pairs: &[Value]) -> Option<Value> {
     }
     let mut remaining = crate::memory_json::PROJECTION_BYTES;
     let mut rows = Vec::with_capacity(pairs.len());
+    let mut groups = std::collections::BTreeMap::new();
+    let mut slots = Vec::with_capacity(pairs.len());
+    let mut repeated = false;
     for pair in pairs {
         let mut fields = pair[0].as_object()?.clone();
         fields.extend(pair[1].as_object()?.clone());
-        let status = if fields.contains_key("source_files") {
+        let status = if let Some(files) = pair[0].get("source_files") {
             let state = fields.remove("status")?;
             if fields.keys().any(|key| key.as_str() >= "source_status") {
                 return None;
             }
+            // The order of the evidence is also the order of warning paths.
+            let key = files
+                .as_array()?
+                .iter()
+                .map(|f| Some((f.get("path")?.as_str()?, f.get("blob")?.as_str()?)))
+                .collect::<Option<Vec<_>>>()?;
+            let next = groups.len();
+            let slot = *groups.entry(key).or_insert(next);
+            repeated |= slot != next;
+            slots.push(Value::from(slot));
             state
         } else {
+            slots.push(Value::Null);
             Value::Null
         };
         let text = MemoryJson::command_output(&Value::Object(fields))?;
@@ -205,6 +219,13 @@ fn source_rows(pairs: &[Value]) -> Option<Value> {
     }
     let mut result = json!({});
     result["source_rows"] = Value::Array(rows);
+    if repeated {
+        result["source_slots"] = Value::Array(slots);
+        if MemoryJson::projection_fits(&result) {
+            return Some(result);
+        }
+        result.as_object_mut()?.remove("source_slots");
+    }
     MemoryJson::projection_fits(&result).then_some(result)
 }
 

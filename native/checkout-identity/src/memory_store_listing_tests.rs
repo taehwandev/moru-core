@@ -166,6 +166,40 @@ fn mixed_sources_preserve_all_pairs_for_ordered_python_verification() {
 }
 
 #[test]
+fn rendered_evidence_slots_preserve_order_expected_hash_and_per_row_state() {
+    let a = json!({"path":"a","blob":"a".repeat(40)});
+    let b = json!({"path":"b","blob":"b".repeat(64)});
+    let changed = json!({"path":"a","blob":"c".repeat(40)});
+    let mut pairs = Vec::new();
+    for (i, files) in [
+        json!([a, b]),
+        json!([b, a]),
+        Value::Null,
+        json!([changed, b]),
+        json!([a, b]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut record = row(&i.to_string(), "entry");
+        if !files.is_null() {
+            record["source_files"] = files;
+        }
+        if i == 4 {
+            record["status"] = json!("pending");
+        }
+        pairs.push(json!([record, {}]));
+    }
+    let reply = super::source_rows(&pairs).unwrap();
+    assert_eq!(reply["source_slots"], json!([0, 1, null, 2, 0]));
+    assert_eq!(reply["source_rows"][4][1], "pending");
+    assert!(super::source_rows(&pairs[..4])
+        .unwrap()
+        .get("source_slots")
+        .is_none());
+}
+
+#[test]
 fn prepared_source_rows_leave_only_status_fields_for_the_workspace() {
     let mut plain = row("a", "한글");
     plain["extra"] = json!({"z":[true,3],"a":null});
