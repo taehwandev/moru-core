@@ -15,6 +15,60 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_large_feedback_binds_private_text_only_after_whole_template_validation(self):
+        opaque = "private\0{}\n대상" * 10
+        rows = [dict(id="dup", verdict="fail", claim=opaque, reason="broken" * 256),
+                dict(id="skip\n\0", verdict="fail", basis="unchecked"),
+                dict(id="dup", verdict="fail", claim="{}", basis="unverified", reason="broken" * 256),
+                dict(id="ignore", verdict="pass", claim="private")] * 512
+        bases = [None, "unchecked", "unverified"] * 512
+        slots = [dict(id="\0", verdict="fail", basis=b, claim="\0", reason="\0") for b in bases]
+        for render, mode in ((verify.failing_lines, None), (verify.feedback_text, "retry"),
+                             (verify.remaining_text, "final")):
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected, template = render(rows), render(slots)
+            payload = {"bases": bases}
+            if mode:
+                payload["message"] = mode
+                good = {"text": template}
+                bad = [{"text": ""}, {"text": template.replace("Observed:", "Invented:", 1)},
+                       {"text": template[:-1]}, {"text": template.replace("\0", "", 1)}]
+            else:
+                lines, skipped = template
+                good = {"lines": lines, "unchecked": skipped}
+                bad = [dict(good, unchecked=skipped[:-1]), dict(good, lines=lines[::-1]),
+                       dict(good, unchecked=[None] * len(skipped))]
+            for reply in [good, *bad, None, {"text": False}, dict(good, extra=True)]:
+                with (patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+                      patch.object(verify, "_reference_failing_lines", wraps=verify._reference_failing_lines) as ref):
+                    actual = render(rows)
+                    self.assertEqual(len(actual), len(expected))
+                    self.assertTrue(actual == expected)
+                    self.assertEqual(ref.call_count, int(reply is not good))
+                    send.assert_called_once_with("--completion-probe", "page-verify-failure-lines", payload)
+
+    def test_feedback_templates_keep_nonblocking_and_distinct_unchecked_order(self):
+        rows = [dict(id=str(i), verdict="fail", basis="unchecked") for i in range(4095)] + self.rows
+        with patch.object(verify.NativeProbe, "request", return_value={"text": ""}) as send:
+            self.assertEqual(verify.remaining_text(rows), "")
+            self.assertEqual(send.call_args.args[-1]["bases"], ["unchecked"] * 4095 + ["unverified"])
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify.failing_lines(rows)
+            send.return_value = {"lines": ["- \0: \0 Could not be confirmed (\0); report this as unverified "
+                                           "rather than claiming it passed."], "unchecked": ["\0"] * 4095}
+            with patch.object(verify, "_reference_failing_lines", side_effect=AssertionError):
+                self.assertEqual(verify.failing_lines(rows), expected)
+
+    def test_single_long_failure_rejects_foreign_mode_and_preserves_fallback(self):
+        rows = [dict(id="one", verdict="fail", claim="x", reason="한" * 200000, basis="private label")]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.feedback_text(rows)
+            foreign = verify.remaining_text([dict(rows[0], id="\0", claim="\0", reason="\0")])
+        with patch.object(verify.NativeProbe, "request", return_value={"text": foreign}) as send:
+            result = verify.feedback_text(rows)
+            self.assertTrue(send.call_args.args[-1] == {"bases": [None], "message": "retry"})
+            self.assertTrue(result == expected)
+
     def test_repeated_report_reasons_use_prior_literals_and_preserve_last_row(self):
         reason = "observer failed: " + "x" * 330
         results = [dict(self.rows[0], reason=reason)] * 1025

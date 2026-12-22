@@ -5,7 +5,62 @@
 
 use serde_json::{json, Value};
 
-pub(super) fn lines(results: &[Value], message: Option<&str>) -> Option<Value> {
+pub(super) fn project(input: &super::Row) -> Option<Value> {
+    let message = match (input.len(), input.get("message")) {
+        (1, None) => None,
+        (2, Some(mode)) => Some(mode.as_str()?),
+        _ => return None,
+    };
+    if let Some(bases) = input.get("bases") {
+        template(bases.as_array()?, message)
+    } else {
+        lines(input.get("results")?.as_array()?, message)
+    }
+}
+
+// Each slot represents one local string. User text never enters the template,
+// so even NULs in a claim or reason cannot change the field boundaries.
+fn template(bases: &[Value], message: Option<&str>) -> Option<Value> {
+    if !(1..=4096).contains(&bases.len()) {
+        return None;
+    }
+    let mut failures = Vec::new();
+    let mut unchecked = Vec::new();
+    let mut blocking = false;
+    for value in bases {
+        let basis = match value {
+            Value::Null => {
+                blocking = true;
+                None
+            }
+            Value::String(s) if s == "unchecked" => {
+                unchecked.push("\0");
+                continue;
+            }
+            Value::String(s) if s == "unverified" => Some("unverified"),
+            _ => return None,
+        };
+        failures.push(failure_line(basis, "\0", "\0", "\0"));
+    }
+    match message {
+        Some("retry" | "final") if !blocking => Some(json!({"text": ""})),
+        Some(mode @ ("retry" | "final")) => {
+            Some(json!({"text": render(&failures, &unchecked, mode)}))
+        }
+        None => Some(json!({"lines": failures, "unchecked": unchecked})),
+        _ => None,
+    }
+}
+
+fn failure_line(basis: Option<&str>, id: &str, claim: &str, reason: &str) -> String {
+    if basis == Some("unverified") {
+        format!("- {id}: {claim} Could not be confirmed ({reason}); report this as unverified rather than claiming it passed.")
+    } else {
+        format!("- {id}: {claim} Observed: {reason}")
+    }
+}
+
+fn lines(results: &[Value], message: Option<&str>) -> Option<Value> {
     if let Some(mode) = message {
         if !matches!(mode, "retry" | "final") {
             return None;
@@ -48,11 +103,7 @@ pub(super) fn lines(results: &[Value], message: Option<&str>) -> Option<Value> {
             }
             _ => return None,
         };
-        lines.push(if basis == Some("unverified") {
-            format!("- {id}: {claim} Could not be confirmed ({reason}); report this as unverified rather than claiming it passed.")
-        } else {
-            format!("- {id}: {claim} Observed: {reason}")
-        });
+        lines.push(failure_line(basis, id, claim, reason));
     }
     if let Some(mode) = message {
         Some(json!({"text": render(&lines, &unchecked, mode)}))
@@ -85,6 +136,32 @@ fn render(lines: &[String], unchecked: &[&str], mode: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_matches_literal_layout_and_checks_every_basis() {
+        let bases = [Value::Null, json!("unchecked"), json!("unverified")];
+        let rows: Vec<_> = bases.iter().map(|basis| {
+            json!({"id":"\0","verdict":"fail","basis":basis,"claim":"\0","reason":"\0"})
+        }).collect();
+        for mode in [None, Some("retry"), Some("final")] {
+            assert_eq!(template(&bases, mode), lines(&rows, mode));
+            assert_eq!(template(&bases[1..], mode), lines(&rows[1..], mode));
+        }
+        assert!(template(&bases, Some("other")).is_none());
+        let mixed = json!({"bases": bases, "results": rows});
+        assert!(project(mixed.as_object().unwrap()).is_none());
+        let packet = json!({"bases": bases, "message": "final"});
+        assert_eq!(
+            project(packet.as_object().unwrap()),
+            lines(&rows, Some("final"))
+        );
+        for invalid in [json!("pass"), json!(0), json!(false)] {
+            assert!(template(&[json!("unchecked"), invalid], Some("final")).is_none());
+        }
+        assert!(template(&[], None).is_none());
+        assert!(template(&vec![json!("unverified"); 4096], None).is_some());
+        assert!(template(&vec![Value::Null; 4097], None).is_none());
+    }
 
     #[test]
     fn reused_reason_keeps_independent_claims_and_rejects_chains() {
