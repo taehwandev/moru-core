@@ -8,6 +8,40 @@ import workflow_search as search
 
 
 class OfflineFieldPoolTests(unittest.TestCase):
+    def test_irregular_headings_keep_wide_line_indices_and_exact_fallback(self):
+        from random import Random
+
+        rng = Random(2206)
+        headings = [f"## h{i}" for i in range(180)]
+        text = "\n".join(["---", "# hidden", "---", *headings,
+                           *rng.choices(headings, k=100000), "# Last", "# Last", "body", ""])
+        self.assertLess(len(text.encode()), 1024 * 1024)
+        self.assertIsNone(search._block_markdown(text.split("\n"), search._OFFLINE_BATCH_CHARS))
+        expected = search._python_offline_fields(text)
+        terms = ["h94 h95", "hidden", "last"]
+        self.assertEqual(search._offline_field_score(("", *expected), terms, ["body"]), 13)
+        valid = {"ranked": [[0, []]], "scores": [11, 6], "titles": ["Last"]}
+        for reply in (valid, None, dict(valid, scores=[11, False])):
+            rows = [({"path": str(i), "title": "", "description": "", "score": base}, text)
+                    for i, base in enumerate((-2, -7))]
+            with (patch.object(search, "_legacy_search_rows", return_value=rows),
+                  patch.object(search.NativeProbe, "available", return_value=True),
+                  patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe,
+                  patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as local):
+                result = search._legacy_search_docs(Path("."), terms, ["body"], [], {}, -1)
+            self.assertEqual([(r["path"], r["title"], r["score"]) for r in result], [("0", "Last", 11)])
+            self.assertEqual(local.call_count, 0 if reply is valid else 2)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1], "select-offline")
+            doc = probe.call_args.args[2]["deferred"]["document_pool"][0]["markdown"]
+            self.assertEqual(len(doc["pairs"]), (text.count("\n") + 1) * 2)
+            self.assertGreater(len(doc["lines"]), 95)
+            self.assertEqual(search._markdown_text(doc), text)
+        cost = len(json.dumps(doc))
+        self.assertEqual(search._rank_markdown(text, cost), (doc, cost))
+        self.assertIsNone(search._rank_markdown(text, cost - 1))
+        self.assertIsNone(search._pair_codes(range(95 * 95 + 1), {}))
+
     def test_indexed_copies_share_one_expansion_with_independent_metadata(self):
         headings = "".join(f"## h{i}\n" for i in range(128))
         valid = {"ranked": [[3, []], [1, []], [2, []]], "scores": [6, 15, 8, 17], "titles": ["X"]}

@@ -21,7 +21,6 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
                 }
                 block_fields(blocks, text.get("sequence")?, &mut expanded)?
             } else if let Some(lines) = text.get("lines") {
-                let order = text.get("order")?;
                 if text.as_object()?.len() != 2 {
                     return None;
                 }
@@ -30,8 +29,13 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
                     .iter()
                     .map(|line| line.as_str().filter(|s| !s.contains('\n')))
                     .collect::<Option<Vec<_>>>()?;
+                if let Some(pairs) = text.get("pairs") {
+                    let row = compact_fields(&table, pairs.as_str()?, 2, &mut expanded)?;
+                    return Some(Value::Array(Vec::from(row.map(Value::String))));
+                }
+                let order = text.get("order")?;
                 if let Some(codes) = order.as_str() {
-                    let row = compact_fields(&table, codes, &mut expanded)?;
+                    let row = compact_fields(&table, codes, 1, &mut expanded)?;
                     return Some(Value::Array(Vec::from(row.map(Value::String))));
                 }
                 let order = order.as_array().filter(|entries| !entries.is_empty())?;
@@ -109,20 +113,40 @@ fn block_fields(blocks: &Value, sequence: &Value, remaining: &mut usize) -> Opti
     (used == table.len()).then(|| extract(segments))
 }
 
-fn compact_fields(table: &[&str], codes: &str, remaining: &mut usize) -> Option<[String; 3]> {
+fn compact_fields(
+    table: &[&str],
+    codes: &str,
+    width: usize,
+    remaining: &mut usize,
+) -> Option<[String; 3]> {
     // Printable ASCII ordinals use the same byte budget as flat indices
     // and runs. Check every occurrence, including rows beyond the body cap.
-    if table.len() > usize::from(b'~' - b' ' + 1) {
+    if !matches!(width, 1 | 2)
+        || table.len() > 95usize.pow(width as u32)
+        || codes.len() % width != 0
+        || !codes.bytes().all(|b| (b' '..=b'~').contains(&b))
+    {
         return None;
     }
-    *remaining = remaining.checked_sub(codes.len().checked_sub(1)?)?;
-    for code in codes.bytes() {
-        let line = table.get(usize::from(code.checked_sub(b' ')?))?;
+    let slots = codes.as_bytes().chunks_exact(width).map(|digits| {
+        digits
+            .iter()
+            .fold(0usize, |i, &byte| i * 95 + usize::from(byte - b' '))
+    });
+    *remaining = remaining.checked_sub(slots.len().checked_sub(1)?)?;
+    let mut used = 0;
+    for slot in slots.clone() {
+        if width == 2 && slot > used {
+            return None;
+        }
+        let line = table.get(slot)?;
+        used += usize::from(slot == used);
         *remaining = remaining.checked_sub(line.len())?;
     }
-    Some(extract(
-        codes.bytes().map(|code| table[usize::from(code - b' ')]),
-    ))
+    if width == 2 && used != table.len() {
+        return None;
+    }
+    Some(extract(slots.map(|slot| table[slot])))
 }
 
 fn extract<'a>(segments: impl IntoIterator<Item = &'a str>) -> [String; 3] {
@@ -198,6 +222,31 @@ mod tests {
         assert!(super::batch(&json!({"texts":[half,lines]})).is_some());
         let extra = json!({"blocks":[""],"sequence":[0,0]});
         assert!(super::batch(&json!({"texts":[lines,half,extra]})).is_none());
+    }
+
+    #[test]
+    fn paired_ordinals_validate_both_digits_and_charge_the_whole_batch() {
+        let mut lines: Vec<_> = (0..96).map(|i| format!("## h{i}")).collect();
+        lines.push("# Last".into());
+        let headings = (0..96)
+            .map(|i| format!("h{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let codes: String = (b' '..=b'~').flat_map(|c| [' ', char::from(c)]).collect();
+        let mut doc = json!({"lines":lines, "pairs":format!("{codes}! !!")});
+        assert_eq!(
+            super::batch(&json!({"texts":[doc]})),
+            Some(json!({"fields":[["Last",headings,""]]}))
+        );
+        for invalid in ["", " !", "  ", "   ! ", "\u{1f} ", " \u{7f}", "한 "] {
+            doc["pairs"] = json!(invalid);
+            assert!(super::batch(&json!({"texts":[doc]})).is_none());
+        }
+        let half = json!({"lines":["한",""],"pairs":format!("{} !","  ".repeat(131072))});
+        let runs = json!({"lines":["한",""],"order":[[0,131072],1]});
+        assert!(super::batch(&json!({"texts":[half,runs]})).is_some());
+        let extra = json!({"lines":[""],"pairs":"    "});
+        assert!(super::batch(&json!({"texts":[runs,half,extra]})).is_none());
     }
 
     #[test]

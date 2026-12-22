@@ -744,6 +744,18 @@ def _block_markdown(source, budget):
     return (document, cost) if cost <= budget else None
 
 
+def _pair_codes(values, table):
+    order = bytearray()
+    for value in values:
+        if value not in table:
+            high, low = divmod(len(table), 95)
+            if high >= 95:
+                return None
+            table[value] = bytes((32 + high, 32 + low))
+        order.extend(table[value])
+    return order.decode("ascii")
+
+
 def _indexed_markdown(text, budget):
     if budget <= 0 or len(text) > 1024 * 1024 or len(text.encode("utf-8")) > 1024 * 1024:
         return None
@@ -769,7 +781,18 @@ def _indexed_markdown(text, budget):
         cost = len(json.dumps(document))
         if cost <= budget:
             return document, cost
-    return _compact_line_order(source, budget) or _block_markdown(source, budget)
+    compact = _compact_line_order(source, budget) or _block_markdown(source, budget)
+    if compact is not None or 2 * len(source) > budget:
+        return compact
+    # Preserve irregular order when neither a single printable digit nor
+    # repeated blocks can represent this set of lines within the budget.
+    table = {}
+    pairs = _pair_codes(source, table)
+    if pairs is None:
+        return None
+    document = {"lines": list(table), "pairs": pairs}
+    cost = len(json.dumps(document))
+    return (document, cost) if cost <= budget else None
 
 
 def _rank_markdown(text, budget):
@@ -808,6 +831,11 @@ def _markdown_text(text):
         if "blocks" in document:
             for slot in document["sequence"]:
                 yield document["blocks"][slot]
+            return
+        if "pairs" in document:
+            codes = iter(document["pairs"])
+            for high, low in zip(codes, codes):
+                yield document["lines"][(ord(high) - 32) * 95 + ord(low) - 32]
             return
         if isinstance(document["order"], str):
             for code in document["order"]:
@@ -944,6 +972,8 @@ def _pool_large_fields(payload, *, shared=False):
                 source = ("blocks", tuple(source["blocks"]), tuple(source["sequence"]))
             elif isinstance(source, dict) and "segments" in source:
                 source = tuple(source["segments"])
+            elif isinstance(source, dict) and "pairs" in source:
+                source = ("pairs", tuple(source["lines"]), source["pairs"])
             elif isinstance(source, dict):
                 order = source["order"]
                 source = (tuple(source["lines"]), order if isinstance(order, str) else tuple(order))
@@ -1004,15 +1034,10 @@ def _index_field_parts(payload, query, pool):
     # Objects make an older reader decline instead of scoring the codes.
     alphabet, packed = {}, []
     for field in pool:
-        order = bytearray()
-        for char in field:
-            if char not in alphabet:
-                high, low = divmod(len(alphabet), 95)
-                if high >= 95:
-                    return
-                alphabet[char] = bytes((32 + high, 32 + low))
-            order.extend(alphabet[char])
-        packed.append({"order": order.decode("ascii")})
+        order = _pair_codes(field, alphabet)
+        if order is None:
+            return
+        packed.append({"order": order})
     del query["field_chunks"]
     query["field_alphabet"] = "".join(alphabet)
     query["field_pool"] = packed
