@@ -138,6 +138,45 @@ fn oversized_shared_query_keeps_ranked_evidence_and_output_costs() {
 }
 
 #[test]
+fn trusted_query_projects_evidence_after_ranking_and_replacement_checks() {
+    let mut first = candidate("a");
+    first["opaque"] = json!("x".repeat(560_000));
+    first["applies_when"] = json!("here");
+    first["not_when"] = json!("later");
+    first["analysis_status"] = json!("stored");
+    let mut second = first.clone();
+    second["id"] = json!("b");
+    second["replaces"] = json!("old");
+    second["analysis"]["inputs"] = json!("new");
+    let mut input = packet(json!([second, candidate("old"), first]));
+    assert!(analysis(input.clone()).is_none());
+    input["recall_only"] = json!(true);
+    let reply = super::grouped_inputs(analysis(input.clone()).unwrap()).unwrap();
+    assert!(super::MemoryJson::projection_fits(&reply));
+    assert_eq!(reply["rows"]["groups"], json!({"snapshot":[0],"new":[1]}));
+    let items = reply["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for (index, original) in [first, second].iter().enumerate() {
+        let item = &items[index];
+        let output = &reply["rows"]["values"][index]["item"];
+        assert_eq!(output["analysis_status"], "candidate_only");
+        for name in ["analysis", "scope", "source_files"] {
+            assert_eq!(item[name], original[name]);
+        }
+        for name in ["id", "digest", "body", "source", "applies_when", "not_when"] {
+            assert_eq!(item[name], original[name]);
+            assert_eq!(output[name], original[name]);
+        }
+        assert_eq!(item.as_object().unwrap().len(), 9);
+    }
+    input["recall_only"] = json!(false);
+    assert!(analysis(input.clone()).is_none());
+    input["recall_only"] = json!(true);
+    input.as_object_mut().unwrap().remove("output");
+    assert!(analysis(input).is_none());
+}
+
+#[test]
 fn projection_retains_evidence_only_in_the_original_candidates() {
     let row = candidate("a");
     let result = analysis(packet(json!([row]))).unwrap();

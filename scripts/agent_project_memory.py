@@ -580,8 +580,12 @@ def _analysis_lookup(project, scope, question, context):
             and _capture_analysis_profile() and all(type(v) is str and 0 < len(v) <= 300
                 and v.isprintable() and v.strip() for v in (question, context))):
         query = {"question": question, "context": context}
-        selected, rows = owner.store_output(store_dir(project), scope, date.today(), query, query=True)
-        if selected is not None:
+        compact = (_context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"])
+                   and _context_bound(owner.store_output, owner._STORE_OUTPUT_BINDING))
+        selected, rows = owner.store_output(store_dir(project), scope, date.today(), query, query=True,
+                                            **({"recall_only":True} if compact else {}))
+        if selected is not None and (not compact or all(_valid_source_files(row.get("source_files"))
+                                                        for row in selected)):
             return selected, rows
         attempted = True
     binding = _analysis_binding(question, context)
