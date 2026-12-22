@@ -528,12 +528,42 @@ def _restore_queries(rows, queries):
     return used == len(queries)
 
 
+def _restore_profiles(rows, profiles):
+    if type(profiles) is not dict or set(profiles) != {"status", "scope", "review_on"}:
+        return False
+    for name, values in profiles.items():
+        if (type(values) is not list or not values or any(type(v) is not str for v in values)
+                or len(set(values)) != len(values)):
+            return False
+        if name == "status" and any(v not in ("active", "approved", "pending", "retired") for v in values):
+            return False
+        if name == "scope" and any(not re.fullmatch("[a-z][a-z0-9_-]{1,40}", v) for v in values):
+            return False
+        if name == "review_on":
+            try:
+                if any(v < "2000-01-01" or date.fromisoformat(v).isoformat() != v for v in values):
+                    return False
+            except ValueError:
+                return False
+        used = 0
+        for row in rows:
+            slot = row.get(name)
+            if type(slot) is not int or not 0 <= slot < len(values) or slot > used:
+                return False
+            used = max(used, slot + 1)
+            row[name] = values[slot]
+        if used != len(values):
+            return False
+    return True
+
+
 def _restore_record_text(rows, texts, *, ordered):
     """Scans are filename-ordered. Selected records retain the supplied relevance order."""
-    if type(texts) is dict and set(texts) in ({"keys","values"}, {"keys","values","files"},
-                                             {"keys","values","files","queries"}):
+    if type(texts) is dict and set(texts) - {"profiles"} in (
+            {"keys","values"}, {"keys","values","files"}, {"keys","values","files","queries"}):
         rows = _restore_keys(rows, texts["keys"])
-        if (rows is None or "files" in texts and not _restore_source_files(rows, texts["files"])
+        if (rows is None or "profiles" in texts and not _restore_profiles(rows, texts["profiles"])
+                or "files" in texts and not _restore_source_files(rows, texts["files"])
                 or "queries" in texts and not _restore_queries(rows, texts["queries"])):
             return None
         texts = texts["values"]

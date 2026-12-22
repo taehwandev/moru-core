@@ -198,12 +198,48 @@ impl MemoryProcess {
         }
         // Forks can repeat one clipped predecessor across thousands of CLI
         // pairs. Keep empty overrides and any previously stored fields intact.
-        if column != "items" {
-            return None;
+        if column == "items"
+            && result[column].as_array()?.iter().any(|item| {
+                item.get(0).is_some_and(Value::is_array)
+                    && item.get(1).and_then(|v| v.get("previously")).is_some()
+            })
+        {
+            let previous = Self::share_text(&mut result, column, ReplyText::Previous)?;
+            result[table]["previous"] = previous;
+            if MemoryJson::projection_fits(&result) {
+                return Some(result);
+            }
         }
-        let previous = Self::share_text(&mut result, column, ReplyText::Previous)?;
-        result[table]["previous"] = previous;
+        Self::share_profiles(&mut result, column, table)?;
         MemoryJson::projection_fits(&result).then_some(result)
+    }
+
+    // Keep validated fields in their original columns. Status changes need
+    // not duplicate the scope or review date, even across different layouts.
+    fn share_profiles(result: &mut Value, column: &str, table: &str) -> Option<()> {
+        let mut profiles = json!({});
+        let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        for name in ["status", "scope", "review_on"] {
+            let columns = Self::field_columns(&result[table], name)?;
+            let mut slots = std::collections::BTreeMap::new();
+            let mut values = Vec::new();
+            for item in result.get_mut(column)?.as_array_mut()? {
+                let row = Self::packed_record(item)?;
+                let layout = usize::try_from(row.get(0)?.as_u64()?).ok()?;
+                let index = (*columns.get(layout)?)?;
+                let cell = row.get_mut(index + 1)?;
+                let text = cell.as_str()?;
+                let slot = *slots.entry(text.to_owned()).or_insert(values.len());
+                if slot == values.len() {
+                    remaining = remaining.checked_sub(text.len())?;
+                    values.push(cell.take());
+                }
+                *cell = json!(slot);
+            }
+            profiles[name] = Value::Array(values);
+        }
+        result[table]["profiles"] = profiles;
+        Some(())
     }
 
     fn share_text(result: &mut Value, column: &str, source: ReplyText) -> Option<Value> {
@@ -517,6 +553,45 @@ mod scan_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn common_profiles_fit_after_text_and_layout_tables_overflow() {
+        let scope = format!("project-{}", "x".repeat(32));
+        let rows = (0..6000)
+            .map(|i| {
+                let mut row = json!({"schema_version":1,"id":format!("{i:016x}"),
+                "status":if i%2 == 0 {"active"} else {"approved"},"scope":scope,
+                "source":"guide","body":format!("body{i}"),"review_on":"2099-01-01",
+                "digest":"d".repeat(64),"extra":{"test":i}});
+                if i % 3 == 0 {
+                    row["review_on"] = json!("2099-02-01");
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let scan = MemoryProcess::record_reply(json!({"records":rows,"unreadable":15})).unwrap();
+        assert!(MemoryJson::projection_fits(&scan));
+        assert_eq!(scan["unreadable"], 15);
+        let profiles = &scan["scan_texts"]["profiles"];
+        assert_eq!(profiles["scope"], json!([scope]));
+        assert_eq!(profiles["status"], json!(["active", "approved"]));
+        assert_eq!(profiles["review_on"], json!(["2099-02-01", "2099-01-01"]));
+        assert_eq!(scan["records"].as_array().unwrap().len(), 6000);
+        let pairs = rows
+            .into_iter()
+            .rev()
+            .map(|row| json!([row,{"previously":"prior"}]))
+            .collect::<Vec<_>>();
+        let reply = MemoryProcess::record_reply(json!({"items":pairs})).unwrap();
+        assert!(MemoryJson::projection_fits(&reply));
+        assert_eq!(reply["item_texts"]["previous"], json!(["prior"]));
+        assert_eq!(
+            reply["item_texts"]["profiles"]["status"],
+            json!(["approved", "active"])
+        );
+        assert_eq!(reply["items"][0][0][2], "000000000000176f");
+        assert_eq!(reply["items"][0][1], json!({"previously":0}));
     }
 
     #[test]

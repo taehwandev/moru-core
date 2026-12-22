@@ -16,6 +16,101 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_profile_columns_keep_full_scan_and_ranked_records_after_layout_overflow(self):
+        from support.native_memory import store_profile
+
+        def wire(packet):
+            raw = json.dumps({"schema_version":1,"result":packet},separators=(",",":"))
+            return NativeProbe._result(raw.encode())
+
+        rows = []
+        for i in range(6000):
+            row = dict(schema_version=1, id=f"{i:016x}", status="active" if i%2 == 0 else "approved",
+                       scope="project-" + "x"*32, source="guide", body=f"body{i}",
+                       review_on="2099-01-01" if i%3 else "2099-02-01", extra={"test":i})
+            row["digest"] = source._digest(row)
+            rows.append(dict(reversed(list(row.items()))) if i%2 else row)
+        for operation in ("scan", "raw", "recall"):
+            ordered = rows if operation == "scan" else rows[::-1]
+            texts, layouts, before, after = {}, {}, [], []
+            profiles = {k:{} for k in ("status","scope","review_on")}
+            for row in ordered:
+                item = row.copy()
+                for name in ("body","source"):
+                    item[name] = texts.setdefault(item[name],len(texts))
+                layout = layouts.setdefault(tuple(item),len(layouts))
+                before.append([layout,*item.values()])
+                for name, slots in profiles.items():
+                    item[name] = slots.setdefault(item[name],len(slots))
+                after.append([layout,*item.values()])
+            table = {"keys":[list(keys) for keys in layouts],"values":list(texts)}
+            self.assertIsNone(wire(dict(records=before,unreadable=15,scan_texts=table)))
+            table["profiles"] = {k:list(values) for k,values in profiles.items()}
+            expected = ordered
+            if operation == "recall":
+                table["previous"] = ["prior"]
+                after = [[item,{"previously":0}] for item in after]
+                expected = [[row,{"previously":"prior"}] for row in ordered]
+            packet = (dict(records=after,unreadable=15,scan_texts=table) if operation == "scan"
+                      else dict(items=after,item_texts=table))
+            reply = wire(packet)
+            self.assertIsNotNone(reply)
+            with patch.object(source,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(source,"ordered_paths",side_effect=AssertionError("directory replay")), \
+                 patch.object(NativeProbe,"request",return_value=reply) as probe:
+                if operation == "scan":
+                    actual, rejected = source.scan_records(Path("synthetic"))
+                    self.assertEqual(15,rejected)
+                else:
+                    flags = {"raw":True} if operation == "raw" else {}
+                    actual = store_profile("recall",Path("synthetic"),**flags)["items"]
+            probe.assert_called_once()
+            self.assertEqual(json.dumps(expected),json.dumps(actual))
+            self.assertEqual(packet,reply)
+
+    def test_invalid_profile_columns_decline_before_exposing_any_record(self):
+        from support.native_memory import store_profile
+
+        keys = [["id","body","source","scope","status","review_on"]]
+        rows = [[0,f"{i:016x}",0,1,0,i,0] for i in range(2)]
+        profiles = dict(scope=["task"],status=["active","retired"],review_on=["2028-02-29"])
+        table = dict(keys=keys,values=["text","guide"],profiles=profiles)
+        invalid = [None,{},dict(profiles,extra=[]),dict(profiles,scope=["X"]),
+                   dict(profiles,status=["active","retired","pending"]),dict(profiles,status=["active"]*2),
+                   dict(profiles,status=["active","invalid"]),dict(profiles,review_on=["1999-01-01"]),
+                   dict(profiles,review_on=["2026-02-29"]),dict(profiles,review_on=["20281231"])]
+        cases = [(rows, dict(table,profiles=value)) for value in invalid]
+        for index, value in ((4,True),(4,-1),(5,1),(6,"0")):
+            bad = copy.deepcopy(rows)
+            bad[0][index] = value
+            cases.append((bad,table))
+        for data, fields in cases:
+            with patch.object(NativeProbe,"request",side_effect=[
+                    dict(records=data,unreadable=0,scan_texts=fields),dict(items=data,item_texts=fields)]):
+                self.assertIsNone(NativeMemory.files("scan",Path("synthetic")))
+                self.assertIsNone(store_profile("recall",Path("synthetic"),raw=True))
+
+    def test_profile_columns_preserve_evidence_and_analysis_plan_positions(self):
+        from support.native_memory import store_profile
+
+        keys = ["id","body","source","scope","status","review_on","source_files","analysis"]
+        profiles = dict(scope=["task"], status=["active"], review_on=["2028-02-29"])
+        table = dict(keys=[keys],values=["text","guide"],profiles=profiles,queries=["Q","C"],
+                     files=[dict(path="file",blob="c"*40)])
+        rows = [[0,f"{i:016x}",0,1,0,0,0,[0],dict(question=0,context=1,inputs=f"{i:064x}")] for i in (2,1)]
+        expected = [dict(id=row[1],body="text",source="guide",scope="task",status="active",
+                         review_on="2028-02-29",source_files=table["files"],
+                         analysis=dict(question="Q",context="C",inputs=row[-1]["inputs"])) for row in rows]
+        plans = [[size,list(item)[:-1]] for item,size in map(source._analysis_output_reference,expected)]
+        packet = dict(items=rows,item_texts=table,plans=plans)
+        original = copy.deepcopy(packet)
+        with patch.object(NativeProbe,"request",return_value=packet):
+            actual = store_profile("analysis",Path("synthetic"),output=True)
+        self.assertEqual(dict(items=expected,plans=plans),actual)
+        actual["items"][0]["source_files"][0]["path"] = "changed"
+        self.assertEqual("file",actual["items"][1]["source_files"][0]["path"])
+        self.assertEqual(original,packet)
+
     def test_shared_analysis_queries_keep_each_input_digest_and_reject_stale_sources(self):
         def wire(packet):
             envelope = {"schema_version":1,"result":packet}
