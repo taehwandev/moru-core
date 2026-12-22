@@ -14,7 +14,11 @@ pub(super) fn project(kind: &str, data: &Value) -> Option<Vec<Value>> {
         return None;
     }
     let mut results = Vec::new();
+    let mut remaining = 32000usize;
     for (key, payload) in sections.iter() {
+        if compact {
+            remaining = remaining.checked_sub(row_cost(key, payload)?)?;
+        }
         let counts = coverage_section(key, payload, compact);
         // Single-section callers expect counts directly, not tagged results.
         if compact && sections.len() == 1 {
@@ -24,6 +28,28 @@ pub(super) fn project(kind: &str, data: &Value) -> Option<Vec<Value>> {
         results.push(Value::Array(vec![string(key), result]));
     }
     Some(results)
+}
+
+// A column costs its logical row count even when encoded as one JSON string.
+// Malformed sections still decline independently in coverage_section.
+fn row_cost(kind: &str, data: &Value) -> Option<usize> {
+    let count = |v: &Value, width: usize| {
+        v.as_str()
+            .map_or_else(|| v.as_array().map_or(0, |a| a.len()), |s| s.len() / width)
+    };
+    match kind {
+        "layout-coverage" | "implementation-coverage" => {
+            if let Some([rows, extra]) = data.as_array().map(|a| a.as_slice()) {
+                let width = if kind == "layout-coverage" { 6 } else { 1 };
+                return count(rows, width).checked_add(count(extra, 1));
+            }
+            Some(0)
+        }
+        "asset-coverage" if data.is_object() => Some(count(&data["ids"], 1)),
+        "component-coverage" if data.is_object() => Some(count(&data["usage"], 1)),
+        "icon-coverage" => Some(count(data, 2)),
+        _ => Some(count(data, 1)),
+    }
 }
 
 // Positional rows borrow wire values directly without rebuilding a map or
@@ -60,54 +86,89 @@ fn state_rows<const N: usize>(
     )
 }
 
+fn component_totals<'a>(
+    instances: Option<i128>,
+    usage: impl Iterator<Item = &'a Value>,
+    variants: usize,
+) -> Option<Vec<Value>> {
+    // Replay floats and overflowing integers in original order under the bound Python profile.
+    let total = match instances {
+        Some(n) => Value::Number(Number::Integer(n.to_string())),
+        None => crate::python_sum::PythonSum::sum(usage)?,
+    };
+    match &total {
+        Value::Number(Number::Integer(n)) if !n.starts_with('-') => {}
+        Value::Number(Number::Float(n)) if n.is_finite() && *n >= 0.0 => {}
+        _ => return None,
+    }
+    Some(vec![total, index(variants)])
+}
+
+fn components(data: &Value, compact: bool) -> Option<Vec<Value>> {
+    let mut instances = Some(0i128);
+    let mut add = |value: &Value| match value {
+        Value::Number(Number::Integer(n)) => {
+            instances = instances.and_then(|sum| sum.checked_add(n.parse::<i128>().ok()?));
+        }
+        Value::Number(_) => instances = None,
+        _ => {}
+    };
+    if compact && data.is_object() {
+        let usage = data["usage"].as_array()?;
+        let states = data["states"].as_str()?;
+        if data.as_object()?.len() != 2 || usage.len() != states.len() {
+            return None;
+        }
+        for value in usage {
+            if !matches!(value, Value::Number(_) | Value::Null) {
+                return None;
+            }
+            add(value);
+        }
+        let variants = state_rows::<1>(states)?.filter(|[v]| Py::truthy(v)).count();
+        return component_totals(instances, usage.iter(), variants);
+    }
+    let rows = data.as_array()?;
+    let mut variants = 0usize;
+    for item in rows {
+        let [value, properties] = cells(item, compact, ["usageCount", "variantProperties"])?;
+        add(value);
+        variants += usize::from(Py::truthy(properties));
+    }
+    let usage = rows.iter().filter_map(|item| {
+        if compact {
+            item.as_array()?.first()
+        } else {
+            item.get("usageCount")
+        }
+    });
+    component_totals(instances, usage, variants)
+}
+
 fn coverage_section(kind: &str, data: &Value, compact: bool) -> Option<Vec<Value>> {
     Some(match kind {
-        "component-coverage" => {
-            let mut instances = Some(0i128);
-            let mut variants = 0usize;
-            for item in data.as_array()? {
-                let [usage, properties] =
-                    cells(item, compact, ["usageCount", "variantProperties"])?;
-                match usage {
-                    Value::Number(Number::Integer(n)) => {
-                        instances =
-                            instances.and_then(|sum| sum.checked_add(n.parse::<i128>().ok()?));
-                    }
-                    Value::Number(_) => instances = None,
-                    _ => {}
-                }
-                variants += usize::from(Py::truthy(properties));
-            }
-            // Replay mixed floats and overflowing integers with the bound Python sum profile.
-            let total = match instances {
-                Some(n) => Value::Number(Number::Integer(n.to_string())),
-                None => {
-                    crate::python_sum::PythonSum::sum(data.as_array()?.iter().filter_map(|item| {
-                        if compact {
-                            item.as_array()?.first()
-                        } else {
-                            item.get("usageCount")
-                        }
-                    }))?
-                }
-            };
-            match &total {
-                Value::Number(Number::Integer(n)) if !n.starts_with('-') => {}
-                Value::Number(Number::Float(n)) if n.is_finite() && *n >= 0.0 => {}
-                _ => return None,
-            }
-            vec![total, index(variants)]
-        }
+        "component-coverage" => components(data, compact)?,
         "implementation-coverage" => {
             let [ids, excluded] = data.as_array()?.as_slice() else {
                 return None;
             };
-            let rendered: HashSet<_> = ids.as_array()?.iter().filter_map(Value::as_str).collect();
-            let omitted = excluded
-                .as_array()?
-                .iter()
-                .filter(|row| row.as_object().is_some())
-                .count();
+            let ids = ids.as_array()?;
+            let rendered: HashSet<_> = ids.iter().filter_map(Value::as_str).collect();
+            let omitted = if compact && excluded.as_str().is_some() {
+                let bits = excluded.as_str()?;
+                if ids.len().checked_add(bits.len())? > 32000
+                    || !bits.bytes().all(|b| matches!(b, b'0' | b'1'))
+                {
+                    return None;
+                }
+                bits.bytes().filter(|b| *b == b'1').count()
+            } else {
+                excluded
+                    .as_array()?
+                    .iter()
+                    .filter(|row| row.as_object().is_some())
+                    .count()
+            };
             vec![index(rendered.len()), index(omitted)]
         }
         "layout-coverage" => {
@@ -144,17 +205,26 @@ fn coverage_section(kind: &str, data: &Value, compact: bool) -> Option<Vec<Value
             counts.into_iter().map(index).collect()
         }
         "icon-coverage" => {
-            let rows = data.as_array()?;
-            let mut unclear = 0;
-            let mut named = 0;
-            for row in rows {
-                let [flag, name] = cells(row, compact, ["nameUnclear", "nearestComponentName"])?;
+            let mut counts = [0usize; 3];
+            let mut count_icon = |[flag, name]: [&Value; 2]| {
+                counts[0] += 1;
                 if Py::truthy(flag) {
-                    unclear += 1;
-                    named += usize::from(Py::truthy(name));
+                    counts[1] += 1;
+                    counts[2] += usize::from(Py::truthy(name));
+                }
+            };
+            if compact && data.as_str().is_some() {
+                state_rows(data.as_str()?)?.for_each(count_icon);
+            } else {
+                for row in data.as_array()? {
+                    count_icon(cells(
+                        row,
+                        compact,
+                        ["nameUnclear", "nearestComponentName"],
+                    )?);
                 }
             }
-            vec![index(rows.len()), index(unclear), index(named)]
+            counts.into_iter().map(index).collect()
         }
         "asset-coverage" => asset_coverage(data, compact)?,
         _ => return None,
@@ -217,6 +287,39 @@ fn asset_coverage<'a>(data: &'a Value, compact: bool) -> Option<Vec<Value>> {
 mod tests {
     use super::super::compute;
     use serde_json::json;
+
+    #[test]
+    fn dense_inventory_keeps_usage_order_and_truthiness_across_sections() {
+        let packed = json!(["coverage-rows", {
+            "component-coverage": {"usage":[-1.5,3,null],"states":"012"},
+            "icon-coverage": "122220",
+            "implementation-coverage": [["a","a","",false],"1010"]
+        }]);
+        let rows = json!(["coverage-rows", {
+            "component-coverage": [[-1.5,null],[3,[]],[true,{"a":1}]],
+            "icon-coverage": [[[],true],[1,"name"],[1,null]],
+            "implementation-coverage": [["a","a","",false],[{},null,{},1]]
+        }]);
+        assert_eq!(
+            compute(&packed.to_string()).unwrap(),
+            compute(&rows.to_string()).unwrap()
+        );
+        let max = json!(["coverage-rows", {"icon-coverage":"22".repeat(32000)}]);
+        assert_eq!(
+            compute(&max.to_string()).as_deref(),
+            Some("[32000,32000,32000]")
+        );
+        for bad in [
+            json!({"component-coverage":{"usage":[1],"states":"22"}}),
+            json!({"component-coverage":{"usage":[true],"states":"2"}}),
+            json!({"component-coverage":{"usage":[1],"states":"3"}}),
+            json!({"icon-coverage":"22".repeat(32000), "implementation-coverage":[[],"0"]}),
+            json!({"icon-coverage":"121"}),
+            json!({"implementation-coverage":[["a"],"120"]}),
+        ] {
+            assert!(compute(&json!(["coverage-rows", bad]).to_string()).is_none());
+        }
+    }
 
     #[test]
     fn dense_coverage_matches_positional_rows_and_rejects_bad_columns() {

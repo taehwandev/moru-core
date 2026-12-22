@@ -39,6 +39,60 @@ def projected(data, rows):
 
 
 class CoverageRows(unittest.TestCase):
+    def test_dense_components_and_icons_use_separate_numeric_and_truth_columns(self):
+        wide = 1 << 130
+        terms = [{"usageCount": wide}, {"usageCount": -wide, "variantProperties": []},
+                 {"usageCount": 1.5, "variantProperties": {"private": 1}},
+                 {"usageCount": True, "variantProperties": False}]
+        icons = [{"nameUnclear": [], "nearestComponentName": "private"},
+                 {"nameUnclear": True, "nearestComponentName": "private"}, {"nameUnclear": 1}]
+        for data, key, totals in (
+            ({"components": terms * 3000}, "component-coverage",
+             [sum([wide, -wide, 1.5] * 3000), 3000]),
+            ({"assetInventory": icons * 4000}, "icon-coverage", [12000, 8000, 4000]),
+        ):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                expected = coverage_report(data)
+            result, sent = projected(data, totals)
+            self.assertEqual(result, expected)
+            self.assertEqual(len(sent), 1)
+            kind, columns = sent[0]
+            self.assertEqual(kind, "coverage-rows")
+            self.assertNotIn("private", str(columns))
+            if key == "component-coverage":
+                self.assertEqual(columns[key]["usage"], [wide, -wide, 1.5, None] * 3000)
+                self.assertEqual(columns[key]["states"], "0121" * 3000)
+            else:
+                self.assertEqual(columns[key], "122220" * 4000)
+            self.assertEqual(projected(data, [True, -1])[0], expected)
+
+    def test_mixed_coverage_charges_every_row_and_isolates_declined_sections(self):
+        data = {"components": [{"usageCount": 2, "variantProperties": ["private"]}] * 11000,
+                "assetInventory": [{"nameUnclear": True, "nearestComponentName": ""}] * 6000,
+                "implementationInventory": {"renderedNodeIds": ["a", "", "a", False],
+                                            "excludedNodes": [{"private": True}, 1] * 7498}}
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = coverage_report(data)
+        rows = [["icon-coverage", [6000, 6000, 0]], ["implementation-coverage", [2, 7498]],
+                ["component-coverage", [22000, 11000]]]
+        with patch("figma_coverage._is_number", side_effect=AssertionError("local sum")):
+            result, sent = projected(data, rows)
+        self.assertEqual(result, expected)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][1]["implementation-coverage"], [["a", "", "a", False], "10" * 7498])
+        self.assertNotIn("private", str(sent))
+        for bad in (None, [False, 1], [-1, 0], [1, 11001]):
+            rows[-1][1] = bad
+            self.assertEqual(projected(data, rows)[0], expected)
+        data["implementationInventory"]["excludedNodes"].append({})
+        self.assertEqual(projected(data, rows)[1], [])
+
+    def test_dense_inventory_keeps_unsupported_cells_and_wide_counts_local(self):
+        for data in ({"assetInventory": [{"nameUnclear": object()}] * 11000},
+                     {"components": [{"usageCount": 1 << 1025}] * 11000},
+                     {"components": [{"usageCount": float("inf")}] * 11000}):
+            self.assertEqual(projected(data, [0, 0])[1], [])
+
     def test_large_layout_and_assets_keep_null_truth_and_duplicate_order(self):
         node = {"renderedPaints": {}, "opacity": 0, "strokeWeight": False, "rotation": None,
                 "absoluteRenderBounds": {}, "constraints": ["x"]}

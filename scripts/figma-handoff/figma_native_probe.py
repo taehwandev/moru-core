@@ -1167,7 +1167,7 @@ def _coverage_text(kind, payload):
     if type(sections) is not dict or not 1 <= len(sections) <= 5:
         return None
     text = _coverage_rows(sections, packed=False)
-    if text is None and ("layout-coverage" in sections or "asset-coverage" in sections):
+    if text is None:
         return _coverage_rows(sections, packed=True)
     return text
 
@@ -1217,16 +1217,30 @@ def _coverage_rows(sections, packed):
         if remaining < 0:
             return None
         if key == "implementation-coverage":
-            compact[key] = [data, [{} if isinstance(row, dict) else None for row in extra]]
+            excluded = ("".join("1" if isinstance(row, dict) else "0" for row in extra) if packed
+                        else [{} if isinstance(row, dict) else None for row in extra])
+            compact[key] = [data, excluded]
             continue
         if key not in columns:
             return None
-        if packed and key in ("asset-coverage", "layout-coverage"):
+        if packed and key == "component-coverage":
+            states = _coverage_states(data, ("variantProperties",), False)
+            if states is None:
+                return None
+            usage = []
+            for item in data:
+                value = item.get("usageCount")
+                if isinstance(value, (int, float)) and type(value) not in (bool, int, float):
+                    return None
+                usage.append(value if type(value) in (int, float) else None)
+            compact[key] = {"usage": usage, "states": states}
+            continue
+        if packed:
             assets = key == "asset-coverage"
             states = _coverage_states(data, columns[key][int(assets):], assets)
             if states is None:
                 return None
-            compact[key] = states if assets else [states, extra]
+            compact[key] = [states, extra] if key == "layout-coverage" else states
             continue
         rows = []
         for item in data:
