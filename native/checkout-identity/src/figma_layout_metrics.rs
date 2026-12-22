@@ -257,8 +257,56 @@ fn dictionary_metrics(input: &Value, count: usize) -> Option<serde_json::Value> 
 }
 
 fn receipt(result: serde_json::Value, count: usize) -> Option<serde_json::Value> {
-    Some(json!({"metrics_json":serde_json::to_string(&result).ok()?,
-                "observations":count}))
+    // The transport wraps the result once more. Leave room for its fixed
+    // envelope and account for escaping the JSON string in legacy receipts.
+    const LIMIT: usize = 1024 * 1024 - 128;
+    let text = serde_json::to_string(&result).ok()?;
+    if text.len() <= LIMIT / 2
+        || (text.len() <= LIMIT && serde_json::to_vec(&text).ok()?.len() <= LIMIT)
+    {
+        return Some(json!({"metrics_json":text, "observations":count}));
+    }
+    // Counter already ordered equal-frequency values by first observation.
+    // Encode each consecutive frequency once, without sorting the values again.
+    let mut groups = Map::new();
+    for (key, rows) in result.as_object()? {
+        let mut runs: Vec<(u64, Vec<&str>)> = Vec::new();
+        for row in rows.as_array()? {
+            let frequency = row["count"].as_u64()?;
+            let value = row["value"].as_str()?;
+            if runs.last().map(|r| r.0) != Some(frequency) {
+                runs.push((frequency, Vec::new()));
+            }
+            runs.last_mut()?.1.push(value);
+        }
+        groups.insert(key.clone(), json!(runs));
+    }
+    let reply = json!({"metric_groups":groups, "observations":count});
+    (serde_json::to_vec(&reply).ok()?.len() <= LIMIT).then_some(reply)
+}
+
+#[test]
+fn oversized_distribution_groups_ties_without_reordering_or_clipping_the_tail() {
+    let mut values = vec![8, 9, 8, 9, 3];
+    values.extend((0..31500).rev());
+    let input = json!({"observations":values.len(),"columns":{"itemSpacing":values}});
+    let result = summarize(&input.to_string()).unwrap();
+    assert_eq!(result["observations"], 31505);
+    let groups = result["metric_groups"]["itemSpacing"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0], json!([3, ["8", "9"]]));
+    assert_eq!(groups[1], json!([2, ["3"]]));
+    assert_eq!(groups[2][0], 1);
+    let singles = groups[2][1].as_array().unwrap();
+    assert_eq!(singles.len(), 31497);
+    assert_eq!(singles[0], "31499");
+    assert_eq!(singles[31496], "0");
+    assert!(
+        json!({"schema_version":1,"result":result})
+            .to_string()
+            .len()
+            < 1024 * 1024
+    );
 }
 
 #[path = "figma_layout_distribution.rs"]

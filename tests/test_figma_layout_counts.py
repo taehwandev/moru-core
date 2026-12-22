@@ -12,6 +12,50 @@ from figma_native_probe import _summary_text
 
 
 class LayoutCountTests(unittest.TestCase):
+    def test_frequency_groups_keep_large_distinct_counts_inside_the_real_response_limit(self):
+        values = list(range(31499, -1, -1))
+        nodes = [{"itemSpacing": i, "private": "hidden"} for i in [8, 9, 8, 9, 3, *values]]
+        expected = layout._summarize_layout_metrics_reference(nodes)
+        def encode(result):
+            return json.dumps({"schema_version": 1, "result": result}, separators=(",", ":")).encode()
+        legacy = encode({"observations": len(nodes), "metrics_json": json.dumps(expected, separators=(",", ":"))})
+        self.assertGreater(len(legacy), 1024 * 1024)
+        groups = [[3, ["8", "9"]], [2, ["3"]], [1, [str(i) for i in values if i not in (8, 9, 3)]]]
+        compact = encode({"observations": len(nodes), "metric_groups": {"itemSpacing": groups}})
+        self.assertLess(len(compact), 1024 * 1024)
+        def reply(cmd, **kwargs):
+            request = json.loads(kwargs["input"])["text"]
+            self.assertIn("columns", json.loads(request))
+            self.assertNotIn("hidden", request)
+            return subprocess.CompletedProcess(cmd, 0, compact, b"")
+        with (patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True),
+              patch.object(Path, "is_file", return_value=True),
+              patch("subprocess.run", side_effect=reply) as run,
+              patch.object(layout, "_summarize_layout_metrics_reference", side_effect=AssertionError)):
+            actual = layout.LayoutAnalysis.summarize_layout_metrics(nodes)
+        run.assert_called_once()
+        self.assertTrue(actual == expected)
+
+    def test_metric_groups_check_totals_radii_precedence_and_decline_incomplete_data(self):
+        groups = {"itemSpacing": [[2400, ["2.67", "4"]]], "layoutMode": [[2400, ["Z", "A"]]],
+                  "cornerRadius": [[3600, ["1", "2"]]]}
+        good = {"observations": len(self.rows), "metric_groups": groups}
+        for result in (good, dict(good, observations=0), dict(good, metric_groups={}), dict(good, extra=True),
+                       dict(good, metric_groups=dict(groups, unknown=[])), None):
+            with (patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}),
+                  patch.object(layout, "_probe", return_value=result),
+                  patch.object(layout, "_summarize_layout_metrics_reference", return_value=self.expected) as local):
+                self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(self.rows), self.expected)
+                self.assertEqual(local.call_count, int(result is not good))
+        for broken in ([[2400, ["Z"]]], [[2400, ["Z", "Z"]]], [[2400, ["Z"]], [2400, ["A"]]],
+                       [[1, ["Z"]], [4799, ["A"]]], [[True, ["Z"]]], [[4800, [None]]], [[1]], []):
+            result = dict(good, metric_groups=dict(groups, layoutMode=broken))
+            with (patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}),
+                  patch.object(layout, "_probe", return_value=result),
+                  patch.object(layout, "_summarize_layout_metrics_reference", return_value=self.expected) as local):
+                self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(self.rows), self.expected)
+                local.assert_called_once()
+
     def setUp(self):
         self.rows = [
             {"itemSpacing": 2.675, "layoutMode": "Z", "rectangleCornerRadii": [1, 2, 1, True]},
