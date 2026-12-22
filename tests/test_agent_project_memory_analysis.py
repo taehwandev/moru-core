@@ -18,6 +18,52 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_compressed_input_plans_restore_only_the_current_ranked_fields(self):
+        from support import native_memory_analysis as owner
+
+        current, stale = "a"*64,"b"*64
+        active = [7,91]
+        records = [dict(id=f"{i:016x}",scope="analysis",body="문"*500,source="guide",
+                        analysis={"question":"Q","context":"C","inputs":current if i in active else stale})
+                   for i in range(640)]
+        for row in records[1::2]:
+            row["not_when"] = "except"
+        outputs = [memory._analysis_output_reference(row) for row in records]
+        self.assertGreater(sum(outputs[i][1] for i in active)+4,memory.MAX_RECALL_CHARS)
+        expected = [outputs[active[0]][0]]
+        layouts = [list(item)[:-1] for item,size in outputs[:2]]
+        costs = [[size,i] for i,(_,size) in enumerate(outputs[:2])]
+        values = [[size,layouts[i%2]] for i,(_,size) in enumerate(outputs)]
+        order = [i%2 for i in range(len(records))]
+        groups = {current:active,stale:[i for i in range(len(records)) if i not in active]}
+        items = [dict(row,body=0,source=1,**({"not_when":2} if "not_when" in row else {})) for row in records]
+        for plans in (values, {"layouts":layouts,"rows":costs*320},
+                      {"layouts":layouts,"rows":costs,"order":order}):
+            packet = {"items":items,"item_texts":["문"*500,"guide","except"],
+                      "plans":{"values":plans,"groups":groups}}
+            calls = []
+            def measure(value):
+                calls.append(value)
+                return json.encoder.encode_basestring(value)
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(owner.NativeProbe,"request",side_effect=[packet]) as probe, \
+                 patch.object(memory.EvidenceInputs,"capture",return_value=current), \
+                 patch.object(memory,"_source_status",return_value={"source_status":"unchanged"}) as status, \
+                 patch.object(owner,"encode_basestring",side_effect=measure), \
+                 patch.object(memory,"_analysis_output_reference",side_effect=AssertionError("reprojected")):
+                self.assertEqual(expected,memory._analysis_recall(Path("."),"analysis","Q","C"))
+                self.assertEqual([records[i] for i in active],[call.args[1] for call in status.call_args_list])
+                self.assertEqual(2,calls.count("문"*500))
+                probe.assert_called_once()
+        for invalid in (values[:-1],dict(plans,order=[1]*len(order)),dict(plans,layouts=layouts[:1])):
+            packet["plans"]["values"] = invalid
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(owner.NativeProbe,"request",side_effect=[packet]), \
+                 patch.object(owner.NativeProbe,"available",return_value=False), \
+                 patch.object(memory.EvidenceInputs,"capture",return_value=current), \
+                 patch.object(memory,"_source_status",return_value={"source_status":"unchanged"}):
+                self.assertEqual(expected,memory._analysis_recall(Path("."),"analysis","Q","C"))
+
     def test_query_evidence_groups_only_measure_current_rows_after_snapshot(self):
         from support import native_memory_analysis as owner
 

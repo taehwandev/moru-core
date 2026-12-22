@@ -602,13 +602,19 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
     except (OSError, ValueError, RuntimeError):
         return []  # Unavailable inputs never mean unchanged inputs.
     if type(projected) is dict:
-        rows = projected["values"]
+        positions = None
         if type(inputs) is str:
             positions = projected["groups"].get(inputs)
             if not positions:
                 return []
+        if "plans" in projected:
+            rows = owner._restore_plans(projected["plans"], candidates, positions=positions)
+        else:
+            rows = projected["rows"]
+            if positions is not None:
+                rows = [rows[i] for i in positions]
+        if positions is not None:
             candidates = [candidates[i] for i in positions]
-            rows = [rows[i] for i in positions]
         projected = owner._matching_rows({"rows":rows}, candidates)
     if APPLICABILITY_FIELDS is not _CONTEXT_APPLICABILITY or not _default_context_encoder():
         projected = None

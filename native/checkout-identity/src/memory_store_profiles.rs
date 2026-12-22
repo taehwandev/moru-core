@@ -58,25 +58,44 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
 // The workspace captures its current inputs only after finding candidates.
 // Preserve rank within each exact fingerprint without reading the workspace.
 fn grouped_inputs(mut result: Value) -> Option<Value> {
-    if result.get("item_texts").is_some() || !result["rows"].is_array() {
+    let key = if result.get("plans").is_some() {
+        "plans"
+    } else if result["rows"].is_array() {
+        "rows"
+    } else {
         return Some(result);
-    }
+    };
+    // Key-packed rows retain the original inputs value in their analysis
+    // column even when the question and context themselves are slots.
+    let columns = match result.get("item_texts") {
+        Some(table) if table.is_object() => {
+            Some(super::MemoryProcess::field_columns(table, "analysis")?)
+        }
+        _ => None,
+    };
     let mut groups = std::collections::BTreeMap::<&str, Vec<usize>>::new();
     for (i, item) in result.get("items")?.as_array()?.iter().enumerate() {
-        let inputs = item.get("analysis")?.get("inputs")?.as_str()?;
+        let binding = if let Some(columns) = &columns {
+            let layout = usize::try_from(item.get(0)?.as_u64()?).ok()?;
+            let index = (*columns.get(layout)?)?;
+            item.get(index + 1)?
+        } else {
+            item.get("analysis")?
+        };
+        let inputs = binding.get("inputs")?.as_str()?;
         groups.entry(inputs).or_default().push(i);
     }
     if groups.len() < 2 {
         return Some(result);
     }
     let groups = serde_json::to_value(groups).ok()?;
-    let rows = result["rows"].take();
-    result["rows"] = json!({});
-    result["rows"]["values"] = rows;
-    result["rows"]["groups"] = groups;
+    let rows = result[key].take();
+    result[key] = json!({});
+    result[key]["values"] = rows;
+    result[key]["groups"] = groups;
     if !MemoryJson::projection_fits(&result) {
-        let rows = result["rows"]["values"].take();
-        result["rows"] = rows;
+        let rows = result[key]["values"].take();
+        result[key] = rows;
     }
     Some(result)
 }

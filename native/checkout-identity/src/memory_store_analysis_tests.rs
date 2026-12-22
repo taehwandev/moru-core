@@ -75,6 +75,39 @@ fn raw_queries_partition_ranked_rows_without_reordering_or_losing_an_output() {
 }
 
 #[test]
+fn partition_after_key_and_query_sharing_keeps_original_plan_indices() {
+    let question = "한".repeat(300);
+    let records = (0..900)
+        .map(|i| {
+            let mut row = candidate(&format!("{i:016x}"));
+            row["body"] = json!("문".repeat(500));
+            row["analysis"]["question"] = json!(question);
+            row["analysis"]["context"] = json!(question);
+            if i == 7 || i == 91 {
+                row["analysis"]["inputs"] = json!("current");
+            }
+            row
+        })
+        .collect();
+    let mut input = packet(Value::Array(records));
+    input["binding"] = json!({"question":question,"context":question});
+    let plain = analysis(input).unwrap();
+    assert_eq!(plain["item_texts"]["queries"], json!([question]));
+    assert!(plain["plans"].is_array());
+    let reply = super::grouped_inputs(plain.clone()).unwrap();
+    assert_eq!(reply["plans"]["values"], plain["plans"]);
+    assert_eq!(reply["plans"]["groups"]["current"], json!([7, 91]));
+    assert_eq!(
+        reply["plans"]["groups"]["snapshot"]
+            .as_array()
+            .unwrap()
+            .len(),
+        898
+    );
+    assert!(super::MemoryJson::projection_fits(&reply));
+}
+
+#[test]
 fn oversized_shared_query_keeps_ranked_evidence_and_output_costs() {
     let question = "문".repeat(300);
     let context = "답".repeat(300);

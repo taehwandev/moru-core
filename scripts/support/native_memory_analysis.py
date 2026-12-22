@@ -223,13 +223,14 @@ def store_output(path, scope, today, binding, *, query=False):
             or not _bound_candidate(item, scope, expected) or type(item["analysis"].get("inputs")) is not str
             for item in records):
         return None, None
-    rows = packet.get("rows")
+    key = "plans" if "plans" in packet else "rows"
+    rows = packet.get(key)
     if query and type(rows) is dict and set(rows) == {"values","groups"}:
         values = rows["values"]
-        if (type(values) is list and len(values) == len(records)
+        if ((key == "plans" or type(values) is list and len(values) == len(records))
                 and _input_groups(rows["groups"], records)):
-            return records, rows
-        packet = {"rows":values}
+            return records, {key:values,"groups":rows["groups"]}
+        packet = {key:values}
     return records, _matching_rows(packet, records)
 
 
@@ -418,7 +419,7 @@ def _ordered_costs(rows, order, count):
     return expanded if used == len(rows) else None
 
 
-def _restore_plans(plans, records):
+def _restore_plans(plans, records, *, positions=None):
     layouts = None
     if type(plans) is dict:
         if (set(plans) not in ({"layouts", "rows"}, {"layouts", "rows", "order"})
@@ -439,7 +440,10 @@ def _restore_plans(plans, records):
     if type(plans) is not list or len(plans) != len(records):
         return None
     rows = []
-    for plan, record in zip(plans, records):
+    # Layout and order refer to the entire ranked selection. Materialize
+    # output dictionaries only for validated current evidence positions.
+    for index in (range(len(records)) if positions is None else positions):
+        plan, record = plans[index], records[index]
         if (type(plan) is not list or len(plan) != 2 or type(plan[0]) is not int
                 or type(record) is not dict):
             return None
