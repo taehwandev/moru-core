@@ -21,7 +21,7 @@ class AssemblyTests(unittest.TestCase):
         root = os.path.realpath(self.root)
         self.write("fixtures.py", "\ufeff" + fixture.FIXTURE + "# 확인\n")
         with patch.object(NativeProbe, "available", return_value=False):
-            head, results = packet._guard_and_load_targets(
+            head, results, _ = packet._guard_and_load_targets(
                 root, [("source", "fixtures.py"), ("source", "notes.txt")])
         contract, finding = results["fixtures.py"], results["notes.txt"]
         loaded, files = {}, []
@@ -103,7 +103,8 @@ class AssemblyTests(unittest.TestCase):
         targets = [("paths[0]", "app.py"), ("paths[1]", "big.py"), ("contexts[0]", "app.py"),
                    ("contexts[1]", "fixtures.py")]
         with patch.object(NativeProbe, "available", return_value=False):
-            head, expected = packet._guard_and_load_targets(root, targets)
+            head, expected, combined = packet._guard_and_load_targets(root, targets)
+            self.assertFalse(combined)
 
         def page(*names, more=False):
             loaded = {name: dict(zip(("entry", "current", "previous", "reason"), expected[name]))
@@ -120,7 +121,7 @@ class AssemblyTests(unittest.TestCase):
                   patch.object(NativeProbe, "available", return_value=True),
                   patch.object(NativeProbe, "request", side_effect=[first, second, tail]) as probe,
                   patch.object(packet, "_load", wraps=packet._load) as local):
-                self.assertEqual(packet._guard_and_load_targets(root, targets), (head, expected))
+                self.assertEqual(packet._guard_and_load_targets(root, targets), (head, expected, tail is last))
             self.assertEqual(local.call_count, 0 if tail is last else 3)
             self.assertEqual(probe.call_count, 3)
             for i, call in enumerate(probe.call_args_list):

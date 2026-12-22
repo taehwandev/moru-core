@@ -120,7 +120,14 @@ def _snapshot_page(reply, pending):
 def _guard_and_load_targets(root, targets):
     native_loaded = _native_guard_load(root, targets)
     if native_loaded is not None:
-        return native_loaded
+        head, loaded = native_loaded
+        # Each page returned at least one distinct file. Only spend a saved
+        # probe when the separate worktree and blob reads outnumber even
+        # that upper bound. An unborn HEAD cannot contribute a blob read.
+        reads = sum(int(current is not None and bool(entry.get("sha256")))
+                    + int(head is not None and previous is not None and bool(entry.get("head_sha256")))
+                    for entry, current, previous, reason in loaded.values() if not reason)
+        return head, loaded, reads > len(loaded)
     _git(root, ["rev-parse", "--is-inside-work-tree"])
     for label, rel in targets:
         _guard(root, label, rel)
@@ -128,7 +135,8 @@ def _guard_and_load_targets(root, targets):
     head = found.stdout.decode("ascii", "replace").strip() if found.returncode == 0 else None
     if head is not None and (len(head) not in (40, 64) or any(char not in "0123456789abcdef" for char in head)):
         raise _PacketError("git rev-parse failed; project must be a readable Git work tree")
-    return head, {rel: _load(root, rel, head) for rel in dict.fromkeys(rel for _, rel in targets)}
+    loaded = {rel: _load(root, rel, head) for rel in dict.fromkeys(rel for _, rel in targets)}
+    return head, loaded, False
 
 
 class _PacketError(ValueError):
@@ -573,7 +581,7 @@ class ReviewPacket:
         recorded, root = _checks(checks), os.path.realpath(project)
         targets = [(f"paths[{number}]", rel) for number, rel in enumerate(paths)]
         targets += [(f"contexts[{number}]", rel) for number, (rel, _) in enumerate(specs)]
-        head, loaded = _guard_and_load_targets(root, targets)
+        head, loaded, combined_snapshot = _guard_and_load_targets(root, targets)
         files, fixed, diffs, sources, selections = [], [], [], [], {}
         context_files = {rel for rel, _ in specs}
         context_rows, deferred_rows = {}, {}
@@ -619,7 +627,8 @@ class ReviewPacket:
                     rows = _source_lines(current)[0]
                     context_rows[rel] = (index, rows)
                 sources.append(_explicit_context(entry, symbol, index[symbol], rows, sources, deferred_rows))
-        contracts, gaps = _collect_contracts(root, head, loaded, files, selections, combined_diff)
+        contracts, gaps = _collect_contracts(root, head, loaded, files, selections, combined_diff,
+                                            combined_snapshot=combined_snapshot)
         fixed += gaps
         finding_items, re_review, finding_omissions = _packet_findings(
             root, head, loaded, files, findings, {item["path"] for item in diffs}
@@ -731,7 +740,7 @@ def _load_related(root, label, rel, head):
     return _load(root, rel, head)
 
 
-def _collect_contracts(root, head, loaded, files, selections, combined_diff):
+def _collect_contracts(root, head, loaded, files, selections, combined_diff, *, combined_snapshot=False):
     def read(rel):
         if rel not in loaded:
             if len(loaded) >= 50:
@@ -743,7 +752,8 @@ def _collect_contracts(root, head, loaded, files, selections, combined_diff):
             raise _PacketError('local contract source is unavailable')
         return text
     sources = [(rel, loaded[rel][1], symbols) for rel, symbols in selections.items()]
-    return _Contracts.collect_many(root, sources, read, combined_diff=combined_diff)
+    return _Contracts.collect_many(root, sources, read, combined_diff=combined_diff,
+                                   combined_snapshot=combined_snapshot)
 
 
 def _group_contract_sections(sections):

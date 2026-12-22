@@ -99,6 +99,47 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(calls, ['normalize-lines', 'plan', 'targets'] if change is joint
                              else ['normalize-lines', 'unified-diff', 'plan'])
 
+    def test_combined_snapshot_resolves_imports_when_normalization_declines(self):
+        import agent_review_packet_contracts as contracts
+
+        self.write('app.py', 'from fixtures import Fixture\ndef run(): return Fixture.make\n')
+        self.write('added.py', (self.root / 'app.py').read_text())
+        fixture.git(self.root, 'add', 'added.py')
+        packet = fixture.packet_module
+        head = fixture.git(self.root, 'rev-parse', 'HEAD')
+        for path in ('app.py', 'added.py'):
+            with patch.object(fixture.NativeProbe, 'available', return_value=False):
+                expected = ReviewPacket.build(self.root, [path])
+                snapshot = packet._load(self.root, path, head)
+            self.assertEqual([s['symbol'] for s in expected['contracts']], ['Fixture.make'])
+            item = dict(zip(('entry', 'current', 'previous', 'reason'), snapshot))
+            page = {'head': head, 'loaded': {path: item}}
+            valid = {'positions': [[2, 1]]}
+            for initial, positions in ((page, valid), (page, None), (page, {'positions': [[1, 2]]}),
+                                       (None, valid)):
+                calls = []
+
+                def respond(_, operation, payload):
+                    if operation == 'review-packet-guard-load' and 'related' not in payload:
+                        return initial
+                    if operation == 'review-packet-contracts-plan':
+                        if 'targets' in payload:
+                            calls.append('positions')
+                            self.assertEqual(payload['targets'][0]['symbols'], ['Fixture.make', 'Fixture'])
+                            self.assertNotIn('fixture-marker', json.dumps(payload))
+                            return positions
+                        calls.append('plan')
+                        return {'actions': [dict(kind='imported', path='fixtures.py', symbol=name)
+                                            for name in ('Fixture.make', 'Fixture')], 'omissions': []}
+
+                with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                      patch.object(fixture.NativeProbe, 'request', side_effect=respond),
+                      patch.object(contracts, '_target_fallback', wraps=contracts._target_fallback) as local):
+                    self.assertEqual(ReviewPacket.build(self.root, [path]), expected)
+                combined = initial is page and path == 'app.py'
+                self.assertEqual(calls, ['plan', 'positions'] if combined else ['plan'])
+                self.assertEqual(local.call_count, int(not combined or positions is not valid))
+
     def test_large_import_tree_keeps_parent_identity_without_qualified_expansion(self):
         import agent_review_packet_contracts as contracts
 
