@@ -202,22 +202,25 @@ impl ReviewPacketAssembly {
                 continue;
             }
             let mut body = section.body.clone();
+            if section.bucket == "contexts"
+                && body.get("context_owner").is_some()
+                && (!spans || body.get("lines").is_some())
+            {
+                return None;
+            }
             let lines = if spans
                 && matches!(section.bucket, "definitions" | "contexts")
                 && body.get("lines").is_none()
             {
-                if added.contains(section.path) {
-                    let diffs = input["groups"]["diffs"].as_array()?;
-                    let diff = diffs.iter().find(|row| row[1]["path"] == section.path)?;
-                    Some(review_added_excerpt::added_excerpt(&diff[1], &body, pool)?)
-                } else {
-                    Some(review_nested_excerpt::from_owner(
-                        &input["groups"],
-                        &packet["files"],
-                        &body,
-                        pool,
-                    )?)
-                }
+                let excerpt = source_span(
+                    &input["groups"],
+                    &packet["files"],
+                    section,
+                    added.contains(section.path),
+                    pool,
+                )?;
+                body.as_object_mut()?.remove("context_owner");
+                Some(excerpt)
             } else if pool.is_some() && section.bucket != "findings" && body.get("lines").is_some()
             {
                 Some(pooled_lines(section.body.get("lines")?.as_array()?, pool?)?)
@@ -257,6 +260,24 @@ impl ReviewPacketAssembly {
             Some(json!({"packet": packet}))
         }
     }
+}
+
+fn source_span<'a>(
+    groups: &'a Value,
+    files: &Value,
+    section: &Section<'_>,
+    added: bool,
+    pool: Option<&'a [Value]>,
+) -> Option<Vec<&'a str>> {
+    if !added {
+        return review_nested_excerpt::from_owner(groups, files, section.body, pool);
+    }
+    if section.body.get("context_owner").is_some() {
+        return None;
+    }
+    let diffs = groups["diffs"].as_array()?;
+    let diff = diffs.iter().find(|row| row[1]["path"] == section.path)?;
+    review_added_excerpt::added_excerpt(&diff[1], section.body, pool)
 }
 
 fn source_literal<'a>(entry: &Value, pool: &'a [Value]) -> Option<&'a str> {
@@ -485,6 +506,11 @@ fn prepare_evidence(groups: &mut Value) -> Option<()> {
     for row in excerpts.as_array_mut()? {
         let path = row.get("path")?.as_str()?;
         let symbol = row.get("symbol")?.as_str()?;
+        if row.get("context_owner").is_some()
+            && (row["role"] != "context" || row.get("lines").is_some())
+        {
+            return None;
+        }
         let first = seen.insert((path.to_owned(), symbol.to_owned()));
         let (target, kind, bucket) = match row.get("role")?.as_str()? {
             "changed" => (&mut changed, "definition", "definitions"),

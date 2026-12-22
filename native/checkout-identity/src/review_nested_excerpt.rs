@@ -1,4 +1,4 @@
-//! owner: materialize nested definitions from selected modified excerpts;
+//! owner: materialize nested definitions and explicit contexts from selected modified excerpts;
 //! allowed imports: parent line decoder and serde_json;
 //! forbidden imports: filesystem, Git, execution, authority and budget decisions;
 //! callers/tests: ReviewPacketAssembly and AssemblyTests;
@@ -23,10 +23,15 @@ pub(super) fn from_owner<'a>(
     let path = section.get("path")?.as_str()?;
     let symbol = section.get("symbol")?.as_str()?;
     let (start, end) = bounds(section)?;
-    if !matches!(section["role"].as_str()?, "changed" | "helper")
-        || !files.as_array()?.iter().any(|row| {
-            row["path"] == path && row["status"] == "modified" && row["role"] == "selected"
-        })
+    let expected = match (section["role"].as_str()?, section.get("context_owner")) {
+        ("changed" | "helper", None) => None,
+        ("context", Some(owner)) if section.get("lines").is_none() => Some(owner.as_str()?),
+        _ => return None,
+    };
+    if !files
+        .as_array()?
+        .iter()
+        .any(|row| row["path"] == path && row["status"] == "modified" && row["role"] == "selected")
     {
         return None;
     }
@@ -48,6 +53,7 @@ pub(super) fn from_owner<'a>(
             let child = symbol.strip_prefix(name)?.strip_prefix('.')?;
             let lines = lines.as_array()?;
             if name.is_empty()
+                || expected.is_some_and(|owner| owner != name)
                 || child.is_empty()
                 || lines.len() != last - first + 1
                 || found.is_some()
@@ -107,6 +113,45 @@ mod tests {
         let mut duplicate = groups.clone();
         duplicate["changed"] = groups["helpers"].clone();
         assert!(from_owner(&duplicate, &files, &child, Some(pool)).is_none());
+    }
+
+    #[test]
+    fn explicit_context_precedes_parent_without_serializing_lookup_metadata() {
+        use super::super::ReviewPacketAssembly;
+        let input = json!({
+            "packet":{"kind":"review_packet","schema_version":1,"context_only":true,"no_execution":true,
+                "packet_sha256":"0".repeat(64),"max_bytes":2048,
+                "files":[{"path":"p","status":"modified","role":"selected"}],
+                "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
+            "fixed":[], "groups":{"diffs":[],"findings":[],"contract_excerpts":[],"source_spans":[
+                {"path":"p","symbol":"outer","role":"helper","start_line":1,"end_line":3,
+                 "lines":["x".repeat(3000),"@wrapper","inner"]},
+                {"path":"p","symbol":"outer.inner","role":"context","start_line":2,"end_line":3,
+                 "context_owner":"outer"}
+            ]}
+        });
+        let mut literal = input.clone();
+        let child = &mut literal["groups"]["source_spans"][1];
+        child.as_object_mut().unwrap().remove("context_owner");
+        child["lines"] = json!(["@wrapper", "inner"]);
+        let expected = ReviewPacketAssembly::build(literal).unwrap();
+        assert_eq!(
+            expected["packet"]["contexts"][0]["lines"],
+            json!(["@wrapper", "inner"])
+        );
+        assert_eq!(expected["packet"]["omissions"][0]["symbol"], "outer");
+        assert_eq!(ReviewPacketAssembly::build(input.clone()), Some(expected));
+        for (k, v) in [
+            ("context_owner", json!("other")),
+            ("role", json!("changed")),
+            ("lines", json!(["other"])),
+            ("path", json!("q")),
+            ("symbol", json!("outermost.inner")),
+        ] {
+            let mut bad = input.clone();
+            bad["groups"]["source_spans"][1][k] = v;
+            assert!(ReviewPacketAssembly::build(bad).is_none());
+        }
     }
 
     #[test]

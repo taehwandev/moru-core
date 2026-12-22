@@ -115,6 +115,44 @@ class AssemblyTests(unittest.TestCase):
                 start = borrowed["start_line"] - owner["start_line"]
                 self.assertEqual(owner["lines"][start:start + 3], child["lines"])
 
+    def test_explicit_nested_context_uses_only_its_selected_enclosing_definition(self):
+        before = ("# outside-marker\n" + "\n" * 8 + "def outer():\n    # " + "x" * 8000 +
+                  "\n    @wrapper\n    def inner():\n        return '한'\n" + "\n" * 8 +
+                  "    return 1\n\ndef other():\n    def inner(): pass\n    return inner\n")
+        self.write("app.py", before)
+        fixture.git(self.root, "add", "app.py")
+        fixture.git(self.root, "commit", "-qm", "explicit nested context")
+        self.write("app.py", before.replace("return 1", "return 2"))
+        specs = ["app.py:outer.inner", "app.py:other.inner", "app.py:outer"]
+        for budget in (4096, 32768):
+            with (patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None)):
+                expected = ReviewPacket.build(self.root, ["app.py"], contexts=specs, max_bytes=budget)
+            self.assertEqual([s["symbol"] for s in expected["contexts"]], ["outer.inner", "other.inner"])
+            self.assertEqual(expected["contexts"][0]["lines"],
+                             ["    @wrapper", "    def inner():", "        return '한'"])
+            self.assertEqual([s["symbol"] for s in expected["definitions"]], ["outer"] if budget > 8000 else [])
+            for reply in ({"packet": expected}, None, {"packet": {}}):
+                requests = []
+                def respond(_, action, payload):
+                    if action == "assemble":
+                        requests.append(payload["groups"])
+                        return reply
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond),
+                      patch.object(ReviewAssembly, "materialize", wraps=ReviewAssembly.materialize) as fallback):
+                    actual = ReviewPacket.build(self.root, ["app.py"], contexts=specs, max_bytes=budget)
+                self.assertEqual(actual, expected)
+                self.assertEqual(fallback.called, reply != {"packet": expected})
+                self.assertEqual(len(requests), 1)
+                parent, borrowed, separate, duplicate = requests[0]["source_spans"]
+                self.assertNotIn("lines", borrowed)
+                self.assertEqual(borrowed["context_owner"], parent["symbol"])
+                self.assertNotIn("outside-marker", "".join(parent["lines"]))
+                self.assertEqual(separate["lines"], expected["contexts"][1]["lines"])
+                self.assertEqual(duplicate["symbol"], "outer")
+
     def test_added_source_is_not_repeated_when_whole_diff_is_kept(self):
         self.write('new.py', 'def new():\n    return "single-source-marker"\n')
         fixture.git(self.root, 'add', 'new.py')

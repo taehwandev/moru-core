@@ -468,6 +468,26 @@ def _definition_sections(entry, index, names, called, rows, previous, diff):
     return sections, added or (nested and _share_nested_rows(sections, rows))
 
 
+def _explicit_context(entry, symbol, node, rows, sources, deferred_rows):
+    rel = entry["path"]
+    section = _Context.section(rel, symbol, node, None, "context")
+    if entry["status"] == "added" and rel in deferred_rows:
+        return section
+    if entry["status"] == "modified" and "." in symbol and NativeProbe.available():
+        # Only an already selected, complete definition can provide lines.
+        # Retain the original snapshot locally for a declined assembly.
+        owners = [row["symbol"] for row in sources
+                  if row["path"] == rel and row["role"] in ("changed", "helper") and "lines" in row
+                  and row["start_line"] < section["start_line"] <= section["end_line"] <= row["end_line"]
+                  and symbol.startswith(row["symbol"] + ".")]
+        if len(owners) == 1:
+            deferred_rows[rel] = rows
+            section["context_owner"] = owners[0]
+            return section
+    section["lines"] = rows[section["start_line"] - 1:section["end_line"]]
+    return section
+
+
 def _share_nested_rows(sections, rows):
     # Preserve selection order. Only selected, enclosing definitions may
     # supply lines, never an entire modified file or a gap between siblings.
@@ -558,8 +578,7 @@ class ReviewPacket:
                 if rows is None:
                     rows = _source_lines(current)[0]
                     context_rows[rel] = (index, rows)
-                from_diff = entry["status"] == "added" and rel in deferred_rows
-                sources.append(_Context.section(rel, symbol, index[symbol], None if from_diff else rows, "context"))
+                sources.append(_explicit_context(entry, symbol, index[symbol], rows, sources, deferred_rows))
         contracts, gaps = _collect_contracts(root, head, loaded, files, selections, combined_diff)
         fixed += gaps
         finding_items, re_review, finding_omissions = _packet_findings(

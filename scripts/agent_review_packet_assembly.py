@@ -234,7 +234,9 @@ class ReviewAssembly:
         if "lines" in section:
             return section
         rows = added_rows[section["path"]]
-        return dict(section, lines=rows[section["start_line"] - 1:section["end_line"]])
+        rendered = dict(section, lines=rows[section["start_line"] - 1:section["end_line"]])
+        rendered.pop("context_owner", None)
+        return rendered
 
     @staticmethod
     def build_native(packet, groups, fixed, *, render_output, added_rows):
