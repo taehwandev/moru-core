@@ -173,12 +173,130 @@ impl AnswerArray<'_> {
         }
         Some(rows)
     }
+
+    // Escaped answers share decision text, but every occurrence still participates
+    // in last-answer selection. A missing slot is distinct from an empty object.
+    pub(super) fn indexed_answers(
+        answer: &Value,
+        ids: &[Value],
+        citation: &str,
+    ) -> Option<Vec<(Value, Vec<usize>)>> {
+        let definitions = answer.get("decisions")?.as_array()?;
+        let order = answer.get("order")?.as_array()?;
+        if answer.as_object()?.len() != 2
+            || order.len() > 4096
+            || definitions.is_empty()
+            || definitions.len() >= order.len()
+        {
+            return None;
+        }
+        let missing = definitions.len();
+        let mut latest = vec![missing; ids.len()];
+        let mut remaining = ANSWER_LIMIT.checked_sub(std::mem::size_of_val(latest.as_slice()))?;
+        let mut expanded = 1024usize * 1024;
+        let mut next = 0;
+        for pair in order {
+            let [position, slot] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            let index = usize::try_from(position.as_u64()?).ok()?;
+            let slot = usize::try_from(slot.as_u64()?).ok()?;
+            let bytes = definitions.get(slot)?.as_str()?.len();
+            expanded = expanded
+                .checked_sub(ids.get(index)?.as_str()?.len())?
+                .checked_sub(bytes)?;
+            if slot > next {
+                return None;
+            }
+            if slot == next {
+                remaining = remaining.checked_sub(bytes)?;
+                next += 1;
+            }
+            *latest.get_mut(index)? = slot;
+        }
+        if next != missing {
+            return None;
+        }
+        let mut seen = HashMap::new();
+        let mut groups: Vec<(Value, Vec<usize>)> = Vec::new();
+        for (index, slot) in latest.into_iter().enumerate() {
+            let group = *seen.entry(slot).or_insert(groups.len());
+            if group == groups.len() {
+                let decision = if slot == missing {
+                    Value::Null
+                } else {
+                    let row: Value = serde_json::from_str(definitions.get(slot)?.as_str()?).ok()?;
+                    if !row
+                        .as_object()?
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "verdict" | "reason") || k == citation)
+                    {
+                        return None;
+                    }
+                    row
+                };
+                groups.push((decision, Vec::new()));
+            }
+            groups[group].1.push(index);
+        }
+        Some(groups)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn indexed_votes_replace_stale_rows_without_skipping_missing_or_invalid_votes() {
+        let ids = (0..1400).map(|i| format!("item-{i}")).collect::<Vec<_>>();
+        let mut order = vec![json!([0, 0])];
+        order.extend((0..1399).map(|i| json!([i, 1])));
+        order.push(json!([1, 2]));
+        for kind in ["screen", "code", "screen-error"] {
+            let mut common = json!({"verdict":"fail","reason":"화".repeat(145)});
+            let screen = kind != "code";
+            common[if screen {
+                "contradicting_step"
+            } else {
+                "evidence"
+            }] = json!(if screen { "unknown" } else { "a.js:1" });
+            let mut data = json!({"kind":kind, "ids":ids, "sparse":true, "max_output_bytes":400000,
+                "answer":{"decisions":[r#"{"verdict":[]}"#, common.to_string(),r#"{"verdict":"pass"}"#],
+                          "order":order}});
+            if kind == "screen" {
+                data["labels"] = json!([]);
+                data["observer_error"] = serde_json::Value::Null;
+                data["has_timeline"] = json!(false);
+            }
+            let out = probe(&data).unwrap();
+            let rows = out["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0]["indices"].as_array().unwrap().len(), 1398);
+            assert_eq!(
+                rows[0]["verdict"],
+                if screen { "unobserved" } else { "fail" }
+            );
+            assert_eq!(rows[1]["indices"], json!([1]));
+            assert_eq!(rows[2]["indices"], json!([1399]));
+            for bad in [
+                json!([false, 0]),
+                json!([0, 1]),
+                json!([1400, 0]),
+                json!([1, 3]),
+            ] {
+                let mut stale = data.clone();
+                stale["answer"]["order"][0] = bad;
+                assert!(probe(&stale).is_none());
+            }
+            data["answer"]["order"][0] = json!([1399, 0]);
+            assert!(probe(&data).is_none());
+            data["answer"]["order"][0] = json!([0, 0]);
+            data["answer"]["decisions"][1] = json!(json!({"reason":"x".repeat(65536)}).to_string());
+            assert!(probe(&data).is_none());
+        }
+    }
 
     #[test]
     fn shared_replacements_refund_only_the_final_live_reference() {

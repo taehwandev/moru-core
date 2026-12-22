@@ -437,6 +437,40 @@ def _restore_answer_gaps(kind, rows, ids):
     return restored
 
 
+def _decision_wire(answer, ids, kind):
+    """Share ordered decision fields only if ASCII escaping alone exhausts the wire."""
+    size = len(json.dumps({"stream": ""}))
+    for start in range(0, len(answer), 16384):
+        size += len(json.dumps(answer[start:start + 16384])) - 2
+        if size > 1024 * 1024:
+            break
+    else:
+        return {"stream": answer}
+    lookup = {key: i for i, key in enumerate(ids)}
+    citation = "evidence" if kind == "code" else "contradicting_step"
+    slots, order = {}, []
+    try:
+        if len(answer.encode()) > 1024 * 1024:
+            return None
+        for row in parse_array(answer):
+            if type(row) is not dict:
+                continue
+            # Looking up every ID preserves Python errors even for stale rows.
+            index = lookup.get(row.get("id"))
+            if index is None:
+                continue
+            if len(order) == 4096:
+                return None
+            fields = {k: v for k, v in row.items() if k in ("verdict", "reason", citation)}
+            key = json.dumps(fields, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            order.append([index, slots.setdefault(key, len(slots))])
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if len(slots) >= len(order):
+        return None
+    return {"decisions": list(slots), "order": order}
+
+
 def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[dict] | None:
     if (type(answer) is not str or len(answer) > 1024 * 1024 or not 0 < len(items) <= 4096
             or not NativeProbe.available()):
@@ -458,6 +492,10 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         if requested > 4096 or kind not in ("screen", "code", "code-combined", "code-repeated"):
             return None
         budget["max_output_bytes"] = 400_000
+        if type(wire) is dict and kind in ("screen", "code"):
+            wire = _decision_wire(answer, ids, kind)
+            if wire is None:
+                return None
     if kind == "screen" and context.get("observer_error"):
         error = context["observer_error"]
         if type(error) is not str or not all(type(label) is str for label in context["labels"]):

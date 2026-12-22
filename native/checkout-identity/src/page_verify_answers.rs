@@ -32,7 +32,6 @@ fn answer_body(payload: &Value) -> Option<&str> {
 }
 
 pub(super) fn probe(payload: &Value) -> Option<Value> {
-    let answer = answer_body(payload)?;
     let ids = payload.get("ids")?.as_array()?;
     if ids.is_empty() || ids.len() > 4096 {
         return None;
@@ -71,8 +70,6 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             return None;
         }
     }
-    // As in parse_array, consume the first '[' through the last ']' even inside prose.
-    let block = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
     if !ids.iter().all(Value::is_string) {
         return None;
     }
@@ -90,6 +87,19 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         _ => return None,
     };
     let fields = payload.as_object()?.len() - usize::from(expanded) - usize::from(sparse);
+    if sparse && payload["answer"].get("decisions").is_some() {
+        let (screen, field) = match (payload["kind"].as_str()?, fields) {
+            ("code", 3) => (None, "evidence"),
+            ("screen", 6) | ("screen-error", 3) => (Some(payload), "contradicting_step"),
+            _ => return None,
+        };
+        let groups = AnswerArray::indexed_answers(&payload["answer"], ids, field)?;
+        let result = grouped_decisions(ids, groups, screen)?;
+        return (serde_json::to_vec(&result).ok()?.len() <= 400_000).then_some(result);
+    }
+    let answer = answer_body(payload)?;
+    // As in parse_array, consume the first '[' through the last ']' even inside prose.
+    let block = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
     let result = match (payload.get("kind")?.as_str()?, fields) {
         ("checklist", 3) => checklist(ids, block, None, None),
         ("checklist-menu", 6) => checklist_menu(payload, ids, block, None),
@@ -423,6 +433,14 @@ fn shared_decisions(
     field: &str,
 ) -> Option<Value> {
     let groups = AnswerArray(block).shared_answers(ids, field)?;
+    grouped_decisions(ids, groups, screen)
+}
+
+fn grouped_decisions(
+    ids: &[Value],
+    groups: Vec<(Value, Vec<usize>)>,
+    screen: Option<&Value>,
+) -> Option<Value> {
     let entries = groups
         .iter()
         .map(|(answer, positions)| Some((ids.get(*positions.first()?)?, answer)))

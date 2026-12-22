@@ -8,6 +8,62 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_overflowing_unicode_decisions_keep_last_votes_missing_rows_and_late_errors(self):
+        keys = [f"item-{i}" for i in range(1400)]
+        items = [dict(id=key, claim="private", phase="any", evidence=["code"]) for key in keys]
+        items.append(dict(items[0], claim="copy"))
+        common = dict(verdict="fail", reason="화" * 145, evidence="a.js:1", contradicting_step="unknown")
+        raw = [dict(id=keys[0], verdict=[]), dict(id="ignored", reason="private")]
+        raw.extend(dict(id=key, **common, unused="private") for key in keys[:-1])
+        raw.append(dict(id=keys[1], verdict="pass"))
+        answer = json.dumps(raw, ensure_ascii=False)
+        self.assertLess(len(answer.encode()), 1024 * 1024)
+        self.assertGreater(len(json.dumps({"stream": answer})), 1024 * 1024)
+        for kind in ("code", "screen", "screen-error"):
+            def run(ask):
+                if kind == "code":
+                    return verify_judging.judge_code(items, "private source", ask=ask)
+                evidence = {"observerError": "private error"} if kind == "screen-error" else {}
+                return verify_judging.judge_loaded(items, evidence, {}, ask=ask)
+            with patch.object(verify.NativeProbe, "available", return_value=False), \
+                 patch.object(verify.NativeProbe, "request", return_value=None):
+                expected = run(Mock(return_value=answer))
+            if kind == "code":
+                rows = [dict(expected[key], id=key) for key in keys]
+            else:
+                fields = ("id", "verdict") if kind == "screen-error" else ("id", "verdict", "reason")
+                rows = [{k: row[k] for k in fields} for row in expected[:-1]]
+            good = [dict(rows[0], indices=[0, *range(2, len(keys) - 1)]),
+                    dict(rows[1], indices=[1]), dict(rows[-1], indices=[len(keys) - 1])]
+            for result in (good, good[:-1], [dict(good[0], indices=[False]), *good[1:]], None):
+                def respond(_, operation, packet):
+                    if operation != "page-verify-answers":
+                        return None
+                    self.assertEqual(packet["kind"], kind)
+                    self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+                    self.assertNotIn("private", str(packet))
+                    wire = packet["answer"]
+                    self.assertEqual(wire["order"], [[0, 0], *[[i, 1] for i in range(1399)], [1, 2]])
+                    votes = list(map(json.loads, wire["decisions"]))
+                    citation = "evidence" if kind == "code" else "contradicting_step"
+                    self.assertEqual(votes, [{"verdict": []}, {k: common[k] for k in ("verdict", "reason", citation)},
+                                             {"verdict": "pass"}])
+                    return {"rows": result} if result is not None else None
+                ask = Mock(return_value=answer)
+                with patch.object(verify.NativeProbe, "available", return_value=True), \
+                     patch.object(verify.NativeProbe, "request", side_effect=respond) as send, \
+                     patch.object(verify_judging, "parse_array", wraps=verify_judging.parse_array) as parse:
+                    self.assertTrue(run(ask) == expected)
+                    ask.assert_called_once()
+                    self.assertEqual(parse.call_count, 1 if result is good else 2)
+                    self.assertEqual(sum(c.args[1] == "page-verify-answers" for c in send.call_args_list), 1)
+            for last in (dict(id=[]), dict(id=keys[-1], verdict={})):
+                ask = Mock(return_value=json.dumps([*raw, last], ensure_ascii=False))
+                with patch.object(verify.NativeProbe, "available", return_value=True), \
+                     patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+                    run(ask)
+                ask.assert_called_once()
+
     def test_distinct_checklist_ids_share_claims_after_ascii_transport_overflow(self):
         import verify_checklist
         claims = ["눈" * 300 + "pitch", "🙂" * 250]
