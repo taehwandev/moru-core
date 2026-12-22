@@ -610,6 +610,16 @@ def _source_size(file: dict) -> int:
     return len(file["name"]) + len(text) - text.count("\r\n") + int(unterminated)
 
 
+def _exceeds_source_budget(text, remaining):
+    if len(text) > remaining:
+        return True
+    for number, line in enumerate(text.splitlines(), 1):
+        remaining -= len(line) + len(str(number)) + 2 + (number > 1)
+        if remaining < 0:
+            return True
+    return False
+
+
 def _source_prefix(batch, prior=0):
     """Carry forward only the numbered body cost. Headers never consume the source limit."""
     if not batch:
@@ -627,10 +637,14 @@ def _source_prefix(batch, prior=0):
         return None
     text, indices, used = reply["text"], reply["included"], reply["used"]
     if (type(text) is not str or type(used) is not int or not 0 <= used <= SOURCE_LIMIT - prior
-            or type(indices) is not list or not indices or len(indices) > len(batch)
+            or type(indices) is not list or len(indices) > len(batch)
             or not all(type(i) is int and 0 <= i < len(batch) for i in indices)
             or indices != sorted(set(indices))):
         return None
+    if not indices:
+        if text or used or not all(_exceeds_source_budget(row["text"], SOURCE_LIMIT - prior) for row in batch):
+            return None
+        return "", prior
     overhead = sum(5 + len(batch[i]["name"]) for i in indices) + len(indices) - 1
     if len(text) != used + overhead or not text.startswith(f"=== {batch[indices[0]]['name']}\n"):
         return None
@@ -639,8 +653,18 @@ def _source_prefix(batch, prior=0):
 
 def _source_line_plan(batch, prior):
     """Keep wide source local. Only line counts and content lengths cross the wire."""
-    lines = [file["text"].splitlines() for file in batch]
-    rows = [[len(group), sum(map(len, group))] for group in lines]
+    # Numbering cannot shrink a body. Prove a whole-file skip from its
+    # length alone, without allocating split lines or sending source text.
+    lines, rows = [], []
+    for file in batch:
+        text = file["text"]
+        if len(text) > SOURCE_LIMIT:
+            lines.append([])
+            rows.append([len(text)])
+        else:
+            group = text.splitlines()
+            lines.append(group)
+            rows.append([len(group), sum(map(len, group))])
     reply = NativeProbe.request("--completion-probe", "page-verify-source-packet", {
         "rows": rows, "prefix": True, **({"prior": prior} if prior else {}),
     })
@@ -649,7 +673,7 @@ def _source_line_plan(batch, prior):
     numbers, indices, used = reply["numbers"], reply["included"], reply["used"]
     if (type(used) is not int or not 0 <= used <= SOURCE_LIMIT - prior
             or type(numbers) is not list or len(numbers) > max(map(len, lines))
-            or type(indices) is not list or not indices or len(indices) > len(batch)
+            or type(indices) is not list or len(indices) > len(batch)
             or any(type(i) is not int or not 0 <= i < len(batch) for i in indices)
             or indices != sorted(set(indices))):
         return None
@@ -660,7 +684,12 @@ def _source_line_plan(batch, prior):
         costs.append(costs[-1] + len(number) + 1)
     included = set(indices)
     chunks, total = [], 0
-    for index, (count, content) in enumerate(rows):
+    for index, row in enumerate(rows):
+        if len(row) == 1:
+            if index in included:
+                return None
+            continue
+        count, content = row
         # A truncated prefix table must prove even its available part overflows.
         charge = content + max(0, costs[min(count, len(numbers))] - 1)
         if index not in included:
@@ -746,13 +775,15 @@ def collect_source(project: Path) -> str:
                 append_local(file)
                 continue
             if len(batch) == 1024 or overflow:
-                prefix = _source_line_plan(batch, total) if compact else _source_prefix(batch, total)
+                plan = compact or any(len(row["text"]) > SOURCE_LIMIT for row in batch)
+                prefix = _source_line_plan(batch, total) if plan else _source_prefix(batch, total)
                 if prefix is None:
                     files = chain(batch, (file,), files)
                     break
                 packet, total = prefix
-                chunks.append(packet)
-                if (wide and length > SOURCE_LIMIT - total) or total == SOURCE_LIMIT:
+                if packet:
+                    chunks.append(packet)
+                if wide and length > SOURCE_LIMIT - total:
                     files = chain((file,), files)
                     break
                 compact = wide
@@ -762,10 +793,12 @@ def collect_source(project: Path) -> str:
             size += cost
             wire += escaped_cost
         else:
-            if chunks or compact:
-                tail = _source_line_plan(batch, total) if compact else _source_prefix(batch, total)
+            plan = compact or any(len(row["text"]) > SOURCE_LIMIT for row in batch)
+            if chunks or plan:
+                tail = _source_line_plan(batch, total) if plan else _source_prefix(batch, total)
                 if tail is not None:
-                    chunks.append(tail[0])
+                    if tail[0]:
+                        chunks.append(tail[0])
                     return "\n".join(chunks)
             else:
                 native = native_projection("page-verify-source-packet", batch)

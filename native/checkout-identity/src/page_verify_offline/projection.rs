@@ -84,6 +84,16 @@ fn source_line_plan(rows: &[Value], prior: usize) -> Option<Value> {
     let mut costs = vec![0usize];
     let mut included = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        // A single length proves this complete body cannot fit even in an
+        // empty packet. Charge the retained input, never the numbered output.
+        if let [length] = row.as_array()?.as_slice() {
+            let length = usize::try_from(length.as_u64()?).ok()?;
+            if length <= SOURCE_LIMIT {
+                return None;
+            }
+            retained = retained.checked_sub(length)?;
+            continue;
+        }
         let [lines, content] = row.as_array()?.as_slice() else {
             return None;
         };

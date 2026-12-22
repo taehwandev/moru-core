@@ -180,6 +180,68 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 (root / "build/index.html").write_text("changed")
                 self.assertNotEqual(verify.project_fingerprint(root), fallback)
 
+    def test_oversized_source_prefix_continues_with_bounded_line_slots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("large.js", "second.ts", "kept.js", "empty.css")]
+            for path, body in zip(paths, ("x" * 280000, "y" * 210000, "a\u2028끝\n", "")):
+                path.write_text(body, encoding="utf-8")
+            with patch.object(verify_judging, "source_candidates", return_value=paths):
+                with patch.object(verify.NativeProbe, "available", return_value=False):
+                    expected = verify.collect_source(root)
+                self.assertEqual(expected, "=== kept.js\n1: a\n2: 끝\n=== empty.css\n")
+                first = dict(numbers=[], included=[], used=0)
+                tail = dict(numbers=["1: ", "2: "], included=[1, 2], used=9)
+                for last in (tail, None, dict(tail, included=[0, 1, 2]), dict(tail, used=0),
+                             dict(tail, included=[]), dict(tail, included=[1])):
+                    with (patch.object(verify.NativeProbe, "available", return_value=True),
+                          patch.object(verify.NativeProbe, "request", side_effect=[first, last]) as send):
+                        self.assertEqual(verify.collect_source(root), expected)
+                        self.assertEqual(send.call_count, 2)
+                        self.assertEqual(send.call_args_list[0].args[-1], {"rows": [[280000]], "prefix": True})
+                        self.assertEqual(send.call_args_list[1].args[-1], {
+                            "rows": [[210000], [2, 2], [0, 0]], "prefix": True,
+                        })
+                with (patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=None) as send):
+                    self.assertEqual(verify.collect_source(root), expected)
+                    send.assert_called_once()
+
+    def test_empty_source_receipts_require_proof_of_every_omission(self):
+        row = {"name": "x.ts", "text": "a\nb"}
+        empty = dict(included=[], used=0, text="")
+        with patch.object(verify.NativeProbe, "request", return_value=empty) as probe:
+            self.assertEqual(verify_judging._source_prefix([row], 149992), ("", 149992))
+            self.assertIsNone(verify_judging._source_prefix([row], 149991))
+            self.assertIsNone(verify_judging._source_prefix([dict(row, text="")], 150000))
+            for bad in (dict(empty, text="x"), dict(empty, used=True), dict(empty, used=1)):
+                probe.return_value = bad
+                self.assertIsNone(verify_judging._source_prefix([row], 149992))
+            probe.return_value = dict(numbers=[], included=[], used=0)
+            large = dict(row, text="a" * 150001)
+            self.assertEqual(verify_judging._source_line_plan([large], 149998), ("", 149998))
+            self.assertEqual(probe.call_args.args[-1], {"rows": [[150001]], "prefix": True, "prior": 149998})
+            self.assertIsNone(verify_judging._source_line_plan([row], 149991))
+
+    def test_source_overflow_after_exact_body_keeps_empty_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("full.js", "next.js", "empty.ts")]
+            paths[0].write_text("x" * 149997)
+            paths[1].write_text("y" * 260000)
+            paths[2].write_text("")
+            prefix = "=== full.js\n1: " + "x" * 149997
+            replies = [dict(text=prefix, included=[0], used=150000),
+                       dict(numbers=[], included=[1], used=0)]
+            with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                  patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", side_effect=replies) as send):
+                self.assertEqual(verify.collect_source(root), prefix + "\n=== empty.ts\n")
+                self.assertEqual(send.call_count, 2)
+                self.assertEqual(send.call_args.args[-1], {
+                    "rows": [[260000], [0, 0]], "prefix": True, "prior": 150000,
+                })
+
     def test_large_first_source_does_not_disable_native_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

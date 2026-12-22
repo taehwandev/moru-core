@@ -159,6 +159,37 @@ fn continuation_charges_only_new_bodies_and_skips_oversized_rows() {
 }
 
 #[test]
+fn skipped_bodies_preserve_the_prior_and_admit_later_empty_headers() {
+    let op = "page-verify-source-packet";
+    let mut payload = json!({"prefix":true,"rows":[[280000]]});
+    assert_eq!(
+        render(op, &payload),
+        Some(json!({"numbers":[],"included":[],"used":0}))
+    );
+    payload["rows"] = json!([[210000], [2, 2], [0, 0]]);
+    assert_eq!(
+        render(op, &payload),
+        Some(json!({
+            "numbers":["1: ","2: "],"included":[1,2],"used":9
+        }))
+    );
+    payload["prior"] = json!(SOURCE_LIMIT);
+    assert_eq!(
+        render(op, &payload),
+        Some(json!({"numbers":[],"included":[2],"used":0}))
+    );
+    for invalid in [
+        json!([true]),
+        json!([SOURCE_LIMIT]),
+        json!([-1]),
+        json!([MAX_INPUT]),
+    ] {
+        payload["rows"][0] = invalid;
+        assert!(render(op, &payload).is_none());
+    }
+}
+
+#[test]
 fn width_plan_shares_numbering_without_charging_skipped_files_or_headers() {
     let op = "page-verify-source-packet";
     let mut payload = json!({"prefix":true,"prior":SOURCE_LIMIT-44,"rows":[
