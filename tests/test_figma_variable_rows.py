@@ -31,6 +31,43 @@ def graph():
 
 
 class VariableRowsTests(unittest.TestCase):
+    def test_shared_unresolved_paths_are_mode_specific_and_preserve_each_alias(self):
+        def alias(key):
+            return {"type": "VARIABLE_ALIAS", "id": key}
+
+        size = 384
+        rows = {}
+        for index in range(size):
+            following = str(index + 1)
+            rows[str(index)] = {"id": str(index), "valuesByMode": {
+                "cycle": alias(str((index + 1) % size)),
+                "missing": alias(following),
+                "empty": alias(following if index + 1 < size else "empty"),
+                "color": alias(following if index + 1 < size else "paint")}}
+        rows["empty"] = {"id": "empty"}
+        rows["paint"] = {"id": "paint", "name": "Blue", "resolvedType": "COLOR",
+                         "valuesByMode": {"fallback": {"r": 0, "g": 0, "b": 1}}}
+        data = {"meta": {"variables": rows}}
+        expected = variables._parse_variables_reference(data)
+        for index, row in enumerate(expected["variables"][:size]):
+            modes = row["valuesByMode"]
+            self.assertEqual(modes["cycle"]["aliasName"], str((index + 1) % size))
+            for key in ("cycle", "missing", "empty"):
+                self.assertEqual(set(modes[key]), {"alias", "aliasId", "aliasName"})
+            self.assertEqual(modes["color"]["resolvedHex"], "#0000FF")
+        self.assertGreater(size * (size + 1), 65536)
+        self.assertIsNotNone(_summary_text(data))
+        receipt = {"variables_json": json.dumps(expected, separators=(",", ":"))}
+        self.assertLess(len(json.dumps(receipt).encode()), 1024 * 1024)
+        for reply, fallbacks in ((receipt, 0), ({"variables_json": "[]"}, 1), (None, 1)):
+            with patch.object(variables, "_probe", return_value=reply) as send, \
+                    patch.object(variables, "_parse_variables_reference",
+                                 wraps=variables._parse_variables_reference) as reference:
+                self.assertEqual(parse_variables(data), expected)
+                send.assert_called_once_with("figma-variables", {**data, "meta": {
+                    **data["meta"], "variableCollections": {}}}, variables.__file__)
+                self.assertEqual(reference.call_count, fallbacks)
+
     def test_single_packet_keeps_duplicate_targets_default_and_requested_modes(self):
         data = graph()
         self.assertIsNone(_summary_text(data))

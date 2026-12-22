@@ -2,7 +2,7 @@
 //! allowed imports: sibling paint projection, ordered Python JSON and std collections; forbidden: I/O and providers;
 //! callers/tests: guarded Figma variables probe and variable extraction fixtures.
 use crate::python_json::{Object, PythonJson, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     let mut out = Object::new();
@@ -83,6 +83,7 @@ fn variable(row: &Value) -> Option<Value> {
 struct Lookup<'a> {
     variables: HashMap<String, (usize, &'a Value)>,
     resolved: HashMap<(usize, &'a str), (usize, &'a Value)>,
+    unresolved: HashMap<(usize, &'a str), usize>,
     collections: HashMap<String, String>,
     defaults: HashMap<String, String>,
     hops: usize,
@@ -92,6 +93,7 @@ impl<'a> Lookup<'a> {
         let mut lookup = Self {
             variables: HashMap::new(),
             resolved: HashMap::new(),
+            unresolved: HashMap::new(),
             collections: HashMap::new(),
             defaults: HashMap::new(),
             hops: 65536,
@@ -137,19 +139,45 @@ impl<'a> Lookup<'a> {
             display
         }
     }
+    fn record_unresolved(&mut self, path: &[usize], mode: &'a str, mut distance: usize) {
+        for &index in path.iter().rev() {
+            distance += 1;
+            self.unresolved.insert((index, mode), distance);
+        }
+    }
+
     fn terminal(&mut self, mut id: String, mode: &'a str) -> Option<Option<&'a Value>> {
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         let mut path = Vec::new();
         let (mut distance, target) = loop {
             self.hops = self.hops.checked_sub(1)?;
             let Some((index, v)) = self.variables.get(&id).copied() else {
-                return if path.len() < 512 { Some(None) } else { None };
+                // A missing ID consumes the last lookup, unlike a repeated cycle node.
+                if path.len() >= 512 {
+                    return None;
+                }
+                self.record_unresolved(&path, mode, 1);
+                return Some(None);
             };
-            if !seen.insert(index) {
+            if let Some(start) = seen.insert(index, path.len()) {
+                // Every entry into this cycle visits exactly one full rotation.
+                // Only its incoming prefix adds depth. Never cache a declined walk.
+                let period = path.len() - start;
+                for &member in &path[start..] {
+                    self.unresolved.insert((member, mode), period);
+                }
+                self.record_unresolved(&path[..start], mode, period);
                 return Some(None);
             }
             if path.len() == 512 {
                 return None;
+            }
+            if let Some(&distance) = self.unresolved.get(&(index, mode)) {
+                if path.len() + distance > 512 {
+                    return None;
+                }
+                self.record_unresolved(&path, mode, distance);
+                return Some(None);
             }
             if let Some(&(distance, target)) = self.resolved.get(&(index, mode)) {
                 // A cached suffix still counts against the per-chain depth limit.
@@ -171,6 +199,7 @@ impl<'a> Lookup<'a> {
                 })
                 .or_else(|| modes.iter().next().map(|(_, value)| value));
             let Some(value) = chosen else {
+                self.record_unresolved(&path, mode, 0);
                 return Some(None);
             };
             if !PythonJson::truthy(&value["aliasId"]) {
@@ -356,6 +385,43 @@ fn variable_suffixes_keep_requested_modes_and_depth_limits() {
         lookup.terminal("1".into(), "b").unwrap().unwrap()["hex"].as_str(),
         Some("blue")
     );
+}
+
+#[test]
+fn unresolved_paths_preserve_mode_depth_and_the_total_hop_limit() {
+    let vars: Vec<_> = (0..513)
+        .map(|i| {
+            let next = (i + 1).to_string();
+            let cycle = if i == 512 { "129" } else { &next };
+            let modes = serde_json::json!({
+                "cycle":{"aliasId":cycle}, "missing":{"aliasId":next}, "paint":{"hex":"red"}
+            });
+            Value::from(serde_json::json!({"id":i.to_string(),"valuesByMode":modes}))
+        })
+        .collect();
+    let mut lookup = Lookup::new(&vars, &[]);
+    for i in 129..=512 {
+        assert!(lookup.terminal(i.to_string(), "cycle").unwrap().is_none());
+    }
+    assert_eq!(lookup.hops, 65536 - 385 - 383);
+    assert_eq!(lookup.unresolved[&(512, "cycle")], 384);
+    assert!(lookup.terminal("1".into(), "cycle").unwrap().is_none());
+    assert!(lookup.terminal("0".into(), "cycle").is_none());
+    assert!(lookup.terminal("2".into(), "missing").unwrap().is_none());
+    assert!(lookup.terminal("1".into(), "missing").is_none());
+    assert_eq!(
+        lookup.terminal("1".into(), "paint").unwrap().unwrap()["hex"].as_str(),
+        Some("red")
+    );
+    lookup.hops = 0;
+    assert!(lookup.terminal("129".into(), "cycle").is_none());
+    let mut cold = Lookup::new(&vars, &[]);
+    assert!(cold.terminal("0".into(), "cycle").is_none());
+    assert!(cold.terminal("1".into(), "missing").is_none());
+    assert!(cold.unresolved.is_empty());
+    assert!(cold.terminal("1".into(), "cycle").unwrap().is_none());
+    assert_eq!(cold.unresolved[&(1, "cycle")], 512);
+    assert_eq!(cold.unresolved[&(129, "cycle")], 384);
 }
 
 #[test]
