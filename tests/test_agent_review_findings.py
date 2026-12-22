@@ -92,6 +92,57 @@ class ReviewFindingsTests(unittest.TestCase):
 
 
 class PacketProjectionTests(unittest.TestCase):
+    def test_observed_packet_binds_full_local_facts_without_transferring_test_lists(self):
+        import json
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        ref = {"execution_id": "c" * 32, "selector": "test.case"}
+        raw = [{"id": f"F{i}", "file": "app.py", "state": "fixed", "claim": "local",
+                "verification": {"before_fail": {}, "after_pass": dict(ref, tests_run=int(i != 1))}}
+               for i in range(20)]
+        names = ["test.case." + "검" * 40 + str(i) for i in range(380)]
+        after = dict(ok=True, successful=True, id="c" * 32, inputs_sha256=B, tests_run=len(names),
+                     passed_ids=names, pattern="local pattern", test_directory="local directory")
+        before = dict(ok=True, successful=False, id="d" * 32, failed_ids=names)
+        self.assertGreater(len(json.dumps([before, after] * len(raw))), 1024 * 1024)
+
+        def observe(*args, **kwargs):
+            return before if kwargs.get("before") else after
+
+        with (patch.object(subject.NativeProbe, "available", return_value=False),
+              patch.object(subject.NativeProbe, "request", return_value=None),
+              patch.object(subject, "_observe", side_effect=observe)):
+            expected = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
+        findings, summary = expected
+        self.assertEqual(summary["counts"]["resolved"], 19)
+        self.assertEqual(findings[1]["reopen_reason"], "skip_only_or_zero_executed")
+        self.assertEqual(findings[0]["resolution_evidence"]["tests_run"], len(names))
+        decisions = [[row["state"], row.get("reopen_reason")] for row in findings]
+        valid = {"decisions": decisions, "summary": summary}
+        for reply in (valid, dict(valid, decisions=[decisions[0]] * len(raw)), None):
+            calls = []
+
+            def respond(_, action, payload):
+                if payload.get("mode") == "observed_packet":
+                    calls.append(payload)
+                    return reply
+
+            with (patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", side_effect=respond),
+                  patch.object(subject, "_observe", side_effect=observe) as reader,
+                  patch.object(subject, "normalize_findings", wraps=subject.normalize_findings) as replay):
+                actual = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
+            self.assertEqual(actual, expected)
+            self.assertEqual(reader.call_count, 40)
+            self.assertEqual(replay.called, reply is not valid)
+            self.assertEqual(len(calls), 1)
+            self.assertLess(len(json.dumps(calls[0])), 1024 * 1024)
+            for observation in calls[0]["observations"].values():
+                for stage, original in (("before_fail", before), ("after_pass", after)):
+                    self.assertEqual(observation[stage], {key: original[key] for key in ("ok", "id", "successful")})
+            self.assertIs(after["passed_ids"], names)
+
     def test_open_packet_batches_grouping_without_sending_unrelated_paths(self):
         from unittest.mock import patch
         import agent_review_findings as subject

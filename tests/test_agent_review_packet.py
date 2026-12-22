@@ -1202,6 +1202,39 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertFalse(bad_output.exists())
         self.assertNotIn(SECRET, errors.getvalue())
 
+    def test_large_findings_only_normalize_the_packet_prefix_and_keep_full_omission_count(self):
+        import agent_review_findings as review
+
+        prefix = [{"id": f"F{i}", "file": "app.py", "claim": f"check {i}"} for i in range(50)]
+        raw = prefix + [{"id": "F0", "file": "outside.py", "claim": "excluded" * 600}] * 300
+        self.assertGreater(len(json.dumps(raw)), 1024 * 1024)
+        with patch.object(NativeProbe, "available", return_value=False), \
+                patch.object(NativeProbe, "request", return_value=None):
+            expected = ReviewPacket.build(self.root, ["app.py"], findings=raw, max_bytes=128000)
+        self.assertEqual(len(expected["findings"]), 50)
+        self.assertIn({"kind": "finding", "path": "", "reason": "finding_count_budget", "count": 300},
+                      expected["omissions"])
+        complete = {"findings": expected["findings"], "summary": expected["re_review"]}
+        for reply in (complete, None, dict(complete, findings=expected["findings"][:-1])):
+            requests = []
+            def respond(_, action, payload):
+                if action == "review-findings-normalize":
+                    requests.append(payload)
+                    return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(review, "_normalize", wraps=review._normalize) as replay,
+                  patch.object(review, "_project_packet_context", wraps=review._project_packet_context) as context):
+                actual = ReviewPacket.build(self.root, ["app.py"], findings=raw, max_bytes=128000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(requests[0]["raw_findings"], prefix)
+            self.assertEqual(requests[0]["packet_changed_paths"], ["app.py"])
+            self.assertNotIn("outside.py", requests[0]["source_snapshots"])
+            self.assertEqual(replay.call_count, 0 if reply is complete else 50)
+            self.assertEqual(context.called, reply is not complete)
+
     def test_findings_resolution_source_binding_and_cli_findings_file(self):
         app_head = git(self.root, "rev-parse", "HEAD:app.py")
         head_blob = subprocess.run(
