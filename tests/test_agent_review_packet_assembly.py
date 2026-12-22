@@ -125,6 +125,36 @@ class AssemblyTests(unittest.TestCase):
                 self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
                 self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
 
+    def test_large_packet_render_preserves_unicode_types_and_canonical_bytes(self):
+        packet = {"schema_version": 1, "z": "한😀" * 60000, "a": [{"q": True, "b": 42}]}
+        expected = json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+        self.assertGreater(len(json.dumps(packet)), 1024 * 1024)
+        for reply in ({"text": expected}, None, {"text": None}, {"text": "{\n?}\n"},
+                      {"text": expected.replace("true", "1")},
+                      {"text": expected.replace("42", "42.0")},
+                      {"text": expected.replace("한", "글", 1)}, {"text": expected, "other": True}):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[None, reply]) as probe,
+                  patch.object(json, "dumps", wraps=json.dumps) as fallback):
+                actual = ReviewPacket.render(packet)
+            self.assertEqual([call.args[1] for call in probe.call_args_list],
+                             ["render-packet", "render-packet-utf8"])
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertEqual(json.loads(base64.b64decode(payload["packet_b64"] + "==")), packet)
+            self.assertEqual(actual.encode(), expected.encode())
+            self.assertEqual(fallback.call_count, int(reply != {"text": expected}))
+
+    def test_render_skips_retries_for_small_sizing_and_unencodable_packets(self):
+        for fields in ({"z": "한"}, {"z": "한" * 180000, "packet_sha256": "0" * 64},
+                       {"z": "한" * 180000 + "\ud800"}, {"z": "😀" * 200000}):
+            packet = dict(schema_version=1, **fields)
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=None) as probe):
+                result = ReviewPacket.render(packet)
+            self.assertEqual(result, json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1) + "\n")
+            probe.assert_called_once_with("--review-packet-probe", "render-packet", packet)
+
     def test_pool_compaction_leaves_small_unencodable_and_over_budget_tables_alone(self):
         for pool in (["한"], ["한" * 180000, "\ud800"], ["😀" * 200000]):
             self.assertEqual(_compact_pool({"line_pool": pool}), {"line_pool": pool})

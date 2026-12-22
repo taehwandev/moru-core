@@ -565,9 +565,9 @@ class ReviewPacket:
         if not isinstance(packet, dict) or packet.get("schema_version") != _SCHEMA_VERSION:
             raise _PacketError("render expects a packet produced by ReviewPacket.build")
         if NativeProbe.available() and _native_renderable(packet):
-            reply = NativeProbe.request("--review-packet-probe", "render-packet", packet)
-            if reply is not None and isinstance(reply.get("text"), str):
-                return reply["text"]
+            rendered = _Assembly.render_native(packet)
+            if rendered is not None:
+                return rendered
         return json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1, allow_nan=False) + "\n"
 
 
