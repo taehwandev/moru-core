@@ -51,11 +51,25 @@ def _schema_masks(schemas):
         mask = 0
         for name in names:
             bit = keys.setdefault(name, len(keys))
-            if bit >= 64:  # A Rust u64 holds one schema. Keep wider tables intact.
+            if bit >= 64:  # One Rust u64 cannot describe this key space.
                 return None
             mask |= 1 << bit
         masks.append(mask)
     return {"keys":list(keys), "masks":masks}
+
+
+def _schema_rows(schemas, symbol_count):
+    """Keep every key code when a wide vocabulary makes bit masks impractical."""
+    width = max(1, ((symbol_count - 1).bit_length() + 7) // 8)
+    remaining = _MEMORY_PACKET_BYTES
+    rows = []
+    for names in schemas:
+        remaining -= (4 * width * len(names) + 2) // 3 + 4
+        if remaining < 0:
+            return None
+        raw = b"".join(code.to_bytes(width, "big") for code in names)
+        rows.append(base64.b64encode(raw).rstrip(b"=").decode("ascii"))
+    return {"width": width, "rows": rows}
 
 
 def _history_positions(records, packed_link):
@@ -87,7 +101,7 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
         entries = [packet["records"][first][3] for first in table]
         schema_bytes = len(json.dumps(entries)) - 2
         if sum(widths) * len(records) + len(json.dumps(dense)) + schema_bytes > _MEMORY_PACKET_BYTES:
-            compact = _schema_masks(entries)
+            compact = _schema_masks(entries) or _schema_rows(entries, symbol_count)
             if compact is not None and (size := len(json.dumps(compact)) - 2) < schema_bytes:
                 entries, schema_bytes = compact, size
     budget = _MEMORY_PACKET_BYTES - schema_bytes

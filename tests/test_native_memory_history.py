@@ -19,6 +19,57 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_sparse_schema_keys_keep_history_in_one_request_without_projecting_values(self):
+        marker = object()
+        rows = []
+        for i in range(26000):
+            row = dict(id=str(i), replaces=str(i-1), status="active", source="guide")
+            row[f"extra{i}"] = marker
+            if i % 2:
+                row["body"] = marker
+            rows.append(row)
+        random.Random(39).shuffle(rows)
+        expected = source._history_reference("9", rows)
+        positions = {row["id"]: i for i, row in enumerate(rows)}
+        indices = [positions[item["id"]] for item in expected]
+        fields = source._HISTORY_FIELDS
+        projection = [[i for i, key in enumerate(fields) if key in item] for item in expected]
+        reply = {"indices": indices, "fields": projection}
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows, 0)), \
+             patch.object(NativeProbe, "request", return_value=reply) as probe:
+            with patch.object(source, "_history_reference", side_effect=AssertionError("Python walk")):
+                result = source._history(Path("."), "9")
+            self.assertEqual(expected, result)
+            self.assertIs(marker, result[0]["body"])
+            self.assertEqual(list(expected[0]), list(result[0]))
+            probe.assert_called_once()
+            protocol, operation, packet = probe.call_args.args
+            self.assertEqual(("--memory-probe", "history"), (protocol, operation))
+            self.assertLessEqual(len(json.dumps(packet)), 1024 * 1024)
+            table = packet["schemas"]
+            self.assertEqual(2, table["width"])
+            self.assertEqual(len(rows), len(table["rows"]))
+            # Check the complete mapping, including unrequested fields on
+            # rows that never appear in the twenty-item result.
+            keys = dict(zip(fields, packet["fields"]))
+            width = packet["width"]
+            for i, row in enumerate(rows):
+                start = (4*i + 3) * width
+                slot = int(packet["columns"][start:start+width], 16)
+                raw = base64.b64decode(table["rows"][slot] + "==")
+                self.assertEqual(2 * len(row), len(raw))
+                for j, key in enumerate(row):
+                    code = int.from_bytes(raw[2*j:2*j+2], "big")
+                    self.assertEqual(keys.setdefault(key, code), code)
+            self.assertEqual(len(keys), len(set(keys.values())))
+            for bad in (None, dict(reply, fields=projection[::-1])):
+                probe.reset_mock()
+                probe.return_value = bad
+                with patch.object(source, "_history_reference", wraps=source._history_reference) as fallback:
+                    self.assertEqual(expected, source._history(Path("."), "9"))
+                fallback.assert_called_once()
+                probe.assert_called_once()
+
     def test_many_distinct_schemas_keep_native_walk_and_ordered_field_projection(self):
         marker = object()
         rows = []

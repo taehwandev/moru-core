@@ -17,6 +17,12 @@ struct Row<K> {
     replaced_by: K,
 }
 
+enum SchemaEncoding<'a> {
+    Inline,
+    Masks(&'a Value),
+    Binary(&'a Value),
+}
+
 pub(crate) struct MemoryHistory;
 
 impl MemoryHistory {
@@ -219,13 +225,16 @@ impl MemoryHistory {
         (valid_id && widths.iter().all(|&n| n <= limit)).then_some(widths)
     }
 
+    fn symbol(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b))
+    }
+
     fn dense_cells(row: &[u8], widths: &[usize; 4], binary: bool, bits: bool) -> Option<[u64; 4]> {
         let mut cells = [0; 4];
-        let number = |bytes: &[u8]| bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b));
         if bits {
             // At most eight bytes per row. Leave room for a full-width mask
             // and reject nonzero padding above the first symbol.
-            let mut value = u128::from(number(row));
+            let mut value = u128::from(Self::symbol(row));
             for (cell, &width) in cells.iter_mut().zip(widths).rev() {
                 *cell = (value & ((1u128 << width) - 1)) as u64;
                 value >>= width;
@@ -238,7 +247,7 @@ impl MemoryHistory {
                 let bytes = row.get(offset..offset + width)?;
                 offset += width;
                 *cell = if binary {
-                    number(bytes)
+                    Self::symbol(bytes)
                 } else {
                     u64::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok()?
                 };
@@ -277,6 +286,60 @@ impl MemoryHistory {
             .collect()
     }
 
+    // Preserve the full key space even when a mask would need more than
+    // 64 bits. Validate hidden rows too, but expand each selected schema
+    // only once, including when several chain members share a wide row.
+    fn binary_schemas(width: &Value, rows: &[Value], selected: &mut [usize]) -> Option<Vec<Value>> {
+        let width = usize::try_from(width.as_u64()?).ok()?;
+        if !(1..=8).contains(&width) {
+            return None;
+        }
+        let mut slots = HashMap::new();
+        for index in selected {
+            let next = slots.len();
+            *index = *slots.entry(*index).or_insert(next);
+        }
+        let mut expanded = vec![Value::Null; slots.len()];
+        for (slot, row) in rows.iter().enumerate() {
+            let bytes = MemoryJson::base64_bytes(row.as_str()?)?;
+            if bytes.is_empty() || bytes.len() % width != 0 {
+                return None;
+            }
+            let mut keys = bytes.chunks_exact(width);
+            if let Some(&index) = slots.get(&slot) {
+                // positions validates uniqueness and applies caller field order.
+                expanded[index] = Value::Array(keys.map(Self::symbol).map(Value::from).collect());
+            } else {
+                let mut seen = HashSet::with_capacity(keys.len());
+                if !keys.all(|key| seen.insert(key)) {
+                    return None;
+                }
+            }
+        }
+        Some(expanded)
+    }
+
+    fn schema_table(payload: &Value) -> Option<(&[Value], SchemaEncoding<'_>)> {
+        match (payload.get("fields"), payload.get("schemas")) {
+            (Some(_), Some(Value::Object(table))) if table.len() == 2 => {
+                if let Some(width) = table.get("width") {
+                    Some((
+                        table.get("rows")?.as_array()?,
+                        SchemaEncoding::Binary(width),
+                    ))
+                } else {
+                    Some((
+                        table.get("masks")?.as_array()?,
+                        SchemaEncoding::Masks(table.get("keys")?),
+                    ))
+                }
+            }
+            (Some(_), Some(table)) => Some((table.as_array()?, SchemaEncoding::Inline)),
+            (None, None) => Some((&[], SchemaEncoding::Inline)),
+            _ => None,
+        }
+    }
+
     fn dense(payload: &Value) -> Option<Value> {
         let fields = payload.get("fields");
         let text = payload.get("columns")?.as_str()?;
@@ -304,14 +367,7 @@ impl MemoryHistory {
         {
             return None;
         }
-        let (schemas, keys): (&[Value], _) = match (fields, payload.get("schemas")) {
-            (Some(_), Some(Value::Object(table))) if table.len() == 2 => {
-                (table.get("masks")?.as_array()?, Some(table.get("keys")?))
-            }
-            (Some(_), Some(table)) => (table.as_array()?, None),
-            (None, None) => (&[], None),
-            _ => return None,
-        };
+        let (schemas, encoding) = Self::schema_table(payload)?;
         let widths = Self::dense_widths(
             payload.get("width")?,
             fields.map(|_| schemas.len()),
@@ -376,12 +432,17 @@ impl MemoryHistory {
                 .map(|&i| schema_at(cells(bytes.get(i * stride..(i + 1) * stride)?)?[3]))
                 .collect::<Option<Vec<_>>>()?;
             let expanded;
-            let schemas = if let Some(names) = keys {
-                expanded = Self::selected_schemas(names, schemas, &selected)?;
-                selected = (0..expanded.len()).collect();
-                expanded.as_slice()
-            } else {
-                schemas
+            let schemas = match encoding {
+                SchemaEncoding::Inline => schemas,
+                SchemaEncoding::Binary(width) => {
+                    expanded = Self::binary_schemas(width, schemas, &mut selected)?;
+                    expanded.as_slice()
+                }
+                SchemaEncoding::Masks(names) => {
+                    expanded = Self::selected_schemas(names, schemas, &selected)?;
+                    selected = (0..expanded.len()).collect();
+                    expanded.as_slice()
+                }
             };
             result["fields"] = Self::positions(
                 schemas.len(),
