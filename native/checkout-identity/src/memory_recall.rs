@@ -196,6 +196,41 @@ impl MemoryRecall {
         (seen * 8 == pool.len()).then_some(stream)
     }
 
+    // Each byte names a tuple of non-id slots in first-appearance order.
+    // Verify the dictionary and bound the expansion before cloning any row.
+    fn restore_slot_rows(encoded: &Value, rows: &mut Vec<Value>, width: usize) -> Option<()> {
+        if encoded.as_object()?.len() != 2 || rows.is_empty() || rows.len() > 256 {
+            return None;
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let cells = row.as_array()?;
+            if cells.len() != width || !cells.iter().all(Value::is_u64) || rows[..i].contains(row) {
+                return None;
+            }
+        }
+        let bytes = Self::identifier_stream(encoded.get("ids")?)?;
+        let slots = MemoryJson::base64_bytes(encoded.get("slots")?.as_str()?)?;
+        if slots.len() <= rows.len() || slots.len() > bytes.len() / 9 {
+            return None;
+        }
+        let mut seen = 0;
+        let mut expanded = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let index = usize::from(slot);
+            if index > seen {
+                return None;
+            }
+            seen = seen.max(index + 1);
+            expanded.push(rows.get(index)?.clone());
+        }
+        if seen != rows.len() {
+            return None;
+        }
+        Self::restore_stream(&bytes, &mut expanded)?;
+        *rows = expanded;
+        Some(())
+    }
+
     // Runs cover profile and optional lexical/detail slots only. Every
     // expanded position must still consume one complete identifier and link.
     pub(super) fn restore_ranked_identifiers(
@@ -203,6 +238,9 @@ impl MemoryRecall {
         rows: &mut Vec<Value>,
         width: usize,
     ) -> Option<()> {
+        if encoded.get("slots").is_some() {
+            return Self::restore_slot_rows(encoded, rows, width);
+        }
         let Some(runs) = encoded.get("runs") else {
             return Self::restore_identifiers(encoded, rows);
         };
@@ -718,6 +756,37 @@ fn chunk_order_uses_unicode_text_and_preserves_duplicate_links() {
     assert_eq!(run(&query), Some(json!({"indices":[2,1,4,0]})));
     query["id_bytes"] = json!("");
     assert!(run(&query).is_none());
+}
+
+#[test]
+fn interleaved_slots_keep_distinct_links_and_reject_partial_dictionaries() {
+    // Original statuses: active, active, active, retired, active, retired.
+    let ids = json!({"pool":"AAAAAAAAAAAAAAAAAAAADwAAAAAAAAAHAAAAAAAAAAo",
+                     "refs":"AAEAAAACAAEAAgAAAAEAAAADAAAABAAD"});
+    let query = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],"id_bytes":{"ids":ids,"slots":"AAAAAQAB"},
+        "records":[[0],[1]]});
+    let run = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    for (path, bad) in [
+        ("/id_bytes/slots", json!("AAAAAAAA")),
+        ("/id_bytes/slots", json!("AQAAAAAB")),
+        ("/id_bytes/slots", json!("AAAAAgAB")),
+        ("/id_bytes/slots", json!("AAAAAQA")),
+        ("/id_bytes/slots", json!("AAAAAQABAA")),
+        ("/id_bytes/slots", json!(false)),
+        ("/records/1", json!([0])),
+        ("/records/1", json!([true])),
+        ("/records/0", json!([0, 1])),
+    ] {
+        let mut bad_query = query.clone();
+        *bad_query.pointer_mut(path).unwrap() = bad;
+        assert!(run(&bad_query).is_none(), "{path}");
+    }
+    let mut crossed = query;
+    crossed["id_bytes"]["runs"] = json!([3, 3]);
+    assert!(run(&crossed).is_none());
 }
 
 #[test]

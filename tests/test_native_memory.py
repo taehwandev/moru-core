@@ -16,6 +16,78 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_slot_dictionary_never_wraps_or_drops_positions(self):
+        import base64
+        from support import native_memory as owner
+
+        for size in (256, 257):
+            cells = [[i, 0] for i in range(size)] * 2
+            packet = {"records":cells, "id_bytes":"original"}
+            if size == 257:
+                self.assertFalse(owner._share_ranked_runs(packet))
+                self.assertEqual({"records":cells, "id_bytes":"original"}, packet)
+                continue
+            self.assertTrue(owner._share_ranked_runs(packet))
+            self.assertEqual("original", packet["id_bytes"]["ids"])
+            slots = base64.b64decode(packet["id_bytes"]["slots"]+"==")
+            self.assertEqual(cells, [packet["records"][i] for i in slots])
+
+    def test_interleaved_profiles_keep_every_identifier_and_preserve_all_callers(self):
+        import base64
+        import struct
+        from support import native_memory_analysis as analysis
+        from support import native_memory_consolidation as groups
+        from support.native_probe_transport import NativeProbe
+
+        count = 51000
+        today = date(2026, 12, 22)
+        binding = {"question":"Q", "context":"C"}
+        rows = [dict(id=f"{i:016x}", replaces=f"{i-1:016x}" if i else None, scope="task",
+                     status="active" if i%2 else "pending", body="retry", source="guide",
+                     review_on="2099-01-01", analysis=binding if i%2 else None) for i in range(count)]
+        for row in rows[::2]:
+            del row["analysis"]
+        selected = source._recall_reference("task", today, rows, "retry")
+        self.assertEqual([rows[-1]], selected)
+        lines = source._recall_lines_reference(Path("."), "task", records=rows, _selected=selected)
+        item, size = source._analysis_output_reference(rows[-1])
+        span = {"first":0, "last":count-1}
+        report = {"positions":[span, [], [], [span], [span], [[i,[i+1]] for i in range(count-1)]]}
+        self.assertLess(len(json.dumps(report, separators=(",",":"))), 1024*1024-64)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(analysis, "_encode_ordered_ids", side_effect=AssertionError("analysis sort")), \
+             patch.object(groups, "_encode_ordered_ids", side_effect=AssertionError("report sort")), \
+             patch.object(NativeProbe, "request") as probe:
+            probe.return_value = {"indices":[count-1]}
+            for query in ("", "retry"):
+                self.assertEqual(selected, NativeMemory.recall("task", today, rows, query, "", ()))
+            probe.return_value = {"candidates":[count-1], "parent_indices":[count-2]}
+            self.assertEqual(lines, source.recall_lines(Path("."), "task", request="retry", records=rows))
+            probe.return_value = {"indices":[count-1], "plans":[[size, list(item)[:-1]]]}
+            output = []
+            self.assertEqual((selected, True), analysis.NativeMemoryAnalysis.shortlist(
+                "task", today, rows, binding, output_rows=output))
+            self.assertEqual((item, size), (output[0]["item"], output[0]["size"]))
+            probe.return_value = report
+            plan, attempted = groups.NativeMemoryConsolidation.report_plan(
+                rows, today, 14, source.RECALLABLE_STATUSES, render_dates=True)
+            self.assertTrue(attempted)
+            self.assertEqual(rows, plan[0][0])
+            self.assertEqual(count-1, len(plan[1][1]))
+            self.assertEqual(["recall", "recall", "recall-context", "analysis-recall", "report-text-groups"],
+                             [c.args[1] for c in probe.call_args_list])
+            for call in probe.call_args_list:
+                packet = call.args[2]
+                self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+                request = packet.get("ranking", packet)
+                self.assertEqual([0,1], [row[0] for row in request["records"]])
+                column = request["id_bytes"]
+                column = column.get("active", column)
+                self.assertEqual(bytes([0,1]) * (count//2), base64.b64decode(column["slots"]+"=="))
+                refs = base64.b64decode(column["ids"]["refs"]+"==")
+                self.assertEqual([(i+1,i) for i in range(count)], list(struct.iter_unpack(">HH", refs)))
+
     def test_long_chain_shares_metadata_without_skipping_an_id_or_sorting_in_python(self):
         import base64
         import struct

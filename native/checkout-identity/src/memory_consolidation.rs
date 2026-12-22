@@ -157,7 +157,7 @@ impl MemoryConsolidation {
     fn report_runs(mut rows: Vec<Value>, data: &Value) -> Option<Vec<Value>> {
         let active = data.get("active")?;
         let inactive = data.get("inactive")?.as_array()?;
-        if data.as_object()?.len() != 2 || !active.get("runs")?.is_array() {
+        if data.as_object()?.len() != 2 || active.get("ids").is_none() {
             return None;
         }
         MemoryRecall::restore_ranked_identifiers(active, &mut rows, 3)?;
