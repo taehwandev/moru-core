@@ -414,14 +414,60 @@ def _bind_exclusions(lines, excluded, slots):
     return bound + lines[end:]
 
 
+def _variable_preview(tokens):
+    data = tokens.get("variables") if type(tokens) is dict else None
+    if type(data) is not dict:
+        return None
+    groups, variables = data.get("collections", []), data.get("variables")
+    if (type(groups) is not list or type(variables) is not list
+            or not 60 < len(variables) <= 32000 - len(groups)):
+        return None
+    collections = []
+    for group in groups:
+        if type(group) is not dict or type(group.get("id", "")) is not str:
+            return None
+        collections.append({"id": group.get("id", ""), "name": group.get("name", "")})
+    rows = []
+    for var in variables[:60]:
+        if type(var) is not dict or type(var.get("name")) is not str or type(var.get("collectionId", "")) is not str:
+            return None
+        modes = var.get("valuesByMode", {})
+        if type(modes) is not dict:
+            return None
+        # Insertion order selects the displayed value, even if it is false or null.
+        first = dict([next(iter(modes.items()))]) if modes else {}
+        rows.append({"name": var["name"], "collectionId": var.get("collectionId", ""),
+                     "resolvedType": var.get("resolvedType", ""), "valuesByMode": first})
+    return len(variables), {"collections": collections, "variables": rows}
+
+
+def _matches_variable_preview(lines, preview):
+    total, data = preview
+    title = "## Design Tokens — Variables"
+    if lines.count(title) != 1:
+        return False
+    start = lines.index(title) + 2
+    end = start + len(data["variables"])
+    if lines[end:end + 3] != [f"- ... and {total - 60} more (see raw/variables.json)",
+                              "", "## Referenced Color Styles (from node payload)"]:
+        return False
+    names = {row["id"]: row["name"] for row in data["collections"]}
+    for line, var in zip(lines[start:end], data["variables"]):
+        name = f"{names.get(var['collectionId'], '')}/{var['name']}"
+        if not line.startswith(f"- `{name}` ({var['resolvedType']}) = "):
+            return False
+    return True
+
+
 def _dense_sections(summary):
-    """Project only display operands when the layout alone exhausts the JSON visit budget."""
+    """Project display operands when layout or variable data dominates a report."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
         return {}
-    nodes = summary.get("layoutNodes")
-    if (type(nodes) is not list or not 120 < len(nodes) <= 32000
+    preview = _variable_preview(summary.get("designTokens"))
+    nodes = summary.get("layoutNodes", [])
+    if (type(nodes) is not list or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes)
-            or sum(1 + 2 * len(node) for node in nodes) <= 32000
+            or (preview is None and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
             or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
         return {}
     from figma_summary_validate import _probe
@@ -452,6 +498,9 @@ def _dense_sections(summary):
                 return {}
             view[key] = summary[key][:limit]
     packet = {"markdown_view": view, "visibility": flags, "samples": samples}
+    if preview is not None:
+        packet["variable_total"], data = preview
+        view["designTokens"] = dict(view["designTokens"], variables=data)
     slots = _exclusion_slots(view.get("implementationInventory"))
     if slots is not None:
         del view["implementationInventory"]
@@ -461,7 +510,14 @@ def _dense_sections(summary):
     if (type(positions) is not list or any(type(i) is not int for i in positions)
             or positions != list(map(int, samples))):
         return {}
+    if preview is not None:
+        total = receipt.get("variable_total")
+        if type(total) is not int or total != preview[0]:
+            return {}
+        receipt = {k: v for k, v in receipt.items() if k != "variable_total"}
     sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    if preview is not None and "tokens" in sections and not _matches_variable_preview(sections["tokens"], preview):
+        del sections["tokens"]
     if slots is not None and "overview" in sections:
         overview = _bind_exclusions(sections.pop("overview"), summary["implementationInventory"]["excludedNodes"], slots)
         if overview is not None:

@@ -100,11 +100,16 @@ fn project(input: &PythonValue) -> Option<Value> {
     }}))
 }
 
-fn markdown_sections(receipt: &mut Value, summary: &PythonValue, warnings: &[String]) {
+fn markdown_sections(
+    receipt: &mut Value,
+    summary: &PythonValue,
+    warnings: &[String],
+    variable_total: Option<usize>,
+) {
     if let Some(lines) = markdown_overview::render(summary) {
         receipt["markdown_overview"] = json!(lines);
     }
-    for (key, lines) in markdown_tokens::render(summary, warnings) {
+    for (key, lines) in markdown_tokens::render(summary, warnings, variable_total) {
         if let Some(lines) = lines {
             receipt[key] = json!(lines);
         }
@@ -153,9 +158,32 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
     let flags = input.get("visibility")?.as_str()?;
     let samples = input.get("samples")?.as_object()?;
     let exclusions = input.get("exclusions");
-    if input.as_object()?.len() != 3 + usize::from(exclusions.is_some())
+    let variable_total = match input.get("variable_total") {
+        Some(count) => {
+            let count = usize::try_from(scalar(count)?.as_u64()?).ok()?;
+            let data = view.get("designTokens")?.get("variables")?;
+            let groups = data.get("collections")?.as_array()?;
+            let rows = data.get("variables")?.as_array()?;
+            if !(61..=32000).contains(&count)
+                || groups.len() > 32000 - count
+                || rows.len() != 60
+                || rows.iter().any(|row| {
+                    row.get("valuesByMode")
+                        .and_then(PythonValue::as_object)
+                        .is_none_or(|m| m.len() > 1)
+                })
+            {
+                return None;
+            }
+            Some(count)
+        }
+        None => None,
+    };
+    if input.as_object()?.len()
+        != 3 + usize::from(exclusions.is_some()) + usize::from(variable_total.is_some())
         || view.get("layoutNodes").is_some()
-        || !(1..=32000).contains(&flags.len())
+        || flags.len() > 32000
+        || (flags.is_empty() && variable_total.is_none())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
     {
         return None;
@@ -184,12 +212,15 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
             exclusion_inventory(packet)?,
         );
     }
-    let mut result = markdown_only(&PythonValue::Object(view))?;
+    let mut result = markdown_only(&PythonValue::Object(view), variable_total)?;
+    if let Some(count) = variable_total {
+        result["variable_total"] = json!(count);
+    }
     result["layout_rows"] = json!(positions);
     Some(result)
 }
 
-fn markdown_only(summary: &PythonValue) -> Option<Value> {
+fn markdown_only(summary: &PythonValue, variable_total: Option<usize>) -> Option<Value> {
     let warnings = summary
         .get("warnings")?
         .as_array()?
@@ -197,7 +228,7 @@ fn markdown_only(summary: &PythonValue) -> Option<Value> {
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
     let mut receipt = json!({});
-    markdown_sections(&mut receipt, summary, &warnings);
+    markdown_sections(&mut receipt, summary, &warnings, variable_total);
     Some(receipt)
 }
 
@@ -210,7 +241,7 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         return markdown_view(&input);
     }
     if validate_summary && matches!(input.get("markdown_only"), Some(PythonValue::Bool(true))) {
-        return markdown_only(input.get("summary")?);
+        return markdown_only(input.get("summary")?, None);
     }
     let mut receipt = project(&input)?;
     if !validate_summary {
@@ -236,7 +267,7 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
             false
         )?);
         receipt["manifest_json"] = json!(PythonJson::render(&manifest, true, false)?);
-        markdown_sections(&mut receipt, input.get("summary")?, &warnings);
+        markdown_sections(&mut receipt, input.get("summary")?, &warnings, None);
     }
     receipt
         .as_object_mut()?
@@ -271,6 +302,36 @@ fn dense_visibility_reuses_the_literal_gate_and_bounds_reason_expansion() {
     input["exclusions"] = json!([0, [1]]);
     input["markdown_view"]["implementationInventory"] = json!({});
     assert!(prepare(&input.to_string(), true).is_none());
+}
+
+#[test]
+fn variable_preview_reports_the_full_count_without_materializing_the_hidden_tail() {
+    let row = json!({"name":"v","collectionId":"c","valuesByMode":{"z":{"alias":"b","resolvedHex":"#0000FF"}}});
+    let data = json!({"collections":[{"id":"c","name":"old"},{"id":"c","name":"new"}],
+        "variables":vec![row.clone();60]});
+    let mut packet = json!({"markdown_view":{"warnings":[],"designTokens":{"variables":data}},
+        "visibility":"","samples":{},"variable_total":6000});
+    let result = prepare(&packet.to_string(), true).unwrap();
+    assert_eq!(result["variable_total"], 6000);
+    let lines = result["markdown_tokens"].as_array().unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.as_str() == Some("- `new/v` () = -> b = #0000FF"))
+            .count(),
+        60
+    );
+    assert!(lines.contains(&json!("- ... and 5940 more (see raw/variables.json)")));
+    for bad in [json!(true), json!(60), json!(31999), json!(-1)] {
+        packet["variable_total"] = bad;
+        assert!(prepare(&packet.to_string(), true).is_none());
+    }
+    packet["variable_total"] = json!(61);
+    let rows = &mut packet["markdown_view"]["designTokens"]["variables"]["variables"];
+    rows[0]["valuesByMode"]["second"] = json!(1);
+    assert!(prepare(&packet.to_string(), true).is_none());
+    packet["markdown_view"]["designTokens"]["variables"]["variables"] = json!(vec![row; 59]);
+    assert!(prepare(&packet.to_string(), true).is_none());
 }
 
 #[test]

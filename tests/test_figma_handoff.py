@@ -29,6 +29,69 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_variable_preview_preserves_first_modes_and_total_without_layout_pressure(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        groups = [dict(id="c", name="earlier", modes=["hidden"]), dict(id="c", name="색상")]
+        variables = [dict(name=f"token-{i}", collectionId="c", resolvedType="COLOR",
+                          valuesByMode={"z": {"alias": "b", "aliasName": "색상/파랑", "resolvedHex": "#0000FF"},
+                                        "a": "hidden"}) for i in range(6000)]
+        variables[1]["valuesByMode"] = {"z": False}
+        variables[2]["valuesByMode"] = {}
+        variables[60] = None  # The reference only reads the first sixty.
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"),
+                       screens=[], flowEdges=[], layoutMetrics={}, colors=[], textStyles=[],
+                       layoutNodes=[], assetCandidates=[], warnings=[], designTokens={
+                           "variables": dict(collections=groups, variables=variables)})
+        self.assertIsNone(_summary_text(summary))
+        sections = {"markdown_" + k: getattr(md, "_markdown_" + k + "_reference")(summary)
+                    for k in ("overview", "tokens", "candidates", "layout")}
+        expected = "\n".join(line for part in sections.values() for line in part) + "\n"
+        self.assertIn("색상/token-0", expected)
+        self.assertIn("-> 색상/파랑 = #0000FF", expected)
+        self.assertIn("5940 more", expected)
+        receipt = dict(sections, layout_rows=[], variable_total=6000)
+        token_reference = md._markdown_tokens_reference
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            data = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(data["variable_total"], 6000)
+            self.assertEqual(data["visibility"], "")
+            self.assertNotIn("hidden", str(data))
+            self.assertNotIn("token-60", str(data))
+            view = data["markdown_view"]
+            rows = view["designTokens"]["variables"]["variables"]
+            self.assertEqual(len(rows), 60)
+            self.assertEqual(list(rows[0]["valuesByMode"]), ["z"])
+            self.assertEqual(rows[1]["valuesByMode"], {"z": False})
+            rows.extend([None] * (data["variable_total"] - 60))
+            self.assertEqual(token_reference(view), sections["markdown_tokens"])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            for check in (md.render_markdown, md._render_sections):
+                with patch.object(md, "_markdown_layout_reference", side_effect=AssertionError("Python report")), \
+                     patch.object(md, "_markdown_tokens_reference", side_effect=AssertionError("Python variable")):
+                    self.assertEqual(check(summary), expected)
+            self.assertEqual(run.call_count, 2)
+        stale = [line.replace("5940 more", "12 more") for line in sections["markdown_tokens"]]
+        reordered = [line.replace("token-0", "token-1") for line in sections["markdown_tokens"]]
+        for bad in (dict(receipt, variable_total=True), dict(receipt, variable_total=5999),
+                    dict(receipt, markdown_tokens=reordered),
+                    dict(receipt, markdown_tokens=stale), dict(receipt, markdown_tokens=stale[:20])):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=bad):
+                self.assertEqual(md._render_sections(summary), expected)
+        variables[59]["valuesByMode"] = ["invalid"]
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), self.assertRaises(AttributeError):
+            md._render_sections(summary)
+
     def test_exclusion_inventory_binds_all_reasons_without_sending_hidden_text(self):
         import subprocess
         from unittest.mock import patch

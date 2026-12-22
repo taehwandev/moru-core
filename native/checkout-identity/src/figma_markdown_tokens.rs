@@ -185,7 +185,7 @@ fn variable_value(v: &Value) -> String {
     }
     s(v)
 }
-fn variables(data: &Value) -> Option<Vec<String>> {
+fn variables(data: &Value, total: Option<usize>) -> Option<Vec<String>> {
     let mut collections = std::collections::HashMap::new();
     for c in arr(data, "collections")? {
         c.as_object()?;
@@ -213,10 +213,11 @@ fn variables(data: &Value) -> Option<Vec<String>> {
             field(v, "resolvedType")
         ));
     }
-    if vars.len() > 60 {
+    let total = total.unwrap_or(vars.len());
+    if total > 60 {
         rows.push(format!(
             "- ... and {} more (see raw/variables.json)",
-            vars.len() - 60
+            total - 60
         ))
     }
     Some(rows)
@@ -229,15 +230,16 @@ mod layout;
 pub(super) fn render(
     summary: &Value,
     warnings: &[String],
+    variable_total: Option<usize>,
 ) -> [(&'static str, Option<Vec<String>>); 3] {
     [
-        ("markdown_tokens", token_lines(summary)),
+        ("markdown_tokens", token_lines(summary, variable_total)),
         ("markdown_candidates", candidates::render(summary)),
         ("markdown_layout", layout::render(summary, warnings)),
     ]
 }
 
-fn token_lines(summary: &Value) -> Option<Vec<String>> {
+fn token_lines(summary: &Value, variable_total: Option<usize>) -> Option<Vec<String>> {
     let mut lines = Vec::new();
     let tokens = obj(summary, "designTokens")?;
     for (key, title) in [
@@ -250,7 +252,7 @@ fn token_lines(summary: &Value) -> Option<Vec<String>> {
     section(
         &mut lines,
         "Design Tokens — Variables",
-        variables(obj(tokens, "variables")?)?,
+        variables(obj(tokens, "variables")?, variable_total)?,
     );
     let refs = obj(summary, "referencedStyles")?;
     for (key, title) in [
