@@ -119,26 +119,46 @@ fn markdown_sections(
 }
 
 fn exclusion_inventory(packet: &PythonValue) -> Option<PythonValue> {
-    let [rendered, widths] = packet.as_array()?.as_slice() else {
+    let [rendered, widths, tail @ ..] = packet.as_array()?.as_slice() else {
         return None;
     };
     let count = usize::try_from(scalar(rendered)?.as_u64()?).ok()?;
     let widths = widths.as_array()?;
-    let mut remaining = 32000usize.checked_sub(count)?.checked_sub(widths.len())?;
-    if widths.is_empty() {
+    let copies = match tail {
+        [] => None,
+        [values] if values.as_array()?.len() == widths.len() => Some(values.as_array()?),
+        _ => return None,
+    };
+    let mut remaining = 32000usize.checked_sub(count)?;
+    if widths.is_empty() || widths.len() > remaining {
         return None;
     }
+    let mut total = 0usize;
+    let mut seen = std::collections::HashSet::new();
     // Reuse the literal visibility renderer, including its empty-reason
     // default. Only the length of the rendered ID list is ever displayed.
     let slot = PythonValue::String("\0".into());
     let mut nodes = Vec::with_capacity(widths.len());
-    for width in widths {
+    for (index, width) in widths.iter().enumerate() {
         let width = scalar(width)?.as_i64()?;
+        let repeats = match copies {
+            Some(values) => {
+                let n = usize::try_from(scalar(values.get(index)?)?.as_u64()?).ok()?;
+                if n == 0 || !seen.insert(width) {
+                    return None;
+                }
+                n
+            }
+            None => 1,
+        };
         let (length, value) = match width {
             -1 => (1, PythonValue::String(String::new())),
             n => (usize::try_from(n).ok()?, slot.clone()),
         };
-        remaining = remaining.checked_sub(length)?;
+        // Charge the full inventory, even when only one Markdown template
+        // per distinct reason count will cross the process boundary.
+        remaining = remaining.checked_sub(length.checked_add(1)?.checked_mul(repeats)?)?;
+        total += repeats;
         let mut row = Object::new();
         for field in ["id", "name", "type"] {
             row.insert(field.into(), slot.clone());
@@ -152,6 +172,10 @@ fn exclusion_inventory(packet: &PythonValue) -> Option<PythonValue> {
         PythonValue::Array(vec![PythonValue::Null; count]),
     );
     inventory.insert("excludedNodes".into(), PythonValue::Array(nodes));
+    inventory.insert(
+        "excludedTotal".into(),
+        PythonValue::String(total.to_string()),
+    );
     Some(PythonValue::Object(inventory))
 }
 
@@ -291,6 +315,7 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
             && prototype.is_none()
             && styles.is_none()
             && screens.is_none()
+            && exclusions.is_none()
             && display.is_none())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
     {
@@ -688,6 +713,39 @@ fn dense_visibility_reuses_the_literal_gate_and_bounds_reason_expansion() {
     input["exclusions"] = json!([0, [1]]);
     input["markdown_view"]["implementationInventory"] = json!({});
     assert!(prepare(&input.to_string(), true).is_none());
+}
+
+#[test]
+fn exclusion_templates_charge_reasons_for_every_copy_and_report_the_true_count() {
+    let mut packet = json!({"markdown_view":{"meta":{"fileKey":"k","startNodeId":"a","generatedAt":"t"},
+        "warnings":[], "screens":[], "flowEdges":[]},"visibility":"","samples":{},
+        "exclusions":[3992,[0,-1,1,2],[27994,2,2,2]]});
+    let result = prepare(&packet.to_string(), true).unwrap();
+    let lines = result["markdown_overview"].as_array().unwrap();
+    let first = lines
+        .iter()
+        .position(|s| s == "## Do Not Implement — Excluded Nodes")
+        .unwrap()
+        + 2;
+    assert!(lines[first - 5]
+        .as_str()
+        .unwrap()
+        .contains("the 28000 nodes"));
+    assert_eq!(lines[first], lines[first + 1]);
+    assert_eq!(lines[first + 3], "- `\0` \0 (\0) — \0, \0");
+    assert_eq!(lines[first + 5], "## Prototype Flow Edges");
+    for bad in [
+        json!([3993, [0, -1, 1, 2], [27994, 2, 2, 2]]),
+        json!([0, [1], [16001]]),
+        json!([0, [1], [0]]),
+        json!([0, [1], [true]]),
+        json!([0, [1, 1], [3, 2]]),
+        json!([0, [-1], [16000, 0]]),
+        json!([0, [1], [-1]]),
+    ] {
+        packet["exclusions"] = bad;
+        assert!(prepare(&packet.to_string(), true).is_none());
+    }
 }
 
 #[test]

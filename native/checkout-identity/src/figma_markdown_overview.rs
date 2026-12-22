@@ -86,16 +86,25 @@ fn screen_rows(summary: &Value, groups: Option<&Value>) -> Option<Vec<String>> {
     }
     (suffixes.len() == shapes.len()).then_some(result)
 }
-fn visibility(lines: &mut Vec<String>, summary: &Value) -> Option<()> {
+fn visibility(lines: &mut Vec<String>, summary: &Value, projected: bool) -> Option<()> {
     let inventory = &summary["implementationInventory"];
     if !inventory.is_object() {
         section(lines,"Implementation Visibility Gate",Vec::new(),"- Legacy summary without an implementation inventory. Resolve node and ancestor visibility from `layoutNodes` and the rendered frame before implementation.");
         return Some(());
     }
     let excluded = list(inventory, "excludedNodes")?;
+    let total = if projected {
+        inventory
+            .get("excludedTotal")?
+            .as_str()?
+            .parse::<usize>()
+            .ok()?
+    } else {
+        excluded.len()
+    };
     section(lines,"Implementation Visibility Gate",vec![
         format!("- Implement only the {} nodes in `implementationInventory.renderedNodeIds`.",list(inventory,"renderedNodeIds")?.len()),
-        format!("- Do not implement the {} nodes listed under `excludedNodes`, including their controls, callbacks, actions, assets, or styles.",excluded.len()),
+        format!("- Do not implement the {total} nodes listed under `excludedNodes`, including their controls, callbacks, actions, assets, or styles."),
         "- A listed component or raw layout node is not implementation evidence unless it is effectively visible in the rendered state.".into(),
     ],"- None");
     let mut rows = Vec::new();
@@ -247,7 +256,11 @@ pub(super) fn render(summary: &Value, projection: Option<&Value>) -> Option<Vec<
         screen_rows(summary, screens)?,
         "- None",
     );
-    visibility(&mut lines, summary)?;
+    visibility(
+        &mut lines,
+        summary,
+        projection.is_some_and(|p| p.get("exclusions").is_some()),
+    )?;
     let interactions = list(summary, "flowInteractions")?;
     let (edges, total) = prototype_rows(summary, interactions.len(), prototype)?;
     section(&mut lines,"Prototype Flow Edges",edges,"- No prototype transition was found in the Figma JSON. The prototype may have no connection or the API payload may not include it.");

@@ -29,6 +29,72 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_exclusion_groups_charge_every_hidden_node_and_preserve_local_order(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        reasons = [[], [""], ["private-why"], ["", ""]]
+        hidden = [dict(id=f"private-{i}", name="숨김\0{}", type="FRAME", reasons=[])
+                  for i in range(28000)]
+        for i in range(1, 4):
+            hidden[i]["reasons"] = reasons[i]
+            hidden[-i]["reasons"] = reasons[i]
+        visible = ["local"] * 3992
+        inventory = dict(renderedNodeIds=visible, excludedNodes=hidden)
+        summary = dict(meta=dict(fileKey="k", startNodeId="a", generatedAt="t"),
+                       screens=[], flowEdges=[], layoutMetrics={}, assetCandidates=[], colors=[], textStyles=[],
+                       warnings=[], implementationInventory=inventory)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = render_markdown(summary)
+        templates = [dict(id="\0", name="\0", type="\0", reasons=values)
+                     for values in ([], [""], ["\0"], ["\0", "\0"])]
+        sample = dict(summary, implementationInventory=dict(inventory, excludedNodes=templates))
+        lines = md._markdown_overview_reference(sample)
+        start = lines.index("## Implementation Visibility Gate") + 3
+        lines[start] = lines[start].replace("the 4 nodes", "the 28000 nodes")
+        first = lines.index("## Do Not Implement — Excluded Nodes") + 2
+        self.assertGreater(len(json.dumps([lines[first]] * len(hidden))), 1024 * 1024)
+        receipt = dict(layout_rows=[], markdown_overview=lines, markdown_layout=md._markdown_layout_reference(summary))
+
+        def reply(command, **kwargs):
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private-", text)
+            self.assertNotIn("local", text)
+            packet = json.loads(text)
+            self.assertEqual(packet["exclusions"], [3992, [0, -1, 1, 2], [27994, 2, 2, 2]])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_format_excluded_node", side_effect=AssertionError("Python inventory")):
+            self.assertTrue(render_markdown(summary) == expected)
+            self.assertTrue(md._render_sections(summary) == expected)
+            self.assertEqual(run.call_count, 2)
+        for stale in (lines[:first] + lines[first + 1:], lines[:start] + ["wrong total"] + lines[start+1:],
+                      lines[:first + 2] + [lines[first]] + lines[first + 3:]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=dict(receipt, markdown_overview=stale)):
+                self.assertTrue(md._render_sections(summary) == expected)
+
+    def test_exclusion_group_budget_rejects_the_first_excess_reason(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        inventory = dict(excludedNodes=[dict(id="hidden", reasons=["one"])] * 16000, renderedNodeIds=[])
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            data = dict(implementationInventory=inventory, layoutMetrics={})
+            self.assertEqual(md._dense_sections(data), {})
+            self.assertEqual(send.call_args.args[1]["exclusions"], [0, [1], [16000]])
+            inventory["excludedNodes"][-1] = dict(reasons=["one", "extra"])
+            self.assertEqual(md._dense_sections(data), {})
+            inventory["excludedNodes"][-1] = dict(reasons=[False])
+            self.assertEqual(md._dense_sections(data), {})
+            send.assert_called_once()
+
     def test_candidate_report_bounds_visible_rows_without_layout_pressure(self):
         import subprocess
         from unittest.mock import patch

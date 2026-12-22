@@ -395,25 +395,48 @@ def _exclusion_slots(inventory):
     return [len(rendered), widths] if visits > 32000 else None
 
 
-def _bind_exclusions(lines, excluded, slots):
+def _exclusion_template(width):
+    reasons = ", ".join(["\0"] * width) if width > 0 else "reason unavailable"
+    return "- `\0` \0 (\0) — " + reasons
+
+
+def _exclusion_packet(slots, has_layout):
+    rendered, widths = slots
+    counts = {}
+    for width in widths:
+        counts[width] = counts.get(width, 0) + 1
+    # Keep fitting legacy packets. Each NUL occupies six JSON bytes.
+    if has_layout:
+        size = 0
+        for width, count in counts.items():
+            line = _exclusion_template(width)
+            size += count * (len(line.encode()) + 5 * line.count("\0") + 3)
+        if size <= 1024 * 1024:
+            return slots
+    return [rendered, list(counts), list(counts.values())]
+
+
+def _bind_exclusions(lines, excluded, slots, packet):
     title = "## Implementation Visibility Gate"
     if lines.count(title) != 1:
         return None
     start = lines.index(title) - 1
     header = _visibility_policy(slots[0], len(excluded)) + ["", "## Do Not Implement — Excluded Nodes", ""]
     first = start + len(header)
-    end = first + len(excluded)
+    end = first + len(packet[1])
     if lines[start:first] != header or lines[end:end + 2] != ["", "## Prototype Flow Edges"]:
         return None
-    bound = lines[:first]
-    for line, node, width in zip(lines[first:end], excluded, slots[1]):
-        reasons = ", ".join(["\0"] * width) if width > 0 else "reason unavailable"
-        if line != "- `\0` \0 (\0) — " + reasons:
+    templates = {}
+    for line, width in zip(lines[first:end], packet[1]):
+        if line != _exclusion_template(width):
             return None
+        templates[width] = line.replace("\0", "{}")
+    bound = lines[:first]
+    for node, width in zip(excluded, slots[1]):
         fields = [node.get(key, "") for key in ("id", "name", "type")]
         if width > 0:
             fields.extend(node["reasons"])
-        bound.append(line.replace("\0", "{}").format(*fields))
+        bound.append(templates[width].format(*fields))
     return bound + lines[end:]
 
 
@@ -799,6 +822,7 @@ def _dense_sections(summary):
     prototype = _prototype_preview(summary)
     styles = _style_preview(summary)
     screens = _screen_preview(summary.get("screens"))
+    slots = _exclusion_slots(summary.get("implementationInventory"))
     nodes = summary.get("layoutNodes", [])
     metrics = summary.get("layoutMetrics")
     if (type(metrics) is not dict or len(metrics) > 32000
@@ -811,7 +835,7 @@ def _dense_sections(summary):
     if (preview is None and worklist is None and prototype is None and styles is None and screens is None
             and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000)):
         totals = _display_totals(summary, metrics)
-        if totals is None:
+        if totals is None and slots is None:
             return {}
     from figma_summary_validate import _probe
 
@@ -851,10 +875,9 @@ def _dense_sections(summary):
         packet["style_groups"], edits = styles
         for owner, replacements in edits.items():
             view[owner] = {**view[owner], **replacements}
-    slots = _exclusion_slots(view.get("implementationInventory"))
     if slots is not None:
         del view["implementationInventory"]
-        packet["exclusions"] = slots
+        packet["exclusions"] = _exclusion_packet(slots, bool(flags))
     receipt = _probe("figma-bundle-prepare", packet, __file__)
     positions = receipt.get("layout_rows") if type(receipt) is dict else None
     if (type(positions) is not list or any(type(i) is not int for i in positions)
@@ -886,7 +909,8 @@ def _dense_sections(summary):
     if preview is not None and "tokens" in sections and not _matches_variable_preview(sections["tokens"], preview):
         del sections["tokens"]
     if slots is not None and "overview" in sections:
-        overview = _bind_exclusions(sections.pop("overview"), summary["implementationInventory"]["excludedNodes"], slots)
+        overview = _bind_exclusions(sections.pop("overview"), summary["implementationInventory"]["excludedNodes"],
+                                    slots, packet["exclusions"])
         if overview is not None:
             sections["overview"] = overview
     lines = sections.get("layout", [])
