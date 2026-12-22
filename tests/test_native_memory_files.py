@@ -12,6 +12,71 @@ from unittest.mock import patch
 import agent_project_memory as source
 from native_pretool_support import environment,prepare,result
 from support.native_memory import NativeMemory
+from support.native_probe_transport import NativeProbe
+
+
+class ScanResponseTests(unittest.TestCase):
+    def row(self, index):
+        row = {"schema_version":1, "id":f"{index:016x}", "status":"active", "scope":"task",
+               "source":"Guide!", "body":"검" * 500, "review_on":"2099-01-01",
+               "applies_when":"오늘", "extra":{"index":index, "nested":[True, None]}}
+        if index:
+            row.update(replaces=f"{index-1:016x}", not_when="Guide!")
+        row["digest"] = source._digest(row)
+        return row
+
+    def packet(self, rows):
+        packed = [dict(row, body=0, source=1, applies_when=2,
+                       **({"not_when":1} if "not_when" in row else {})) for row in rows]
+        return {"records":packed, "unreadable":2, "scan_texts":["검"*500, "Guide!", "오늘"]}
+
+    def test_large_scan_keeps_record_order_metadata_and_rejected_count_without_reopening(self):
+        def receive(packet):
+            wire = json.dumps({"schema_version":1, "result":packet}, ensure_ascii=False, separators=(",", ":"))
+            return NativeProbe._result(wire.encode())
+
+        rows = [self.row(i) for i in range(640)]
+        self.assertIsNone(receive({"records":rows, "unreadable":2}))
+        response = receive(self.packet(rows))
+        self.assertIsNotNone(response)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(source, "store_dir", return_value=Path(tmp)), \
+             patch.object(source, "ordered_paths", side_effect=AssertionError("Python directory replay")), \
+             patch.object(NativeProbe, "request", return_value=response) as request:
+            records, unreadable = source.scan_records(Path(tmp))
+        request.assert_called_once()
+        self.assertEqual((rows, 2), (records, unreadable))
+        self.assertEqual(json.dumps(rows), json.dumps(records))
+        self.assertEqual(0, response["records"][0]["body"])
+        records[0]["extra"]["nested"].clear()
+        self.assertEqual([True, None], records[1]["extra"]["nested"])
+
+    def test_invalid_slots_decline_the_whole_scan_and_use_the_original_reader(self):
+        rows = [self.row(i) for i in range(2)]
+        packet = self.packet(rows)
+        table = packet["scan_texts"]
+        first, second = packet["records"]
+        bad_rows = [dict(second, source=i) for i in (True, -1, 3, "1", 0)]
+        bad_rows += [dict(second, id=first["id"]), dict(second, not_when=None),
+                     {k:v for k,v in second.items() if k != "body"}]
+        invalid = [dict(packet, records=[first, row]) for row in bad_rows]
+        invalid.extend(dict(packet, scan_texts=items)
+                       for items in (None, [], table+["unused"], [*table[:2], 2], [*table[:2], table[1]]))
+        invalid.extend([dict(packet, unreadable=True), dict(packet, extra=True)])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(source, "store_dir", return_value=Path(tmp)):
+            directory = Path(tmp)
+            (directory / (rows[0]["id"] + ".json")).write_text(json.dumps(rows[0]), encoding="utf-8")
+            (directory / "bad.json").write_text("{", encoding="utf-8")
+            for i, response in enumerate(invalid):
+                with self.subTest(i=i), patch.object(NativeProbe, "request", side_effect=[response, None, None]):
+                    self.assertEqual(([rows[0]], 1), source.scan_records(directory))
+
+    def test_plain_responses_keep_the_old_scan_and_record_contracts(self):
+        row = self.row(0)
+        scan = {"records":[row], "unreadable":0}
+        with patch.object(NativeProbe, "request", side_effect=[scan, {"record":row}, self.packet([row])]):
+            self.assertEqual(scan, NativeMemory.files("scan", Path("synthetic")))
+            self.assertEqual({"record":row}, NativeMemory.files("record", Path("synthetic")))
+            self.assertIsNone(NativeMemory.files("record", Path("synthetic")))
 
 
 class NativeMemoryFilesTests(unittest.TestCase):

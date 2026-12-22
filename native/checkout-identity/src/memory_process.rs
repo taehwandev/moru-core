@@ -4,9 +4,9 @@
 use crate::{
     memory_analysis::MemoryAnalysis, memory_consolidation::MemoryConsolidation,
     memory_context::MemoryContext, memory_files::MemoryFiles, memory_history::MemoryHistory,
-    memory_recall::MemoryRecall, memory_record::MemoryRecord, memory_review::MemoryReview,
-    memory_source::MemorySource, memory_status::MemoryStatus, memory_upkeep::MemoryUpkeep,
-    pretool_guard::CallbackGuard,
+    memory_json::MemoryJson, memory_recall::MemoryRecall, memory_record::MemoryRecord,
+    memory_review::MemoryReview, memory_source::MemorySource, memory_status::MemoryStatus,
+    memory_upkeep::MemoryUpkeep, pretool_guard::CallbackGuard,
 };
 use serde_json::{json, Value};
 use std::{
@@ -124,7 +124,9 @@ impl MemoryProcess {
                     MemoryStatus::evaluate(&payload)
                 } else if operation == "blob" {
                     MemorySource::evaluate(&payload)
-                } else if matches!(operation, "record" | "scan") {
+                } else if operation == "scan" {
+                    Self::scan_reply(MemoryFiles::evaluate(operation, &payload)?)
+                } else if operation == "record" {
                     MemoryFiles::evaluate(operation, &payload)
                 } else {
                     MemoryRecall::evaluate(operation, &payload)
@@ -142,5 +144,84 @@ impl MemoryProcess {
         } else {
             1
         }
+    }
+
+    // Only the standalone scan crosses the wire here. Store-backed queries
+    // and doctor still consume full validated records directly in memory.
+    fn scan_reply(mut scan: Value) -> Option<Value> {
+        if MemoryJson::projection_fits(&scan) {
+            return Some(scan);
+        }
+        let mut slots = std::collections::BTreeMap::new();
+        let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        for row in scan.get_mut("records")?.as_array_mut()? {
+            for key in ["body", "source", "applies_when", "not_when"] {
+                let Some(field) = row.get_mut(key) else {
+                    continue;
+                };
+                let Value::String(text) = field.take() else {
+                    return None;
+                };
+                let next = slots.len();
+                let size = text.len();
+                let slot = *slots.entry(text).or_insert(next);
+                if slot == next {
+                    remaining = remaining.checked_sub(size)?;
+                }
+                *field = json!(slot);
+            }
+        }
+        let mut texts = vec![Value::Null; slots.len()];
+        for (text, index) in slots {
+            texts[index] = Value::String(text);
+        }
+        scan["scan_texts"] = Value::Array(texts);
+        MemoryJson::projection_fits(&scan).then_some(scan)
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn only_large_standalone_scans_share_validated_text() {
+        let body = "검".repeat(500);
+        let small = json!({"records":[{"body":body,"source":"Guide!"}],"unreadable":1});
+        assert_eq!(MemoryProcess::scan_reply(small.clone()), Some(small));
+        let mut rows = Vec::new();
+        for i in 0..800 {
+            rows.push(
+                json!({"id":format!("{i:016x}"),"source":"Guide!","body":body,
+                "applies_when":"오늘","not_when":"Guide!","extra":{"index":i}}),
+            );
+        }
+        rows[0].as_object_mut().unwrap().remove("not_when");
+        let scan = json!({"records":rows,"unreadable":2});
+        assert!(!MemoryJson::projection_fits(&scan));
+        let reply = MemoryProcess::scan_reply(scan).unwrap();
+        assert!(MemoryJson::projection_fits(&reply));
+        assert_eq!(reply["scan_texts"], json!([body, "Guide!", "오늘"]));
+        assert_eq!(reply["unreadable"], 2);
+        assert!(reply["records"][0].get("not_when").is_none());
+        assert_eq!(reply["records"].as_array().unwrap().len(), 800);
+        assert_eq!(
+            reply["records"][799],
+            json!({"id":"000000000000031f", "source":1,
+            "body":0,"applies_when":2,"not_when":1,"extra":{"index":799}})
+        );
+    }
+
+    #[test]
+    fn oversized_distinct_text_or_metadata_declines_without_dropping_rows() {
+        let rows = (0..800)
+            .map(|i| {
+                json!({"body":format!("{}{i}", "검".repeat(490)),
+            "source":"Guide!"})
+            })
+            .collect::<Vec<_>>();
+        assert!(MemoryProcess::scan_reply(json!({"records":rows,"unreadable":0})).is_none());
+        let row = json!({"body":"a","source":"b","extra":"x".repeat(600_000)});
+        assert!(MemoryProcess::scan_reply(json!({"records":[row,row],"unreadable":0})).is_none());
     }
 }

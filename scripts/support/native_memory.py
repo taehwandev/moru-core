@@ -349,6 +349,42 @@ def _compact_recall(packet):
     _pack_ranking(packet, ranking, coded=True)
 
 
+def _scan_response(result):
+    """Validate a complete scan and restore optional text slots in original key order."""
+    if (set(result) not in ({"records","unreadable"}, {"records","unreadable","scan_texts"})
+            or type(result["records"]) is not list
+            or any(type(item) is not dict for item in result["records"])
+            or type(result["unreadable"]) is not int or result["unreadable"] < 0):
+        return None
+    if "scan_texts" not in result:
+        return result
+    texts = result["scan_texts"]
+    if (type(texts) is not list or not texts
+            or any(type(text) is not str or not 1 <= len(text) <= 500 for text in texts)
+            or len(set(texts)) != len(texts)):
+        return None
+    records, previous, used = [], "", 0
+    for row in result["records"]:
+        identifier = row.get("id")
+        if (type(identifier) is not str or not re.fullmatch(r"[0-9a-f]{16}", identifier)
+                or identifier <= previous or "body" not in row or "source" not in row):
+            return None
+        previous = identifier
+        record = row.copy()
+        for key, limit in (("body",500), ("source",200), ("applies_when",160), ("not_when",160)):
+            if key not in row:
+                continue
+            slot = row[key]
+            if (type(slot) is not int or not 0 <= slot < len(texts) or slot > used
+                    or len(texts[slot]) > limit):
+                return None
+            if slot == used:
+                used += 1
+            record[key] = texts[slot]
+        records.append(record)
+    return {"records":records, "unreadable":result["unreadable"]} if used == len(texts) else None
+
+
 class NativeMemory:
     @staticmethod
     def _source_profile():
@@ -416,11 +452,7 @@ class NativeMemory:
             return None
         if operation == "record":
             return result if set(result) == {"record"} and (result["record"] is None or type(result["record"]) is dict) else None
-        if (set(result) != {"records","unreadable"} or type(result["records"]) is not list
-                or any(type(item) is not dict for item in result["records"])
-                or type(result["unreadable"]) is not int or result["unreadable"] < 0):
-            return None
-        return result
+        return _scan_response(result)
 
     @staticmethod
     def recall(scope, today, records, request, summary, paths):
