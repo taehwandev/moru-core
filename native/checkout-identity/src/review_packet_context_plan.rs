@@ -246,6 +246,34 @@ impl ReviewPacketContextPlan {
         Some(minima)
     }
 
+    // Only build this join when repeated string lookups across receivers
+    // exceed the direct budget. The caller interns member names once per
+    // admitted 256 KiB source. Reject ambiguous or unbounded dictionaries.
+    fn member_index(
+        table: &[(bool, &str)],
+        available: &HashMap<(usize, &str), usize>,
+    ) -> Option<HashMap<(usize, usize), usize>> {
+        let mut remaining = 256 * 1024usize;
+        let mut targets = HashMap::new();
+        for (slot, &(member, leaf)) in table.iter().enumerate() {
+            if member {
+                remaining = remaining.checked_sub(leaf.len().max(1))?;
+                if targets.insert(leaf, slot).is_some() {
+                    return None;
+                }
+            }
+        }
+        let mut slots = HashMap::new();
+        for (&(scope, leaf), &helper) in available {
+            if let Some(&target) = targets.get(leaf) {
+                if scope != 0 {
+                    slots.insert((scope, target), helper);
+                }
+            }
+        }
+        Some(slots)
+    }
+
     fn nested_helpers(
         groups: Vec<(usize, &[Value])>,
         available: &HashMap<(usize, &str), usize>,
@@ -264,32 +292,54 @@ impl ReviewPacketContextPlan {
             ));
         }
         let calls = Self::event_minima(events, table, &mut spans)?;
-        // Spans overlap and many events can share a long target. Charge
-        // repeated hashing against the same byte budget as the input.
         let mut remaining = 1024 * 1024usize;
         let mut first = HashMap::new();
-        let mut record =
-            |scope: usize, slot: usize, order: usize, depth: u64, position: usize| -> Option<()> {
-                let (member, leaf) = table[slot];
-                remaining = remaining.checked_sub(leaf.len().max(1))?;
-                if member && scope == 0 {
-                    return Some(());
-                }
-                if let Some(&slot) = available.get(&(scope, leaf)) {
-                    // At each depth, preorder visits siblings in ast.walk order.
-                    // All depths in a subtree share the same root offset.
-                    let rank = (order, depth, position, slot);
-                    let best = first.entry(slot).or_insert(rank);
-                    *best = (*best).min(rank);
-                }
-                Some(())
-            };
+        let mut record = |slot: usize, order: usize, depth: u64, position: usize| {
+            // At each depth, preorder visits siblings in ast.walk order.
+            // All depths in a subtree share the same root offset.
+            let rank = (order, depth, position, slot);
+            let best = first.entry(slot).or_insert(rank);
+            *best = (*best).min(rank);
+        };
         for (slot, (order, depth, position)) in calls.bare {
-            record(0, slot, order, depth, position)?;
+            let leaf = table[slot].1;
+            remaining = remaining.checked_sub(leaf.len().max(1))?;
+            if let Some(&helper) = available.get(&(0, leaf)) {
+                record(helper, order, depth, position);
+            }
         }
+        // Bound the number of receiver lookups even for deeply nested or
+        // overlapping ranges. Size direct hashing by prefix sums, without
+        // walking the cross product just to choose a representation.
+        let mut bytes = vec![0usize];
+        for &(slot, _, _) in &calls.members {
+            bytes.push(bytes.last()?.checked_add(table[slot].1.len().max(1))?);
+        }
+        let mut direct = remaining;
+        let mut indexed = false;
+        for &(_, start, end) in &spans {
+            remaining = remaining.checked_sub(end - start)?;
+            let cost = bytes[end] - bytes[start];
+            indexed |= cost > direct;
+            direct = direct.saturating_sub(cost);
+        }
+        let members = if indexed {
+            Some(Self::member_index(table, available)?)
+        } else {
+            None
+        };
         for (order, (owner, start, end)) in spans.into_iter().enumerate() {
+            if owner == 0 {
+                continue;
+            }
             for &(slot, depth, position) in calls.members.get(start..end)? {
-                record(owner, slot, order, depth, position)?;
+                let helper = match &members {
+                    Some(keys) => keys.get(&(owner, slot)),
+                    None => available.get(&(owner, table[slot].1)),
+                };
+                if let Some(&helper) = helper {
+                    record(helper, order, depth, position);
+                }
             }
         }
         let mut ranked: Vec<_> = first.into_values().collect();
@@ -454,6 +504,33 @@ mod tests {
         let mut expanded = payload;
         expanded["call_targets"][0][1] = json!("x".repeat(524288));
         assert!(ReviewPacketContextPlan::plan(&expanded).is_none());
+    }
+
+    #[test]
+    fn indexed_members_keep_receiver_identity_and_rank_at_different_depths() {
+        let long = "m".repeat(180_000);
+        let mut payload = json!({
+            "mode":"nested_helpers",
+            "func_keys":[[1,"outer"],[2,"inner"],[1,"step"],[2,"step"],[0,"shared"],
+                         [3,"a"],[4,"b"],[5,"c"],[6,"d"],[0,long],[2,long],[0,"module"]],
+            "calls":[[0,[0,4]],[1,[0,3]],[5,[0,3]],[6,[0,3]],[7,[0,3]],[8,[0,3]],[11,[0,3]]],
+            "call_targets":[[true,long],[true,"step"],[false,"shared"]],
+            "events":[[4,0],[4,1],[4,2],[2,1]]
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&payload),
+            Some(json!({"helper_slots":[2,4,10,3]}))
+        );
+        payload["calls"].as_array_mut().unwrap().swap(0, 1);
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&payload),
+            Some(json!({"helper_slots":[10,3,4,2]}))
+        );
+        payload["call_targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([true, "step"]));
+        assert!(ReviewPacketContextPlan::plan(&payload).is_none());
     }
 
     #[test]
