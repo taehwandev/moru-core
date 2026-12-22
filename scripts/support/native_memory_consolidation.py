@@ -206,6 +206,46 @@ def _restore_entry_text(result, texts):
                                for k, bucket in groups.items()})
 
 
+def _expand_positions(columns, count):
+    """Expand bounded spans before the usual review and relation checks."""
+    if type(columns) is not list or len(columns) != 6:
+        return None
+    live, expired, expiring, duplicates, sources, links = columns
+
+    def positions(value, remaining):
+        if type(value) is list and len(value) <= remaining:
+            return value
+        if type(value) is not dict or set(value) != {"first", "last"}:
+            raise ValueError
+        start, end = value["first"], value["last"]
+        if (any(type(i) is not int or not 0 <= i < count for i in (start, end))
+                or not 8 <= abs(end-start) + 1 <= remaining):
+            raise ValueError
+        step = 1 if start < end else -1
+        return list(range(start, end + step, step))
+
+    def groups(bucket):
+        if type(bucket) is not list:
+            raise ValueError
+        remaining = count
+        result = []
+        for group in bucket:
+            members = positions(group, remaining)
+            remaining -= len(members)
+            result.append(members)
+        return result
+
+    # Tied target ids may share replacements. Keep those lists explicit so
+    # repeated spans cannot multiply the number of decoded links.
+    if (type(links) is not list or len(links) > count
+            or any(type(pair) is not list or len(pair) != 2 or type(pair[1]) is not list for pair in links)):
+        return None
+    return {"review":{"live":positions(live, count), "expired":positions(expired, count),
+                      "expiring":positions(expiring, count)},
+            "relations":{"duplicates":groups(duplicates), "shared_sources":groups(sources),
+                         "findings":[{"index":i, "replacements":r} for i,r in links]}}
+
+
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):
     if (not _relation_profile() or not _bindings_match(NativeMemoryConsolidation,_PLAN_BINDINGS)
             or not _bindings_match(review.NativeMemoryReview,review._REVIEW_BINDINGS)
@@ -248,7 +288,10 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
         texts = _share_group_text(packet)
         result = NativeProbe.request("--memory-probe", "report-text-groups", packet)
         if "texts" in packet:
-            result = _restore_entry_text(result, texts)
+            if type(result) is dict and set(result) == {"positions"}:
+                result = _expand_positions(result["positions"], len(records))
+            else:
+                result = _restore_entry_text(result, texts)
     except (OSError, ValueError, RuntimeError):
         return None, True
     return result, True

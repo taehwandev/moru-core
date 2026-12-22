@@ -18,6 +18,75 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_overflow_positions_preserve_dates_groups_and_every_replacement(self):
+        from support.native_probe_transport import NativeProbe
+
+        count = 22000
+        rows = [dict(self.records()[0], id=f"{i:016x}", review_on="2026-12-22",
+                     replaces=f"{i-1:016x}" if i else None) for i in reversed(range(count))]
+        rows.insert(0, {"status":"retired"})
+        original = list(range(count, 0, -1))
+        live = list(range(count))
+        links = [[i, [i+1]] for i in live[:-1]]
+        plain = {"review":{"live":original, "expired":original, "expiring":[]},
+                 "relations":{"duplicates":[live], "shared_sources":[live],
+                              "findings":[{"index":i, "replacements":r} for i, r in links]}}
+        backwards = {"first":count, "last":1}
+        forward = {"first":0, "last":count-1}
+        compact = {"positions":[backwards, backwards, [], [forward], [forward], links]}
+
+        def receive(reply):
+            wire = json.dumps({"schema_version":1, "result":reply}, separators=(",", ":"))
+            return NativeProbe._result(wire.encode())
+
+        self.assertIsNone(receive(plain))
+        reply = receive(compact)
+        self.assertIsNotNone(reply)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=reply) as probe:
+            result, attempted = NativeMemoryConsolidation.report_plan(
+                rows, date(2026,12,22), 14, memory.RECALLABLE_STATUSES, render_dates=True)
+        self.assertTrue(attempted)
+        probe.assert_called_once()
+        packet = probe.call_args.args[2]
+        self.assertIn("texts", packet)
+        self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+        self.assertIsNotNone(result)
+        selected, (groups, replacements), entries = result
+        self.assertEqual((rows[:0:-1], rows[:0:-1], []), selected)
+        self.assertEqual(([selected[0]], [selected[0]]), groups)
+        self.assertEqual([(rows[i], [rows[i-1]["id"]]) for i in original[:-1]], replacements)
+        self.assertEqual({}, entries)
+
+    def test_position_errors_replay_the_original_report_once_without_partial_results(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(self.records()[0], id=str(i), body="a"*140000) for i in reversed(range(8))]
+        rows[0]["replaces"] = "0"
+        rows[1].update(review_on="2026-12-21", applies_when="only here")
+        today = date(2026,12,22)
+        with patch.object(NativeProbe, "available", return_value=False), \
+             patch.object(NativeProbe, "request", return_value=None):
+            expected = source.findings(rows, 0, today=today)
+        group = {"first":0, "last":7}
+        good = [{"first":7, "last":0}, [1], [], [group], [group], [[0, [7]]]]
+        original = source._report_inputs
+
+        def observe(*args):
+            result = original(*args)
+            self.assertIs(result[2], positions is not good)
+            return result
+
+        for positions in (good, good[:-1], None, [{"first":7, "last":True}, *good[1:]],
+                          [{"first":10**30, "last":0}, *good[1:]], [*good[:3], [group]*2, *good[4:]],
+                          [*good[:4], [dict(group, extra=0)], good[5]],
+                          [*good[:5], [[0, [6]]]], [*good[:5], [[0]]]):
+            with self.subTest(positions=positions), patch.object(source, "_report_inputs", side_effect=observe), \
+                 patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value={"positions":positions}) as probe:
+                self.assertEqual(expected, source.findings(rows, 0, today=today))
+                probe.assert_called_once()
+
     def test_report_runs_keep_earlier_targets_status_gaps_and_both_index_spaces(self):
         import base64
         from support import native_memory_consolidation as owner

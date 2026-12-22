@@ -480,16 +480,71 @@ impl MemoryConsolidation {
         if date_key == "review" {
             result["review"] = json!({"live": indices, "expired": expired, "expiring": expiring});
             result["relations"] = relations;
-            if indexed
-                && result.get("date_entries").is_some()
-                && !MemoryJson::projection_fits(&result)
-            {
-                result
-                    .as_object_mut()?
-                    .retain(|key, _| matches!(key.as_str(), "review" | "relations"));
+            if indexed && !MemoryJson::projection_fits(&result) {
+                if result.get("date_entries").is_some() {
+                    result
+                        .as_object_mut()?
+                        .retain(|key, _| matches!(key.as_str(), "review" | "relations"));
+                    if MemoryJson::projection_fits(&result) {
+                        return Some(result);
+                    }
+                }
+                return Self::report_positions(result);
             }
         }
         Some(result)
+    }
+
+    // Even an index-only plan can overflow when most rows replace another.
+    // Preserve original positions for dates and live positions for relations.
+    fn report_positions(mut plan: Value) -> Option<Value> {
+        fn span(column: &mut Value) -> Option<()> {
+            let indices = column.as_array()?;
+            if indices.len() < 8 {
+                return Some(());
+            }
+            let first = indices.first()?.as_u64()?;
+            let last = indices.last()?.as_u64()?;
+            if first.abs_diff(last) != (indices.len() - 1) as u64 {
+                return Some(());
+            }
+            for (offset, index) in indices.iter().enumerate() {
+                let expected = if first < last {
+                    first + offset as u64
+                } else {
+                    first - offset as u64
+                };
+                if index.as_u64()? != expected {
+                    return Some(());
+                }
+            }
+            *column = json!({"first":first, "last":last});
+            Some(())
+        }
+
+        let mut columns = Vec::with_capacity(6);
+        for key in ["live", "expired", "expiring"] {
+            let column = plan["review"].get_mut(key)?;
+            span(column)?;
+            columns.push(column.take());
+        }
+        for key in ["duplicates", "shared_sources"] {
+            let column = plan["relations"].get_mut(key)?;
+            for group in column.as_array_mut()? {
+                span(group)?;
+            }
+            columns.push(column.take());
+        }
+        let links = plan["relations"].get_mut("findings")?;
+        for finding in links.as_array_mut()? {
+            let index = finding.get_mut("index")?.take();
+            let members = finding.get_mut("replacements")?.take();
+            *finding = Value::Array(vec![index, members]);
+        }
+        columns.push(links.take());
+        let mut result = json!({});
+        result["positions"] = Value::Array(columns);
+        MemoryJson::projection_fits(&result).then_some(result)
     }
 
     // Count every occurrence, not unique rows. Even empty strings and

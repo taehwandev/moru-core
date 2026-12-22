@@ -888,6 +888,48 @@ fn oversized_store_reuses_date_entries_in_both_group_buckets() {
 }
 
 #[test]
+fn oversized_index_reply_keeps_review_and_live_relation_positions() {
+    let count = 22_000usize;
+    let mut rows = vec![json!("retired")];
+    rows.extend((0..count).rev().map(|i| {
+        let link = i.checked_sub(1).map(|p| format!("{p:08x}"));
+        json!([format!("{i:08x}"), 0, link, 0, 1])
+    }));
+    let mut packet = plan_payload(Value::Array(rows));
+    packet["packed"] = json!(true);
+    packet["profiles"] = json!([["active", "task", "2026-11-16"]]);
+    packet["texts"] = json!(["one two", "Guide!"]);
+    packet["entry_days"] = json!(14);
+    assert!(MemoryJson::projection_fits(&packet));
+    let reply = MemoryConsolidation::evaluate("report-text-groups", &packet).unwrap();
+    assert!(MemoryJson::projection_fits(&reply));
+    let cols = reply["positions"].as_array().unwrap();
+    assert_eq!(cols.len(), 6);
+    assert_eq!(cols[0], json!({"first":count, "last":1}));
+    assert_eq!(cols[1], cols[0]);
+    assert_eq!(cols[2], json!([]));
+    assert_eq!(cols[3], json!([{"first":0, "last":count-1}]));
+    assert_eq!(cols[4], cols[3]);
+    let links = cols[5].as_array().unwrap();
+    assert_eq!(links.len(), count - 1);
+    for (i, link) in links.iter().enumerate() {
+        assert_eq!(link, &json!([i, [i + 1]]));
+    }
+}
+
+#[test]
+fn positions_do_not_infer_adjacency_from_span_endpoints_or_merge_tied_links() {
+    let live = json!([7, 6, 4, 5, 3, 2, 1, 0]);
+    let plan = json!({"review":{"live":live,"expired":[],"expiring":[7,6]},
+        "relations":{"duplicates":[[1,2]],"shared_sources":[],
+            "findings":[{"index":0,"replacements":[4,5]}, {"index":1,"replacements":[4,5]}]}});
+    assert_eq!(
+        MemoryConsolidation::report_positions(plan),
+        Some(json!({"positions":[live,[],[7,6],[[1,2]],[],[[0,[4,5]],[1,[4,5]]]]}))
+    );
+}
+
+#[test]
 fn oversized_consolidation_preserves_both_index_spaces_without_partial_buckets() {
     let rows: Vec<_> = (0..260)
         .rev()
