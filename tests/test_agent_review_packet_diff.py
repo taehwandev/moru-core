@@ -12,6 +12,37 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_alternating_short_rows_keep_the_combined_hunk_after_run_overflow(self):
+        count = 85_000
+        old, new = [["", "x"] * count + [tail] for tail in ("old", "new")]
+        texts = ["\rx\r" * count + tail for tail in ("old", "new")]
+        self.assertLess(max(map(len, texts)), 256 * 1024)
+        self.assertGreater(len(json.dumps([old, new], separators=(",", ":"))), 1024 * 1024)
+        diff = list(difflib.unified_diff(old, new, "a/n.txt", "b/n.txt", lineterm=""))
+        reply = {"line_runs": [["", "x"] + [0, 1] * (count - 1) + [tail] for tail in ("old", "new")],
+                 "change": {"line_ops": [*diff[:3], [" ", 3], ["-", 1], ["+", 1]]}}
+        self.assertLess(len(json.dumps(reply, separators=(",", ":"))), 1024 * 1024)
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                patch.object(packet, "_lines", side_effect=AssertionError("normalization replay")), \
+                patch.object(difflib, "unified_diff", side_effect=AssertionError("diff replay")):
+            self.assertEqual(packet._packet_change("n.txt", *texts), (new, (diff, None, [], False), False))
+            probe.assert_called_once()
+
+    def test_backward_run_references_are_local_literal_bounded_and_source_bound(self):
+        texts = ("b\nb", "한\r한\r\nb\r한\n한\rb\n한\r한")
+        expected = [["b", "b"], ["한", "한", "b", "한", "한", "b", "한", "한"]]
+        runs = [["한", 2], "b", 0, 1, 0]
+        for second in (runs, [0], [False], [1, "b"], [*runs[:4], 2], [*runs[:4], -1],
+                       [*runs[:4], 10**30], [*runs[:4], 1], [*runs, 0], [["x", 2], *runs[1:]]):
+            reply = {"line_runs": [[["b", 2]], second], "change": {"line_ops": []}}
+            with patch.object(NativeProbe, "request", return_value=reply), \
+                    patch.object(packet, "_lines", wraps=packet._lines) as local:
+                rows, change = packet._normalized_rows(texts, {})
+            self.assertEqual(rows, expected)
+            self.assertEqual(change, reply["change"] if second is runs else None)
+            self.assertEqual(local.call_count, 0 if second is runs else 2)
+
     def test_dense_blank_rows_preserve_the_native_hunk_under_the_reply_limit(self):
         count = 180000
         old, new = [[""] * count + [tail] for tail in ("old", "new")]

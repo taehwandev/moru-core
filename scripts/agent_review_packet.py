@@ -128,7 +128,11 @@ def _expand_normalized_rows(text, runs):
     # Charge one separator per row, allowing an unterminated final row.
     remaining = len(text) + 1
     rows = []
-    for run in runs:
+    for index, run in enumerate(runs):
+        # References name an earlier literal run in this snapshot only.
+        # Never follow chains, and charge each expansion against the source.
+        if type(run) is int and 0 <= run < index:
+            run = runs[run]
         if type(run) is str:
             line, count = run, 1
         elif type(run) is list and len(run) == 2 and type(run[1]) is int and run[1] >= 2:

@@ -605,6 +605,36 @@ fn compact_normalized_rows(mut envelope: Value) -> Option<Vec<u8>> {
         *group = Value::Array(runs);
     }
     result.insert("line_runs".into(), groups);
+    let encoded = serde_json::to_vec(&envelope).ok()?;
+    if encoded.len() <= MAX_MESSAGE {
+        return Some(encoded);
+    }
+    drop(encoded);
+    // Alternating short lines defeat adjacent compression. Refer back to
+    // the first literal run, retaining the paired diff without re-matching.
+    for group in envelope["result"]["line_runs"].as_array_mut()? {
+        let runs = group.as_array_mut()?;
+        let mut first = HashMap::new();
+        let mut references = Vec::new();
+        for (i, run) in runs.iter().enumerate() {
+            let (text, count) = match run.as_str() {
+                Some(text) => (text, 1),
+                None => (run.get(0)?.as_str()?, run.get(1)?.as_u64()?),
+            };
+            let slot = *first.entry((text, count)).or_insert(i);
+            // Even without JSON escaping the literal needs two quotes
+            // plus brackets, a comma and the count for a repeated run.
+            let minimum = text.len() + 2 + if count == 1 { 0 } else { 4 };
+            let digits = slot.checked_ilog10().unwrap_or(0) as usize + 1;
+            if slot != i && digits < minimum {
+                references.push((i, slot));
+            }
+        }
+        drop(first);
+        for (i, slot) in references {
+            runs[i] = json!(slot);
+        }
+    }
     serde_json::to_vec(&envelope).ok()
 }
 
@@ -736,6 +766,31 @@ mod tests {
             compact["result"]["line_runs"],
             json!([["a", ["", 2], ["한", 2]], ["한", "b", ["", 2]], []])
         );
+    }
+
+    #[test]
+    fn alternating_rows_use_only_prior_literal_runs_of_the_same_snapshot() {
+        let mut left = ["", "x"].repeat(85_000);
+        left.extend(["x", "", "x", "x", ""]);
+        let right = ["x", ""].repeat(85_000);
+        let rows = json!({"schema_version":1, "result":{"lines":[left,right],
+            "change":{"line_ops":["--- a","+++ b"]}}});
+        assert!(serde_json::to_vec(&rows).unwrap().len() > MAX_MESSAGE);
+        let bytes = compact_normalized_rows(rows.clone()).unwrap();
+        assert!(bytes.len() < MAX_MESSAGE);
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        let runs = &reply["result"]["line_runs"];
+        assert_eq!(reply["result"]["change"], rows["result"]["change"]);
+        assert_eq!(
+            &runs[0].as_array().unwrap()[..4],
+            &[json!(""), json!("x"), json!(0), json!(1)]
+        );
+        assert_eq!(
+            &runs[1].as_array().unwrap()[..4],
+            &[json!("x"), json!(""), json!(0), json!(1)]
+        );
+        assert_eq!(runs[0][169_999], json!(["x", 2]));
+        assert_eq!(runs[0][170_001], json!(169_999));
     }
 
     #[test]
