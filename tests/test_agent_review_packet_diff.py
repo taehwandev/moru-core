@@ -47,6 +47,24 @@ class DisplayChangeTests(unittest.TestCase):
 
 
 class SplitDefinitionTests(unittest.TestCase):
+    def test_unequal_runs_choose_first_complete_window_in_source_order(self):
+        long = ["a", "b", "a", "b", "a", "a", "b", "a", "a"]
+        short = ["a", "b", "a", "a"]
+        for old, new, expected, sign in ((long, short, (2, 0, 4), "-"), (short, long, (0, 2, 4), "+")):
+            blocks = difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
+            self.assertEqual(blocks[:-1], [expected])
+            diff = list(difflib.unified_diff(old, new, "a/p.py", "b/p.py", lineterm=""))
+            change = {"line_ops": [*diff[:3], [sign, 2], [" ", 4], [sign, 3]],
+                      "definitions": [], "unindexed": True}
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value={
+                        "lines": [old, new], "change": change,
+                    }) as probe:
+                _, (actual, _, names, outside), combined = packet._packet_change(
+                    "p.py", "\n".join(old), "\n".join(new))
+                self.assertEqual((actual, names, outside, combined), (diff, [], True, True))
+                probe.assert_called_once()
+
     def test_repeated_function_keeps_exact_insert_delete_hunks_and_definition(self):
         plain = ["def work():", *(["    pass"] * 2100), "    return 0"]
         inserted = [*plain[:600], "    switch = True", *plain[600:]]
@@ -85,3 +103,16 @@ class SplitDefinitionTests(unittest.TestCase):
             _, (_, _, names, outside), combined = packet._packet_change(
                 "p.py", "\n".join(plain), "\n".join(inserted))
         self.assertEqual((names, outside, combined), (["work"], True, False))
+        # The display keeps a much longer prefix. Deriving definitions from
+        # that prefix would miss the final deletion outside the function.
+        diff = list(difflib.unified_diff(plain, inserted, "a/p.py", "b/p.py", lineterm=""))
+        ops = [*diff[:3], [" ", 3], ["-", 1501], ["+", 1502]]
+        change = {"line_ops": ops, "definitions": [0], "unindexed": True}
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={
+                    "lines": [plain, inserted], "change": change,
+                }) as probe:
+            _, (actual, _, selected, gap), combined = packet._packet_change(
+                "p.py", "\n".join(plain), "\n".join(inserted))
+            self.assertEqual((actual, selected, gap, combined), (diff, names, outside, True))
+            probe.assert_called_once()
