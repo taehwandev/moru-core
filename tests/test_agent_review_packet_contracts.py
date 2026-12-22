@@ -523,6 +523,40 @@ class ContractTests(unittest.TestCase):
                 self.assertEqual('X' in counts, i == 0)
                 self.assertNotIn('Y', counts)
 
+    def test_distinct_nested_bindings_share_word_ranges_without_merging_visibility(self):
+        import agent_review_packet_contracts as contracts
+
+        names = ['.'.join(f'f{j}' for j in range(i + 1)) for i in range(12)]
+        source = 'X=1\nY=2\nZ=3\n' + ''.join(
+            ' ' * i + f'def f{i}(' + ('X' if i == 0 else '') + '):\n' for i in range(len(names)))
+        indent = ' ' * len(names)
+        source += indent + 'Z,' + ','.join(f'local_{i}' for i in range(18_000)) + '= data\n'
+        source += indent + 'return X, Y, Z\n'
+        self.assertLess(len(source.encode()), 256 * 1024)
+        args = self.root, 'app.py', source, names, None
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['Y', 'X'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol=n) for n in 'YX'], 'omissions': []}
+        for reply in (plan, None, dict(plan, actions=[False])):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            probe.assert_called_once()
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            words = payload['scope_words']
+            self.assertEqual(len(payload['scopes']), len(names))
+            for i, scope in enumerate(payload['scopes']):
+                self.assertNotIn('bindings', scope)
+                bound = {words[j] for start, stop in scope['binding_ranges'] for j in range(start, stop)}
+                self.assertEqual(len(bound), 18_001 + len(names) - i - 1 + int(i == 0))
+                self.assertTrue({'Z', 'local_0', 'local_17999'} <= bound)
+                self.assertEqual('X' in bound, i == 0)
+                self.assertNotIn('Y', bound)
+
     def test_nested_walks_with_distinct_prefixes_share_fragments_and_recover_on_decline(self):
         import agent_review_packet_contracts as contracts
 
@@ -687,6 +721,41 @@ class ContractTests(unittest.TestCase):
             ops = [call.args[1] for call in request.call_args_list]
             self.assertEqual(ops.count('assemble'), 1)
             self.assertEqual(ops.count('contract-groups'), int(reply != {"packet": expected}))
+
+    def test_shared_contract_bodies_replay_every_mention_across_changed_files(self):
+        constants = [f'ITEM{i}' for i in range(31)]
+        self.write('api.py', ', '.join(constants) + ' = ' + ', '.join(map(str, range(31))) +
+                   '\ndef run(): pass\n')
+        paths = [f'client{i}.py' for i in range(17)]
+        for i, path in enumerate(paths):
+            names = ', '.join(constants[i:] + constants[:i])
+            self.write(path, f'from api import run, {names}\ndef use(): return run(), {names}\n')
+        fixture.git(self.root, 'add', 'api.py', *paths)
+        with patch.object(fixture.NativeProbe, 'available', return_value=False), \
+                patch.object(fixture.NativeProbe, 'request', return_value=None):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=500000)
+        self.assertEqual(len(expected['contracts']), 2)
+        self.assertEqual(sorted(len(row['symbols']) for row in expected['contracts']), [1, 31])
+
+        for reply in ({"packet": expected}, None, {"packet": {}}):
+            tables = []
+            def respond(_, operation, payload):
+                if operation == 'assemble':
+                    tables.append(payload['groups']['contract_excerpts'])
+                    return reply
+                return None
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond)):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=500000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(len(tables), 1)
+            self.assertEqual(len(tables[0]), 2)
+            for row, body in zip(tables[0], expected['contracts']):
+                self.assertNotIn('symbol', row)
+                self.assertEqual(list(dict.fromkeys(s for _, s in row['occurrences'])), body['symbols'])
+            slots = sorted(i for row in tables[0] for i, _ in row['occurrences'])
+            self.assertEqual(slots, list(range(17 * 32)))
 
     def test_untracked_and_symlink_import_sources_are_omitted_not_read(self):
         self.write('unsafe.py', 'LIMIT = "hidden-contract-marker"\n')

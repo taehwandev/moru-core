@@ -61,6 +61,44 @@ fn startup_selection() -> Value {
 }
 
 #[test]
+fn startup_text_slots_keep_normalization_selection_and_rendering() {
+    let mut packet = startup_selection();
+    packet["render"] = json!(true);
+    let expected = MemoryUpkeep::evaluate("upkeep-startup-text", &packet).unwrap();
+    // UTF-8 JSON for ["Same!","Docs"," same ","docs!"].
+    packet["texts"] = json!("WyJTYW1lISIsIkRvY3MiLCIgc2FtZSAiLCJkb2NzISJd");
+    for i in 0..2 {
+        packet["records"][i]["body"] = json!(2 * i);
+        packet["records"][i]["source"] = json!(2 * i + 1);
+    }
+    packet["records"][2] = json!({"status":"retired"});
+    packet["records"][3] = json!({"status":"ACTIVE"});
+    assert_eq!(
+        MemoryUpkeep::evaluate("upkeep-startup-text", &packet),
+        Some(expected)
+    );
+    assert!(MemoryUpkeep::evaluate("upkeep-startup-dates", &packet).is_none());
+    for value in [
+        json!("!"),
+        json!(false),
+        json!("W10"),
+        json!("WyJhIiwiYSJd"),
+    ] {
+        let mut bad = packet.clone();
+        bad["texts"] = value;
+        assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &bad).is_none());
+    }
+    for value in [json!(1), json!(4), json!("3"), json!(true)] {
+        let mut bad = packet.clone();
+        bad["records"][1]["source"] = value;
+        assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &bad).is_none());
+    }
+    packet["records"][0]["body"] = json!(1);
+    packet["records"][0]["source"] = json!(0);
+    assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &packet).is_none());
+}
+
+#[test]
 fn startup_notice_matches_captured_count_order_and_preserves_legacy_shape() {
     let mut packet = startup_selection();
     let legacy = MemoryUpkeep::evaluate("upkeep-startup-text", &packet).unwrap();

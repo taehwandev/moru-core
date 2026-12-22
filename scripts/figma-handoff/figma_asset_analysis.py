@@ -70,10 +70,68 @@ def _build_asset_inventory(candidates: list[dict[str, Any]]) -> list[dict[str, A
     if type(candidates) is list and 0 < len(candidates) <= 32000 and all(type(row) is dict for row in candidates):
         # Geometry, export settings and render ancestors do not affect grouping.
         payload = [{key: row[key] for key in _INVENTORY_FIELDS if key in row} for row in candidates]
-        assets = _native_assets("figma-asset-inventory", payload)
-        if assets is not None and _matches_inventory(candidates, assets):
-            return assets
+        receipt = _probe("figma-asset-inventory", payload, __file__)
+        if type(receipt) is dict and set(receipt) == {"groups"}:
+            assets = _restore_groups(payload, receipt["groups"])
+            if assets is not None:
+                return assets
+        if type(receipt) is dict and set(receipt) == {"assets_json"}:
+            assets = _decoded_assets(receipt["assets_json"])
+            if assets is not None and _matches_inventory(candidates, assets):
+                return assets
     return _build_asset_inventory_reference(candidates)
+
+
+def _restore_groups(rows, groups):
+    if (type(groups) is not list or not 0 < len(groups) <= len(rows) or 4 * len(rows) + 3 > 32000
+            or any(type(row.get(k, "")) is not str for row in rows
+                   for k in ("dedupKey", "id", "name", "type", "nearestComponentName"))):
+        return None
+    seen = bytearray(len(rows))
+    keys, inventory, previous = set(), [], None
+    for group in groups:
+        if type(group) is not list or len(group) != 4:
+            return None
+        members, specific, nearest, first = group
+        if (type(members) is not list or not members or len(members) > len(rows)
+                or any(i is not None and type(i) is not int for i in group[1:])):
+            return None
+        last, ids, key = -1, [], None
+        for i in members:
+            if type(i) is not int or not last < i < len(rows) or seen[i]:
+                return None
+            seen[i], last = 1, i
+            row = rows[i]
+            if key is None:
+                key = row.get("dedupKey")
+                if type(key) is not str or not key or key in keys:
+                    return None
+                keys.add(key)
+            if row.get("dedupKey") != key:
+                return None
+            if row.get("id"):
+                ids.append(row["id"])
+        # Check each selected position against the first eligible member.
+        if (first != next((i for i in members if rows[i].get("name")), None)
+                or nearest != next((i for i in members if rows[i].get("nearestComponentName")), None)
+                or specific != next((i for i in members if not _is_generic_name(rows[i].get("name"))), None)):
+            return None
+        rank = (-len(ids), key)
+        if previous is not None and rank <= previous:
+            return None
+        previous = rank
+        source = rows[members[0]]
+        label = rows[nearest]["nearestComponentName"] if nearest is not None else ""
+        representative = (rows[specific]["name"] if specific is not None else
+                          label or (rows[first]["name"] if first is not None else ""))
+        entry = {"dedupKey": key, "name": representative, "type": source.get("type", ""),
+                 "usageCount": len(ids), "nodeIds": ids, "nameUnclear": specific is None}
+        if source.get("imageRefs"):
+            entry["imageRefs"] = source["imageRefs"]
+        if label:
+            entry["nearestComponentName"] = label
+        inventory.append(entry)
+    return inventory if all(seen) else None
 
 
 def _build_asset_inventory_reference(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:

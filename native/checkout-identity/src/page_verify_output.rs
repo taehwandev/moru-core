@@ -93,6 +93,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             let failed = blocked || indices.len() == rows.len();
             Some(json!({"indices":indices, "failed":failed}))
         }
+        ("round_slots", 2) => slotted_round(payload.get("rows")?.as_array()?),
         ("large_round", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if !(1025..=4096).contains(&rows.len()) {
@@ -112,6 +113,25 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+fn slotted_round(effects: &[Value]) -> Option<Value> {
+    if !(1..=4096).contains(&effects.len())
+        || effects.iter().any(|v| !v.is_null() && !v.is_string())
+    {
+        return None;
+    }
+    // Use the same effect buckets and table renderer as a literal report.
+    // Only the verdict and its position are needed for either projection.
+    let summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
+    let rows: Vec<_> = effects
+        .iter()
+        .map(|basis| {
+            let verdict = if basis.is_null() { "pass" } else { "fail" };
+            json!({"id":"\0", "verdict":verdict, "reason":"\0"})
+        })
+        .collect();
+    Some(json!({"table":table_text(&rows)?, "summary":summary}))
 }
 
 fn round_report(rows: &[Value]) -> Option<Value> {
@@ -337,6 +357,26 @@ mod tests {
             assert!(plan(json!([row])).is_none());
         }
         assert!(plan(json!(vec![unknown; 4097])).is_none());
+    }
+
+    #[test]
+    fn slotted_tables_keep_positions_and_buckets_without_source_text() {
+        let run = |rows: Value| probe(&json!({"mode":"round_slots","rows":rows}));
+        let result = run(json!([null, "unchecked"])).unwrap();
+        assert_eq!(result["summary"], json!({"counts":[1,0,0,1],"failing":[1]}));
+        assert!(result["table"]
+            .as_str()
+            .unwrap()
+            .ends_with("\n| \0 | pass | \0 |\n| \0 | fail | \0 |"));
+        assert!(run(json!(vec![Value::Null; 4096])).is_some());
+        for rows in [
+            json!([]),
+            json!([[null, null]]),
+            json!(["pass"]),
+            json!(vec![Value::Null; 4097]),
+        ] {
+            assert!(run(rows).is_none());
+        }
     }
 
     fn round(rows: Value) -> Option<Value> {

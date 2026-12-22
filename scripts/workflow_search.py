@@ -339,6 +339,28 @@ def _offline_rank_payload(scored, facets, limit, weighting):
     }
 
 
+def _compact_ordered_scores(payload):
+    scores = payload.get("ordered_scores", ())
+    # Even a signed 64-bit value with its separator needs at most 22 bytes.
+    # Only size a smaller inventory again when pooled fields also compete.
+    size = len(scores)
+    if size * 22 <= 1024 * 1024 and "field_pool" not in payload.get("deferred", {}):
+        return
+    zeros = scores.count(0)
+    # Each omitted zero saves three bytes. Retained scores pay for [slot, value].
+    digits = len(str(size))
+    if 3 * zeros <= (size - zeros) * (digits + 4) + digits + 26:
+        return
+    if 3 * size <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024:
+        return
+    # Keep original row ordinals everywhere else, including deferred scores
+    # and boosts that can turn an absent base into a positive match.
+    payload["ordered_scores"] = {
+        "size": size,
+        "nonzero": [(i, score) for i, score in enumerate(scores) if type(score) is not int or score],
+    }
+
+
 def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms, weighting):
     payload = _offline_rank_payload(scored, facets, limit, weighting)
     if weighting and "ordered_scores" not in payload:
@@ -361,6 +383,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
             ],
         }
         title_slots = _pool_large_fields(payload, shared=shared)
+    _compact_ordered_scores(payload)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if isinstance(response, dict) else None
     if documents and type(selected) is dict and "pending" in selected:

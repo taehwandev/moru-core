@@ -888,6 +888,61 @@ fn oversized_store_reuses_date_entries_in_both_group_buckets() {
 }
 
 #[test]
+fn stored_templates_preserve_dates_replacements_and_first_group_entries() {
+    let rows = (0..640)
+        .map(|i| {
+            let mut row = store_row(
+                &format!("{i:016x}"),
+                &"한".repeat(490),
+                "guide",
+                "2026-11-16",
+            );
+            row["applies_when"] = json!("here");
+            row["not_when"] = json!("later");
+            row
+        })
+        .collect();
+    let mut input = store_packet(Value::Array(rows));
+    input["records"][638]["review_on"] = json!("2026-11-17");
+    input["records"][639]["review_on"] = json!("2099-01-01");
+    input["records"][639]["replaces"] = json!("0000000000000000");
+    for render in [false, true] {
+        if render {
+            input["render"] = json!(true);
+        }
+        let reply = MemoryConsolidation::store_report(&input, &json!(2)).unwrap();
+        assert!(MemoryJson::projection_fits(&reply));
+        let templates = reply["templates"].as_array().unwrap();
+        assert_eq!(templates.len(), 4);
+        for fields in templates {
+            assert_eq!(fields["applies_when"], "here");
+            assert_eq!(fields["not_when"], "later");
+            assert!(fields.get("id").is_none());
+            assert!(fields.get("replaced_by").is_none());
+        }
+        assert_ne!(templates[0]["reason"], templates[2]["reason"]);
+        assert!(templates[3].get("reason").is_none());
+        let report = &reply["linked_report"];
+        assert_eq!(report["unreadable"], 2);
+        assert_eq!(report["expired"].as_array().unwrap().len(), 638);
+        assert_eq!(report["expired"][0], json!(["0000000000000000", 0]));
+        assert_eq!(report["expiring"][0], json!(["000000000000027e", 1]));
+        assert_eq!(
+            report["unfinished_replacements"][0],
+            json!(["0000000000000000", 2, ["000000000000027f"]])
+        );
+        assert_eq!(
+            report["duplicate_groups"][0]["records"][639],
+            json!(["000000000000027f", 3])
+        );
+        assert_eq!(
+            report["shared_source_groups"][0]["records"][639],
+            "000000000000027f"
+        );
+    }
+}
+
+#[test]
 fn oversized_index_reply_keeps_review_and_live_relation_positions() {
     let count = 22_000usize;
     let mut rows = vec![json!("retired")];

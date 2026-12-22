@@ -7,6 +7,7 @@ use crate::{
     python_text::PythonText,
 };
 use serde_json::json;
+use std::collections::HashMap;
 #[path = "figma_asset_groups.rs"]
 pub(super) mod groups;
 
@@ -112,9 +113,82 @@ impl Group {
     }
 }
 
+#[derive(Default)]
+struct Occurrences {
+    members: Vec<usize>,
+    uses: usize,
+    specific: Option<usize>,
+    nearest: Option<usize>,
+    first: Option<usize>,
+}
+
+fn ranked(input: &Value) -> Option<serde_json::Value> {
+    let rows = input.get("occurrences")?.as_array()?;
+    if input.as_object()?.len() != 1 || rows.is_empty() || 4 * rows.len() + 3 > 32000 {
+        return None;
+    }
+    let mut groups = HashMap::<&str, Occurrences>::new();
+    for (index, row) in rows.iter().enumerate() {
+        let fields = row.as_array()?;
+        if fields.len() != 3 {
+            return None;
+        }
+        let key = fields[0].as_str()?;
+        let name = fields[1].as_str()?;
+        let Value::Number(Number::Integer(bits)) = &fields[2] else {
+            return None;
+        };
+        let bits = bits.parse::<u8>().ok()?;
+        if key.is_empty() || bits > 3 {
+            return None;
+        }
+        let group = groups.entry(key).or_default();
+        group.members.push(index);
+        group.uses += usize::from(bits & 1);
+        if bits & 2 != 0 {
+            group.nearest.get_or_insert(index);
+        }
+        if !name.is_empty() {
+            group.first.get_or_insert(index);
+            if group.specific.is_none() && !generic(name)? {
+                group.specific = Some(index);
+            }
+        }
+    }
+    let mut ordered: Vec<_> = groups.into_iter().collect();
+    ordered.sort_by(|(ka, a), (kb, b)| b.uses.cmp(&a.uses).then_with(|| ka.cmp(kb)));
+    let plans: Vec<_> = ordered
+        .into_iter()
+        .map(|(_, g)| (g.members, g.specific, g.nearest, g.first))
+        .collect();
+    Some(json!({"groups": plans}))
+}
+
 pub(super) fn build(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
+    if input.get("occurrences").is_some() {
+        return ranked(&input);
+    }
     Some(json!({"assets_json":groups::inventory(&input)?}))
+}
+
+#[test]
+fn occurrences_rank_by_nonempty_id_and_keep_nameless_and_missing_ids() {
+    let text = r#"{"occurrences":[["b","Vector",3],["a","",1],["b","Save",0],["z","",0]]}"#;
+    assert_eq!(
+        build(text).unwrap(),
+        json!({"groups":[
+            [[1],null,null,null],[[0,2],2,0,0],[[3],null,null,null]
+        ]})
+    );
+    for row in [
+        json!(["", "", 0]),
+        json!(["x", null, 0]),
+        json!(["x", "", true]),
+        json!(["x", "", 4]),
+    ] {
+        assert!(build(&json!({"occurrences":[row]}).to_string()).is_none());
+    }
 }
 
 #[test]

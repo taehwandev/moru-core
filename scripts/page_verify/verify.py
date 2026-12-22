@@ -170,6 +170,36 @@ def observer_error_reason(results: list[dict]) -> str:
     return ""
 
 
+def _disclosure_report(results):
+    """Bind a complete disclosure to source positions without transmitting the literals."""
+    signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified"] for row in results]
+    expected = [i for i, pair in enumerate(signals) if all(pair)]
+    fields = ["0"] * len(results)
+    for i in expected:
+        fields[i] = str(int("claim" in results[i]) + 2 * ("reason" in results[i]))
+    reply = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {
+        "disclosure": signals, "presence": "".join(fields),
+    })
+    if (type(reply) is not dict or set(reply) != {"indices", "text"}
+            or type(reply["indices"]) is not list or reply["indices"] != expected
+            or any(type(i) is not int for i in reply["indices"]) or type(reply["text"]) is not str):
+        return None
+    lines = reply["text"].split("\n")
+    if (len(lines) != len(expected) + 2 or lines[0] != "Reported unverified items (not blocking):"
+            or lines[-1] != "Do not claim these items passed; state them plainly as unverified in your final report."):
+        return None
+    templates = ("- \0:  (unverified)", "- \0: \0 (unverified)", "- \0:  (\0)", "- \0: \0 (\0)")
+    literals = []
+    for i, line in zip(reply["indices"], lines[1:-1]):
+        if line != templates[int(fields[i])]:
+            return None
+        row = results[i]
+        literals.extend(row[key] for key in ("id", "claim", "reason") if key in row)
+    # The entire format string is checked above. Braces, newlines and NUL
+    # characters in local strings are inserted only after parsing the slots.
+    return reply["text"].replace("\0", "{}").format(*literals)
+
+
 def reported_unverified_text(results: list[dict]) -> str:
     """Human-readable non-blocking summary of items that could not be confirmed."""
 
@@ -180,6 +210,13 @@ def reported_unverified_text(results: list[dict]) -> str:
             for row in items
         ]
         if all(type(value) is str for row in rows for value in row.values()):
+            # Charge the expanded report, even for repeated reasons. At most
+            # twelve JSON bytes per character plus the fixed row structure.
+            if (type(results) in (list, tuple) and len(results) <= 4096
+                    and sum(64 + 12 * sum(map(len, row.values())) for row in rows) > 1024 * 1024
+                    and all(type(row) is dict for row in results)):
+                report = _disclosure_report(results)
+                return report if report is not None else _format_unverified_items(items)
             literals = {}
             extended = len(items) > 1024
             for index, row in enumerate(rows):
@@ -579,15 +616,20 @@ def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
             rows.append(basis if compact else [basis, item_id])
     reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
     if compact:
-        if type(reply) is not dict or set(reply) != {"counts", "failing"}:
-            return None
-        indices = reply["failing"]
-        if (type(indices) is not list or any(type(i) is not int for i in indices)
-                or reply["counts"] != [rows.count(key) for key in (None, *_ROUND_BUCKETS[1:])]
-                or indices != [i for i, basis in enumerate(rows) if basis is not None]):
-            return None
-        reply = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
+        return _positional_summary(reply, rows, results)
     return _round_summary_fields(reply, len(results))
+
+
+def _positional_summary(reply, rows, results):
+    if type(reply) is not dict or set(reply) != {"counts", "failing"}:
+        return None
+    indices = reply["failing"]
+    if (type(indices) is not list or any(type(i) is not int for i in indices)
+            or reply["counts"] != [rows.count(key) for key in (None, *_ROUND_BUCKETS[1:])]
+            or indices != [i for i, basis in enumerate(rows) if basis is not None]):
+        return None
+    bound = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
+    return _round_summary_fields(bound, len(results))
 
 
 def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None:
@@ -616,10 +658,55 @@ def _table_reasons(rows):
     return rows
 
 
+def _oversized_table(rows):
+    # The renderer charges expanded UTF-8 bytes, even for shared reasons.
+    remaining = 400_000 - len(_TABLE_HEADER) - 11 * len(rows)
+    for row in rows:
+        for key in ("id", "verdict", "reason"):
+            value = row[key]
+            if len(value) > remaining:
+                return True
+            remaining -= len(value) if value.isascii() else len(value.encode("utf-8", "surrogatepass"))
+            if remaining < 0:
+                return True
+    return False
+
+
+def _slotted_round(rows):
+    effects = []
+    for row in rows:
+        if row["verdict"] == "pass":
+            effects.append(None)
+        elif row["verdict"] == "fail":
+            basis = row.get("basis", "contradicted")
+            if type(basis) is not str or basis not in _ROUND_BUCKETS[1:]:
+                return None
+            effects.append(basis)
+        else:
+            return None
+    reply = NativeProbe.request("--completion-probe", "page-verify-output", {
+        "mode": "round_slots", "rows": effects,
+    })
+    if type(reply) is not dict or set(reply) != {"table", "summary"} or type(reply["table"]) is not str:
+        return None
+    summary = _positional_summary(reply["summary"], effects, rows)
+    lines = reply["table"].split("\n")
+    if summary is None or len(lines) != len(rows) + 2 or lines[:2] != _TABLE_HEADER.split("\n"):
+        return None
+    expected = {"pass": "| \0 | pass | \0 |", "fail": "| \0 | fail | \0 |"}
+    if any(line != expected[row["verdict"]] for line, row in zip(lines[2:], rows)):
+        return None
+    # Parse only the checked template. Source strings can contain any delimiters.
+    fields = [row[key] for row in rows for key in ("id", "reason")]
+    return reply["table"].replace("\0", "{}").format(*fields), summary
+
+
 def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
     rows = native_verdict_fields(results, 4096)
     if rows is None:
         return None
+    if _oversized_table(rows):
+        return _slotted_round(rows)
     mode = "round"
     if len(rows) > 1024:
         if sum(len(value) for row in rows for value in row.values()) > 400_000:
@@ -736,6 +823,9 @@ def render(results: list[dict]) -> str:
     if type(results) is list and 0 < len(results) <= 4096 and NativeProbe.available():
         keys = ("id", "verdict", "reason")
         if all(type(row) is dict and all(type(row.get(key)) is str for key in keys) for row in results):
+            if _oversized_table(results):
+                report = _slotted_round(results)
+                return report[0] if report is not None else _local_table(results)
             native = native_projection("page-verify-result-table", _table_reasons([
                 {key: row[key] for key in keys} for row in results
             ]))

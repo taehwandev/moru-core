@@ -8,6 +8,51 @@ import agy_hook_verify as hook
 
 
 class PageOutputBatchTests(unittest.TestCase):
+    def test_large_disclosure_selects_original_indices_and_binds_missing_fields(self):
+        hidden = {"id": "hidden", "verdict": "pass", "basis": "unverified", "claim": "private"}
+        other = dict(hidden, verdict="fail", basis="unchecked")
+        missed = {"id": "dup\0{}", "verdict": "fail", "basis": "unverified"}
+        reason = "private\0{}\n- wrong" * 100
+        block = [hidden, missed, dict(missed, claim=""), other,
+                 dict(missed, reason=reason), dict(missed, claim="last\n", reason="")]
+        rows = block * 512
+        indices = [6 * n + i for n in range(512) for i in (1, 2, 4, 5)]
+        slots = [dict(row, **{k: "\0" for k in ("id", "claim", "reason") if k in row}) for row in rows]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.reported_unverified_text(rows)
+            text = verify.reported_unverified_text(slots)
+        good = {"indices": indices, "text": text}
+        for reply in (good, dict(good, indices=[True, *indices[1:]]), dict(good, indices=indices[::-1]),
+                      dict(good, indices=indices[1:]), dict(good, text=text.replace("unverified)", "\0)", 1)),
+                      dict(good, text=text + "\n"), dict(good, text=text.replace("\0", "{}", 1)),
+                      dict(good, stale=True), None):
+            with (patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+                  patch.object(verify, "_format_unverified_items", wraps=verify._format_unverified_items) as local):
+                actual = verify.reported_unverified_text(rows)
+                self.assertTrue(actual == expected)
+                self.assertEqual(local.call_count, int(reply is not good))
+                send.assert_called_once()
+                packet = send.call_args.args[-1]
+                self.assertEqual(set(packet), {"disclosure", "presence"})
+                self.assertEqual(packet["presence"], "001023" * 512)
+                self.assertEqual(packet["disclosure"][:6], [[False, True], [True, True], [True, True],
+                                                            [True, False], [True, True], [True, True]])
+                self.assertNotIn("private", str(packet))
+
+    def test_disclosure_limit_includes_last_item_without_expanding_repeated_reasons(self):
+        rows = [dict(id=str(i), verdict="fail", basis="unverified", reason="not seen" * 80)
+                for i in range(4096)]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.reported_unverified_text(rows)
+            text = verify.reported_unverified_text([dict(rows[0], id="\0", reason="\0")] * 4096)
+        reply = {"indices": list(range(4096)), "text": text}
+        with (patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+              patch.object(verify, "_format_unverified_items", side_effect=AssertionError)):
+            self.assertTrue(verify.reported_unverified_text(rows) == expected)
+            self.assertEqual(send.call_args.args[-1]["presence"], "2" * 4096)
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            self.assertIn("\n- 4096:", verify.reported_unverified_text(rows + [dict(rows[0], id="4096")]))
+
     def setUp(self):
         available = patch.object(verify.NativeProbe, "available", return_value=True)
         available.start()
@@ -68,6 +113,48 @@ class PageOutputBatchTests(unittest.TestCase):
             result = verify.feedback_text(rows)
             self.assertTrue(send.call_args.args[-1] == {"bases": [None], "message": "retry"})
             self.assertTrue(result == expected)
+
+    def test_oversized_round_shares_the_table_and_summary_without_literals(self):
+        block = [dict(id="x\0", verdict="pass", basis="unverified", reason="{}" * 300),
+                 dict(id="dup", verdict="fail", reason="bad | \n"),
+                 dict(self.rows[0], id="dup", reason="private\0{}"),
+                 dict(self.rows[0], id="last", basis="unchecked")]
+        rows = block * 1024
+        table = verify._local_table(rows)
+        template = verify._local_table([dict(r, id="\0", reason="\0") for r in rows])
+        summary = {"counts": [1024] * 4, "failing": [i for i in range(4096) if i % 4]}
+        expected = (dict(zip(verify._ROUND_BUCKETS, [1024] * 4)), ["dup", "dup", "last"] * 1024)
+        with patch.object(verify.NativeProbe, "request", return_value={"table": template, "summary": summary}) as send, \
+             patch.object(verify, "_local_table", side_effect=AssertionError):
+            result = verify._native_round_report(rows)
+            self.assertIsNotNone(result)
+            self.assertTrue(result[0] == table)
+            self.assertEqual(result[1], expected)
+            send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                "mode": "round_slots", "rows": [None, "contradicted", "unverified", "unchecked"] * 1024,
+            })
+            self.assertTrue(verify.render(rows) == table)
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            self.assertIsNone(verify._native_round_report(rows + [block[0]]))
+
+    def test_wide_round_declines_stale_positions_counts_and_unsafe_table_text(self):
+        rows = [dict(id="한글", verdict="pass", reason="한" * 133334), dict(self.rows[0])]
+        table = verify._local_table(rows)
+        template = verify._local_table([dict(r, id="\0", reason="\0") for r in rows])
+        summary = {"counts": [1, 0, 1, 0], "failing": [1]}
+        valid = {"table": template, "summary": summary}
+        for reply in (valid, dict(valid, table=template.replace("pass", "fail")),
+                      dict(valid, table=template.replace("\0", "{x}", 1)), dict(valid, table=template[:-1]),
+                      dict(valid, summary=dict(summary, failing=[True])),
+                      dict(valid, summary=dict(summary, counts=[1, 1, 0, 0])), None):
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                result = verify._native_round_report(rows)
+                self.assertEqual(send.call_args.args[-1], {"mode": "round_slots", "rows": [None, "unverified"]})
+                if reply is valid:
+                    self.assertTrue(result[0] == table)
+                else:
+                    self.assertIsNone(result)
+                self.assertTrue(verify.render(rows) == table)
 
     def test_repeated_report_reasons_use_prior_literals_and_preserve_last_row(self):
         reason = "observer failed: " + "x" * 330

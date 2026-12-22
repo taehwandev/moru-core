@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::hash::Hash;
 
+#[path = "workflow_query_offline_sparse.rs"]
+mod sparse;
+
 fn slice_limit(bound: &Value) -> Option<i64> {
     // Larger unsigned bounds exceed every possible result length.
     bound.as_i64().or_else(|| bound.as_u64().map(|_| i64::MAX))
@@ -126,7 +129,14 @@ fn markdown_scores(
     Some(scores)
 }
 
-pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
+pub(super) fn select(payload: Value) -> Option<impl serde::Serialize> {
+    if payload.get("ordered_scores").is_some_and(Value::is_object) {
+        return sparse::rank(payload);
+    }
+    select_rows(payload)
+}
+
+fn select_rows(mut payload: Value) -> Option<Selection> {
     let rank_partial = match payload.pointer("/deferred/rank_partial") {
         Some(flag) => flag.as_bool()?,
         None => false,
@@ -411,6 +421,41 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn sparse_scores_match_dense_ties_deferred_boosts_and_pending_ordinals() {
+        let mut dense = json!({
+            "ordered_scores":[0, 6, 0, 0, 0, -2, 0, 0], "limit":-1,
+            "facet_slots":[["tag",[0,3],[4,5,7]],["tag",[7],[]]],
+            "boosts":{"plan":{"facets":[[8,[0]]],"groups":[],"rank_base":80,"rank_step":5},
+                      "members":[[5,0],[7,0]]},
+            "deferred":{"raw":[["x"],2],"expanded":[[],1],"unicode_version":"0.0.0",
+                "partial_fields":true,"rank_partial":true,"fields":[[3,{"markdown":"# X","description":""}]]}
+        });
+        let compact = |input: &Value| {
+            let mut input = input.clone();
+            input["ordered_scores"] = json!({"size":8,"nonzero":[[1,6],[5,-2]]});
+            json!(super::select(input).unwrap())
+        };
+        assert_eq!(
+            compact(&dense),
+            json!({"weighted":[[7,["tag","tag"],8],[1,[],6],[3,["tag"],6]],"titles":["X"]})
+        );
+        dense["deferred"]["fields"][0][1]["markdown"] = json!("# ΟΣ");
+        assert_eq!(
+            compact(&dense),
+            json!(super::select(dense.clone()).unwrap())
+        );
+        dense.as_object_mut().unwrap().remove("boosts");
+        dense["deferred"]["fields"][0][1]["markdown"] = json!("# X");
+        assert_eq!(
+            compact(&dense),
+            json!(super::select(dense.clone()).unwrap())
+        );
+        dense.as_object_mut().unwrap().remove("deferred");
+        dense["limit"] = json!(10);
+        assert_eq!(compact(&dense), json!([[1, []]]));
     }
 
     #[test]

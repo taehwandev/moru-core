@@ -232,6 +232,55 @@ class AssemblyTests(unittest.TestCase):
             self.assertEqual(sum(c.args[1] == "assemble" for c in probe.call_args_list), 1)
             self.assertEqual(recover.call_count, int(answer != {"packet": expected}))
 
+    def test_interleaved_indices_preserve_adjacent_runs_and_printable_boundaries(self):
+        from agent_review_packet_assembly import _interleaved_indices
+
+        slots = list(range(10000, 10095))
+        source = slots * 5 + [[8, 10], 5, 6, 9] + [[4, 3]] + [701, 999] * 30
+        first, *middle, last = _interleaved_indices(source)
+        self.assertEqual(first["slots"], slots)
+        self.assertEqual(first["order"], "".join(map(chr, range(32, 127))) * 5)
+        self.assertEqual(middle, [[8, 10], 5, 6, 9, [4, 3]])
+        self.assertEqual(last, {"slots": [701, 999], "order": " !" * 30})
+        wider = (slots + [999]) * 5
+        self.assertEqual(_interleaved_indices(wider), wider)
+
+    def test_interleaved_diffs_keep_original_order_and_section_omissions_on_decline(self):
+        paths = [f"alternating{i:02}.txt" for i in range(16)]
+        for path in paths:
+            self.write(path, path + "x" * 54000 + "\n" + "\nx\n" * 2047 + "\n")
+        fixture.git(self.root, "add", *paths)
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request", return_value=None)):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=135000)
+        self.assertEqual([row["path"] for row in expected["diffs"]], paths[:1])
+        self.assertEqual([row["path"] for row in expected["omissions"] if row["kind"] == "diff"], paths[1:])
+        for reply in ({"packet": expected}, None, {"packet": {}}):
+            requests = []
+            def respond(_, action, payload):
+                if action == "assemble":
+                    requests.append(payload)
+                    return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=135000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+            self.assertEqual(len(requests), 1)
+            payload = requests[0]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            pool, rows = payload["line_pool"], payload["bounded_groups"]["diffs"]
+            self.assertEqual([row["path"] for row in rows], paths)
+            expanded = []
+            for row in rows:
+                entry, = row["lines"]
+                expanded.append([entry["slots"][ord(code) - 32] for code in entry["order"]])
+            self.assertGreater(len(json.dumps([pool, expanded])), 1024 * 1024)
+            self.assertLess(sum(len(pool[i].encode()) + 1 for line in expanded for i in line), 1024 * 1024)
+            self.assertEqual([pool[i] for i in expanded[0]], expected["diffs"][0]["lines"])
+
     def test_unique_large_sections_keep_tiny_added_definitions_and_omit_whole_bodies(self):
         paths = ["left.py", "right.py", "app.py"]
         for path in paths[:2]:

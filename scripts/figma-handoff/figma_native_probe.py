@@ -652,9 +652,18 @@ def _inventory_text(rows):
             templates.append(metadata)
         order.append(slot)
         ids.append(row.get("id", ""))
-    if len(templates) == len(rows):
+    if len(templates) < len(rows):
+        text = _summary_text({"templates": templates, "order": order, "ids": ids})
+        if text is not None:
+            return text
+    # Individual names prevent metadata reuse. Keep IDs, image refs, types
+    # and nearest names local. Only their presence affects ordering/selection.
+    if 4 * len(rows) + 3 > 32000:
         return None
-    return _summary_text({"templates": templates, "order": order, "ids": ids})
+    return _summary_text({"occurrences": [
+        [row["dedupKey"], row.get("name", ""),
+         int(bool(row.get("id"))) + 2 * bool(row.get("nearestComponentName"))]
+        for row in rows]})
 
 
 def _intern_templates(nodes, *, charge_repeats=False):

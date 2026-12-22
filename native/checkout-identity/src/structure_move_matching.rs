@@ -6,6 +6,9 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[path = "review_suffix_match.rs"]
+mod review_suffix_match;
+
 pub(super) struct StructureMoveMatching;
 
 type Blocks = Vec<(usize, usize, usize)>;
@@ -103,10 +106,18 @@ impl StructureMoveMatching {
         while let Some(bounds @ (lo, hi, start, end)) = work.pop() {
             let left = Self::clipped(&a, lo, hi);
             let right = Self::clipped(&b, start, end);
-            *budget = budget.checked_sub(left.len().checked_mul(right.len())?)?;
-            let Some((i, j, size)) = Self::longest_run_match(left, right, bounds) else {
-                continue;
+            let grid = left.len().checked_mul(right.len());
+            let (i, j, size) = if let Some(cost) = grid.filter(|cost| *cost <= *budget) {
+                *budget -= cost;
+                Self::longest_run_match(left, right, bounds).unwrap_or((lo, start, 0))
+            } else {
+                // Interleaved popular lines may not coalesce into runs.
+                // Only exact review matching uses this alternative index.
+                review_suffix_match::longest(left, right, bounds, budget)?
             };
+            if size == 0 {
+                continue;
+            }
             blocks.push((i, j, size));
             if lo < i && start < j {
                 work.push((lo, i, start, j));
@@ -301,6 +312,19 @@ mod tests {
                 assert_eq!(actual, Some(expected), "{old:?} -> {new:?}");
             }
         }
+    }
+
+    #[test]
+    fn alternating_popular_rows_keep_exact_ties_separate_from_display_filtering() {
+        let mut a = vec!["old"];
+        let mut b = vec!["new"];
+        a.extend(["p", "q"].repeat(1500));
+        b.extend(["q", "p"].repeat(1500));
+        let compare = super::super::CompletionProcess::review_snapshot_blocks;
+        assert!(compare(&a, &b, true, false).is_none());
+        let (visible, exact) = compare(&a, &b, true, true).unwrap();
+        assert!(visible.is_empty());
+        assert_eq!(exact.unwrap(), [(1, 2, 2999)]);
     }
 
     #[test]

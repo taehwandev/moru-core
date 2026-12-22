@@ -16,6 +16,77 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_shuffled_chain_keeps_actual_ids_and_parent_beyond_the_pool(self):
+        import base64
+        import struct
+        from support import native_memory_analysis as analysis
+        from support.native_probe_transport import NativeProbe
+
+        count = 68000
+        binding = {"question":"Q", "context":"C"}
+        today = date(2026, 12, 22)
+        rows = [dict(id=f"{i:016x}", replaces=f"{i-1:016x}" if i else "f"*16, status="active",
+                     scope="task", body="retry", source="guide", review_on="2099-01-01",
+                     analysis=binding) for i in range(count)]
+        last = rows[-1]
+        parent = dict(rows[-2], status="retired", body="different", replaces=None)
+        random.Random(123).shuffle(rows)
+        rows.append(parent)
+        index = rows.index(last)
+        selected = source._recall_reference("task", today, rows, "retry")
+        self.assertEqual([last], selected)
+        expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=selected)
+        self.assertEqual("different", json.loads(expected[1][2:])["previously"])
+        item, size = source._analysis_output_reference(last)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("Python sort")), \
+             patch.object(analysis, "_encode_ordered_ids", side_effect=AssertionError("analysis sort")), \
+             patch.object(NativeProbe, "request") as probe:
+            probe.return_value = {"indices":[index]}
+            for query in ("", "retry"):
+                self.assertEqual(selected, NativeMemory.recall("task", today, rows, query, "", ()))
+            probe.return_value = {"candidates":[index], "parent_indices":[count]}
+            with patch.object(source, "_recall_reference", side_effect=AssertionError("replay")):
+                self.assertEqual(expected, source.recall_lines(Path("."), "task", request="retry", records=rows))
+            probe.return_value = {"indices":[index], "plans":[[size, list(item)[:-1]]]}
+            output = []
+            self.assertEqual((selected, True), analysis.NativeMemoryAnalysis.shortlist(
+                "task", today, rows, binding, output_rows=output))
+            self.assertEqual((item, size), (output[0]["item"], output[0]["size"]))
+            self.assertEqual(["recall", "recall", "recall-context", "analysis-recall"],
+                             [c.args[1] for c in probe.call_args_list])
+            for call in probe.call_args_list:
+                packet = call.args[2]
+                self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+                ranking = packet.get("ranking", packet)
+                table = ranking["id_bytes"]["ids"]
+                raw = base64.b64decode(table["by_row"]+"==")
+                ids = [None]+[f"{i:016x}" for i, in struct.iter_unpack(">Q", raw)]
+                self.assertEqual([row["id"] for row in rows], ids[1:])
+                targets = base64.b64decode(table["targets"]+"==")
+                offset = 0
+                for row in rows:
+                    slot = int.from_bytes(targets[offset:offset+3], "big")
+                    offset += 3
+                    if slot == 0xffffff:
+                        actual = targets[offset:offset+8].hex()
+                        offset += 8
+                    else:
+                        actual = ids[slot]
+                    self.assertEqual(row["replaces"], actual)
+                self.assertEqual(offset, len(targets))
+            probe.return_value = {"indices":[True]}
+            self.assertEqual(selected, source._recall(Path("."), "task", records=rows, today=today))
+
+    def test_row_references_decline_expansion_and_oversized_columns(self):
+        from support import native_memory as owner
+
+        rows = [["0"*16, 0, "f"*16], ["f"*16, 0, "e"*16]]
+        before = copy.deepcopy(rows)
+        self.assertIsNone(owner._row_identifiers(rows, 30))
+        self.assertIsNone(owner._row_identifiers(rows * 36000, 72000 * 17))
+        self.assertEqual(before, rows)
+
     def test_slot_dictionary_never_wraps_or_drops_positions(self):
         import base64
         from support import native_memory as owner

@@ -1,7 +1,7 @@
-//! owner: MemoryUpkeep; allowed imports: std collections, serde_json, MemoryTerms, MemoryRecord;
+//! owner: MemoryUpkeep; allowed imports: std collections, serde_json, MemoryTerms, MemoryRecord, MemoryJson;
 //! forbidden imports: IO, process, store, writes, providers, clock, authority;
 //! callers/tests: MemoryProcess and memory_upkeep_tests; verification: source parity.
-use crate::{memory_record::MemoryRecord, memory_terms::MemoryTerms};
+use crate::{memory_json::MemoryJson, memory_record::MemoryRecord, memory_terms::MemoryTerms};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -56,17 +56,28 @@ impl MemoryUpkeep {
             _ => return None,
         };
         let records = object.get("records")?.as_array()?;
+        let texts = object.get("texts");
+        if texts.is_some()
+            && (operation != "upkeep-startup-text" || !object.contains_key("statuses"))
+        {
+            return None;
+        }
         match operation {
             "upkeep-live" if object.len() == 3 => Self::live(records, object.get("statuses")?),
             "upkeep-replacements" if object.len() == 2 => Self::replacements(records),
-            "upkeep-startup-text" if object.len() == 4 + usize::from(render) => Self::startup(
-                records,
-                object.get("today")?,
-                true,
-                true,
-                Some(object.get("statuses")?),
-                render,
-            ),
+            "upkeep-startup-text"
+                if object.len() == 4 + usize::from(render) + usize::from(texts.is_some()) =>
+            {
+                Self::startup(
+                    records,
+                    object.get("today")?,
+                    true,
+                    true,
+                    Some(object.get("statuses")?),
+                    render,
+                    texts,
+                )
+            }
             "upkeep-startup" | "upkeep-startup-dates" | "upkeep-startup-text"
                 if object.len() == 3 =>
             {
@@ -77,6 +88,7 @@ impl MemoryUpkeep {
                     operation == "upkeep-startup-text",
                     None,
                     false,
+                    None,
                 )
             }
             _ => None,
@@ -165,6 +177,7 @@ impl MemoryUpkeep {
         normalize: bool,
         statuses: Option<&Value>,
         render: bool,
+        encoded: Option<&Value>,
     ) -> Option<Value> {
         let today = Self::date_key(today, iso)?;
         let statuses = match statuses {
@@ -177,6 +190,22 @@ impl MemoryUpkeep {
             ),
             None => None,
         };
+        let table = match encoded {
+            Some(value) => {
+                let texts = MemoryJson::utf8_texts(value.as_str()?, 500)?;
+                if texts.is_empty() || texts.iter().collect::<HashSet<_>>().len() != texts.len() {
+                    return None;
+                }
+                Some(
+                    texts
+                        .into_iter()
+                        .map(|s| MemoryTerms::normalize(&s))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            None => None,
+        };
+        let mut used = 0;
         let mut bodies: HashMap<Cow<'_, str>, BodyScopes<'_>> = HashMap::new();
         let mut sources: HashMap<Cow<'_, str>, usize> = HashMap::new();
         let mut replaced = HashSet::new();
@@ -204,7 +233,7 @@ impl MemoryUpkeep {
                 return None;
             }
             ids.push(row.get("id")?.as_str()?);
-            let body = Self::text_key(row.get("body")?.as_str()?, normalize);
+            let body = Self::text_key(row.get("body")?, normalize, table.as_deref(), &mut used)?;
             let scope = row.get("scope")?.as_str()?;
             if !body.is_empty() {
                 bodies
@@ -213,13 +242,21 @@ impl MemoryUpkeep {
                     .or_insert(BodyScopes::Single(scope, false));
             }
             *sources
-                .entry(Self::text_key(row.get("source")?.as_str()?, normalize))
+                .entry(Self::text_key(
+                    row.get("source")?,
+                    normalize,
+                    table.as_deref(),
+                    &mut used,
+                )?)
                 .or_default() += 1;
             if let Some(target) = Self::link(row.get("replaces")?)? {
                 replaced.insert(target);
             }
             let review = Self::date_key(row.get("review")?, iso)?;
             expired += usize::from(review <= today);
+        }
+        if table.as_ref().is_some_and(|texts| used != texts.len()) {
+            return None;
         }
         let exact_duplicates: usize = bodies.values().map(BodyScopes::count).sum();
         let shared_source = sources.values().filter(|&&count| count > 1).count();
@@ -240,12 +277,26 @@ impl MemoryUpkeep {
         Some(result)
     }
 
-    fn text_key(text: &str, normalize: bool) -> Cow<'_, str> {
-        if normalize {
+    fn text_key<'a>(
+        value: &'a Value,
+        normalize: bool,
+        table: Option<&'a [String]>,
+        used: &mut usize,
+    ) -> Option<Cow<'a, str>> {
+        if let Some(texts) = table {
+            let slot = usize::try_from(value.as_u64()?).ok()?;
+            if slot > *used {
+                return None;
+            }
+            *used = (*used).max(slot + 1);
+            return Some(Cow::Borrowed(texts.get(slot)?.as_str()));
+        }
+        let text = value.as_str()?;
+        Some(if normalize {
             Cow::Owned(MemoryTerms::normalize(text))
         } else {
             Cow::Borrowed(text)
-        }
+        })
     }
 
     fn date_key(value: &Value, iso: bool) -> Option<i64> {

@@ -292,6 +292,32 @@ def _binding_request(size, request):
         scopes.append(scope)
     compact = dict(request, scopes=scopes)
     cost = len(json.dumps(compact))
+    if cost < size:
+        size, request = cost, compact
+    if size <= _PROBE_BYTES or 'scope_words' not in request:
+        return size, request
+
+    # A nested assignment can introduce thousands of distinct names in
+    # every enclosing walk. Bindings are membership only. Keep the ordered
+    # loads intact and encode consecutive word slots as half-open intervals.
+    scopes = []
+    for original in request['scopes']:
+        if not original.get('bindings'):
+            scopes.append(original)
+            continue
+        ranges = []
+        for slot in sorted(set(original['bindings'])):
+            if ranges and ranges[-1][1] == slot:
+                ranges[-1][1] += 1
+            else:
+                ranges.append([slot, slot + 1])
+        scope = dict(original)
+        if len(json.dumps(ranges)) < len(json.dumps(scope['bindings'])):
+            del scope['bindings']
+            scope['binding_ranges'] = ranges
+        scopes.append(scope)
+    compact = dict(request, scopes=scopes)
+    cost = len(json.dumps(compact))
     return (cost, compact) if cost < size else (size, request)
 
 

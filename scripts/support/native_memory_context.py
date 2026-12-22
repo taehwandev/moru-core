@@ -61,13 +61,14 @@ def _shared_widths(widths):
                   else [entry["fields"].get(name) for entry in widths])
         columns[name] = values[0] if values.count(values[0]) == len(values) else values
     compact = {"columns": columns}
-    # Even the smallest packed ranking needs one profile slot per row.
-    # A single clipped parent or evidence file can otherwise force a whole
-    # constant column to be sent once per record.
-    minimum = len(widths) * (len(json.dumps([0])) + 2) - 2
+    # Reserve room for the row-id and target bytes when IDs have the
+    # canonical quoted width. A single differing parent can otherwise
+    # exhaust the envelope even after every profile has been shared.
+    estimate = ((len(widths) * 11 * 4 + 2) // 3 if columns["id"] == 18
+                else len(widths) * (len(json.dumps([0])) + 2) - 2)
     size = len(json.dumps(compact))
     for encode in (_sparse_column, _indexed_column):
-        if minimum + size <= _MEMORY_PACKET_BYTES:
+        if estimate + size <= _MEMORY_PACKET_BYTES:
             break
         for name, values in columns.items():
             if type(values) is list:

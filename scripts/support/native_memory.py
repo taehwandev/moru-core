@@ -182,6 +182,30 @@ def _identifier_pool(rows, original_size):
             "refs": base64.b64encode(refs).rstrip(b"=").decode("ascii")}
 
 
+def _row_identifiers(rows, original_size):
+    """Use actual input positions when a dictionary of IDs would overflow."""
+    # One eight-byte id and a three-byte target per row. The existing byte
+    # budget leaves the all-ones target outside the range of row positions.
+    limit = min(original_size - 1, _MEMORY_PACKET_BYTES * 3 // 4)
+    if 11 * len(rows) > limit:
+        return None
+    positions = {cells[0]: i for i, cells in enumerate(rows, 1)}
+    identifiers, targets = bytearray(), bytearray()
+    for cells in rows:
+        identifiers.extend(bytes.fromhex(cells[0]))
+        link = cells[2]
+        index = 0 if link is None else positions.get(link)
+        if index is None:
+            targets.extend(b"\xff\xff\xff")
+            targets.extend(bytes.fromhex(link))
+        else:
+            targets.extend(index.to_bytes(3, "big"))
+        if len(identifiers) + len(targets) > limit:
+            return None
+    return {"by_row": base64.b64encode(identifiers).rstrip(b"=").decode("ascii"),
+            "targets": base64.b64encode(targets).rstrip(b"=").decode("ascii")}
+
+
 def _pack_identifier_column(candidate, *, linked=True):
     """Encode canonical store ids losslessly, keeping zero distinct from a missing link."""
     raw = bytearray()
@@ -204,6 +228,9 @@ def _pack_identifier_column(candidate, *, linked=True):
     pooled = None
     if (4 * len(raw) + 2) // 3 + len(json.dumps([r[1:2] + r[3:] for r in rows])) > _MEMORY_PACKET_BYTES:
         pooled = _identifier_pool(rows, len(raw))
+        if (len(raw) * 4 > _MEMORY_PACKET_BYTES * 3
+                and (pooled is None or len(json.dumps(pooled)) > _MEMORY_PACKET_BYTES)):
+            pooled = _row_identifiers(rows, len(raw)) or pooled
     for cells in rows:
         del cells[2], cells[0]
     candidate["id_bytes"] = pooled or base64.b64encode(raw).rstrip(b"=").decode("ascii")

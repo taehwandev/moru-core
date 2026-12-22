@@ -50,11 +50,11 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
         "page-verify-evidence-view" => return evidence_view::prepare(input),
         "page-verify-failure-lines" => return feedback::project(input),
-        "page-verify-unverified-plan" if input.len() == 1 => {
-            if let Some(rows) = input.get("report_rows") {
-                return unverified_report::render(rows.as_array()?);
+        "page-verify-unverified-plan" => {
+            if input.len() == 1 && input.contains_key("rows") {
+                return unverified_plan::plan(input.get("rows")?.as_array()?);
             }
-            return unverified_plan::plan(input.get("rows")?.as_array()?);
+            return unverified_report::project(input);
         }
         "page-verify-menu-coverage" => return menu_coverage::flags(input),
         "page-verify-pointer-occlusion" if input.len() == 1 => {

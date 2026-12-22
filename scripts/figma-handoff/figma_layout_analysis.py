@@ -138,6 +138,57 @@ def _metric_dictionaries(rows, keys):
     return {"observations": len(rows), "dictionaries": columns}
 
 
+def _restore_metric_groups(groups, selected):
+    """Validate each field's complete sample budget before accepting grouped frequencies."""
+    if type(groups) is not dict or not groups:
+        return None
+    totals = {}
+    for row in selected:
+        radii = row.get("rectangleCornerRadii")
+        separate = type(radii) is list and len(radii) == 4
+        for key, value in row.items():
+            if key == "rectangleCornerRadii":
+                key = "cornerRadius"
+                weight = sum(map(is_number, radii)) if separate else 0
+            elif key == "cornerRadius" and separate:
+                continue
+            elif key in _NUMERIC_KEYS:
+                weight = int(is_number(value))
+            else:
+                weight = int(type(value) is str and bool(value))
+            if weight:
+                totals[key] = totals.get(key, 0) + weight
+    if totals.keys() != groups.keys():
+        return None
+    metrics = {}
+    for key in (*_NUMERIC_KEYS, *_ENUM_KEYS):
+        if key not in groups:
+            continue
+        remaining = totals[key]
+        previous = remaining + 1
+        rows, seen = [], set()
+        if type(groups[key]) is not list:
+            return None
+        for group in groups[key]:
+            if type(group) is not list or len(group) != 2:
+                return None
+            count, values = group
+            if (type(count) is not int or not 0 < count < previous or type(values) is not list
+                    or not values or count * len(values) > remaining):
+                return None
+            previous = count
+            remaining -= count * len(values)
+            for value in values:
+                if type(value) is not str or not value or value in seen:
+                    return None
+                seen.add(value)
+                rows.append({"value": value, "count": count})
+        if remaining:
+            return None
+        metrics[key] = rows
+    return metrics
+
+
 def _summarize_layout_metrics(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     if (type(nodes) is list and nodes and len(nodes) <= 32000
             and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
@@ -149,9 +200,14 @@ def _summarize_layout_metrics(nodes: list[dict[str, Any]]) -> dict[str, list[dic
         if (batch is selected and type(receipt) is dict and set(receipt) == {"metrics"}
                 and type(receipt["metrics"]) is dict):
             return receipt["metrics"]
-        if (batch is not selected and type(receipt) is dict and set(receipt) == {"metrics_json", "observations"}
-                and type(receipt["observations"]) is int and receipt["observations"] == len(nodes)):
-            metrics = _metric_rows(receipt["metrics_json"], len(nodes))
+        if (batch is not selected and type(receipt) is dict and type(receipt.get("observations")) is int
+                and receipt["observations"] == len(nodes)):
+            if set(receipt) == {"metrics_json", "observations"}:
+                metrics = _metric_rows(receipt["metrics_json"], len(nodes))
+            elif set(receipt) == {"metric_groups", "observations"}:
+                metrics = _restore_metric_groups(receipt["metric_groups"], selected)
+            else:
+                metrics = None
             if metrics:
                 return metrics
     return _summarize_layout_metrics_reference(nodes)
