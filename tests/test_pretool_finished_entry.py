@@ -101,6 +101,9 @@ class FinishedEntryRefusalTests(unittest.TestCase):
         output = self.refuse("git commit -m reviewed")
         self.assertEqual("deny", _decision_of(output))
         self.assertIn("project files changed after finish", _reason(output))
+        self.assertIn("fresh start", _reason(output))
+        self.assertIn("reconcile", _reason(output))
+        self.assertNotIn("Do not open another run", _reason(output))
         self.assertNotIn("paused", _reason(output))
         self.assertNotIn("Moru operator decision required", output)
 
@@ -129,6 +132,10 @@ class FinishedEntryRefusalTests(unittest.TestCase):
         output = self.refuse("git commit -m reviewed")
         self.assertEqual("deny", _decision_of(output))
         self.assertIn("Moru rules changed after finish", _reason(output))
+        self.assertIn("completed run is immutable", _reason(output))
+        self.assertIn("fresh start", _reason(output))
+        self.assertIn("same authorized scope", _reason(output))
+        self.assertNotIn("Do not open another run", _reason(output))
         self.assertNotIn("paused", _reason(output))
         self.assertNotIn("Moru operator decision required", output)
 

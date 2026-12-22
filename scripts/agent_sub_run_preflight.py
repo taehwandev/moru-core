@@ -158,7 +158,15 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     ]
     if handoff.get("allowRawAgents"):
         lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
-    lines.append("Already started. Use this run for review and finish before reporting completion.")
+    if handoff["approvedEffect"] == "read":
+        lines.extend([
+            "Already started. Keep the project read-only. Even with no diff, follow the bound route's required "
+            "gates, review if required, and finish. The hooks may record only this run's Moru evidence.",
+            "If plan mode or permissions prevent closeout, report findings and the blocked step once. "
+            "Keep restrictions in place, do not request write access or claim verification.",
+        ])
+    else:
+        lines.append("Already started. Use this run for review and finish before reporting completion.")
     if handoff["approvedEffect"] == "git_write" and handoff["workDir"] != handoff["targetRepo"]:
         lines.extend([
             "Only for owner-approved local main integration, review the entire main..HEAD range and pending edits.",

@@ -204,6 +204,19 @@ class SubRunPreflightTests(unittest.TestCase):
                     self.assertIn("owner-approved local main integration", prompt)
                     self.assertIn("Never reuse another receipt", prompt)
 
+    def test_read_only_worker_closes_only_its_bound_evidence_and_respects_plan_mode(self):
+        base = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",
+                    evidencePath="/evidence/preflight.json", sessionId="xyz", route="review")
+        prompt = preflight.format_worker_prompt("Read only.", dict(base, approvedEffect="read"))
+        self.assertIn("no diff", prompt)
+        self.assertIn("only this run's Moru evidence", prompt)
+        self.assertIn("plan mode", prompt)
+        self.assertIn("do not request write access", prompt)
+        self.assertNotIn("git -C", prompt)
+        other = preflight.format_worker_prompt("Write.", dict(base, approvedEffect="local_write"))
+        self.assertNotIn("plan mode", other)
+        self.assertTrue(other.endswith("\n\nWrite."))
+
     def test_worker_header_reuses_target_only_for_same_directory(self):
         handoff = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",
                        evidencePath="/evidence/preflight.json", sessionId="xyz",

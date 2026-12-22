@@ -166,8 +166,8 @@ _REFUSAL_CAUSES = {
     "unreadable_receipt": "this run's publication receipt is unreadable",
     "unverifiable_receipt": "the receipt could not be checked against this run's current evidence and inputs",
     "foreign_receipt": "the receipt belongs to other evidence; the run changed after finish",
-    "project_changed": "project files changed after finish; review and finish the changed bytes",
-    "rules_changed": "Moru rules changed after finish; rerun review and finish on the current rules",
+    "project_changed": "project files changed after finish",
+    "rules_changed": "Moru rules changed after finish",
 }
 
 
@@ -212,6 +212,14 @@ def finished_publication_denial(
             )
         elif refusal:
             cause = _REFUSAL_CAUSES.get(refusal, refusal)
+            if refusal in {"project_changed", "rules_changed"}:
+                return (
+                    f"Moru lifecycle: this publication is blocked because {cause}. "
+                    "The completed run is immutable. Wait for concurrent changes to settle and reconcile the "
+                    "intended diff. Use a fresh start in this checkout with the same authorized scope. "
+                    "Revalidate affected checks, then run review and finish on the current inputs before retrying. "
+                    "Keep unrelated edits out of the publication."
+                )
         break
     return (
         "Moru lifecycle: a completed run exists for this session, but it cannot "
