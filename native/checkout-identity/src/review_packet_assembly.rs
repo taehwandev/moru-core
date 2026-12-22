@@ -210,15 +210,7 @@ impl ReviewPacketAssembly {
                 Some(review_added_excerpt::added_excerpt(&diff[1], &body, pool)?)
             } else if pool.is_some() && section.bucket != "findings" && body.get("lines").is_some()
             {
-                Some(
-                    section
-                        .body
-                        .get("lines")?
-                        .as_array()?
-                        .iter()
-                        .map(|line| line_text(line, pool))
-                        .collect::<Option<Vec<_>>>()?,
-                )
+                Some(pooled_lines(section.body.get("lines")?.as_array()?, pool?)?)
             } else {
                 None
             };
@@ -262,6 +254,36 @@ fn line_text<'a>(line: &'a Value, pool: Option<&'a [Value]>) -> Option<&'a str> 
         Some(lines) => lines.get(usize::try_from(line.as_u64()?).ok()?)?.as_str(),
         None => line.as_str(),
     }
+}
+
+fn pooled_entry<'a>(entry: &'a Value, pool: &'a [Value]) -> Option<(&'a str, usize)> {
+    let Some(run) = entry.as_array() else {
+        return Some((line_text(entry, Some(pool))?, 1));
+    };
+    let [slot, count] = run.as_slice() else {
+        return None;
+    };
+    let count = usize::try_from(count.as_u64()?).ok()?;
+    // Even empty rows require quotes and a separator in the output packet.
+    if !(3..=MAX_MESSAGE / 3).contains(&count) {
+        return None;
+    }
+    Some((line_text(slot, Some(pool))?, count))
+}
+
+// Expand only sections considered for inclusion. Every run has already
+// consumed the shared expansion budget during reference validation.
+fn pooled_lines<'a>(entries: &'a [Value], pool: &'a [Value]) -> Option<Vec<&'a str>> {
+    let mut rows = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (line, count) = pooled_entry(entry, pool)?;
+        if count == 1 {
+            rows.push(line);
+        } else {
+            rows.resize(rows.len().checked_add(count)?, line);
+        }
+    }
+    Some(rows)
 }
 
 fn too_wide(lines: &Value, limit: usize) -> Option<bool> {
@@ -311,6 +333,7 @@ fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
         }
         // Check references before grouping or count-based omissions can hide
         // a malformed excerpt. Call signatures have no source line array.
+        let mut remaining = MAX_MESSAGE;
         for (key, sections) in packed.as_object()? {
             if key == "findings" {
                 continue;
@@ -321,7 +344,16 @@ fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
                         continue;
                     }
                     for line in lines.as_array()? {
-                        line_text(line, Some(pool))?;
+                        let (text, count) = pooled_entry(line, pool)?;
+                        if count > 1 {
+                            if !bounded || key != "diffs" {
+                                return None;
+                            }
+                            // Charge repeated UTF-8 bytes plus a separator,
+                            // including for empty rows, across every diff.
+                            remaining = remaining
+                                .checked_sub(text.len().checked_add(1)?.checked_mul(count)?)?;
+                        }
                     }
                 } else if key != "source_spans"
                     && !(key == "contract_excerpts" && section["role"] == "call_contract")
@@ -845,6 +877,51 @@ mod tests {
                 "definitions":[1,0,2],"unindexed":false
             })
         );
+    }
+
+    #[test]
+    fn dense_diff_runs_restore_identical_packet_and_validate_all_references() {
+        let mut input = json!({
+            "packet":{"kind":"review_packet","schema_version":1,"context_only":true,"no_execution":true,
+                      "packet_sha256":"0".repeat(64),"max_bytes":2048,"files":[],
+                      "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
+            "fixed":[], "line_pool":["head","+","한"],
+            "bounded_groups":{"diffs":[{"path":"p","lines":[0,[1,3],2,2]}],
+                              "source_excerpts":[],"findings":[],"contract_excerpts":[]}
+        });
+        let mut flat = input.clone();
+        flat["bounded_groups"]["diffs"][0]["lines"] = json!([0, 1, 1, 1, 2, 2]);
+        let expected = ReviewPacketAssembly::build(flat).unwrap();
+        assert_eq!(
+            expected["packet"]["diffs"][0]["lines"],
+            json!(["head", "+", "+", "+", "한", "한"])
+        );
+        assert_eq!(ReviewPacketAssembly::build(input.clone()), Some(expected));
+        for bad in [
+            json!([1, 0]),
+            json!([1, 2]),
+            json!([1, true]),
+            json!([1, 3, 4]),
+            json!([3, 3]),
+            json!([[1], 3]),
+            json!([1, u64::MAX]),
+        ] {
+            input["bounded_groups"]["diffs"][0]["lines"][1] = bad;
+            assert!(ReviewPacketAssembly::build(input.clone()).is_none());
+        }
+        // Four bytes including the separator for each Hangul row. References
+        // beyond the first oversized body must still consume the shared budget.
+        input["bounded_groups"]["diffs"] = json!([
+            {"path":"p","lines":[[2,131072]]}, {"path":"q","lines":[[2,131072]]}
+        ]);
+        assert!(prepare_groups(&mut input.clone(), 2048).is_some());
+        input["bounded_groups"]["diffs"][1]["lines"] = json!([[2, 131073]]);
+        assert!(prepare_groups(&mut input.clone(), 2048).is_none());
+        input["bounded_groups"]["diffs"] = json!([]);
+        input["bounded_groups"]["source_excerpts"] = json!([
+            {"path":"p","role":"changed","symbol":"name","lines":[[1,3]]}
+        ]);
+        assert!(prepare_groups(&mut input, 2048).is_none());
     }
 
     #[test]
