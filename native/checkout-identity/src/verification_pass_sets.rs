@@ -3,7 +3,7 @@
 //! forbidden imports: filesystem, authority checks, execution and writes;
 //! callers/tests: VerificationCoverage and ExecutionReceiptTests;
 //! verification: shared hit lists, independent scope, ordered failures and reset boundaries.
-use super::{strings, successful_labels};
+use super::{strings, successful_labels, visit_matches};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -33,8 +33,12 @@ pub(super) fn hits<'a>(
     let Some(sets) = payload.get("pass_sets") else {
         return Some(Vec::new());
     };
+    let facts = payload.get("indexed_facts")?.as_array()?;
+    if sets.is_object() {
+        return overlapping_hits(sets, facts, wanted);
+    }
     let sets = sets.as_array()?;
-    validate_slots(payload.get("indexed_facts")?.as_array()?, sets.len())?;
+    validate_slots(facts, sets.len())?;
     sets.iter()
         .map(|set| {
             let [ids, labels] = set.as_array()?.as_slice() else {
@@ -54,10 +58,94 @@ pub(super) fn hits<'a>(
         .collect()
 }
 
+fn overlapping_hits<'a>(
+    table: &'a Value,
+    facts: &[Value],
+    wanted: &HashSet<&str>,
+) -> Option<Vec<HashSet<&'a str>>> {
+    let sets = table.get("sets")?.as_array()?;
+    let ids = strings(table.get("ids")?)?;
+    if table.as_object()?.len() != 2 || ids.iter().any(|id| id.len() > 512) {
+        return None;
+    }
+    validate_slots(facts, sets.len())?;
+    // Index every label hit by each shared ID, including loader suffixes.
+    // A match in one set cannot short-circuit the scan of another set.
+    let mut by_id = vec![Vec::new(); ids.len()];
+    visit_matches(wanted, ids.iter().copied(), |label, index| {
+        by_id[index].push(label);
+        false
+    });
+    let mut remaining = 8 * 1024 * 1024usize; // enclosing execution ledger limit
+    let mut result = Vec::with_capacity(sets.len());
+    for set in sets {
+        let [slots, labels] = set.as_array()?.as_slice() else {
+            return None;
+        };
+        let (slots, labels) = (slots.as_array()?, strings(labels)?);
+        if slots.len() > 1024 || labels.len() > 64 {
+            return None;
+        }
+        let mut bytes = 65536usize;
+        let mut matched = successful_labels(wanted, labels.into_iter());
+        for slot in slots {
+            let index = usize::try_from(slot.as_u64()?).ok()?;
+            let len = ids.get(index)?.len();
+            bytes = bytes.checked_sub(len)?;
+            remaining = remaining.checked_sub(len)?;
+            if matched.len() < wanted.len() {
+                matched.extend(by_id[index].iter().copied());
+            }
+        }
+        result.push(matched);
+    }
+    Some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::VerificationCoverage;
     use serde_json::json;
+
+    #[test]
+    fn overlapping_sets_share_matching_but_not_selected_labels_or_proof_ids() {
+        let a = json!({"id":"first","pattern":"*","inputs_sha256":"s","test_directory":"tests",
+                       "successful":true,"pending":false,"selectors":[],"pass_set":0});
+        let mut b = a.clone();
+        b["id"] = json!("next");
+        b["pass_set"] = json!(1);
+        b["selectors"] = json!(["a.Case", "b", "c"]);
+        let mut payload = json!({"selectors":["b","a","a.Case","c","d"],"test_directory":"tests",
+            "indexed_facts":[a,b],
+            "pass_sets":{"ids":["a.Case.test","loader._FailedTest.b","c.test"],
+                         "sets":[[[0,0,1],["d"]],[[0,2],[]]]}});
+        let expected = json!({"coverage":[["b","first"],["a","first"],["a.Case","next"],
+                                          ["d","first"],["c","next"]]});
+        assert_eq!(
+            VerificationCoverage::collect(&payload),
+            Some(expected.clone())
+        );
+        payload["indexed_facts"].as_array_mut().unwrap().reverse();
+        assert_eq!(VerificationCoverage::selection(&payload), Some(expected));
+        for slots in [
+            json!([3]),
+            json!([true]),
+            json!([-1]),
+            json!(["0"]),
+            json!(vec![0; 1025]),
+        ] {
+            let mut invalid = payload.clone();
+            invalid["pass_sets"]["sets"][1][0] = slots;
+            assert!(VerificationCoverage::selection(&invalid).is_none());
+        }
+        payload["pass_sets"]["ids"][0] = json!("x".repeat(512));
+        payload["pass_sets"]["sets"][0][0] = json!(vec![0; 129]);
+        assert!(VerificationCoverage::collect(&payload).is_none());
+        payload["pass_sets"]["sets"][0][0] = json!(vec![0; 128]);
+        assert!(VerificationCoverage::collect(&payload).is_some());
+        payload["pass_sets"]["ids"][0] = json!("x".repeat(513));
+        assert!(VerificationCoverage::collect(&payload).is_none());
+    }
 
     #[test]
     fn repeated_ids_do_not_share_witnesses_or_selector_scope() {

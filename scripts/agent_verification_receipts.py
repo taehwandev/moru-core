@@ -299,17 +299,39 @@ def _coverage_payload(request):
     del payload['facts']
     payload.update(indexed_facts=indexed, pass_sets=sets)
     repeated = len(sets) < len(successes)
-    if len(failures) < 2 or (repeated and failure_chars <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024):
-        return payload if repeated else request
-    # Index complete and incomplete failures separately. A successful
-    # rerun between equal failures must still be revoked at its own position.
-    copies = []
-    for i, row in enumerate(indexed):
-        if type(row) is dict and row.get('successful') is False:
-            indexed[i] = row.copy()
-            copies.append(indexed[i])
-    payload['failure_sets'] = _index_failures(copies)
-    return payload if repeated or len(payload['failure_sets']) < len(copies) else request
+    if repeated and failure_chars <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024:
+        return payload
+    if len(failures) >= 2:
+        # A successful rerun between equal failures must still be revoked
+        # at its own position. Never rewrite an admitted fact in place.
+        copies = []
+        for i, row in enumerate(indexed):
+            if type(row) is dict and row.get('successful') is False:
+                indexed[i] = row.copy()
+                copies.append(indexed[i])
+        payload['failure_sets'] = _index_failures(copies)
+        repeated |= len(payload['failure_sets']) < len(copies)
+        if repeated and len(json.dumps(payload)) <= 1024 * 1024:
+            return payload
+    if len(sets) > 1:
+        packed = _overlapping_pass_sets(sets)
+        if packed is not None:
+            compact = dict(payload, pass_sets=packed)
+            if len(json.dumps(compact)) <= 1024 * 1024:
+                return compact
+    return payload if repeated else request
+
+
+def _overlapping_pass_sets(sets):
+    # A changing subset of one suite can overflow even when no two
+    # observations are identical. Keep labels and ID order per observation.
+    ids = {}
+    rows = [([ids.setdefault(test, len(ids)) for test in passed], labels)
+            for passed, labels in sets]
+    if len(ids) < sum(len(passed) for passed, _ in sets):
+        # Older readers require an array and decline this representation.
+        return {'ids': list(ids), 'sets': rows}
+    return None
 
 
 def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_newest=False):

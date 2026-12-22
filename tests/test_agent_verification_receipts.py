@@ -267,6 +267,54 @@ class ExecutionReceiptTests(unittest.TestCase):
                     decoded.append(row)
                 self.assertEqual(decoded, original)
 
+    def test_overlapping_pass_ids_preserve_scope_order_and_reject_unbound_claims(self):
+        import agent_verification_receipts as receipts
+
+        ids = ['a.Case.test_' + '긴' * 50 + str(i) for i in range(350)]
+        rows = [dict(id=f'{i:032x}', inputs_sha256='a' * 64, pattern='test*.py', pending=False,
+                     successful=True, passed_ids=ids[i:] + [f'b.Case.test_{i}', ids[-1]],
+                     passed_selectors=['c'], selectors=['a', 'b', 'c'], test_directory='tests')
+                for i in range(15)]
+        rows[1] = None
+        rows[-3] = dict(rows[-3], successful=False, failed_ids=['a.Case.test_x'], ids_complete=True,
+                        passed_ids=[], passed_selectors=[])
+        rows[-2] = dict(rows[-2], selectors=['b', 'c'])
+        rows[-1] = dict(rows[-1], selectors=['a'], passed_selectors=[])
+        original = json.dumps(rows)
+        self.assertGreater(len(original), 1024 * 1024)
+        self.assertTrue(all(sum(len(item.encode()) for item in row['passed_ids']) <= 65536
+                            for row in rows if row))
+        labels = ['a', 'b', 'c']
+        expected = [['b', rows[-2]['id']], ['c', rows[-2]['id']], ['a', rows[-1]['id']]]
+        for pairs in (expected, expected[::-1], expected[1:], expected[:2] + [['a', rows[-2]['id']]], None):
+            reply = {'coverage': pairs} if pairs is not None else None
+            with (patch.object(receipts.NativeProbe, 'available', return_value=True),
+                  patch.object(receipts.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local):
+                result = receipts.covered_executions(rows, labels, 'tests')
+                self.assertEqual(list(result.items()), [tuple(pair) for pair in expected])
+                latest = list(enumerate(reversed(rows)))
+                self.assertEqual(receipts._selection_verdict(latest, labels, 'tests'),
+                                 dict(ok=True, reason='observed_verification_verified',
+                                      execution_ids=[rows[-2]['id'], rows[-1]['id']]))
+            self.assertEqual(local.call_count, 0 if pairs is expected else 2)
+            self.assertEqual(json.dumps(rows), original)
+            self.assertEqual(probe.call_count, 2)
+            for call, history in zip(probe.call_args_list, (rows, rows[::-1])):
+                payload = call.args[2]
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                self.assertNotIn('facts', payload)
+                table = payload['pass_sets']
+                self.assertEqual(len(set(table['ids'])), len(table['ids']))
+                decoded = []
+                for fact in payload['indexed_facts']:
+                    if fact and fact['successful']:
+                        fact = fact.copy()
+                        positions, fact['passed_selectors'] = table['sets'][fact.pop('pass_set')]
+                        fact['passed_ids'] = [table['ids'][i] for i in positions]
+                    decoded.append(fact)
+                self.assertEqual(decoded, history)
+
     def test_repeated_failures_preserve_reset_scope_and_later_success_order(self):
         import agent_verification_receipts as receipts
 
