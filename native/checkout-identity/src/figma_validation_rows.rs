@@ -348,7 +348,7 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
     if matches!(
         key,
         "assetCandidates" | "assetInventory" | "components" | "screens" | "colors" | "textStyles"
-    ) || (key == "gradients" && column.is_object())
+    ) || (matches!(key, "gradients" | "componentBlueprints") && column.is_object())
     {
         return columns::restore(key, column, remaining);
     }
@@ -415,6 +415,33 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn blueprint_masks_retain_diagnostic_order_and_report_counts() {
+        let column = json!({"masks":"1-010", "values":["c",null,false,"d"]});
+        let mut packet = json!([{}, [], {"componentBlueprints":column}]);
+        let legacy = json!([{}, [], {
+            "componentBlueprints":[["c",true],null,[null,false],[false,true],["d",false]]
+        }]);
+        let actual = restore(&packet.to_string()).unwrap();
+        let expected = restore(&legacy.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        packet[2]["effects"] = json!(31995);
+        assert!(restore(&packet.to_string()).is_some());
+        packet[2]["effects"] = json!(31996);
+        assert!(restore(&packet.to_string()).is_none());
+        for masks in ["1-012", "1-01", "1-0101", "1x010"] {
+            let bad = json!({"masks":masks, "values":["c",null,false,"d"]});
+            assert!(restore(&json!([{}, [], {"componentBlueprints":bad}]).to_string()).is_none());
+        }
+    }
 
     #[test]
     fn dense_diagnostics_keep_invalid_positions_and_gradient_boundaries() {

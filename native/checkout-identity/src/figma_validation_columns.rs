@@ -13,7 +13,12 @@ fn row(fields: &[&str], flags: &[&str], values: &[Value], mask: usize) -> Option
     }
     for (index, field) in flags.iter().enumerate() {
         if mask & (1 << index) != 0 {
-            row.insert((*field).into(), Value::Bool(true));
+            // Blueprint validation tests the list type, even for empty lists.
+            let present = match *field {
+                "structure" => Value::Array(Vec::new()),
+                _ => Value::Bool(true),
+            };
+            row.insert((*field).into(), present);
         }
     }
     Some(Value::Object(row))
@@ -41,6 +46,9 @@ pub(super) fn restore(key: &str, column: &Value, remaining: &mut usize) -> Optio
         "screens" => (&["id"], &[]),
         "colors" => (&["hex"], &[]),
         "textStyles" => (&["fontSize"], &[]),
+        "componentBlueprints" => {
+            return dense(&["componentId"], &["structure"], column, remaining).map(Value::Array);
+        }
         "gradients" => return gradients(column, remaining),
         _ => return None,
     };

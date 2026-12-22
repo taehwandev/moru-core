@@ -23,6 +23,58 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_blueprint_validation_keeps_structure_errors_and_usage_in_both_callers(self):
+        items = [{"componentId": str(i), "structure": []} for i in range(11000)]
+        items.extend([False, {}, {"structure": []}, {"componentId": "last", "structure": {}}])
+        data = {"layoutNodes": [], "componentBlueprints": items}
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("componentBlueprints[11000] is not an object", expected)
+        self.assertIn("componentBlueprints[11003].structure not a list", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            rest, rows, sections = json.loads(json.loads(kwargs["input"])["layout_text"])
+            column = sections["componentBlueprints"]
+            self.assertEqual(column["masks"], "1" * 11000 + "-010")
+            ids = iter(column["values"])
+            reduced = dict(rest, layoutNodes=rows, componentBlueprints=[
+                None if mask == "-" else {"componentId": next(ids), "structure": [] if mask == "1" else None}
+                for mask in column["masks"]
+            ])
+            self.assertEqual(list(ids), [])
+            self.assertEqual(schema._validate_summary_reference(reduced), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(reduced), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 4)
+        self.assertEqual(items[-1]["structure"], {})
+
+    def test_blueprints_share_the_section_budget_and_keep_id_operands(self):
+        items = [{"componentId": "c", "structure": []}] * 10665
+        data = {"layoutNodes": [], "componentBlueprints": items, "effects": [None] * 21335}
+        self.assertIn("layout_text", _validation_payload(data))
+        data["effects"].append(None)
+        self.assertIsNone(_validation_payload(data))
+        data["effects"].pop()
+        for invalid in (float("inf"), "x" * 1048576):
+            items[-1] = {"componentId": invalid}
+            self.assertIsNone(_validation_payload(data))
+
     def test_dense_diagnostics_preserve_mixed_positions_and_both_reports(self):
         data = {
             "layoutNodes": [],

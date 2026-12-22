@@ -200,6 +200,13 @@ def _validation_sections(rest, rows, remaining):
         text = _summary_text([rest, rows, sections])
         if text is not None:
             return text
+        if "componentBlueprints" in sections:
+            # A row wrapper plus a structure flag costs two visits per ID.
+            # Keep every ID intact and bind the list marker to its row position.
+            sections["componentBlueprints"] = _dense_column(sections["componentBlueprints"], flags=True)
+            text = _summary_text([rest, rows, sections])
+            if text is not None:
+                return text
     if type(rows) is dict:
         # Templates already contain the paint and geometry observations.
         return _validation_visibility(rest, rows, sections, remaining)
