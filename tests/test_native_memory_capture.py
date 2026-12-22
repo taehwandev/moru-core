@@ -141,6 +141,71 @@ class CaptureSourceBatchTests(unittest.TestCase):
         self.assertEqual(4, single.call_count)
         self.assertEqual(["f"*40]*4, [f["blob"] for f in row["source_files"]])
 
+    def test_digest_uses_normalized_fields_and_all_evidence_in_the_final_read(self):
+        for count in range(1, 5):
+            calls, replay = [], []
+            code = source._digest.__code__
+            def observe(frame, event, arg):
+                if event == "call" and frame.f_code is code:
+                    replay.append(True)
+
+            content = dict(body="body", source="note", scope="task", review_on="2099-01-01",
+                           applies_when="준비", not_when='say "no"')
+            expected = source._digest(dict(content, source_files=self.files[:count]))
+            def request(flag, operation, packet):
+                offset = len(calls) * 2
+                stop = min(count, offset + 2)
+                calls.append(packet)
+                self.assertEqual("blob", operation)
+                self.assertEqual(list(self.paths[offset:stop]), packet["paths"])
+                result = {"sources": self.files[offset:stop]}
+                if stop == count:
+                    self.assertEqual(dict(content, source_files=self.files[:offset]), packet["content"])
+                    result["digest"] = expected
+                else:
+                    self.assertNotIn("content", packet)
+                return result
+
+            profile = sys.getprofile()
+            try:
+                sys.setprofile(observe)
+                row = self.capture(self.paths[:count], request, applies_when=" 준비 ", not_when='say "no" ')
+            finally:
+                sys.setprofile(profile)
+            self.assertEqual([], replay)
+            self.assertEqual((count + 1) // 2, len(calls))
+            self.assertEqual(expected, row["digest"])
+            self.assertEqual(expected, source._digest(row))
+
+    def test_missing_or_bad_digest_reuses_verified_files_without_more_reads(self):
+        for extra in ({}, {"digest": True}, {"digest": "A"*64}, {"digest": "a"*65}):
+            calls = []
+            def request(flag, operation, packet):
+                calls.append(operation)
+                return {"sources": self.files[:2], **extra}
+            row = self.capture(self.paths[:2], request)
+            self.assertEqual(["blob"], calls)
+            self.assertEqual(self.files[:2], row["source_files"])
+            self.assertEqual(source._digest(row), row["digest"])
+
+    def test_analysis_and_late_digest_callback_retain_reference(self):
+        def request(flag, operation, packet):
+            self.assertNotIn("content", packet)
+            return {"sources": self.files[:2]}
+        with patch.object(source.EvidenceInputs, "capture", return_value="b"*64):
+            row = self.capture(self.paths[:2], request, analysis_question="why", analysis_context="here")
+        self.assertEqual("b"*64, row["analysis"]["inputs"])
+        self.assertEqual(source._digest(row), row["digest"])
+
+        def change_digest(project):
+            source._digest = lambda record: "updated"
+            return self.records
+        reply = {"sources": self.files[:2], "digest": "e"*64}
+        with patch.object(source, "_digest", source._digest), \
+             patch.object(source, "_writable_store", side_effect=change_digest):
+            row = self.capture(self.paths[:2], lambda *args: reply)
+        self.assertEqual("updated", row["digest"])
+
 
 class NativeMemoryCaptureTests(unittest.TestCase):
     def setUp(self):

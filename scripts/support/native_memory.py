@@ -471,18 +471,22 @@ class NativeMemory:
 _BLOB_BINDING = (NativeMemory.blob, NativeMemory.blob.__code__, NativeMemory.blob.__defaults__, {})
 
 
-def _tracked_pair(project, paths):
-    if (type(paths) is not tuple or len(paths) != 2 or not all(type(p) is str for p in paths)
-            or paths[0] == paths[1] or type(project) is not type(Path()) or not project.is_absolute()
+def _tracked_batch(project, paths, content):
+    if (type(paths) is not tuple or len(paths) not in (1, 2) or not all(type(p) is str for p in paths)
+            or (len(paths) == 1 and content is None) or len(set(paths)) != len(paths)
+            or type(project) is not type(Path()) or not project.is_absolute()
             or not NativeMemory._source_profile()):
         return None
     try:
         if project.resolve() != project:
             return None
-        result = NativeProbe.request("--memory-probe", "blob", {
+        packet = {
             "unicode": unicodedata.unidata_version, "root": str(project), "paths": list(paths),
             "tracked": True, "stdin_eof": True, "encoding": "utf-8",
-        })
+        }
+        if content is not None:
+            packet["content"] = content
+        result = NativeProbe.request("--memory-probe", "blob", packet)
     except (OSError, ValueError, RuntimeError):
         return None
     if type(result) is not dict:
@@ -495,9 +499,10 @@ def _tracked_pair(project, paths):
     if set(result) == {"invalid"} and result["invalid"] is True:
         return result
     rows = result.get("sources")
+    hashed = content is not None and set(result) == {"sources", "digest"}
     if type(rows) is not list or not (
-        (set(result) == {"sources"} and len(rows) == 2)
-        or (set(result) == {"sources", "declined"} and result["declined"] is True and len(rows) < 2)
+        ((set(result) == {"sources"} or hashed) and len(rows) == len(paths))
+        or (set(result) == {"sources", "declined"} and result["declined"] is True and len(rows) < len(paths))
     ):
         return None
     files = []
@@ -508,6 +513,9 @@ def _tracked_pair(project, paths):
                 or any(c not in "0123456789abcdef" for c in row["blob"])):
             return None
         files.append({"path": path, "blob": row["blob"]})
+    digest = result.get("digest")
+    if hashed and type(digest) is str and re.fullmatch("[0-9a-f]{64}", digest):
+        return {"sources": files, "digest": digest}
     return {"sources": files}
 
 

@@ -309,49 +309,53 @@ def _retire(project: Path, record_id: str, *, replaced_by: str = "") -> dict[str
     return record
 
 
-def _capture_sources(project, source_paths):
+def _capture_sources(project, source_paths, content):
     if len(source_paths) > MAX_SOURCE_FILES:
         raise ValueError(f"at most {MAX_SOURCE_FILES} source paths are allowed")
     paths = tuple(dict.fromkeys(source_paths))
     files = []
     error = "source path must name a readable tracked repository-relative file without symlinks"
-    if (type(source_paths) is tuple and 2 <= len(paths) <= 4
+    if (type(source_paths) is tuple and 1 <= len(paths) <= 4
             and all(type(path) is str for path in source_paths)):
-        from support.native_memory import NativeMemory, _BLOB_BINDING, _tracked_pair
-        for start in range(0, len(paths) - 1, 2):
-            pair = paths[start:start + 2]
+        from support.native_memory import NativeMemory, _BLOB_BINDING, _tracked_batch
+        for start in range(0, len(paths), 2):
+            batch = paths[start:start + 2]
+            final = content is not None and start + len(batch) == len(paths)
             if (not _context_bound(NativeMemory.blob, _BLOB_BINDING)
                     or not all(_context_bound(globals().get(k), v) for k, v in _CAPTURE_SOURCE_BINDINGS.items())
-                    or not all(map(_valid_source_path, pair))):
+                    or (len(batch) == 1 and not final) or not all(map(_valid_source_path, batch))):
                 break
-            result = _tracked_pair(project, pair)
+            fields = dict(content, source_files=files.copy()) if final else None
+            result = _tracked_batch(project, batch, fields)
             if result is None:
                 break
             if "invalid" in result:
                 raise ValueError(error)
             files.extend(result["sources"])
-            if len(result["sources"]) < 2:
+            if len(result["sources"]) < len(batch):
                 break
+            if final:
+                return files, result.get("digest")
     for path in paths[len(files):]:
         blob = _source_blob(project, path, tracked=True)
         if not blob:
             raise ValueError(error)
         files.append({"path": path, "blob": blob})
-    return files
+    return files, None
 
 
 def _capture(project: Path, *, body: str, source: str, scope: str, review_on: str,
              replaces: str = "", source_paths: tuple[str, ...] = (),
              applies_when: str = "", not_when: str = "",
              analysis_question: str = "", analysis_context: str = "") -> dict[str, Any]:
-    combined = (type(source_paths) is tuple and not source_paths
+    plain = (type(source_paths) is tuple
         and type(analysis_question) is str and not analysis_question
         and type(analysis_context) is str and not analysis_context and _capture_digest_profile())
     native_digest = None
     analysis_packet = None
     fused_analysis = (type(analysis_question) is str and type(analysis_context) is str
         and bool(analysis_question or analysis_context) and _capture_analysis_profile())
-    if combined:
+    if plain and not source_paths:
         body, source, conditions, native_digest = _capture_inputs(
             body,source,scope,review_on,applies_when,not_when,digest=True)
     elif fused_analysis:
@@ -361,7 +365,13 @@ def _capture(project: Path, *, body: str, source: str, scope: str, review_on: st
         body, source, conditions = _capture_inputs(body,source,scope,review_on,applies_when,not_when)
     if replaces:
         _existing(project, replaces)
-    source_files = _capture_sources(project, source_paths)
+    content = None
+    if (plain and source_paths and _capture_digest_profile()
+            and all(type(value) is str for value in (body, source, scope, review_on, *conditions.values()))):
+        content = dict(body=body, source=source, scope=scope, review_on=review_on, **conditions)
+    source_files, source_digest = _capture_sources(project, source_paths, content)
+    if source_files:
+        native_digest = source_digest
     if fused_analysis and _capture_analysis_profile():
         if analysis_packet is None:
             analysis = _analysis_binding_reference(analysis_question,analysis_context)
@@ -394,7 +404,7 @@ def _capture(project: Path, *, body: str, source: str, scope: str, review_on: st
         record["source_files"] = source_files
     if analysis is not None:
         record["analysis"] = analysis
-    record["digest"] = (native_digest if native_digest is not None and not source_files
+    record["digest"] = (native_digest if native_digest is not None
         and analysis is None and _capture_digest_profile() else _digest(record))
     # The new record is the commit point: recall already hides the record it
     # replaces, so an interrupted retire below never shows both.
