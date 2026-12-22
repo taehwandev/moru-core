@@ -164,6 +164,39 @@ impl MemoryRecall {
         Some(text)
     }
 
+    // Row positions refer only to the original eight-byte IDs. Repeated
+    // IDs remain separate rows for ranking and last-parent lookup.
+    fn row_identifiers(ids: &Value, targets: &Value) -> Option<Vec<u8>> {
+        let ids = MemoryJson::base64_bytes(ids.as_str()?)?;
+        let bytes = MemoryJson::base64_bytes(targets.as_str()?)?;
+        if ids.is_empty() || ids.len() % 8 != 0 || bytes.len() < ids.len() / 8 * 3 {
+            return None;
+        }
+        let mut targets = bytes.as_slice();
+        let mut stream = Vec::with_capacity(ids.len() / 8 * 17);
+        for id in ids.chunks_exact(8) {
+            let &[a, b, c] = targets.get(..3)? else {
+                return None;
+            };
+            targets = &targets[3..];
+            let code = u32::from_be_bytes([0, a, b, c]);
+            stream.push(u8::from(code != 0));
+            stream.extend_from_slice(id);
+            match code {
+                0 => (),
+                0xffffff => {
+                    stream.extend_from_slice(targets.get(..8)?);
+                    targets = &targets[8..];
+                }
+                index => {
+                    let end = usize::try_from(index).ok()?.checked_mul(8)?;
+                    stream.extend_from_slice(ids.get(end - 8..end)?);
+                }
+            }
+        }
+        targets.is_empty().then_some(stream)
+    }
+
     // Each pair uses one-based u16 slots in first-appearance order. Expand
     // to the existing byte stream so every caller keeps its row validation.
     fn identifier_stream(encoded: &Value) -> Option<Vec<u8>> {
@@ -172,6 +205,9 @@ impl MemoryRecall {
         }
         if encoded.as_object()?.len() != 2 {
             return None;
+        }
+        if let Some(ids) = encoded.get("by_row") {
+            return Self::row_identifiers(ids, encoded.get("targets")?);
         }
         let pool = MemoryJson::base64_bytes(encoded.get("pool")?.as_str()?)?;
         let refs = MemoryJson::base64_bytes(encoded.get("refs")?.as_str()?)?;
@@ -756,6 +792,36 @@ fn chunk_order_uses_unicode_text_and_preserves_duplicate_links() {
     assert_eq!(run(&query), Some(json!({"indices":[2,1,4,0]})));
     query["id_bytes"] = json!("");
     assert!(run(&query).is_none());
+}
+
+#[test]
+fn row_positions_keep_missing_dangling_and_zero_links_distinct() {
+    let mut query = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],
+        "id_bytes":{"by_row":"AAAAAAAAAAAAAAAAAAAADwAAAAAAAAAPAAAAAAAAAAAAAAAAAAAABwAAAAAAAAAK",
+        "targets":"AAAAAAABAAAAAAAAAAAAAAAF"}, "records":[[0],[0],[0],[1],[0],[1]]});
+    let run = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    for (key, value) in [
+        ("targets", json!("AAAAAAABAAAAAAAAAAAAAAAH")),
+        ("targets", json!("AAAAAAABAAAAAAAAAAAA////")),
+        ("targets", json!("AAAAAAABAAAAAAAAAAAAAAAFeA")),
+        ("targets", json!("AAAA")),
+        ("targets", json!(true)),
+        ("by_row", json!("AA")),
+        ("by_row", json!("")),
+        ("refs", json!("")),
+    ] {
+        let mut bad = query.clone();
+        bad["id_bytes"][key] = value;
+        assert!(run(&bad).is_none());
+    }
+    query["id_bytes"]["targets"] = json!("AAAAAAABAAAAAAAAAAAA//////////////8");
+    let ranking = MemoryRecall::ranking_packet(&query).unwrap();
+    assert_eq!(ranking["records"][5]["replaces"], "ffffffffffffffff");
+    assert_eq!(ranking["records"][1]["replaces"], "0000000000000000");
+    assert_eq!(run(&query), Some(json!({"indices":[4,1,2]})));
 }
 
 #[test]
