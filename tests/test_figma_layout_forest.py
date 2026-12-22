@@ -25,6 +25,70 @@ def nested(depth):
 
 
 class LayoutForestTests(unittest.TestCase):
+    def test_repeated_paints_share_one_snapshot_without_shifting_overlaps(self):
+        color = {"r": 1, "g": 0.125, "b": 0}
+        children = [dict(id=f"2-{i}", itemSpacing=i % 3, backgroundColor=color,
+                         fills=[dict(type="SOLID", color=color, opacity=1 if i % 2 else 1.0)],
+                         strokes=[dict(type="IMAGE", imageRef="icon", visible=False)])
+                    for i in range(1200)]
+        docs = [{"id": "1:1", "children": [None, *children]},
+                {"id": "1:2", "visible": False, "children": [children[-1]]}]
+        self.assertIsNone(_summary_text(docs))
+        rows = layout._summarize_layout_nodes_reference(docs)
+        self.assertFalse(rows[-2]["effectiveVisible"])
+        self.assertIn("fills", rows[1]["renderedPaints"])
+        paths = [[0], *([0, i + 1] for i in range(len(children))), [1]]
+        inventory = _build_inventory_reference(rows)
+        metrics = layout._summarize_layout_metrics_reference(children[:-1])
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-layout-nodes")
+            packet = json.loads(json.loads(kwargs["input"])["text"])["documents"]
+            definitions = packet["paintRows"]
+            self.assertEqual(len(definitions), 3)
+            order = iter(packet["paintOrder"])
+            roots = self.unpack(packet["paintForest"])
+
+            def restore(node):
+                if node is not None:
+                    stack = definitions[next(order)]
+                    self.assertFalse(node.keys() & stack.keys())
+                    node.update(stack)
+                    for child in node.get("children", []):
+                        restore(child)
+
+            for root in roots:
+                restore(root)
+            self.assertIsNone(next(order, None))
+            self.assertEqual(json.dumps(roots, sort_keys=True), json.dumps(docs, sort_keys=True))
+            self.assertEqual(layout._summarize_layout_nodes_reference(roots), rows)
+            result = dict(layout_nodes_json=json.dumps(rows), inventory_json=json.dumps(inventory),
+                          source_paths_json=json.dumps(paths), metrics_json=json.dumps(metrics))
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(layout.LayoutAnalysis.layout_snapshot(docs), (rows, inventory, paths, metrics))
+        run.assert_called_once()
+        self.assertIs(children[-1]["backgroundColor"], color)
+
+    def test_shared_paint_decline_and_expanded_byte_bound_preserve_reference(self):
+        paint = dict(type="IMAGE", imageRef="icon", imageTransform=[[1, 0, 0], [0, 1, 0]])
+        docs = [dict(id=str(i), fills=[paint]) for i in range(1800)]
+        expected = layout._summarize_layout_nodes_reference(docs)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b'{"schema_version":1,"result":{}}', b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs), expected)
+            run.assert_called_once()
+            paint["imageRef"] = "x" * 1024
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs),
+                             layout._summarize_layout_nodes_reference(docs))
+            run.assert_called_once()
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            self.assertIs(layout._layout_documents(docs), docs)
+
     def unpack(self, forest):
         shapes = forest["shapes"]
         records = iter(forest["preorder"])

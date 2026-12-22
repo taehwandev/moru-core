@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 pub(super) mod forest;
 #[path = "figma_rendered_paints.rs"]
 mod paints;
+#[path = "figma_layout_paints.rs"]
+mod shared_paints;
 
 const MAX_DEPTH: usize = 128;
 const FIELDS: &[&str] = &[
@@ -124,13 +126,10 @@ fn entry(
             out.insert("componentProperties".into(), Value::Object(flat));
         }
     }
-    let paints = paints::render(node)?;
-    if !paints.is_empty() {
-        out.insert("renderedPaints".into(), Value::Object(paints));
-    }
     Some(out)
 }
 struct Layout<'a> {
+    shared_paints: Option<shared_paints::Shared>,
     sources: Option<Vec<&'a Value>>,
     rows: Vec<Object>,
     by_id: HashMap<String, usize>,
@@ -195,10 +194,21 @@ impl<'a> Layout<'a> {
         self.budget = self.budget.checked_sub(
             ancestors.iter().map(|s| s.len() + 1).sum::<usize>() + parent.map_or(0, str::len) + 48,
         )?;
+        let shared = match &mut self.shared_paints {
+            Some(table) => Some(table.take(node)?),
+            None => None,
+        };
         if let Some(&index) = self.by_id.get(&id) {
             self.merge(index, ancestors)?;
         } else {
-            let row = entry(node, &id, parent, depth, ancestors)?;
+            let mut row = entry(node, &id, parent, depth, ancestors)?;
+            let paints = match shared {
+                Some(value) => value.clone(),
+                None => Value::Object(paints::render(node)?),
+            };
+            if !paints.as_object()?.is_empty() {
+                row.insert("renderedPaints".into(), paints);
+            }
             if !id.is_empty() {
                 self.by_id.insert(id.clone(), self.rows.len());
             }
@@ -276,6 +286,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     }
     let input = PythonJson::parse(text)?;
     let mut layout = Layout {
+        shared_paints: None,
         sources: matches!(input.get("includeMetrics"), Some(Value::Bool(true))).then(Vec::new),
         rows: Vec::new(),
         by_id: HashMap::new(),
@@ -294,7 +305,12 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let roots = if let Some(rows) = documents.as_array() {
         rows
     } else {
-        restored = forest::restore(documents)?;
+        restored = if let Some(forest) = documents.get("paintForest") {
+            layout.shared_paints = Some(shared_paints::Shared::parse(documents)?);
+            forest::restore(forest)?
+        } else {
+            forest::restore(documents)?
+        };
         &restored
     };
     for (index, document) in roots.iter().enumerate() {
@@ -303,6 +319,13 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
             layout.path.push(index);
         }
         layout.walk(document, None, 0, &mut Vec::new())?;
+    }
+    if layout
+        .shared_paints
+        .as_ref()
+        .is_some_and(|p| !p.exhausted())
+    {
+        return None;
     }
     let metrics = layout
         .sources
@@ -334,6 +357,45 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     }
     response["layout_nodes_json"] = encoded.into();
     Some(response)
+}
+
+#[test]
+fn shared_paints_follow_objects_including_overlaps_but_skip_empty_slots() {
+    use serde_json::json;
+    let paint = json!({"type":"SOLID","color":{"r":1,"g":0,"b":0}});
+    let raw = json!({"documents":[
+        {"id":"1:1","children":[null,{"id":"2-1","fills":[paint],"itemSpacing":2}]},
+        {"id":"2:1","visible":false},{"id":"3:1","fills":[paint]}
+    ],"sourcePaths":true,"includeMetrics":true});
+    let packet = json!({"paintForest":{"roots":3,
+        "shapes":[["id"],["id","itemSpacing"],["id","visible"]],
+        "preorder":[[2,0,"1:1"],[0,null],[0,1,"2-1",2],[0,2,"2:1",false],[0,0,"3:1"]]},
+        "paintRows":[{},{"fills":[paint]}],"paintOrder":[0,1,0,1]});
+    let combined = json!({"documents":packet,"sourcePaths":true,"includeMetrics":true});
+    let expected = summarize(&raw.to_string()).unwrap();
+    assert_eq!(summarize(&combined.to_string()).unwrap(), expected);
+    assert_eq!(
+        summarize(&packet.to_string()).unwrap()["layout_nodes_json"],
+        expected["layout_nodes_json"]
+    );
+    for bad in [
+        json!([0, 1, 0]),
+        json!([0, 1, 0, 1, 0]),
+        json!([0, 1, 2, 1]),
+        json!([0, 1, true, 1]),
+    ] {
+        let mut invalid = packet.clone();
+        invalid["paintOrder"] = bad;
+        assert!(summarize(&invalid.to_string()).is_none());
+    }
+    let mut invalid = packet.clone();
+    invalid["paintRows"][0] = json!({"visible":false});
+    assert!(summarize(&invalid.to_string()).is_none());
+    invalid["paintRows"][0] = json!({"background":"a".repeat(524288)});
+    assert!(summarize(&invalid.to_string()).is_none());
+    let mut mixed = packet;
+    mixed["paintForest"]["shapes"][1][1] = json!("fills");
+    assert!(summarize(&mixed.to_string()).is_none());
 }
 
 #[test]

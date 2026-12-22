@@ -5,7 +5,7 @@ import json
 import os
 from typing import Any
 
-from figma_native_probe import request as _probe, request_text_rows
+from figma_native_probe import _intern_templates, request as _probe, request_text_rows
 from figma_util import extract_text_style, format_number, is_number, normalize_node_id, round_number
 from figma_visibility_analysis import VisibilityAnalysis
 
@@ -207,15 +207,46 @@ _GEOMETRY_KEYS = {
 }
 
 
+_PAINT_FIELDS = ("background", "backgroundColor", "fills", "strokes")
+
+
+def _paint_visits(value, budget, depth=0):
+    """Count nested keys and values only until the ordinary request is full."""
+    if type(value) not in (list, dict):
+        return 0
+    count = len(value) * (2 if type(value) is dict else 1)
+    if depth >= 48 or count > budget:
+        return budget + 1
+    for item in value.values() if type(value) is dict else value:
+        count += _paint_visits(item, budget - count, depth + 1)
+        if count > budget:
+            break
+    return count
+
+
+def _share_layout_paints(nodes):
+    # One slot per object in preorder, including overlaps and unpainted parents.
+    stacks = [{k: node[k] for k in _PAINT_FIELDS if k in node} for node in nodes]
+    shared = _intern_templates(stacks, charge_repeats=True)
+    if shared is None or not any(shared[0][i] and n > 1 for i, n in Counter(shared[1]).items()):
+        return None
+    for node, stack in zip(nodes, stacks):
+        for key in stack:
+            del node[key]
+    return shared
+
+
 def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not list:
         return documents
     remaining = 32000
     deep = False
     visits = 1
+    ordered = []
+    painted = False
 
     def project(nodes, depth):
-        nonlocal remaining, deep, visits
+        nonlocal remaining, deep, visits, painted
         remaining -= len(nodes)
         visits += len(nodes)
         if depth > 128 or remaining < 0:
@@ -232,6 +263,14 @@ def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
             if remaining < 0:
                 raise ValueError
             row = {k: v for k, v in node.items() if k in fields}
+            if fields is _LAYOUT_INPUT:
+                ordered.append(row)
+                for key in _PAINT_FIELDS:
+                    if key not in row:
+                        continue
+                    painted = True
+                    if visits <= 32000:
+                        visits += _paint_visits(row[key], 32000 - visits)
             if "children" in node:
                 children = node["children"]
                 row["children"] = project(children, depth + 1) if type(children) is list else children
@@ -246,6 +285,11 @@ def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
 
     try:
         rows = project(documents, 0)
+        if painted and visits > 32000:
+            shared = _share_layout_paints(ordered)
+            if shared:
+                forest = _layout_preorder(rows, share_fields=True, geometry=True)
+                return {"paintForest": forest, "paintRows": shared[0], "paintOrder": shared[1]}
         if deep or visits > 32000:
             return _layout_preorder(rows, share_fields=visits > 32000, geometry=fields is _LAYOUT_INPUT)
         return rows
