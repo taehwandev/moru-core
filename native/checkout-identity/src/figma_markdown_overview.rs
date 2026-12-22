@@ -24,7 +24,7 @@ fn section(lines: &mut Vec<String>, title: &str, rows: Vec<String>, empty: &str)
         lines.extend(rows)
     }
 }
-fn screen(row: &Value) -> Option<String> {
+fn screen_suffix(row: &Value) -> String {
     let size = match (&row["width"], &row["height"]) {
         (Value::Null, _) | (_, Value::Null) => String::new(),
         (w, h) => format!(" / {}x{}", PythonJson::string(w), PythonJson::string(h)),
@@ -32,12 +32,59 @@ fn screen(row: &Value) -> Option<String> {
     let image = truth(row, "imagePath")
         .map(|v| format!(" / image: `{}`", PythonJson::string(v)))
         .unwrap_or_default();
+    format!(" ({}{size}){image}", field(row, "type"))
+}
+fn screen(row: &Value) -> Option<String> {
     Some(format!(
-        "- `{}` {} ({}{size}){image}",
+        "- `{}` {}{}",
         PythonJson::string(row.get("id")?),
         field(row, "name"),
-        field(row, "type")
+        screen_suffix(row)
     ))
+}
+
+fn screen_rows(summary: &Value, groups: Option<&Value>) -> Option<Vec<String>> {
+    let shapes = summary.get("screens")?.as_array()?;
+    let Some(groups) = groups else {
+        return shapes.iter().map(screen).collect();
+    };
+    let [labels, order] = groups.as_array()?.as_slice() else {
+        return None;
+    };
+    let (labels, order) = (labels.as_array()?, order.as_array()?);
+    if labels.len() != order.len() || order.len() > 32000 / 2 || order.len() <= shapes.len() {
+        return None;
+    }
+    let mut suffixes = Vec::new();
+    let mut result = Vec::with_capacity(order.len());
+    let mut remaining = 1024usize * 1024;
+    for (label, slot) in labels.iter().zip(order) {
+        let Value::Number(Number::Integer(slot)) = slot else {
+            return None;
+        };
+        let slot = slot.parse::<usize>().ok()?;
+        if slot == suffixes.len() {
+            let shape = shapes.get(slot)?;
+            if shape.as_object()?.len() != 4
+                || shape.get("type")?.as_str().is_none()
+                || !matches!(shape.get("width")?, Value::Null | Value::Number(_))
+                || !matches!(shape.get("height")?, Value::Null | Value::Number(_))
+            {
+                return None;
+            }
+            match shape.get("imagePath")? {
+                Value::Null => (),
+                Value::String(s) if s == "\0" => (),
+                _ => return None,
+            }
+            suffixes.push(screen_suffix(shape));
+        }
+        let (id, name) = label.as_str()?.split_once('\0')?;
+        let suffix = suffixes.get(slot)?;
+        remaining = remaining.checked_sub(5 + id.len() + name.len() + suffix.len())?;
+        result.push(format!("- `{id}` {name}{suffix}"));
+    }
+    (suffixes.len() == shapes.len()).then_some(result)
 }
 fn visibility(lines: &mut Vec<String>, summary: &Value) -> Option<()> {
     let inventory = &summary["implementationInventory"];
@@ -183,7 +230,9 @@ fn prototype_rows(
     (2 * used == fields.len()).then_some((rows, total))
 }
 
-pub(super) fn render(summary: &Value, prototype: Option<&Value>) -> Option<Vec<String>> {
+pub(super) fn render(summary: &Value, projection: Option<&Value>) -> Option<Vec<String>> {
+    let prototype = projection.and_then(|p| p.get("prototype"));
+    let screens = projection.and_then(|p| p.get("screen_groups"));
     let meta = summary.get("meta")?;
     let mut lines=vec!["# Figma Handoff".into(),"".into(),"This file is a shared implementation reference generated from the Figma REST API. It is not an automatic conversion; it gives iOS and Android implementers a common view of the screen structure and token candidates.".into(),"".into(),"## Source".into(),"".into()];
     for key in ["fileKey", "startNodeId", "generatedAt"] {
@@ -195,12 +244,7 @@ pub(super) fn render(summary: &Value, prototype: Option<&Value>) -> Option<Vec<S
     section(
         &mut lines,
         "Screens",
-        summary
-            .get("screens")?
-            .as_array()?
-            .iter()
-            .map(screen)
-            .collect::<Option<_>>()?,
+        screen_rows(summary, screens)?,
         "- None",
     );
     visibility(&mut lines, summary)?;

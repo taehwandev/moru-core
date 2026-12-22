@@ -662,6 +662,65 @@ def _matches_styles(lines, groups):
     return True
 
 
+def _screen_preview(screens):
+    if type(screens) is not list or not 1 < len(screens) <= 32000 // 2:
+        return None
+    remaining = 1024 * 1024
+    labels, shapes = [], []
+    for screen in screens:
+        if type(screen) is not dict:
+            return None
+        key, name, kind = screen.get("id"), screen.get("name", ""), screen.get("type", "")
+        path = screen.get("imagePath")
+        width, height = screen.get("width"), screen.get("height")
+        if (type(key) is not str or "\0" in key or type(name) is not str or type(kind) is not str
+                or type(path) not in (str, type(None))
+                or any(type(n) not in (int, float, type(None)) for n in (width, height))):
+            return None
+        remaining -= len(key) + len(name) + 1
+        if remaining < 0:
+            return None
+        # Split only at the first separator. Names can contain arbitrary text.
+        labels.append(key + "\0" + name)
+        shapes.append(dict(type=kind, width=width, height=height, imagePath="\0" if path else None))
+    try:
+        from figma_native_probe import _intern_templates
+    except ImportError:
+        return None
+    shared = _intern_templates(shapes, charge_repeats=True)
+    if shared is None:
+        return None
+    templates, order = shared
+    return [labels, order], templates
+
+
+def _bind_screens(lines, screens, preview):
+    title = "## Screens"
+    if lines.count(title) != 1:
+        return None
+    start = lines.index(title) + 2
+    end = start + len(screens)
+    if lines[end:end + 3] != ["", "## Implementation Visibility Gate", ""]:
+        return None
+    (_, order), shapes = preview
+    suffixes = []
+    for shape in shapes:
+        w, h = shape["width"], shape["height"]
+        size = f" / {w}x{h}" if w is not None and h is not None else ""
+        image = " / image: `\0`" if shape["imagePath"] else ""
+        suffixes.append(f" ({shape['type']}{size}){image}")
+    bound = lines[:start]
+    for screen, slot, line in zip(screens, order, lines[start:end]):
+        head = f"- `{screen['id']}` {screen.get('name', '')}"
+        suffix = suffixes[slot]
+        if len(line) != len(head) + len(suffix) or not line.startswith(head) or not line.endswith(suffix):
+            return None
+        if screen.get("imagePath"):
+            line = line[:-2] + screen["imagePath"] + "`"
+        bound.append(line)
+    return bound + lines[end:]
+
+
 def _dense_sections(summary):
     """Project only the display operands of oversized reports."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
@@ -670,10 +729,11 @@ def _dense_sections(summary):
     worklist = _worklist_preview(summary)
     prototype = _prototype_preview(summary)
     styles = _style_preview(summary)
+    screens = _screen_preview(summary.get("screens"))
     nodes = summary.get("layoutNodes", [])
     if (type(nodes) is not list or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes)
-            or (preview is None and worklist is None and prototype is None and styles is None
+            or (preview is None and worklist is None and prototype is None and styles is None and screens is None
                 and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
             or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
         return {}
@@ -705,6 +765,8 @@ def _dense_sections(summary):
                 return {}
             view[key] = summary[key][:limit]
     packet = {"markdown_view": view, "visibility": flags, "samples": samples}
+    if screens is not None:
+        packet["screen_groups"], view["screens"] = screens
     if prototype is not None:
         packet["prototype"], view["flowEdges"], view["flowInteractions"] = prototype
     if worklist is not None:
@@ -737,6 +799,10 @@ def _dense_sections(summary):
             return {}
         receipt = {k: v for k, v in receipt.items() if k != "component_rows"}
     sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    if screens is not None and "overview" in sections:
+        overview = _bind_screens(sections.pop("overview"), summary["screens"], screens)
+        if overview is not None:
+            sections["overview"] = overview
     if styles is not None and "tokens" in sections and not _matches_styles(sections["tokens"], styles[0]):
         del sections["tokens"]
     if prototype is not None and "overview" in sections and not _matches_prototype(sections["overview"], prototype):

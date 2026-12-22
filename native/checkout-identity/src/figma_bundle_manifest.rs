@@ -105,12 +105,12 @@ fn markdown_sections(
     summary: &PythonValue,
     warnings: &[String],
     variable_total: Option<usize>,
-    prototype: Option<&PythonValue>,
-    styles: Option<&PythonValue>,
+    projection: Option<&PythonValue>,
 ) {
-    if let Some(lines) = markdown_overview::render(summary, prototype) {
+    if let Some(lines) = markdown_overview::render(summary, projection) {
         receipt["markdown_overview"] = json!(lines);
     }
+    let styles = projection.and_then(|view| view.get("style_groups"));
     for (key, lines) in markdown_tokens::render(summary, warnings, variable_total, styles) {
         if let Some(lines) = lines {
             receipt[key] = json!(lines);
@@ -210,6 +210,7 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
     let worklist = input.get("worklist");
     let prototype = input.get("prototype");
     let styles = input.get("style_groups");
+    let screens = input.get("screen_groups");
     let variable_total = match input.get("variable_total") {
         Some(count) => {
             let count = usize::try_from(scalar(count)?.as_u64()?).ok()?;
@@ -237,13 +238,15 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
             + usize::from(worklist.is_some())
             + usize::from(prototype.is_some())
             + usize::from(styles.is_some())
+            + usize::from(screens.is_some())
         || view.get("layoutNodes").is_some()
         || flags.len() > 32000
         || (flags.is_empty()
             && variable_total.is_none()
             && worklist.is_none()
             && prototype.is_none()
-            && styles.is_none())
+            && styles.is_none()
+            && screens.is_none())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
     {
         return None;
@@ -276,13 +279,8 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
         Some(packet) => Some(worklist_view(&mut view, packet)?),
         None => None,
     };
-    let mut result = markdown_only(
-        &PythonValue::Object(view),
-        variable_total,
-        prototype,
-        styles,
-    )?;
-    if (prototype.is_some() && !result["markdown_overview"].is_array())
+    let mut result = markdown_only(&PythonValue::Object(view), variable_total, Some(input))?;
+    if ((prototype.is_some() || screens.is_some()) && !result["markdown_overview"].is_array())
         || (styles.is_some() && !result["markdown_tokens"].is_array())
     {
         return None;
@@ -300,8 +298,7 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
 fn markdown_only(
     summary: &PythonValue,
     variable_total: Option<usize>,
-    prototype: Option<&PythonValue>,
-    styles: Option<&PythonValue>,
+    projection: Option<&PythonValue>,
 ) -> Option<Value> {
     let warnings = summary
         .get("warnings")?
@@ -310,14 +307,7 @@ fn markdown_only(
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
     let mut receipt = json!({});
-    markdown_sections(
-        &mut receipt,
-        summary,
-        &warnings,
-        variable_total,
-        prototype,
-        styles,
-    );
+    markdown_sections(&mut receipt, summary, &warnings, variable_total, projection);
     Some(receipt)
 }
 
@@ -390,7 +380,7 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         return markdown_view(&input);
     }
     if validate_summary && matches!(input.get("markdown_only"), Some(PythonValue::Bool(true))) {
-        return markdown_only(input.get("summary")?, None, None, None);
+        return markdown_only(input.get("summary")?, None, None);
     }
     let mut receipt = project(&input)?;
     if !validate_summary {
@@ -416,19 +406,40 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
             false
         )?);
         receipt["manifest_json"] = json!(PythonJson::render(&manifest, true, false)?);
-        markdown_sections(
-            &mut receipt,
-            input.get("summary")?,
-            &warnings,
-            None,
-            None,
-            None,
-        );
+        markdown_sections(&mut receipt, input.get("summary")?, &warnings, None, None);
     }
     receipt
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn screens_use_distinct_shapes_and_keep_only_path_slots() {
+    let mut packet = json!({"markdown_view":{"warnings":[], "flowEdges":[],
+        "meta":{"fileKey":"k","startNodeId":"a","generatedAt":"t"},
+        "screens":[{"type":"FRAME","width":-0.0,"height":42,"imagePath":"\0"},
+                   {"type":"BOX","width":null,"height":1,"imagePath":null}]},
+        "visibility":"","samples":{},"screen_groups":[["a\0a\0b","b\0","c\0C"],[0,1,0]]});
+    let result = prepare(&packet.to_string(), true).unwrap();
+    let lines = result["markdown_overview"].as_array().unwrap();
+    let start = lines.iter().position(|s| s == "## Screens").unwrap() + 2;
+    assert_eq!(lines[start], "- `a` a\0b (FRAME / -0.0x42) / image: `\0`");
+    assert_eq!(lines[start + 1], "- `b`  (BOX)");
+    assert_eq!(lines[start + 2], "- `c` C (FRAME / -0.0x42) / image: `\0`");
+    for bad in [
+        json!([0, true, 0]),
+        json!([0, 1]),
+        json!([1, 0, 1]),
+        json!([0, 2, 0]),
+        json!([0, 0, 0]),
+    ] {
+        packet["screen_groups"][1] = bad;
+        assert!(prepare(&packet.to_string(), true).is_none());
+    }
+    packet["screen_groups"][1] = json!([0, 1, 0]);
+    packet["screen_groups"][0][0] = json!("missing separator");
+    assert!(prepare(&packet.to_string(), true).is_none());
 }
 
 #[test]

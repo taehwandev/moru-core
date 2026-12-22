@@ -29,6 +29,75 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_screen_report_keeps_paths_local_and_distinguishes_signed_dimensions(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        widths = [12, 12.0, 0.0, -0.0, None]
+        screens = [dict(id=str(i), name="화면\0{}", type="FRAME", width=widths[i % 5], height=40,
+                        imagePath="private/{}\n\0" + str(i) if i % 3 else None, ignored="omitted")
+                   for i in range(12000)]
+        summary = dict(meta=dict(fileKey="k", startNodeId="1", generatedAt="t"), screens=screens,
+                       flowEdges=[], layoutMetrics={}, colors=[], textStyles=[], assetCandidates=[], warnings=[])
+        self.assertIsNone(_summary_text({"summary": summary, "markdown_only": True}))
+        parts = {"markdown_" + k: getattr(md, "_markdown_" + k + "_reference")(summary)
+                 for k in ("overview", "tokens", "candidates", "layout")}
+        expected = "\n".join(line for part in parts.values() for line in part) + "\n"
+        reference = md._markdown_overview_reference
+        slots = [dict(row, imagePath="\0" if row["imagePath"] else None) for row in screens]
+        lines = reference(dict(summary, screens=slots))
+        receipt = dict(parts, layout_rows=[], markdown_overview=lines)
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private/", text)
+            self.assertNotIn("omitted", text)
+            data = json.loads(text)
+            labels, order = data["screen_groups"]
+            view = data["markdown_view"]
+            table = view["screens"]
+            self.assertEqual(len(table), 10)
+            self.assertEqual(len(labels), len(order))
+            self.assertEqual(len(order), 12000)
+            restored = []
+            for label, slot in zip(labels, order):
+                key, name = label.split("\0", 1)
+                restored.append(dict(table[slot], id=key, name=name))
+            self.assertTrue(reference(dict(view, screens=restored)) == lines)
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_markdown_overview_reference", side_effect=AssertionError("Python screens")):
+            self.assertTrue(render_markdown(summary) == expected)
+            self.assertTrue(md._render_sections(summary) == expected)
+            self.assertEqual(run.call_count, 2)
+        start = lines.index("## Screens") + 2
+        for stale in (lines[:start] + lines[start + 1:], [s.replace("-0.0x", "0.0x") for s in lines],
+                      [s.replace("image: `\0`", "image: `bad`") for s in lines],
+                      [s.replace("- `10`", "- `20`") for s in lines]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=dict(receipt, markdown_overview=stale)), \
+                 patch.object(md, "_markdown_overview_reference", wraps=reference) as fallback:
+                self.assertTrue(md._render_sections(summary) == expected)
+                fallback.assert_called_once()
+
+    def test_screen_report_keeps_unrepresentable_ids_and_missing_fields_local(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            for bad in ({"id":"a\0b"}, {"id":"ok","imagePath":True}, {"id":"ok","width":[]}, {}):
+                screens = [dict(id=str(i), type="FRAME", width=2, height=1) for i in range(3500)] + [bad]
+                self.assertEqual(md._dense_sections(dict(screens=screens, layoutMetrics={})), {})
+            send.assert_not_called()
+
     def test_token_report_shares_rendering_without_merging_labels_or_remote_markers(self):
         import subprocess
         from unittest.mock import patch
