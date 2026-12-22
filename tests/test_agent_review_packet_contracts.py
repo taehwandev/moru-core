@@ -455,6 +455,33 @@ class ContractTests(unittest.TestCase):
             self.assertEqual([[words[i] for i in s['bindings']] for s in payload['scopes']],
                              [['middle', 'X', 'inner'], ['inner'], []])
 
+    def test_nested_walks_with_distinct_prefixes_share_fragments_and_recover_on_decline(self):
+        import agent_review_packet_contracts as contracts
+
+        text = ('X=1\nY=2\nA=3\nB=4\ndef outer(X):\n A\n def middle():\n  B\n  def inner(): return ['
+                + 'X,Y,' * 59000 + ']\n')
+        names = ['outer', 'outer.middle', 'outer.middle.inner']
+        args = self.root, 'app.py', text, names, None
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['A', 'B', 'Y', 'X'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol=s) for s in 'ABYX'], 'omissions': []}
+        for response in (plan, None, dict(plan, actions=[False])):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=response) as probe,
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            self.assertEqual(fallback.call_count, int(response is not plan))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            words = payload['scope_words']
+            pairs = [(words[i], words[j]) for i, j in payload['scope_pairs']]
+            self.assertEqual(len(payload['scopes']), 3)
+            for prefix, scope in zip(('AB', 'B', ''), payload['scopes']):
+                restored = [pairs[i] for slot in scope['fragments'] for i in payload['scope_sequences'][slot]]
+                self.assertEqual(restored, [(name, '') for name in prefix + 'XY' * 59000])
+
     def test_partition_keeps_independent_plans_in_order_and_rolls_back_on_late_failure(self):
         import agent_review_packet_contracts as contracts
 

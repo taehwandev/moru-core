@@ -454,9 +454,17 @@ impl ReviewPacketContractsPlan {
                         .iter()
                         .map(|value| Self::word(value, words.as_deref()))
                         .collect::<Option<HashSet<_>>>()?;
-                    let loads = match (sequences, scope.get("loads"), scope.get("sequence")) {
-                        (None, Some(rows), None) => rows,
-                        (Some(_), None, Some(index)) => index,
+                    let loads = match (
+                        sequences,
+                        scope.get("loads"),
+                        scope.get("sequence"),
+                        scope.get("fragments"),
+                    ) {
+                        (None, Some(rows), None, None) => rows,
+                        (Some(_), None, Some(index), None) if index.is_u64() => index,
+                        (Some(_), None, None, Some(parts)) if !parts.as_array()?.is_empty() => {
+                            parts
+                        }
                         _ => return None,
                     };
                     Some((bindings, loads))
@@ -495,12 +503,24 @@ impl ReviewPacketContractsPlan {
         scopes: Vec<(HashSet<&'a str>, &Value)>,
         excluded: &HashSet<usize>,
     ) -> Option<Vec<(&'a str, &'a str)>> {
-        let mut ordered = vec![Vec::new(); scopes.len()];
+        // Reserve output positions in scope and fragment order, independent
+        // of table order. Each occurrence borrows the owner's full bindings.
+        let mut ordered = Vec::new();
         let mut users: Vec<Vec<_>> = (0..sequences.len()).map(|_| Vec::new()).collect();
-        for (i, (bindings, index)) in scopes.into_iter().enumerate() {
-            let group = users.get_mut(usize::try_from(index.as_u64()?).ok()?)?;
-            if !excluded.contains(&i) {
-                group.push((i, bindings));
+        for (i, (bindings, index)) in scopes.iter().enumerate() {
+            let parts = match index.as_array() {
+                Some(parts) => parts.as_slice(),
+                None => std::slice::from_ref(*index),
+            };
+            let mut used = HashSet::new();
+            for part in parts {
+                let slot = usize::try_from(part.as_u64()?).ok()?;
+                let group = users.get_mut(slot)?;
+                // Repeated fragments see the same bindings in this scope.
+                if !excluded.contains(&i) && (parts.len() == 1 || used.insert(slot)) {
+                    group.push((ordered.len(), bindings));
+                    ordered.push(Vec::new());
+                }
             }
         }
         // Scan each sequence once. All attributes of a name first become
@@ -946,6 +966,41 @@ mod tests {
         let mut mixed = request;
         mixed["scopes"][1]["loads"] = json!([]);
         assert!(ReviewPacketContractsPlan::references(&mixed, &excluded).is_none());
+    }
+
+    #[test]
+    fn fragmented_loads_apply_scope_bindings_before_first_visible_use() {
+        let request = json!({
+            "scope_pairs":[["X",""],["Y",""],["A",""],["B",""]],
+            "scope_sequences":[[0,1,0],[3],[2,3]],
+            "scopes":[{"bindings":["X"],"fragments":[2,0,0]},
+                      {"bindings":[],"fragments":[1,0]},
+                      {"bindings":[],"sequence":0}]
+        });
+        let references = ReviewPacketContractsPlan::references;
+        assert_eq!(
+            references(&request, &HashSet::new()).unwrap(),
+            vec![("A", ""), ("B", ""), ("Y", ""), ("X", "")]
+        );
+        let excluded = HashSet::from([0]);
+        assert_eq!(
+            references(&request, &excluded).unwrap(),
+            vec![("B", ""), ("X", ""), ("Y", "")]
+        );
+        for bad in [
+            json!([]),
+            json!([0, 3]),
+            json!([false]),
+            json!(0),
+            json!([-1]),
+        ] {
+            let mut broken = request.clone();
+            broken["scopes"][0]["fragments"] = bad;
+            assert!(references(&broken, &excluded).is_none());
+        }
+        let mut mixed = request;
+        mixed["scopes"][0]["sequence"] = json!(0);
+        assert!(references(&mixed, &excluded).is_none());
     }
 
     #[test]

@@ -244,6 +244,22 @@ def _pair_request(size, request):
             compact_cost = len(json.dumps(compact))
             if compact_cost < cost:
                 cost, indexed = compact_cost, compact
+        if cost > _PROBE_BYTES:
+            # Different leading expressions can hide a shared nested walk.
+            # Anchor fragments at the tail so an extra prefix does not shift
+            # every boundary. Retain all uses, including shadowed repetitions.
+            fragments, split = {}, []
+            for scope in scopes:
+                loads = scope['loads']
+                slots = []
+                for end in range(len(loads), 0, -256):
+                    part = tuple(loads[max(0, end - 256):end])
+                    slots.append(fragments.setdefault(part, len(fragments)))
+                split.append(dict(bindings=scope['bindings'], fragments=slots[::-1]))
+            compact = dict(indexed, scopes=split, scope_sequences=list(fragments))
+            compact_cost = len(json.dumps(compact))
+            if compact_cost < cost:
+                cost, indexed = compact_cost, compact
     return (cost, indexed) if cost < size else (size, request)
 
 
