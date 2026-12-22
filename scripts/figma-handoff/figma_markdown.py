@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -115,13 +116,15 @@ def _text_run_row(run: dict[str, Any]) -> str:
     )
 
 
+_LAYOUT_DETAILS = (
+    "layoutMode", "layoutWrap", "layoutPositioning", "layoutAlign", "layoutGrow",
+    "primaryAxisSizingMode", "counterAxisSizingMode", "itemSpacing", "opacity", "rotation",
+    "strokeWeight", "strokeAlign",
+)
+
+
 def _format_layout_node(node: dict[str, Any]) -> str:
-    fields = (
-        "layoutMode", "layoutWrap", "layoutPositioning", "layoutAlign", "layoutGrow",
-        "primaryAxisSizingMode", "counterAxisSizingMode", "itemSpacing", "opacity", "rotation",
-        "strokeWeight", "strokeAlign",
-    )
-    details = " ".join(f"{key}={node[key]}" for key in fields if node.get(key) is not None)
+    details = " ".join(f"{key}={node[key]}" for key in _LAYOUT_DETAILS if node.get(key) is not None)
     paint_details = _format_rendered_paints(node.get("renderedPaints", {}))
     if paint_details:
         details = " ".join(part for part in (details, paint_details) if part)
@@ -341,6 +344,10 @@ def _standalone_sections(summary):
     if _probe is None:
         return {}
     receipt = _probe("figma-bundle-prepare", {"summary": summary, "markdown_only": True}, __file__)
+    return _checked_sections(receipt)
+
+
+def _checked_sections(receipt):
     headers = {
         "overview": ["# Figma Handoff"],
         "tokens": ["", "## Design Tokens — Color Styles"],
@@ -357,6 +364,67 @@ def _standalone_sections(summary):
     return result
 
 
+def _dense_sections(summary):
+    """Project only display operands when the layout alone exhausts the JSON visit budget."""
+    if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
+        return {}
+    nodes = summary.get("layoutNodes")
+    if (type(nodes) is not list or not 120 < len(nodes) <= 32000
+            or any(type(node) is not dict for node in nodes)
+            or sum(1 + 2 * len(node) for node in nodes) <= 32000
+            or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
+        return {}
+    from figma_summary_validate import _probe
+
+    if _probe is None:
+        return {}
+    fields = ("id", "name", "type", "parentId", "renderedPaints", *_LAYOUT_DETAILS)
+    flags = "".join("0" if node.get("effectiveVisible") is False else "1" for node in nodes)
+    samples = {}
+    for i, flag in enumerate(flags):
+        if flag == "1":
+            samples[str(i)] = {key: nodes[i][key] for key in fields if key in nodes[i]}
+            if len(samples) == 120:
+                break
+    view = {k: summary[k] for k in (
+        "meta", "screens", "implementationInventory", "flowEdges", "flowInteractions", "designTokens",
+        "referencedStyles", "warnings") if k in summary}
+    metrics = summary.get("layoutMetrics")
+    if (type(metrics) is not dict or len(metrics) > 32000
+            or any(type(values) is not list for values in metrics.values())):
+        return {}
+    view["layoutMetrics"] = {key: values[:10] for key, values in metrics.items()}
+    for key, limit in (("components", 60), ("componentBlueprints", 8), ("colors", 20), ("gradients", 20),
+                       ("textStyles", 20), ("textRuns", 60), ("effects", 20), ("assetInventory", 60),
+                       ("assetCandidates", 50)):
+        if key in summary:
+            if type(summary[key]) is not list:
+                return {}
+            view[key] = summary[key][:limit]
+    receipt = _probe("figma-bundle-prepare", {
+        "markdown_view": view, "visibility": flags, "samples": samples,
+    }, __file__)
+    positions = receipt.get("layout_rows") if type(receipt) is dict else None
+    if (type(positions) is not list or any(type(i) is not int for i in positions)
+            or positions != list(map(int, samples))):
+        return {}
+    sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    lines = sections.get("layout", [])
+    title = "## Rendered Layout Nodes (implementation allowlist)"
+    if title not in lines:
+        return {}
+    start = lines.index(title) + 2
+    end = start + max(1, len(positions))
+    if lines[end:end + 2] != ["", "## Unique Icon Inventory (deduplication — avoid duplicate implementations)"]:
+        return {}
+    if not positions and lines[start:end] != ["- None"]:
+        return {}
+    for line, node in zip(lines[start:end], samples.values()):
+        if type(node.get("id")) is not str or not line.startswith(f"- `{node['id']}` "):
+            return {}
+    return sections
+
+
 def render_markdown(
     summary: dict[str, Any], *, overview: list[str] | None = None, tokens: list[str] | None = None,
     candidates: list[str] | None = None, layout: list[str] | None = None,
@@ -370,6 +438,9 @@ def _render_sections(
     summary: dict[str, Any], *, overview: list[str] | None = None, tokens: list[str] | None = None,
     candidates: list[str] | None = None, layout: list[str] | None = None,
 ) -> str:
+    if overview is tokens is candidates is layout is None:
+        dense = _dense_sections(summary)
+        overview, tokens, candidates, layout = (dense.get(k) for k in ("overview", "tokens", "candidates", "layout"))
     sections = (
         (overview, _markdown_overview_reference), (tokens, _markdown_tokens_reference),
         (candidates, _markdown_candidates_reference), (layout, _markdown_layout_reference),

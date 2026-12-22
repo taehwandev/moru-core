@@ -29,6 +29,82 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_dense_markdown_binds_visible_samples_and_rejects_stale_sections(self):
+        import subprocess
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        nodes = [dict(id=str(i), type="FRAME", name=f"layer {i}", effectiveVisible=i % 3 != 0,
+                      layoutMode="HORIZONTAL", layoutGrow=1, absoluteBoundingBox={"x": i},
+                      renderedPaints={"fills": [{"hex": "#000000"}]}) for i in range(10000)]
+        nodes[0]["effectiveVisible"] = 0  # Only the literal False is hidden.
+        visible = [i for i, row in enumerate(nodes) if row["effectiveVisible"] is not False]
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"),
+                       screens=[], flowEdges=[], layoutMetrics={"gap": [{"value": i, "count": 1} for i in range(12000)]},
+                       colors=[], textStyles=[], layoutNodes=nodes,
+                       assetCandidates=[], warnings=["last"], implementationInventory=dict(
+                           renderedNodeIds=list(map(str, visible)), excludedNodes=[dict(id="3", reasons=["hidden"])]))
+        self.assertIsNone(_summary_text({"summary": summary, "markdown_only": True}))
+        names = ("overview", "tokens", "candidates", "layout")
+        refs = [f"_markdown_{name}_reference" for name in names]
+        parts = [getattr(md, ref)(summary) for ref in refs]
+        expected = "\n".join(line for part in parts for line in part) + "\n"
+        receipt = dict(zip(("markdown_" + name for name in names), parts), layout_rows=visible[:120])
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            data = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(set(data), {"markdown_view", "visibility", "samples"})
+            self.assertEqual(data["visibility"], "".join("0" if n["effectiveVisible"] is False else "1" for n in nodes))
+            self.assertEqual(list(data["samples"]), list(map(str, visible[:120])))
+            self.assertNotIn("layoutNodes", data["markdown_view"])
+            self.assertEqual(len(data["markdown_view"]["layoutMetrics"]["gap"]), 10)
+            self.assertNotIn("absoluteBoundingBox", data["samples"]["0"])
+            view = dict(data["markdown_view"], layoutNodes=list(data["samples"].values()))
+            self.assertEqual(md_layout(view), parts[-1])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        md_layout = md._markdown_layout_reference
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            with ExitStack() as stack:
+                for ref in refs:
+                    stack.enter_context(patch.object(md, ref, side_effect=AssertionError(ref)))
+                self.assertEqual(render_markdown(summary), expected)
+                self.assertEqual(md._render_sections(summary), expected)
+                self.assertEqual(run.call_count, 2)
+            for bad in (visible[:119], [False, *visible[1:120]], visible[1:121]):
+                receipt["layout_rows"] = bad
+                with patch.object(md, refs[-1], wraps=md_layout) as fallback:
+                    self.assertEqual(render_markdown(summary), expected)
+                    fallback.assert_called_once_with(summary)
+            receipt["layout_rows"] = visible[:120]
+            receipt["markdown_layout"] = [line.replace("`0` layer 0", "`3` hidden") for line in parts[-1]]
+            self.assertEqual(render_markdown(summary), expected)
+
+    def test_dense_markdown_keeps_hidden_tail_out_and_preserves_invalid_tail_errors(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+
+        hidden = dict(id="not displayed", effectiveVisible=False)
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"), screens=[], flowEdges=[],
+                       layoutMetrics={}, colors=[], textStyles=[], assetCandidates=[], warnings=[],
+                       layoutNodes=[hidden] * 32000)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            self.assertNotIn("not displayed", md._render_sections(summary))
+            self.assertEqual(send.call_args.args[1]["samples"], {})
+            summary["layoutNodes"].append(hidden)
+            send.reset_mock()
+            self.assertNotIn("not displayed", md._render_sections(summary))
+            summary["layoutNodes"] = [hidden] * 31999 + [None]
+            with self.assertRaises(AttributeError):
+                md._render_sections(summary)
+            send.assert_not_called()
+
     def test_mixed_numeric_override_ranges(self):
         from figma_layout_analysis import _summarize_text_runs_reference
 

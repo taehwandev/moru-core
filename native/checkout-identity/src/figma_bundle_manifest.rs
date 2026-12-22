@@ -111,22 +111,59 @@ fn markdown_sections(receipt: &mut Value, summary: &PythonValue, warnings: &[Str
     }
 }
 
+fn markdown_view(input: &PythonValue) -> Option<Value> {
+    let mut view = input.get("markdown_view")?.as_object()?.clone();
+    let flags = input.get("visibility")?.as_str()?;
+    let samples = input.get("samples")?.as_object()?;
+    if input.as_object()?.len() != 3
+        || view.get("layoutNodes").is_some()
+        || !(1..=32000).contains(&flags.len())
+        || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
+    {
+        return None;
+    }
+    // Resolve the display order independently of dictionary order. A missing
+    // visible row or any extra hidden row invalidates the entire projection.
+    let positions: Vec<_> = flags.match_indices('1').take(120).map(|(i, _)| i).collect();
+    if samples.len() != positions.len() {
+        return None;
+    }
+    let mut nodes = Vec::with_capacity(positions.len());
+    for position in &positions {
+        let row = samples.get(&position.to_string())?;
+        if !row.is_object() || row.get("effectiveVisible").is_some() {
+            return None;
+        }
+        nodes.push(row.clone());
+    }
+    view.insert("layoutNodes".into(), PythonValue::Array(nodes));
+    let mut result = markdown_only(&PythonValue::Object(view))?;
+    result["layout_rows"] = json!(positions);
+    Some(result)
+}
+
+fn markdown_only(summary: &PythonValue) -> Option<Value> {
+    let warnings = summary
+        .get("warnings")?
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let mut receipt = json!({});
+    markdown_sections(&mut receipt, summary, &warnings);
+    Some(receipt)
+}
+
 pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
     if text.len() > 1024 * 1024 {
         return None;
     }
     let input = PythonJson::parse(text)?;
+    if validate_summary && input.get("markdown_view").is_some() {
+        return markdown_view(&input);
+    }
     if validate_summary && matches!(input.get("markdown_only"), Some(PythonValue::Bool(true))) {
-        let summary = input.get("summary")?;
-        let warnings = summary
-            .get("warnings")?
-            .as_array()?
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()?;
-        let mut receipt = json!({});
-        markdown_sections(&mut receipt, summary, &warnings);
-        return Some(receipt);
+        return markdown_only(input.get("summary")?);
     }
     let mut receipt = project(&input)?;
     if !validate_summary {
@@ -158,6 +195,28 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn sparse_layout_renders_the_same_sections_in_visible_order() {
+    let view = json!({"meta":{"fileKey":"k","startNodeId":"a","generatedAt":"t"},
+        "screens":[],"flowEdges":[],"colors":[],"textStyles":[],"layoutMetrics":{},
+        "assetCandidates":[],"warnings":["last"]});
+    let mut input = json!({"markdown_view":view, "visibility":"0101",
+        "samples":{"3":{"id":"b"},"1":{"id":"a"}}});
+    let mut summary = view.clone();
+    summary["layoutNodes"] = json!([{"effectiveVisible":false},{"id":"a"},
+        {"effectiveVisible":false},{"id":"b"}]);
+    let literal = json!({"summary":summary,"markdown_only":true});
+    let mut expected = prepare(&literal.to_string(), true).unwrap();
+    assert!(expected["markdown_layout"].is_array());
+    expected["layout_rows"] = json!([1, 3]);
+    assert_eq!(prepare(&input.to_string(), true).unwrap(), expected);
+    assert!(prepare(&input.to_string(), false).is_none());
+    for flags in ["1100", "0100", "0101x"] {
+        input["visibility"] = json!(flags);
+        assert!(prepare(&input.to_string(), true).is_none());
+    }
 }
 
 #[test]
