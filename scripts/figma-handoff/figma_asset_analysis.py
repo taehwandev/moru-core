@@ -243,6 +243,57 @@ def _native_asset_candidates(
     return candidates, inventory
 
 
+def _split_asset_context(nodes, documents, labels):
+    # Geometry can be batched independently. First-seen parents, screen
+    # exclusions and component labels must share the complete document index.
+    if (os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(nodes) is not list
+            or not 1 < len(nodes) <= 32000 or any(type(node) is not dict for node in nodes)):
+        return None, None
+    ancestry = _ancestry_payload(documents)
+    if ancestry is None:
+        return None, None
+    candidates = _summarize_asset_candidates(nodes)
+    if len(candidates) > len(nodes):
+        return None, None
+    context = {**ancestry, "component_labels": labels or {}}
+    return _attach_asset_ancestry(candidates, context), candidates
+
+
+def _attach_asset_ancestry(candidates, context):
+    if not candidates:
+        return None
+    fields = {"id", "type", "name", "exportSettings", "imageRefs", "dedupKey"}
+    ids = []
+    for row in candidates:
+        if (set(row) != fields or type(row["id"]) is not str or type(row["dedupKey"]) is not str
+                or not row["dedupKey"].startswith(("vec:", "img:")) or type(row["imageRefs"]) is not list
+                or any(type(ref) is not str for ref in row["imageRefs"])):
+            return None
+        ids.append(row["id"])
+    receipt = _probe("figma-asset-candidates", {"asset_ids": ids, **context}, __file__)
+    if type(receipt) is not dict or set(receipt) != {"ancestry_json"}:
+        return None
+    rows = _decoded_assets(receipt["ancestry_json"])
+    if rows is None or len(rows) != len(ids):
+        return None
+    seen = {}
+    for key, row in zip(ids, rows):
+        if (row.get("id") != key or set(row) - {"id", "renderFallbackIds", "nearestComponentName"}
+                or row != seen.setdefault(key, row)):
+            return None
+        if "nearestComponentName" in row:
+            name = row["nearestComponentName"]
+            if type(name) is not str or not name:
+                return None
+        if "renderFallbackIds" in row:
+            chain = row["renderFallbackIds"]
+            if (type(chain) is not list or not 1 <= len(chain) <= 3
+                    or any(type(p) is not dict or set(p) != {"id", "name"} or type(p["id"]) is not str
+                           or not p["id"] or type(p["name"]) is not str for p in chain)):
+                return None
+    return [{**candidate, **row} for candidate, row in zip(candidates, rows)]
+
+
 def _matches_inventory(candidates, inventory):
     groups = {}
     for candidate in candidates:

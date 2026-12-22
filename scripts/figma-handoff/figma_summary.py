@@ -4,7 +4,7 @@ import datetime as dt
 import json
 from typing import Any
 
-from figma_asset_analysis import AssetAnalysis, _native_asset_candidates
+from figma_asset_analysis import AssetAnalysis, _native_asset_candidates, _split_asset_context
 from figma_color_analysis import ColorAnalysis
 from figma_component_analysis import ComponentAnalysis
 from figma_interaction_analysis import _restore_interactions, summarize_flow_interactions
@@ -333,11 +333,14 @@ def _asset_candidates_with_fallback(
     node_documents: dict[str, dict[str, Any]],
     component_labels: dict[str, str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    candidates = inventory = None
+    candidates = inventory = prepared = None
     if type(node_documents) is dict:
         candidates, inventory = _native_asset_candidates(all_nodes, documents=node_documents, component_labels=component_labels)
+        if candidates is None:
+            candidates, prepared = _split_asset_context(all_nodes, node_documents, component_labels)
     if candidates is None:
-        candidates = _asset_candidates_with_fallback_reference(all_nodes, node_documents, component_labels)
+        candidates = _asset_candidates_with_fallback_reference(
+            all_nodes, node_documents, component_labels, prepared=prepared)
     if inventory is None:
         inventory = AssetAnalysis.build_asset_inventory(candidates)
     return candidates, inventory
@@ -347,6 +350,8 @@ def _asset_candidates_with_fallback_reference(
     all_nodes: list[dict[str, Any]],
     node_documents: dict[str, dict[str, Any]],
     component_labels: dict[str, str] | None = None,
+    *,
+    prepared: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     component_labels = component_labels or {}
     parent_by_id: dict[str, str | None] = {}
@@ -381,7 +386,7 @@ def _asset_candidates_with_fallback_reference(
         return ""
 
     screen_ids = set(node_documents.keys())
-    candidates = AssetAnalysis.summarize_asset_candidates(all_nodes)
+    candidates = AssetAnalysis.summarize_asset_candidates(all_nodes) if prepared is None else prepared
     for candidate in candidates:
         candidate_id = candidate.get("id", "")
         chain: list[dict[str, str]] = []

@@ -181,6 +181,30 @@ fn screen_documents(packet: &Value) -> Option<Value> {
     Some(Value::Object(documents))
 }
 
+fn ancestry_only(input: &Object, ids: &[Value]) -> Option<serde_json::Value> {
+    if input.len() != 3 || ids.len() > 32000 {
+        return None;
+    }
+    let restored;
+    let documents = if let Some(packet) = input.get("document_forest") {
+        restored = screen_documents(packet)?;
+        &restored
+    } else {
+        input.get("documents")?
+    };
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        // The candidate pass already normalized these IDs, including duplicates.
+        id.as_str()?;
+        let mut row = Object::new();
+        row.insert("id".into(), id.clone());
+        rows.push(Value::Object(row));
+    }
+    ancestry::enrich(&mut rows, documents, input.get("component_labels")?)?;
+    let encoded = PythonJson::render(&Value::Array(rows), false, false)?;
+    Some(serde_json::json!({"ancestry_json": encoded}))
+}
+
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     if text.len() > 1024 * 1024 {
         return None;
@@ -189,6 +213,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let restored;
     let (nodes, provenance) = match &input {
         Value::Array(nodes) => (nodes, None),
+        Value::Object(fields) if fields.contains_key("asset_ids") => {
+            return ancestry_only(fields, fields.get("asset_ids")?.as_array()?);
+        }
         Value::Object(fields) if fields.len() == 3 && fields.contains_key("document_forest") => {
             restored = screen_documents(fields.get("document_forest")?)?;
             (
@@ -214,6 +241,29 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         reply["inventory_json"] = serde_json::Value::String(groups);
     }
     Some(reply)
+}
+
+#[test]
+fn split_candidate_ids_share_first_seen_ancestry_without_geometry() {
+    use serde_json::json;
+    let mut input = json!({
+        "asset_ids":["3:1","other","3:1"],
+        "component_labels":{"9:1":"First"},
+        "documents":{"1:1":{"id":"1-1","children":[{"id":"2:1","name":"Card","componentId":"9-1",
+            "children":[{"id":"3-1"}]}]},"4:1":{"id":"3:1"}}
+    });
+    let result = summarize(&input.to_string()).unwrap();
+    let rows: serde_json::Value =
+        serde_json::from_str(result["ancestry_json"].as_str().unwrap()).unwrap();
+    let first = json!({"id":"3:1","nearestComponentName":"First","renderFallbackIds":[{"id":"2:1","name":"Card"}]});
+    assert_eq!(rows, json!([first, {"id":"other"}, first]));
+    input.as_object_mut().unwrap().remove("documents");
+    input["document_forest"] = json!([["1:1","4:1"],{"roots":2,"preorder":[
+        [1,{"id":"1-1"}],[1,{"id":"2:1","name":"Card","componentId":"9-1"}],
+        [0,{"id":"3-1"}],[0,{"id":"3:1"}]]}]);
+    assert_eq!(summarize(&input.to_string()).unwrap(), result);
+    input["asset_ids"][2] = json!(false);
+    assert!(summarize(&input.to_string()).is_none());
 }
 
 #[test]

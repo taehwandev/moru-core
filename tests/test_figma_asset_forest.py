@@ -22,6 +22,72 @@ def fixture():
 
 
 class AssetForestTests(unittest.TestCase):
+    def test_distinct_geometry_splits_without_rebuilding_the_parent_map_in_python(self):
+        nodes = [dict(id=f"1-{i}", name=f"title {i}", type="TEXT", size={"x": i, "y": 10},
+                      opacity=.9) for i in range(4096)]
+        nodes[2].update(type="VECTOR")
+        nodes[2049].update(fills=[{"type": "IMAGE", "imageRef": "photo"}])
+        nodes[-1].update(id="1:2", type="BOOLEAN_OPERATION")
+        docs = {"s": {"id": "s", "children": [
+            dict(id="q", name="상위", componentId="9-1", children=nodes[:2048]),
+            dict(id="p", name="Next", componentId="9-2", children=nodes[2048:])]}}
+        labels = {"9:1": "First", "9:2": "Second"}
+        call = summary._asset_candidates_with_fallback
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = call(nodes, docs, labels)
+        ids = ["1:2", "1:2049", "1:2"]
+        self.assertEqual([row["nearestComponentName"] for row in expected[0]], ["First", "Second", "First"])
+        self.assertIsNone(_summary_text(nodes))
+        seen, contexts = [], []
+
+        def reply(command, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            if command[-1] == "figma-asset-inventory":
+                result = {"assets_json": json.dumps(expected[1])}
+            elif type(packet) is list:
+                seen.extend(packet)
+                result = {"assets_json": json.dumps(assets._summarize_asset_candidates_reference(packet))}
+            else:
+                contexts.append(packet)
+                self.assertEqual(packet["asset_ids"], ids)
+                self.assertEqual(packet["component_labels"], labels)
+                self.assertEqual(packet["documents"]["s"]["children"][1]["children"][-1],
+                                 {"id": "1:2", "name": "title 4095"})
+                self.assertNotIn("size", repr(packet))
+                result = {"ancestry_json": json.dumps([
+                    {key: row[key] for key in ("id", "nearestComponentName", "renderFallbackIds")}
+                    for row in expected[0]])}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply), \
+             patch.object(summary, "_asset_candidates_with_fallback_reference", side_effect=AssertionError):
+            actual = call(nodes, docs, labels)
+        self.assertEqual(actual, expected)
+        self.assertEqual(seen, nodes)
+        self.assertEqual(len(contexts), 1)
+        self.assertIsNot(actual[0][0]["renderFallbackIds"], actual[0][-1]["renderFallbackIds"])
+
+    def test_split_ancestry_rejects_incomplete_stale_and_malformed_chains_atomically(self):
+        nodes, docs, labels = fixture()
+        nodes = [dict(nodes[0], size={"x": "x" * 600000}), dict(id="9-5", type="VECTOR", name="y" * 500000)]
+        call = summary._asset_candidates_with_fallback
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = call(nodes, docs, labels)
+        first = {"id": "٣:４", "nearestComponentName": "Card"}
+        last = {"id": "9:5"}
+        parent = {"id": "p", "name": "x"}
+        for rows in ([first], [last, first], [first, dict(last, name="stale")],
+                     [first, dict(last, nearestComponentName=False)], [first, dict(last, renderFallbackIds=[{}])],
+                     [first, dict(last, renderFallbackIds=[parent] * 4)], [first, dict(last, renderFallbackIds=[])]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch.object(assets, "_probe", side_effect=[None, {"ancestry_json": json.dumps(rows)}, None]), \
+                 patch.object(assets, "_candidate_batches", side_effect=lambda batch:
+                              assets._summarize_asset_candidates_reference(batch)) as split:
+                self.assertEqual(call(nodes, docs, labels), expected)
+                split.assert_called_once()
+
     def test_repeated_geometry_is_batched_once_with_or_without_ancestry(self):
         vector = {"name": "Vector", "type": "VECTOR", "size": {"x": 2, "y": 3},
                   "fillGeometry": [{"path": "M0 0 L2 3", "windingRule": "NONZERO"}]}
