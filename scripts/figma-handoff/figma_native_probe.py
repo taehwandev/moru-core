@@ -1370,6 +1370,39 @@ def _coverage_rows(sections, packed):
     return _summary_text(["coverage-rows", compact])
 
 
+def _bundle_view(value):
+    """Keep schema operands, replacing only manifest-only lists by lengths."""
+    if type(value) is not dict or "arguments" not in value:
+        return None
+    summary = value.get("summary")
+    if type(summary) is not dict or len(summary) > 32000:
+        return None
+    tokens, styles = summary.get("designTokens"), summary.get("referencedStyles", {})
+    if type(tokens) is not dict or type(styles) is not dict or type(tokens.get("variables")) is not dict:
+        return None
+    keys = ("colorStyles", "textStyles", "effectStyles")
+    groups = [tokens.get(key) for key in keys]
+    groups.append(tokens["variables"].get("variables", []))
+    groups.extend(styles.get(key, []) for key in keys)
+    if any(type(group) is not list for group in groups):
+        return None
+    lengths = list(map(len, groups))
+    if sum(lengths) > 32000:
+        return None
+    view = dict(summary)
+    del view["designTokens"]
+    view.pop("referencedStyles", None)
+    packet = {"arguments": value["arguments"], "style_lengths": lengths, "bundle_view": view}
+    text = _summary_text(packet)
+    if text is None:
+        columns = _validation_payload(view)
+        if not columns or "layout_text" not in columns:
+            return None
+        packet["bundle_view"] = json.loads(columns["layout_text"])
+        text = _summary_text(packet)
+    return (text, lengths) if text is not None else None
+
+
 def request(operation, value, source_file):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
         return None
@@ -1387,6 +1420,7 @@ def request(operation, value, source_file):
         return None
     if not module.NativeProbe.available():
         return None
+    lengths = None
     if operation in ("figma-summary-schema", "figma-validate-loaded"):
         payload = _validation_payload(value)
         if payload is None:
@@ -1407,6 +1441,11 @@ def request(operation, value, source_file):
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
+        if text is None and operation in ("figma-bundle-prepare", "figma-bundle-manifest"):
+            projected = _bundle_view(value)
+            if projected is None:
+                return None
+            text, lengths = projected
         if text is None and operation == "figma-variables":
             text = _variable_text(value)
         if text is None and operation == "figma-visibility-inventory":
@@ -1447,7 +1486,16 @@ def request(operation, value, source_file):
     digits = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else -1
     payload.update(source_root=str(root),
                    python_profile=f"{sys.implementation.name}:{sys.hexversion}:{sys.getrecursionlimit()}:{digits}")
-    return module.NativeProbe.request("--completion-probe", operation, payload)
+    receipt = module.NativeProbe.request("--completion-probe", operation, payload)
+    if lengths is not None:
+        # This view must never supply serialized documents or display sections.
+        expected = {"manifest", "problems"} if operation == "figma-bundle-prepare" else {"manifest"}
+        if type(receipt) is not dict or set(receipt) != expected or type(receipt["manifest"]) is not dict:
+            return None
+        counts = receipt["manifest"].get("summary")
+        if type(counts) is not dict or list(counts.values())[3:10] != lengths:
+            return None
+    return receipt
 
 
 def extraction_rows(operation, value, source_file):

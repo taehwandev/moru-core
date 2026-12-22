@@ -245,11 +245,22 @@ impl FigmaProcess {
         Self::receipt(value)
     }
 
+    fn validation_input(request: &serde_json::Value, root: &Path) -> Option<Value> {
+        if request.get("layout_text").is_none() {
+            return PythonJson::parse(Self::bound_input(request, root, "text")?);
+        }
+        let text = Self::bound_input(request, root, "layout_text")?;
+        if text.len() > 1024 * 1024 {
+            return None;
+        }
+        validation_rows::projected(&PythonJson::parse(text)?, 0)
+    }
+
     pub(crate) fn schema(
         request: &serde_json::Value,
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
-        let summary = validation_rows::summary(request, root)?;
+        let summary = Self::validation_input(request, root)?;
         Self::receipt(serde_json::json!({"problems": FigmaValidation::validate(&summary)?}))
     }
 
@@ -477,8 +488,7 @@ impl FigmaProcess {
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
         if request.get("text").is_some() || request.get("layout_text").is_some() {
-            let (report, code) =
-                Self::validation_report(&validation_rows::summary(request, root)?)?;
+            let (report, code) = Self::validation_report(&Self::validation_input(request, root)?)?;
             return Self::receipt(serde_json::json!({"report": report, "code": code}));
         }
         let path = Self::bound_input(request, root, "path")?;

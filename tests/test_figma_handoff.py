@@ -29,6 +29,88 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_projected_bundle_combines_manifest_and_validation_without_truncating_documents(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_bundle_output as output
+        import figma_manifest as manifest
+        from figma_native_probe import _summary_text
+
+        args = SimpleNamespace(format="png", scale=1, max_flow_depth=1, no_images=True, include_image_fills=False)
+        tokens = dict(colorStyles=[{}], textStyles=[{}] * 2, effectStyles=[],
+                      variables=dict(variables=[dict(name="keep-me", value=[1, 2, 3])] * 6000))
+        summary = dict(meta=dict(fileKey="x", startNodeId="a", generatedAt="t"),
+                       designTokens=tokens, referencedStyles=dict(effectStyles=[{}] * 5),
+                       screens=[{}], flowEdges=[], colors=[{"hex": "bad"}], textStyles=[],
+                       assetCandidates=[], warnings=[], layoutNodes=[], layoutMetrics={})
+        for dense in (False, True):
+            if dense:
+                summary["componentBlueprints"] = [dict(componentId=str(i), structure=[]) for i in range(11000)]
+            self.assertIsNone(_summary_text(summary))
+            problems = output.validate_summary(summary)
+            expected = manifest._build_manifest_reference(summary, args)
+            self.assertIn("screens[0].id missing", problems)
+
+            def reply(command, **kwargs):
+                packet = json.loads(json.loads(kwargs["input"])["text"])
+                self.assertEqual(set(packet), {"arguments", "style_lengths", "bundle_view"})
+                self.assertEqual(packet["style_lengths"], [1, 2, 0, 6000, 0, 0, 5])
+                self.assertNotIn("keep-me", str(packet))
+                view = packet["bundle_view"]
+                if dense:
+                    self.assertIn("componentBlueprints", view[2])
+                    view = view[0]
+                self.assertNotIn("designTokens", view)
+                result = {"manifest": expected}
+                if command[-1] == "figma-bundle-prepare":
+                    result["problems"] = problems
+                else:
+                    self.assertEqual(command[-1], "figma-bundle-manifest")
+                body = json.dumps({"schema_version": 1, "result": result}).encode()
+                return subprocess.CompletedProcess(command, 0, body, b"")
+
+            with tempfile.TemporaryDirectory() as directory, \
+                 patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                 patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+                 patch.object(output, "validate_summary", side_effect=AssertionError("Python validation")), \
+                 patch.object(output, "_render_sections", return_value="report"), \
+                 patch.object(manifest, "_build_manifest_reference", side_effect=AssertionError("Python manifest")):
+                root = Path(directory)
+                bundle = output.FigmaBundleOutput(root)
+                bundle.create_directories()
+                self.assertEqual(bundle.persist(summary, ["note"], args), problems)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(json.loads((root / "summary/design-summary.json").read_text()), summary)
+                self.assertEqual(summary["warnings"], ["note"] + ["schema: " + text for text in problems])
+                self.assertEqual(json.loads((root / "manifest.json").read_text()), expected)
+                self.assertEqual(build_manifest(summary, args), expected)
+                self.assertEqual(run.call_count, 2)
+
+    def test_bundle_projection_rejects_bad_columns_or_unbound_receipts(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_manifest as manifest
+
+        args = SimpleNamespace(format="svg", scale=1, max_flow_depth=2, no_images=False, include_image_fills=False)
+        tokens = dict(colorStyles=[{"name": "x" * 1048576}], textStyles=[], effectStyles=[], variables={})
+        summary = dict(designTokens=tokens, screens=[], flowEdges=[], colors=[], textStyles=[], assetCandidates=[])
+        expected = manifest._build_manifest_reference(summary, args)
+        stale = dict(expected, summary=dict(expected["summary"], namedColorStyleCount=0))
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            for receipt in [dict(manifest=stale), dict(manifest=expected, problems=[], markdown_tokens=[])]:
+                body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+                run.return_value = subprocess.CompletedProcess([], 0, body, b"")
+                self.assertIsNone(manifest._probe_manifest(summary, args, prepare="problems" in receipt))
+            self.assertEqual(run.call_count, 2)
+            run.reset_mock()
+            for styles in (None, {"effectStyles": None}):
+                with self.assertRaises((AttributeError, TypeError)):
+                    build_manifest(dict(summary, referencedStyles=styles), args)
+            tokens["variables"] = {"variables": [None] * 32000}
+            self.assertEqual(build_manifest(summary, args)["summary"]["variableCount"], 32000)
+            run.assert_not_called()
+
     def test_variable_preview_preserves_first_modes_and_total_without_layout_pressure(self):
         import subprocess
         from unittest.mock import patch

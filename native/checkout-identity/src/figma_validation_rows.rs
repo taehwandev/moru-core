@@ -1,10 +1,8 @@
 //! owner: Figma validation layout and worklist input; allowed imports: bound probe and ordered JSON;
 //! forbidden imports: file reads, providers; callers/tests: schema and loaded CLI;
 //! verification: ordered diagnostics and coverage parity, malformed mask refusal.
-use super::FigmaProcess;
 use crate::python_json::{Number, Object, PythonJson, Value};
 use std::borrow::Cow;
-use std::path::Path;
 
 #[path = "figma_validation_columns.rs"]
 mod columns;
@@ -24,25 +22,14 @@ const FIELDS: &[&str] = &[
     "constraints",
 ];
 
-pub(super) fn summary(request: &serde_json::Value, root: &Path) -> Option<Value> {
-    if request.get("layout_text").is_none() {
-        return PythonJson::parse(FigmaProcess::bound_input(request, root, "text")?);
-    }
-    restore(FigmaProcess::bound_input(request, root, "layout_text")?)
-}
-
-fn restore(text: &str) -> Option<Value> {
-    if text.len() > 1024 * 1024 {
-        return None;
-    }
-    let input = PythonJson::parse(text)?;
+pub(super) fn projected(input: &Value, reserved: usize) -> Option<Value> {
     let [Value::Object(rest), layout, extra @ ..] = input.as_array()?.as_slice() else {
         return None;
     };
     if rest.contains_key("layoutNodes") {
         return None;
     }
-    let mut remaining = 32000usize;
+    let mut remaining = 32000usize.checked_sub(reserved)?;
     let sections = match extra {
         [] => None,
         [Value::Object(columns)] if !columns.is_empty() => Some(columns),
@@ -415,9 +402,14 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::FigmaProcess;
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    fn restore(text: &str) -> Option<Value> {
+        projected(&PythonJson::parse(text)?, 0)
+    }
 
     #[test]
     fn dense_visibility_restores_every_reason_and_declines_dangling_operands() {

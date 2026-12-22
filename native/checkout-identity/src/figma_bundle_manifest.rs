@@ -232,11 +232,71 @@ fn markdown_only(summary: &PythonValue, variable_total: Option<usize>) -> Option
     Some(receipt)
 }
 
+fn bundle_view(input: &PythonValue, validate: bool) -> Option<Value> {
+    let lengths = input.get("style_lengths")?.as_array()?;
+    if lengths.len() != 7 || input.as_object()?.len() != 3 {
+        return None;
+    }
+    let mut total = 0usize;
+    let mut sizes = [0usize; 7];
+    for (size, value) in sizes.iter_mut().zip(lengths) {
+        *size = usize::try_from(scalar(value)?.as_u64()?).ok()?;
+        total = total.checked_add(*size)?;
+    }
+    if total > 32000 {
+        return None;
+    }
+    let view = input.get("bundle_view")?;
+    let mut summary = match view {
+        PythonValue::Object(summary) => summary.clone(),
+        _ => match super::validation_rows::projected(view, total)? {
+            PythonValue::Object(summary) => summary,
+            _ => return None,
+        },
+    };
+    if summary.contains_key("designTokens") || summary.contains_key("referencedStyles") {
+        return None;
+    }
+    // Only the seven lengths and presence of variables are observable.
+    // Never render or serialize this surrogate as an original summary.
+    let list = |size| PythonValue::Array(vec![PythonValue::Null; size]);
+    let styles = |offset: usize| {
+        let mut fields = Object::new();
+        for (i, key) in ["colorStyles", "textStyles", "effectStyles"]
+            .iter()
+            .enumerate()
+        {
+            fields.insert((*key).into(), list(sizes[offset + i]));
+        }
+        fields
+    };
+    let mut tokens = styles(0);
+    let mut variables = Object::new();
+    variables.insert("variables".into(), list(sizes[3]));
+    tokens.insert("variables".into(), PythonValue::Object(variables));
+    summary.insert("designTokens".into(), PythonValue::Object(tokens));
+    summary.insert("referencedStyles".into(), PythonValue::Object(styles(4)));
+    let mut fields = Object::new();
+    fields.insert("summary".into(), PythonValue::Object(summary));
+    fields.insert("arguments".into(), input.get("arguments")?.clone());
+    let packet = PythonValue::Object(fields);
+    let mut receipt = project(&packet)?;
+    if validate {
+        receipt["problems"] = json!(crate::figma_validation::FigmaValidation::validate(
+            packet.get("summary")?
+        )?);
+    }
+    Some(receipt)
+}
+
 pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
     if text.len() > 1024 * 1024 {
         return None;
     }
     let input = PythonJson::parse(text)?;
+    if input.get("bundle_view").is_some() {
+        return bundle_view(&input, validate_summary);
+    }
     if validate_summary && input.get("markdown_view").is_some() {
         return markdown_view(&input);
     }
@@ -273,6 +333,44 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn bundle_columns_share_manifest_counts_and_schema_order_but_never_serialize_surrogates() {
+    let args = json!({"format":"png","scale":1,"maxFlowDepth":1,"images":true,
+        "includeImageFills":false,"exportAssets":false});
+    let rest = json!({"screens":[{}],"flowEdges":[],"colors":[{"hex":"bad"}],
+        "textStyles":[],"assetCandidates":[]});
+    let mut summary = rest.clone();
+    summary["designTokens"] = json!({"colorStyles":[1],"textStyles":[{},{}],"effectStyles":[],
+        "variables":{"variables":[{}, {}, {}]}});
+    summary["referencedStyles"] = json!({"effectStyles":[{},{}]});
+    summary["layoutNodes"] = json!([]);
+    summary["componentBlueprints"] = json!([{"componentId":"a","structure":[]}]);
+    let full = json!({"arguments":args,"summary":summary});
+    let mut packet = json!({"arguments":args,"style_lengths":[1,2,0,3,0,0,2],
+        "bundle_view":[rest,[],{"componentBlueprints":{"masks":"1","values":["a"]}}]});
+    for mode in [false, true] {
+        let expected = prepare(&full.to_string(), mode).unwrap();
+        assert_eq!(prepare(&packet.to_string(), mode).unwrap(), expected);
+    }
+    packet["style_lengths"] = json!([0, 0, 0, 32000, 0, 0, 0]);
+    assert!(prepare(&packet.to_string(), true).is_none());
+    packet["bundle_view"] = rest;
+    let receipt = prepare(&packet.to_string(), true).unwrap();
+    assert_eq!(receipt["manifest"]["summary"]["variableCount"], 32000);
+    assert_eq!(receipt.as_object().unwrap().len(), 2);
+    for bad in [
+        json!([1, 2]),
+        json!([1, 0, 0, 32000, 0, 0, 0]),
+        json!([0, 0, true, 0, 0, 0, 0]),
+    ] {
+        packet["style_lengths"] = bad;
+        assert!(prepare(&packet.to_string(), false).is_none());
+    }
+    packet["style_lengths"] = json!([0, 0, 0, 0, 0, 0, 0]);
+    packet["bundle_view"]["designTokens"] = json!({});
+    assert!(prepare(&packet.to_string(), true).is_none());
 }
 
 #[test]
