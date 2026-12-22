@@ -24,6 +24,7 @@ from support.marketing_bot_lane import (  # noqa: E402
 from support.marketing_catalog import (  # noqa: E402
     ARCHETYPES,
     DEFAULT_FORBIDDEN_JARGON,
+    _campaign_links,
     _ledger_tokens,
     _numeric_runs,
     _run_tokens,
@@ -55,12 +56,14 @@ def generate_keywords_for_profile(
     ]
     rows: List[Dict[str, str]] = []
     tags = [(t_tier, t_lang) for t_tier, t_lang, *_ in templates]
-    for index in keyword_template_indices(tags, tier, lang):
+    links = _campaign_links(url, arch, slug, templates, tier, lang)
+    for index in links if links is not None else keyword_template_indices(tags, tier, lang):
         t_tier, t_lang, kw, channel, hook = templates[index]
         rows.append({
             "product": name, "archetype": arch, "tier": t_tier, "lang": t_lang,
             "keyword": kw, "channel": channel, "landing": url, "hook": hook,
-            "utm_url": build_utm_url(url, channel.split("/")[0].strip().lower(), f"organic_{arch}", f"{slug}_{t_tier}", kw),
+            "utm_url": links[index] if links is not None else build_utm_url(
+                url, channel.split("/")[0].strip().lower(), f"organic_{arch}", f"{slug}_{t_tier}", kw),
         })
     return rows
 
