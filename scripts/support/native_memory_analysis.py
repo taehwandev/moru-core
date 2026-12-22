@@ -209,10 +209,13 @@ def _input_groups(groups, records):
     return count == len(records)
 
 
-def store_output(path, scope, today, binding, *, query=False):
+def store_output(path, scope, today, binding, *, query=False, recall_only=False):
     from support.native_memory import store_profile
 
+    if recall_only and not query:
+        return None, None
     packet = store_profile("analysis", path, scope=scope, today=today.isoformat(), output=True,
+                           **({"recall_only":True} if recall_only else {}),
                            **({"query": binding} if query else {"binding": binding}))
     if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "rows"}, {"items", "plans"}):
         return None, None
@@ -498,6 +501,8 @@ def _output_rows(packet, records):
     return rows
 
 _OUTPUT_BINDING = (project_output, project_output.__code__, project_output.__defaults__, {})
+_STORE_OUTPUT_BINDING = (store_output, store_output.__code__, store_output.__defaults__,
+                         dict(store_output.__kwdefaults__))
 _STORE_ITEMS_BINDING = ((_store_items, _store_items.__code__, _store_items.__defaults__, {})
                         if type(_store_items) is FunctionType and _store_items.__module__ == "support.native_memory"
                         else (None, None, None, {}))

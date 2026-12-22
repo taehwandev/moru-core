@@ -24,6 +24,9 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
         return Some(json!({"text":MemoryJson::command_output(&Value::Object(record.clone()))?}));
     }
     let query = operation == "store-analysis" && fields.contains_key("query");
+    if fields.contains_key("recall_only") && !query {
+        return None;
+    }
     if query {
         if fields.contains_key("binding") || fields.get("output")?.as_bool()? != true {
             return None;
@@ -112,13 +115,31 @@ fn query_binding(query: Value, unicode: &Value) -> Option<Value> {
     )
 }
 
-fn analysis(payload: Value) -> Option<Value> {
+fn analysis(mut payload: Value) -> Option<Value> {
+    let recall_only = match payload.as_object_mut()?.remove("recall_only") {
+        Some(Value::Bool(true)) if payload.get("output")?.as_bool()? => true,
+        None => false,
+        _ => return None,
+    };
     let (indices, output) = MemoryAnalysis::selection(&payload)?;
     let mut result = shortlist(payload, &indices)?;
     if output {
         // The selection already validated Unicode. Borrow the original records
         // without moving them out of the workspace evidence response.
         if let Some(rows) = MemoryAnalysis::project_rows(result.get("items")?.as_array()?.iter()) {
+            if recall_only {
+                // Selection needs dates, state and replacement edges. From here
+                // on the trusted reader only checks the binding, source evidence
+                // and the original values of the projected output fields.
+                let items = result.get_mut("items")?.as_array_mut()?;
+                for (record, row) in items.iter_mut().zip(rows.as_array()?) {
+                    let output = row.get("item")?.as_object()?;
+                    record.as_object_mut()?.retain(|name, _| {
+                        matches!(name.as_str(), "analysis" | "scope" | "source_files")
+                            || (name != "analysis_status" && output.contains_key(name))
+                    });
+                }
+            }
             result["rows"] = rows;
             if MemoryJson::projection_fits(&result) {
                 return Some(result);

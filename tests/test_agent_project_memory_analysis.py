@@ -18,6 +18,58 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_trusted_query_only_needs_output_and_freshness_fields_after_selection(self):
+        from support import native_memory_analysis as owner
+
+        def wire(items):
+            packet = dict(items=items,rows=dict(values=outputs,groups={current:[0,2],stale:[1]}))
+            data = json.dumps(dict(schema_version=1,result=packet),separators=(",",":")).encode()
+            return owner.NativeProbe._result(data)
+
+        current, stale = "a"*64, "b"*64
+        rows = [dict(id=f"{i:016x}", scope="analysis", digest="d"*64, body=f"한글 {i}", source="guide",
+                     applies_when="here", not_when="later", source_files=[dict(path="ref",blob=blob*40)],
+                     analysis=dict(question="Q",context="C",inputs=current if i != 1 else stale))
+                for i,blob in enumerate("abb")]
+        full = [dict(row,status="active",review_on="2099-01-01",opaque="x"*400_000) for row in rows]
+        outputs = [dict(zip(("item","size"),memory._analysis_output_reference(row))) for row in full]
+        self.assertIsNone(wire(full))
+        compact = wire(rows)
+        self.assertIsNotNone(compact)
+        answer = outputs[2]
+        status = dict(blobs={"ref":"b"*40},result=[0,answer["size"]])
+        with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+             patch.object(memory.EvidenceInputs,"capture",return_value=current), \
+             patch.object(owner.NativeMemory,"_source_profile",return_value=True), \
+             patch.object(memory,"ordered_paths",side_effect=AssertionError("rescan")), \
+             patch.object(memory,"_source_checks",side_effect=AssertionError("replay")), \
+             patch.object(owner.NativeProbe,"request",side_effect=[compact,status]) as probe:
+            self.assertEqual([answer["item"]],memory._analysis_recall(Path.cwd(),"analysis"," Q "," C "))
+            query, evidence = probe.call_args_list
+            self.assertEqual("store-analysis",query.args[1])
+            self.assertIs(True,query.args[2]["recall_only"])
+            self.assertEqual("source-status",evidence.args[1])
+            self.assertEqual(rows[0]["source_files"]+rows[2]["source_files"],evidence.args[2]["files"])
+            with patch.object(memory,"_source_status",return_value={"source_status":"unchanged"}) as custom:
+                probe.side_effect = [dict(items=full,rows=outputs)]
+                actual = memory._analysis_recall(Path.cwd(),"analysis","Q","C")
+                self.assertNotIn("recall_only",probe.call_args.args[2])
+                self.assertEqual([outputs[i]["item"] for i in (0,2)],actual)
+                self.assertEqual([full[0],full[2]],[call.args[1] for call in custom.call_args_list])
+
+    def test_bad_recall_evidence_falls_back_before_snapshot_or_source_reads(self):
+        from support import native_memory_analysis as owner
+        record = dict(id="a",scope="analysis",analysis=dict(question="Q",context="C",inputs="current"))
+        with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+             patch.object(owner.NativeProbe,"available",return_value=False), \
+             patch.object(memory.EvidenceInputs,"capture",side_effect=AssertionError("snapshot")), \
+             patch.object(memory,"_analysis_read",return_value=([],None)) as read:
+            for files in (None, [], [dict(path="../elsewhere",blob="a"*40)]):
+                with patch("support.native_memory.store_profile",return_value={"items":[dict(record,source_files=files)]}):
+                    self.assertEqual([],memory._analysis_recall(Path.cwd(),"analysis","Q","C"))
+                    self.assertIs(True,read.call_args.kwargs["store_attempted"])
+            self.assertEqual(3,read.call_count)
+
     def test_compressed_input_plans_restore_only_the_current_ranked_fields(self):
         from support import native_memory_analysis as owner
 
