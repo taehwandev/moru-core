@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn startup_columns_keep_live_zero_and_discard_only_inactive_placeholders() {
+    let run = |p: &Value| MemoryUpkeep::evaluate("upkeep-startup-text", p);
+    let input = json!({"unicode":MemoryTerms::version(),"statuses":["active","pending","approved"],
+        "today":"2026-11-13","render":true,"texts":"WyJTYW1lISIsImRvY3MiXQ",
+        "records":{"profiles":[
+            {"status":"active","scope":"task","body":0,"source":1,"review":"2026-11-13"},
+            {"status":"retired"},
+            {"status":"pending","scope":"all","body":0,"source":1,"review":"2099-01-01"}],
+            "records":[[0],[1],[2]],"id_bytes":{"slots":"AAECAg",
+                "ids":"AAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAA"}}});
+    assert_eq!(
+        run(&input),
+        Some(json!({
+            "counts":{"expired":1,"exact_duplicates":1,"shared_source":1,"unfinished":1},
+            "text":"Project memory upkeep: expired=1 exact_duplicates=1 shared_source=1 unfinished=1"
+        }))
+    );
+    for (path, bad) in [
+        ("/records/id_bytes/slots", json!("AAECAQ")),
+        ("/records/records/2/0", json!(3)),
+        ("/records/profiles/1/status", json!("active")),
+        ("/records/profiles/2/scope", json!("x".repeat(42))),
+        ("/records/profiles/2/source", json!(2)),
+        ("/records/profiles/0/review", json!("2026-02-29")),
+    ] {
+        let mut invalid = input.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none());
+    }
+    let mut extra = input;
+    extra["records"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"status":"old"}));
+    assert!(run(&extra).is_none());
+}
+
+#[test]
 fn live_columns_consume_exactly_the_selected_ids_in_original_order() {
     let run = |p: &Value| MemoryUpkeep::evaluate("upkeep-live", p);
     let columns = json!({"profiles":["active","retired","pending","approved","ACTIVE"],

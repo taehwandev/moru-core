@@ -25,6 +25,54 @@ def record(name="a", **values):
 
 
 class StartupSelectionContractTests(unittest.TestCase):
+    def test_large_linked_summary_keeps_status_gaps_and_every_replacement_in_one_request(self):
+        import base64
+        import json
+
+        statuses = ["active","pending","approved","active","retired"]
+        rows = [record(f"{i:016x}", status=statuses[i%5], scope="all" if i%5==2 else "task",
+                       review_on=TODAY.isoformat() if i%5==1 else "2099-01-01",
+                       replaces=f"{i-1:016x}" if i else None)
+                if i%5 != 4 else {"status":"retired", "id":object(), "body":object()}
+                for i in range(30000)]
+        project = Path("synthetic")
+        expected = source._startup_summary_line_reference(rows, project, "launcher", today=TODAY)
+        counts = {"expired":6000, "exact_duplicates":1, "shared_source":1, "unfinished":18000}
+        reply = {"counts":counts, "text":expected.split(" -> ")[0]}
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=reply) as request, \
+             patch.object(source, "_startup_summary_line_reference", side_effect=AssertionError("Python counts")):
+            self.assertEqual(expected,source.startup_summary_line(rows,project,"launcher",today=TODAY))
+        request.assert_called_once()
+        packet = request.call_args.args[2]
+        self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+        self.assertEqual(["한글! Body","Docs!"], json.loads(base64.b64decode(packet["texts"]+"===")))
+        column = packet["records"]
+        ids = base64.b64decode(column["id_bytes"]["ids"]+"===")
+        slots = base64.b64decode(column["id_bytes"]["slots"]+"===")
+        self.assertEqual(len(rows),len(slots))
+        cursor = 0
+        for original, slot in zip(rows,slots):
+            profile = column["profiles"][column["records"][slot][0]]
+            self.assertEqual(original["status"], profile["status"])
+            live = original["status"] != "retired"
+            if live:
+                self.assertEqual((original["scope"],original["review_on"],0,1),
+                                 tuple(profile[k] for k in ("scope","review","body","source")))
+            else:
+                self.assertEqual({"status":"retired"}, profile)
+            self.assertEqual(original["id"] if live else "0"*16, ids[cursor+1:cursor+9].hex())
+            self.assertEqual(int(original.get("replaces") is not None), ids[cursor])
+            cursor += 9
+            if original.get("replaces") is not None:
+                self.assertEqual(original["replaces"], ids[cursor:cursor+8].hex())
+                cursor += 8
+        self.assertEqual(len(ids),cursor)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=dict(reply,text="not the counts")) as request:
+            self.assertEqual(expected,source.startup_summary_line(rows,project,"launcher",today=TODAY))
+            request.assert_called_once()
+
     def test_large_summary_preserves_unicode_slots_status_order_and_reference_notice(self):
         import base64
         import json

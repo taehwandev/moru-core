@@ -10,6 +10,26 @@ from support.native_memory_upkeep import NativeMemoryUpkeep, _COUNTS, _STARTUP_R
 from support.native_probe_transport import NativeProbe
 
 
+def _summary_columns(rows):
+    from support.native_memory import _pack_identifier_column, _share_ranked_runs
+
+    profiles, packed = {}, []
+    for row in rows:
+        if (len(row["status"]) > 41 or len(row.get("scope", "")) > 41
+                or "id" in row and len(row["review"]) != 10):
+            return None
+        profile = tuple((k, v) for k, v in row.items() if k not in ("id", "replaces"))
+        slot = profiles.setdefault(profile, len(profiles))
+        # Inactive rows carry no user fields. Their status distinguishes
+        # the placeholder from a live identifier whose value is zero.
+        packed.append([row.get("id", "0"*16), slot, row.get("replaces")])
+    column = {"records":packed, "profiles":list(map(dict, profiles))}
+    if not _pack_identifier_column(column):
+        return None
+    _share_ranked_runs(column)
+    return column
+
+
 def _summary_request(rows, **fields):
     # Custom adapters must still receive exactly their original arguments.
     original, code, defaults, keywords = _STARTUP_RENDER_BINDINGS["_request"]
@@ -29,10 +49,15 @@ def _summary_request(rows, **fields):
                         if len(text) > 500:
                             return None
                         row[key] = texts.setdefault(text, len(texts))
-                budget -= len(json.dumps(row)) + (2 if index else 0)
-                if budget <= 2:
+                if budget > 2:
+                    budget -= len(json.dumps(row)) + (2 if index else 0)
+            encoded = _utf8_text_table(list(texts), budget) if budget > 2 else None
+            if encoded is None:
+                rows = _summary_columns(rows)
+                if rows is None:
                     return None
-            encoded = _utf8_text_table(list(texts), budget)
+                budget = _MEMORY_PACKET_BYTES - len(json.dumps(dict(packet, records=rows, texts=""))) + 2
+                encoded = _utf8_text_table(list(texts), budget) if budget > 2 else None
             if encoded is None:
                 return None
             fields["texts"] = encoded

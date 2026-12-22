@@ -79,13 +79,19 @@ impl MemoryUpkeep {
             result["members"] = members;
             return MemoryJson::projection_fits(&result).then_some(result);
         }
-        let records = records.as_array()?;
         let texts = object.get("texts");
         if texts.is_some()
             && (operation != "upkeep-startup-text" || !object.contains_key("statuses"))
         {
             return None;
         }
+        let expanded;
+        let records = if texts.is_some() && records.is_object() {
+            expanded = Self::startup_records(records, object.get("statuses")?)?;
+            &expanded
+        } else {
+            records.as_array()?
+        };
         match operation {
             "upkeep-live" if object.len() == 3 => Self::live(records, object.get("statuses")?),
             "upkeep-replacements" if object.len() == 2 => Self::replacements(records),
@@ -253,6 +259,59 @@ impl MemoryUpkeep {
             }
         }
         Some(Value::Array(findings))
+    }
+
+    fn startup_records(column: &Value, statuses: &Value) -> Option<Vec<Value>> {
+        let profiles = column.get("profiles")?.as_array()?;
+        if column.as_object()?.len() != 3 || profiles.is_empty() {
+            return None;
+        }
+        let allowed = statuses
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<HashSet<_>>>()?;
+        // Check every shared field before expanding a profile many times.
+        for profile in profiles {
+            let status = profile.get("status")?.as_str()?;
+            if status.chars().count() > 41 {
+                return None;
+            }
+            if allowed.contains(status) {
+                if profile.as_object()?.len() != 5
+                    || profile.get("scope")?.as_str()?.chars().count() > 41
+                    || !MemoryRecord::date(profile.get("review")?.as_str()?)
+                    || !profile.get("body")?.is_u64()
+                    || !profile.get("source")?.is_u64()
+                {
+                    return None;
+                }
+            } else if profile.as_object()?.len() != 1 {
+                return None;
+            }
+        }
+        let mut rows = column.get("records")?.as_array()?.clone();
+        MemoryRecall::restore_ranked_identifiers(column.get("id_bytes")?, &mut rows, 1)?;
+        let mut used = 0;
+        for item in &mut rows {
+            let [id, slot, link] = item.as_array()?.as_slice() else {
+                return None;
+            };
+            let slot = usize::try_from(slot.as_u64()?).ok()?;
+            if slot > used {
+                return None;
+            }
+            used = used.max(slot + 1);
+            let mut row = profiles.get(slot)?.clone();
+            if row.get("body").is_some() {
+                row["id"] = id.clone();
+                row["replaces"] = link.clone();
+            } else if id.as_str()? != "0000000000000000" || !link.is_null() {
+                return None;
+            }
+            *item = row;
+        }
+        (used == profiles.len()).then_some(rows)
     }
 
     fn startup(
