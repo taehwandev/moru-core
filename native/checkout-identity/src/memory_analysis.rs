@@ -153,7 +153,9 @@ impl MemoryAnalysis {
             (encoding, Some(table)) if profiles.is_some() => {
                 restored = source.clone();
                 match encoding {
-                    (Some(bytes), None) => MemoryRecall::restore_identifiers(bytes, &mut restored)?,
+                    (Some(bytes), None) => {
+                        MemoryRecall::restore_ranked_identifiers(bytes, &mut restored, 2)?
+                    }
                     (None, Some(parts)) => MemoryRecall::restore_chunks(parts, &mut restored)?,
                     _ => return None,
                 }

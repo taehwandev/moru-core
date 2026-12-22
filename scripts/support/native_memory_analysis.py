@@ -12,7 +12,8 @@ from types import FunctionType
 
 from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _encode_ordered_ids, _oversized_ranking,
                                    _pack_identifier_chunks, _pack_identifier_column, _ranking_rows,
-                                   _rows_over_limit, _share_profiles, store_items as _store_items)
+                                   _rows_over_limit, _share_profiles, _share_ranked_runs,
+                                   store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
 
@@ -352,7 +353,8 @@ def _pack_analysis_details(candidate):
     if not (_pack_identifier_column(candidate) or _pack_identifier_chunks(candidate)):
         return False
     candidate["details"] = list(details)
-    return len(json.dumps(candidate)) <= _MEMORY_PACKET_BYTES
+    return (len(json.dumps(candidate)) <= _MEMORY_PACKET_BYTES
+            or (_share_ranked_runs(candidate) and len(json.dumps(candidate)) <= _MEMORY_PACKET_BYTES))
 
 
 def _restore_plans(plans, records):

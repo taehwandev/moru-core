@@ -73,6 +73,12 @@ fn dense_shortlist_keeps_equal_ids_with_distinct_costs_and_checks_hidden_slots()
     let rows = MemoryAnalysis::project_rows(expected.as_array().unwrap().iter()).unwrap();
     let plans = MemoryAnalysis::plans(&rows).unwrap();
     assert_eq!(run(&packet), Some(json!({"indices":[1,2],"plans":plans})));
+    let mut shared = packet.clone();
+    shared["records"] = json!([[0, 0], [0, 1], [0, 0], [1, 2]]);
+    shared["id_bytes"] = json!({"ids":packet["id_bytes"], "runs":[2,1,1,1]});
+    assert_eq!(run(&shared), run(&packet));
+    shared["records"][3][1] = json!(3);
+    assert!(run(&shared).is_none());
     for (path, bad) in [
         ("/records/0/1", json!(true)),
         ("/records/4/1", json!(3)),

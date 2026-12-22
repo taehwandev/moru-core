@@ -16,6 +16,43 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_long_chain_shares_metadata_without_skipping_an_id_or_sorting_in_python(self):
+        import base64
+        import struct
+        from support.native_probe_transport import NativeProbe
+
+        today = date(2026, 12, 22)
+        count = 51000
+        rows = [dict(id=f"{i:016x}", replaces=f"{i-1:016x}", status="active", scope="task",
+                     body="retry", source="guide", review_on="2099-01-01") for i in range(count)]
+        rows[0]["replaces"] = None
+        rows.append(dict(rows[-2], status="retired", body="other"))
+        selected = source._recall_reference("task", today, rows, "retry")
+        self.assertEqual([rows[count-1]], selected)
+        expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=selected)
+        self.assertEqual("other", json.loads(expected[1][2:])["previously"])
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(NativeProbe, "request", return_value={"indices":[count-1]}) as probe:
+            for query in ("", "retry"):
+                self.assertIs(selected[0], NativeMemory.recall("task", today, rows, query, "", ())[0])
+            probe.return_value = {"candidates":[count-1], "parent_indices":[count]}
+            with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                self.assertEqual(expected, source.recall_lines(Path("."), "task", request="retry", records=rows))
+            self.assertEqual(3, probe.call_count)
+            for index, call in enumerate(probe.call_args_list):
+                packet = call.args[2]
+                self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+                ranking = packet.get("ranking", packet)
+                self.assertEqual([[0], [1]] if index == 0 else [[0,0], [1,1]], ranking["records"])
+                self.assertEqual([count,1], ranking["id_bytes"]["runs"])
+                table = ranking["id_bytes"]["ids"]
+                refs = base64.b64decode(table["refs"] + "==")
+                self.assertEqual([(1,0)] + [(i+1,i) for i in range(1,count)] + [(count-1,count-2)],
+                                 list(struct.iter_unpack(">HH", refs)))
+            probe.return_value = {"indices":[True]}
+            self.assertEqual(selected, source._recall(Path("."), "task", records=rows, today=today))
+
     def test_many_chunk_references_preserve_original_order_costs_and_parent(self):
         import base64
         from support import native_memory_analysis as analysis

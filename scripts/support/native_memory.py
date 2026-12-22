@@ -268,6 +268,23 @@ def _chunk_table(table, records):
     return table if len(json.dumps(table)) <= budget else _utf8_text_table(table, budget)
 
 
+def _share_ranked_runs(candidate):
+    """Keep one identifier and link per row, sharing only consecutive equal slots."""
+    if "id_bytes" not in candidate:
+        return False
+    records, runs = [], []
+    for cells in candidate["records"]:
+        if records and records[-1] == cells:
+            runs[-1] += 1
+        else:
+            records.append(cells)
+            runs.append(1)
+    if len(records) == len(candidate["records"]):
+        return False
+    candidate.update(records=records, id_bytes={"ids":candidate["id_bytes"], "runs":runs})
+    return True
+
+
 def _pack_ranking(packet, ranking, *, coded):
     """Try positional metadata before asking Python to sort and recode ids."""
     search = "lexical" in ranking
@@ -301,7 +318,7 @@ def _pack_ranking(packet, ranking, *, coded):
         if not (raw_fits and fits(True)):
             if coded or not (_pack_identifier_column(candidate) or _pack_identifier_chunks(candidate)):
                 return False
-            if not fits(True):
+            if not fits(True) and not (_share_ranked_runs(candidate) and fits(True)):
                 return False
     ranking.update(candidate)
     return True

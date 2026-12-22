@@ -54,7 +54,7 @@ impl MemoryRecall {
         }
         if let Some(encoded) = ids {
             profiles.as_ref()?;
-            Self::restore_identifiers(&encoded, records.iter_mut())?;
+            Self::restore_ranked_identifiers(&encoded, records, 1 + usize::from(search))?;
         }
         for row in records {
             let cells = row.as_array()?;
@@ -196,8 +196,55 @@ impl MemoryRecall {
         (seen * 8 == pool.len()).then_some(stream)
     }
 
+    // Runs cover profile and optional lexical/detail slots only. Every
+    // expanded position must still consume one complete identifier and link.
+    pub(super) fn restore_ranked_identifiers(
+        encoded: &Value,
+        rows: &mut Vec<Value>,
+        width: usize,
+    ) -> Option<()> {
+        let Some(runs) = encoded.get("runs") else {
+            return Self::restore_identifiers(encoded, rows);
+        };
+        let runs = runs.as_array()?;
+        if encoded.as_object()?.len() != 2 || runs.is_empty() || runs.len() != rows.len() {
+            return None;
+        }
+        let bytes = Self::identifier_stream(encoded.get("ids")?)?;
+        // Each decoded id needs a presence flag and eight bytes, even if
+        // there is no predecessor. Bound expansion before cloning any slots.
+        let mut expanded = Vec::new();
+        for (row, count) in rows.iter().zip(runs) {
+            let count = usize::try_from(count.as_u64()?).ok()?;
+            let end = expanded.len().checked_add(count)?;
+            let cells = row.as_array()?;
+            if count == 0
+                || end > bytes.len() / 9
+                || cells.len() != width
+                || !cells.iter().all(Value::is_u64)
+                || expanded.last() == Some(row)
+            {
+                return None;
+            }
+            expanded.resize(end, row.clone());
+        }
+        if expanded.len() == rows.len() {
+            return None;
+        }
+        Self::restore_stream(&bytes, &mut expanded)?;
+        *rows = expanded;
+        Some(())
+    }
+
     pub(super) fn restore_identifiers<'a>(
         encoded: &Value,
+        records: impl IntoIterator<Item = &'a mut Value>,
+    ) -> Option<()> {
+        Self::restore_stream(&Self::identifier_stream(encoded)?, records)
+    }
+
+    fn restore_stream<'a>(
+        mut stream: &[u8],
         records: impl IntoIterator<Item = &'a mut Value>,
     ) -> Option<()> {
         fn next_id(stream: &mut &[u8]) -> Option<Value> {
@@ -206,8 +253,6 @@ impl MemoryRecall {
             Some(Value::String(format!("{id:016x}")))
         }
 
-        let bytes = Self::identifier_stream(encoded)?;
-        let mut stream = bytes.as_slice();
         for row in records {
             let cells = row.as_array_mut()?;
             if cells.is_empty() {
@@ -673,6 +718,47 @@ fn chunk_order_uses_unicode_text_and_preserves_duplicate_links() {
     assert_eq!(run(&query), Some(json!({"indices":[2,1,4,0]})));
     query["id_bytes"] = json!("");
     assert!(run(&query).is_none());
+}
+
+#[test]
+fn ranked_runs_bind_each_position_to_its_own_identifier_and_last_parent() {
+    let ids = json!({"pool":"AAAAAAAAAAAAAAAAAAAADwAAAAAAAAAHAAAAAAAAAAo",
+                     "refs":"AAEAAAACAAEAAgAAAAEAAAADAAAABAAD"});
+    let mut query = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],"id_bytes":{"ids":ids,"runs":[3,1,1,1]},
+        "records":[[0],[1],[0],[1]]});
+    let run = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    for (pointer, bad) in [
+        ("/id_bytes/runs", json!([1, 1, 1, 1])),
+        ("/id_bytes/runs", json!([2, 1, 1, 1])),
+        ("/id_bytes/runs", json!([4, 1, 1, 1])),
+        ("/id_bytes/runs", json!([3, 1, 2])),
+        ("/id_bytes/runs/0", json!(u64::MAX)),
+        ("/id_bytes/runs/1", json!(0)),
+        ("/id_bytes/runs/1", json!(true)),
+        ("/records/1", json!([0])),
+        ("/records/2", json!([0, 0])),
+        ("/records/3", json!([false])),
+    ] {
+        let mut invalid = query.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{pointer}");
+    }
+    query.as_object_mut().unwrap().remove("sparse");
+    query["context"] = json!(["retry", ""]);
+    query["lexical"] = json!([["retry", "", ""], ["other", "", ""]]);
+    query["records"] = json!([[0, 1], [0, 0], [1, 1], [0, 0], [1, 0]]);
+    query["id_bytes"]["runs"] = json!([2, 1, 1, 1, 1]);
+    assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    let width = json!({"fields":{"id":18,"body":3,"source":3,"review_on":12},"sourced":false});
+    let packet = json!({"ranking":query, "widths":{"entries":[width],"slots":[0,0,0,0,0,0]},
+        "limits":{"items":2,"chars":900,"previous":4}});
+    assert_eq!(
+        crate::memory_context::MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[1,2],"parent_indices":[3]}))
+    );
 }
 
 #[test]

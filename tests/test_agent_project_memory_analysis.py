@@ -18,6 +18,37 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_consecutive_bindings_keep_exact_criteria_and_distinct_quoted_costs(self):
+        from support import native_memory_analysis as owner
+
+        binding = {"question":"Q", "context":"C"}
+        rows = [dict(scope="analysis", status="active", review_on="2099-01-01", body="a",
+                     source="src", id=f"{i:016x}", replaces=f"{i-1:016x}", analysis=binding)
+                for i in range(1, 51001)]
+        rows[-2]["analysis"] = dict(binding, context="c")
+        rows[-1]["body"] = '한"😀'
+        item, size = memory._analysis_output_reference(rows[-1])
+        reply = {"indices":[50999], "plans":[[size, list(item)[:-1]]]}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=reply) as probe:
+            output = []
+            selected, attempted = owner.NativeMemoryAnalysis.shortlist(
+                "analysis", date.today(), rows, binding, output_rows=output)
+            self.assertTrue(attempted)
+            self.assertIs(rows[-1], selected[0])
+            self.assertEqual([{"item":item, "size":size}], output)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([50998,1,1], packet["id_bytes"]["runs"])
+            self.assertEqual([[0,0],[0,1],[0,2]], packet["records"])
+            self.assertNotEqual(packet["details"][1][0], packet["details"][2][0])
+            self.assertEqual([3,3,6], [d[3] for d in packet["details"]])
+            reply["indices"] = [50998]
+            self.assertEqual((None, True), owner.NativeMemoryAnalysis.shortlist(
+                "analysis", date.today(), rows, binding, output_rows=[]))
+
     def test_pooled_identifiers_keep_the_binding_and_original_output_cost(self):
         from support import native_memory_analysis as owner
 
