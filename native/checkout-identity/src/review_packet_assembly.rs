@@ -726,12 +726,37 @@ mod tests {
             })
         );
         assert_eq!(unseeded["lines"][1][4097], "    # same");
-        for (a, b) in [("# a\n# b", "# b\n# a"), ("# a\n# a\n# b", "# a\n# a\n# b")] {
+        let seeds = "# a\n# a\n# b";
+        assert_eq!(review(seeds, seeds)["change"], accepted["change"]);
+        // Reordered anchors still cannot justify pairing every repeated
+        // body row, and the full comparison exceeds the shared budget.
+        for (a, b) in [("# a\n# b", "# b\n# a"), (seeds, "# b\n# a\n# a")] {
             let declined = review(a, b);
             assert!(declined.get("change").is_none());
             assert_eq!(declined["lines"][1][1], "    return 1");
             assert_eq!(declined["lines"][0][4097], "    # same");
         }
+    }
+
+    #[test]
+    fn reordered_sparse_definitions_use_exact_gaps_and_display_hunks() {
+        let prefix = (0..4100)
+            .map(|i| format!("# {i}\r"))
+            .collect::<Vec<_>>()
+            .concat();
+        let input = json!({"texts":[
+            format!("{prefix}def a(): pass\rdef b(): pass\rdef c(): pass"),
+            format!("{prefix}def b(): pass\rdef a(): pass\rdef c(): pass")],
+            "change":{"before":"a/p.py","after":"b/p.py",
+                      "definition_spans":[[4102,4102],[4101,4101],[4103,4103]]}});
+        assert_eq!(
+            normalize_lines(input).unwrap()["change"],
+            json!({
+                "line_ops":["--- a/p.py","+++ b/p.py","@@ -4098,6 +4098,6 @@",
+                            [" ",3],["+",1],[" ",1],["-",1],[" ",1]],
+                "definitions":[1,0,2],"unindexed":false
+            })
+        );
     }
 
     #[test]
