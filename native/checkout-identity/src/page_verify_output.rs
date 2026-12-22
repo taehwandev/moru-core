@@ -69,7 +69,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         }
         ("skipped", 5) => skipped(payload),
         ("finalized", 4) => finalized(payload),
-        ("verdict_groups", 4) => verdict_groups::resolve(payload),
+        ("verdict_groups" | "blocked_verdicts", 4) => verdict_groups::resolve(payload),
         ("cli_plan" | "cli_slots", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if !(1..=4096).contains(&rows.len()) {

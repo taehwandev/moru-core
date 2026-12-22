@@ -39,7 +39,8 @@ from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ens
 from verify_evidence import (  # noqa: E402,F401
     _floor_failure_ids, _floor_payload, _floor_reference, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
     native_finalized, native_rows, native_verdict_fields, observe, observe_mobile, observe_with_mobile,
-    project_fingerprint, settle_input_items, _round_roles, _clear_pointer_masks, _verdict_blockers)
+    project_fingerprint, settle_input_items, _round_roles, _clear_pointer_masks, _verdict_blockers,
+    _capture_masks, _pointer_groups)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
     timeline_text, _judge_code_into)
@@ -816,7 +817,13 @@ def _normalize_retry(settled: list[dict]) -> list[dict] | None:
 def finalize(results: list[dict], evidence: dict) -> list[dict]:
     """The only two outcomes a caller sees: pass, or fail with the reason it could not be passed."""
 
-    masks = _clear_pointer_masks(evidence) if NativeProbe.available() else None
+    capture = _pointer_groups(evidence) if NativeProbe.available() else None
+    masks = _capture_masks(capture) if capture else None
+    if masks and any("2" in group for group in masks):
+        batch = native_finalized(results, [], bool(evidence.get("inputProbes")), masks=masks, capture=capture)
+        if batch is not None:
+            return batch
+        masks = None
     blockers = [] if masks else _verdict_blockers(evidence)
     batch = native_finalized(results, blockers, bool(evidence.get("inputProbes")), masks=masks)
     if batch is not None:

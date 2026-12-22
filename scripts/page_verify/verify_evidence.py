@@ -160,13 +160,29 @@ def native_verdict_fields(results: list[dict], limit: int) -> list[dict] | None:
     return rows
 
 
-def _grouped_verdicts(rows, facts):
+def _grouped_verdicts(rows, facts, capture=None):
     pointer = "input-reaches-controls"
     wire = [[row["id"] == pointer, row["verdict"], row.get("basis")] for row in rows]
     if any(basis not in (None, "contradicted", "unverified", "unchecked") for _, _, basis in wire):
         return None
-    groups = native_rows("page-verify-output", {"mode": "verdict_groups", "rows": wire, **facts})
-    if not groups or len(groups) > 2 * 3 * 4:
+    lines = None
+    if capture is None:
+        groups = native_rows("page-verify-output", {"mode": "verdict_groups", "rows": wire, **facts})
+    else:
+        if not any(role for role, _, _ in wire) or not _safe_blocker_fields(capture):
+            return None
+        masks = facts["groups"]
+        reply = NativeProbe.request("--completion-probe", "page-verify-output", {
+            "mode": "blocked_verdicts", "rows": wire, "probed": facts["probed"], "report": masks,
+        })
+        if type(reply) is not dict or set(reply) != {"rows", "report"}:
+            return None
+        lines = _bind_blocker_prefix(capture, masks, reply["report"])
+        if not lines:
+            return None
+        groups = reply["rows"]
+    if (type(groups) is not list or not 0 < len(groups) <= 2 * 3 * 4
+            or not all(type(group) is dict for group in groups)):
         return None
     # Reject missing, repeated, mixed or reordered positions before applying
     # the same per-item verdict checks as the small checklist path.
@@ -184,6 +200,10 @@ def _grouped_verdicts(rows, facts):
         if group.get("id") != (pointer if is_pointer else str(slot)):
             return None
         decision = {k: v for k, v in group.items() if k != "indices"}
+        if is_pointer and lines:
+            if decision["reason"] != "\0" or decision.get("verdict") != "fail":
+                return None
+            decision["reason"] = "; ".join(lines)[:400]
         previous = -1
         for index in indices:
             if (type(index) is not int or not previous < index < len(rows)
@@ -194,10 +214,10 @@ def _grouped_verdicts(rows, facts):
             if not is_pointer and verdict == "unobserved":
                 result["reason"] += rows[index]["reason"]
             finalized[index] = result
-    return finalized if all(finalized) else None
+    return (finalized, lines) if all(finalized) else None
 
 
-def native_finalized(results: list[dict], blockers: list[str], probed: bool, *, masks=None) -> list[dict] | None:
+def native_finalized(results: list[dict], blockers: list[str], probed: bool, *, masks=None, capture=None) -> list[dict] | None:
     """Admit only complete, ordered verdicts before restoring the original item metadata."""
     rows = native_verdict_fields(results, 4096)
     if rows is None or any(row["verdict"] not in ("pass", "fail", "unobserved") for row in rows):
@@ -211,8 +231,15 @@ def native_finalized(results: list[dict], blockers: list[str], probed: bool, *, 
         row["reason"] = row["reason"][:400 - len(prefix)] if used else ""
     visible = _visible_blockers(blockers) if any(row["id"] == pointer for row in rows) else []
     facts = {"invisible_blockers": visible, "probed": probed, **({"groups": masks} if masks else {})}
-    if len(rows) > 128:
-        finalized = _grouped_verdicts(rows, facts)
+    if capture is not None or len(rows) > 128:
+        if capture is not None and (not masks or blockers):
+            return None
+        grouped = _grouped_verdicts(rows, facts, capture)
+        if grouped is None:
+            return None
+        finalized, lines = grouped
+        if lines:
+            visible = blockers = lines
     else:
         finalized = native_rows("page-verify-output", {"mode": "finalized", "rows": rows, **facts})
     if finalized is None or len(finalized) != len(rows):
@@ -503,7 +530,11 @@ def _pointer_masks(groups):
 
 
 def _clear_pointer_masks(evidence):
-    groups = _pointer_groups(evidence)
+    masks = _capture_masks(_pointer_groups(evidence))
+    return None if masks and any("2" in group for group in masks) else masks
+
+
+def _capture_masks(groups):
     if not all(type(entries) is list for _, _, entries in groups):
         return None
     if not 0 < sum(len(entries) for _, _, entries in groups) <= 16_384:
@@ -512,8 +543,7 @@ def _clear_pointer_masks(evidence):
                                       for k in ("reaches", "invisible"))
                for _, _, entries in groups for p in entries):
         return None
-    masks = _pointer_masks(groups)
-    return None if any("2" in group for group in masks) else masks
+    return _pointer_masks(groups)
 
 
 def invisible_blockers(evidence: dict) -> list[str]:
@@ -528,25 +558,31 @@ def _verdict_blockers(evidence):
     if (not all(type(points) is list for _, _, points in groups)
             or not 256 < sum(len(points) for _, _, points in groups) <= 16_384 or not NativeProbe.available()):
         return _blocker_lines(groups, _native_occluded_indices(groups))
-    for _, _, points in groups:
-        for point in points:
-            if (type(point) is not dict or any(type(point.get(k)) not in (bool, int, float, str, list, dict, type(None))
-                                               for k in ("reaches", "invisible"))):
-                return _blocker_lines(groups, None)
-            if point.get("reaches", True) or not point.get("invisible"):
-                continue
-            # Never hide a missing coordinate or a custom formatting error in the tail.
-            if "x" not in point or "y" not in point:
-                return _blocker_lines(groups, None)
-            for key in ("x", "y", "by", "text"):
-                value = point.get(key)
-                if (type(value) not in (str, int, float, bool, type(None))
-                        or (type(value) is int and value.bit_length() > 1024)):
-                    return _blocker_lines(groups, None)
+    if not _safe_blocker_fields(groups):
+        return _blocker_lines(groups, None)
     masks = _pointer_masks(groups)
     reply = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {"report": masks})
     lines = _bind_blocker_prefix(groups, masks, reply)
     return _blocker_lines(groups, None) if lines is None else lines
+
+
+def _safe_blocker_fields(groups):
+    for _, _, points in groups:
+        for point in points:
+            if (type(point) is not dict or any(type(point.get(k)) not in (bool, int, float, str, list, dict, type(None))
+                                               for k in ("reaches", "invisible"))):
+                return False
+            if point.get("reaches", True) or not point.get("invisible"):
+                continue
+            # Never hide a missing coordinate or a custom formatting error in the tail.
+            if "x" not in point or "y" not in point:
+                return False
+            for key in ("x", "y", "by", "text"):
+                value = point.get(key)
+                if (type(value) not in (str, int, float, bool, type(None))
+                        or (type(value) is int and value.bit_length() > 1024)):
+                    return False
+    return True
 
 
 def _bind_blocker_prefix(groups, masks, reply):

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 pub(super) fn resolve(payload: &Value) -> Option<Value> {
     let rows = payload.get("rows")?.as_array()?;
-    if !(129..=4096).contains(&rows.len()) {
+    let blocked = payload["mode"] == "blocked_verdicts";
+    if rows.is_empty() || rows.len() > 4096 || (!blocked && rows.len() <= 128) {
         return None;
     }
     // Two roles x three verdicts x four basis states. Unique reasons never
@@ -50,7 +51,31 @@ pub(super) fn resolve(payload: &Value) -> Option<Value> {
         });
         positions[slot].push(index);
     }
-    let mut result = settle_and_normalize(&decisions, payload)?;
+    let mut result = if blocked {
+        if !decisions
+            .iter()
+            .any(|row| row["id"] == "input-reaches-controls")
+        {
+            return None;
+        }
+        let report = super::offline(
+            "page-verify-pointer-occlusion",
+            &json!({"report":payload.get("report")?}),
+        )?;
+        if report.get("count")?.as_u64()? == 0 {
+            return None;
+        }
+        // Settle the captured failure first. The caller binds its local
+        // coordinates only after checking every position and template.
+        let mut result = settle_and_normalize(
+            &decisions,
+            &json!({"probed":payload.get("probed")?.as_bool()?, "invisible_blockers":["\0"]}),
+        )?;
+        result["report"] = report;
+        result
+    } else {
+        settle_and_normalize(&decisions, payload)?
+    };
     let finalized = result.get_mut("rows")?.as_array_mut()?;
     if finalized.len() != positions.len() {
         return None;
@@ -91,6 +116,28 @@ mod tests {
         input["invisible_blockers"] = json!([]);
         input["groups"] = json!(["1", "", "", "", "", "2"]);
         assert!(probe(&input).is_none());
+    }
+
+    #[test]
+    fn blocked_round_requires_real_hits_and_pointer_coverage() {
+        let mut packet = json!({"mode":"blocked_verdicts","probed":false,
+            "rows":[[true,"pass","unchecked"],[false,"unobserved",null],[true,"pass","unchecked"]],
+            "report":["","","","2","",""]});
+        let result = probe(&packet).unwrap();
+        assert_eq!(result["report"]["count"], 1);
+        assert_eq!(
+            result["rows"][0],
+            json!({"id":"input-reaches-controls","verdict":"fail",
+            "basis":"unchecked","reason":"\0","indices":[0,2]})
+        );
+        assert_eq!(result["rows"][1]["reason"], "unverified: ");
+        for masks in [json!("1"), json!("4"), json!("2".repeat(16385)), json!([])] {
+            packet["report"][3] = masks;
+            assert!(probe(&packet).is_none());
+        }
+        packet["report"][3] = json!("2");
+        packet["rows"] = json!([[false, "pass", null]]);
+        assert!(probe(&packet).is_none());
     }
 
     #[test]

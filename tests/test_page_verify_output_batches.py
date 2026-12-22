@@ -418,6 +418,41 @@ class PageOutputBatchTests(unittest.TestCase):
             self.assertEqual(verify._judged_floor(items, evidence)[0]["basis"], "contradicted")
             self.assertEqual(send.call_args_list[0].args[1], "page-verify-pointer-occlusion")
 
+    def test_blocked_finalization_keeps_local_details_and_group_coverage_in_one_request(self):
+        pointer = "input-reaches-controls"
+        point = dict(x=11, y=22, by="private-node", text="private \0{}\n한", reaches=False, invisible=True)
+        template = "mobile primary: input at (\0,\0) for the main action lands on invisible <\0> \0"
+        for size, count in ((2, 1), (4096, 16384)):
+            results = [dict(id=pointer, verdict="pass", reason="private", basis="unchecked", claim=i)
+                       for i in range(size)]
+            results[1] = dict(id="private-id", verdict="unobserved", reason="private-" + "🧪" * 500)
+            evidence = {"mobileInputProbes": {"primary": [point] * count}}
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify.finalize(results, evidence)
+            self.assertEqual(expected[0]["verdict"], "fail")
+            self.assertEqual(expected[0]["basis"], "unchecked")
+            report = {"count": count, "prefix": [[3, i, template] for i in range(min(6, count))]}
+            first = dict(id=pointer, verdict="fail", basis="unchecked", reason="\0", indices=[0, *range(2, size)])
+            second = dict(id="1", verdict="fail", basis="unverified", reason="unverified: ", indices=[1])
+            reply = {"rows": [first, second], "report": report}
+            for value in (reply, dict(reply, report=dict(report, count=0)), dict(reply, report=dict(report, prefix=[])),
+                          dict(reply, rows=[dict(first, verdict="pass"), second]),
+                          dict(reply, rows=[dict(first, reason="stale"), second]),
+                          dict(reply, rows=[first, dict(second, indices=[0])]), None):
+                def respond(_, op, data):
+                    if data.get("mode") == "blocked_verdicts":
+                        return value
+                with patch.object(verify.NativeProbe, "request", side_effect=respond) as send:
+                    self.assertEqual(verify.finalize(results, evidence), expected)
+                    packet = send.call_args_list[0].args[-1]
+                    self.assertEqual(packet["mode"], "blocked_verdicts")
+                    self.assertEqual(packet["report"], ["", "", "", "2" * count, "", ""])
+                    self.assertNotIn("private", str(packet))
+                    self.assertEqual(send.call_count == 1, value is reply)
+            evidence["mobileInputProbes"]["primary"][-1] = dict(reaches=False, invisible=True, x=0)
+            with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(KeyError):
+                verify.finalize(results, evidence)
+
     def test_clear_pointer_facts_join_final_verdicts_and_observer_failure(self):
         evidence = {"inputProbes": {"primary": {"reaches": True, "text": "private"}},
                     "observerError": "lost"}
