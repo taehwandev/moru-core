@@ -128,6 +128,49 @@ class ExecutionReceiptTests(unittest.TestCase):
                                  reader.inspect(f.path, execution_id=earlier)['reason'])
             self.assertIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
 
+    def test_overlapping_failed_ids_bind_distinct_failures_in_timeline_and_coverage(self):
+        import agent_verification_receipts as receipts
+
+        ids = ['other.Case.test_' + '한' * 50 + str(i) for i in range(350)]
+        newest = [dict(id=f'{i:032x}', inputs_sha256='b' * 64, pattern='test*.py', pending=False,
+                       successful=False, passed_ids=[], passed_selectors=[], failed_ids=ids[i:] + [ids[-1]],
+                       ids_complete=True, selectors=['a'], test_directory='tests') for i in range(15)]
+        newest[3]['failed_ids'].append('unittest.loader._FailedTest.a')
+        newest[7] = dict(newest[7], ids_complete=False, test_directory='other')
+        newest.append(dict(newest[0], id='f' * 32, successful=True, selectors=['a', 'b'],
+                           passed_ids=['a.Case.test', 'b.Case.test'], failed_ids=[]))
+        original = json.dumps(newest)
+        self.assertGreater(len(original), 1024 * 1024)
+        facts = list(enumerate(newest))
+        target = dict(test_directory='tests', selectors=['a.Case'])
+        with (patch.object(receipts, '_admitted_facts', return_value=facts),
+              patch.object(receipts.NativeProbe, 'available', return_value=True),
+              patch.object(receipts.NativeProbe, 'request') as probe):
+            for pos in (3, 7, 2, True):
+                probe.return_value = {'invalidated_by': pos}
+                result = list(receipts._timeline([], {}, None, live=True, target=target))
+                self.assertEqual(result, [facts[3]] if pos == 3 else list(reversed(facts)))
+                self.assertLess(len(json.dumps(probe.call_args.args[2])), 1024 * 1024)
+            valid = [['b', 'f' * 32]]
+            for reverse in (False, True):
+                rows = newest if reverse else newest[::-1]
+                for pairs in (valid, [['a', 'f' * 32], *valid], [], None):
+                    probe.return_value = {'coverage': pairs} if pairs is not None else None
+                    with patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local:
+                        actual, _ = receipts.covered_execution_plan(
+                            rows, ['a', 'b'], 'tests', None, admitted_newest=reverse)
+                    self.assertEqual(actual, {'b': 'f' * 32})
+                    self.assertEqual(local.called, pairs is not valid)
+                    payload = probe.call_args.args[2]
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    table = payload['failure_sets']
+                    for item, ref in zip(rows, payload['indexed_facts']):
+                        if not item['successful']:
+                            row = table['sets'][ref['failure_set']]
+                            self.assertEqual([table['ids'][i] for i in row['failed_slots']], item['failed_ids'])
+                            self.assertEqual(row['ids_complete'], item['ids_complete'])
+        self.assertEqual(json.dumps(newest), original)
+
     def test_large_timeline_pairs_original_rows_and_rechecks_shared_failure_witness(self):
         import agent_verification_receipts as receipts
 

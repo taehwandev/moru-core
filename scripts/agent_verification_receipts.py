@@ -342,7 +342,7 @@ def _coverage_payload(request):
                 indexed[i] = row.copy()
                 copies.append(indexed[i])
         payload['failure_sets'] = _index_failures(copies)
-        repeated |= len(payload['failure_sets']) < len(copies)
+        repeated |= type(payload['failure_sets']) is dict or len(payload['failure_sets']) < len(copies)
         if repeated and len(json.dumps(payload)) <= 1024 * 1024:
             return payload
     if len(sets) > 1:
@@ -506,6 +506,16 @@ def _index_failures(failures):
             slots[key] = len(sets)
             sets.append(dict(failed_ids=ids, ids_complete=complete, selectors=labels))
         row['failure_set'] = slots[key]
+    # Distinct retries can share nearly all failures. Only the literal
+    # IDs are shared, never the requested scope or completeness decision.
+    if len(sets) > 1 and len(json.dumps(sets)) > 1024 * 1024:
+        names, indexed = {}, []
+        for item in sets:
+            refs = [names.setdefault(name, len(names)) for name in item['failed_ids']]
+            indexed.append(dict(failed_slots=refs, ids_complete=item['ids_complete'],
+                                selectors=item['selectors']))
+        if len(names) < sum(len(item['failed_ids']) for item in sets):
+            return {'ids': list(names), 'sets': indexed}
     return sets
 
 

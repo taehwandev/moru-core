@@ -6,9 +6,40 @@
 use super::strings;
 use serde_json::Value;
 
-pub(super) fn validate(rows: &[Value], failures: &[Value], coverage: bool) -> Option<()> {
+type Failure<'a> = (&'a Value, Vec<&'a str>);
+
+pub(super) fn validate<'a>(
+    rows: &[Value],
+    table: &'a Value,
+    coverage: bool,
+) -> Option<Vec<Failure<'a>>> {
+    let (failures, names) = if let Some(sets) = table.as_array() {
+        (sets, None)
+    } else {
+        let ids = strings(table.get("ids")?)?;
+        if table.as_object()?.len() != 2 || ids.iter().any(|id| id.len() > 512) {
+            return None;
+        }
+        (table.get("sets")?.as_array()?, Some(ids))
+    };
+    let mut decoded = Vec::with_capacity(failures.len());
+    let mut remaining = 8 * 1024 * 1024usize; // admitted ledger bytes
     for failure in failures {
-        let ids = strings(failure.get("failed_ids")?)?;
+        let ids = if let Some(names) = &names {
+            let slots = failure.get("failed_slots")?.as_array()?;
+            if slots.len() > 1024 {
+                return None;
+            }
+            let mut ids = Vec::with_capacity(slots.len());
+            for slot in slots {
+                let id = *names.get(usize::try_from(slot.as_u64()?).ok()?)?;
+                remaining = remaining.checked_sub(id.len())?;
+                ids.push(id);
+            }
+            ids
+        } else {
+            strings(failure.get("failed_ids")?)?
+        };
         if failure.as_object()?.len() != 3
             || !failure.get("ids_complete")?.is_boolean()
             || ids.len() > 1024
@@ -18,13 +49,15 @@ pub(super) fn validate(rows: &[Value], failures: &[Value], coverage: bool) -> Op
             return None;
         }
         strings(failure.get("selectors")?)?;
+        decoded.push((failure, ids));
     }
     for row in rows.iter().filter(|row| !row.is_null()) {
         let success = row.get("successful")?.as_bool()?;
-        if !(success && coverage)
-            && ["failed_ids", "ids_complete", "selectors"]
-                .iter()
-                .any(|k| row.get(*k).is_some())
+        if row.get("failed_slots").is_some()
+            || !(success && coverage)
+                && ["failed_ids", "ids_complete", "selectors"]
+                    .iter()
+                    .any(|k| row.get(*k).is_some())
         {
             return None;
         }
@@ -37,13 +70,48 @@ pub(super) fn validate(rows: &[Value], failures: &[Value], coverage: bool) -> Op
             return None;
         }
     }
-    Some(())
+    Some(decoded)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::VerificationCoverage;
     use serde_json::{json, Value};
+
+    #[test]
+    fn failure_slots_preserve_precision_and_reject_hidden_malformed_sets() {
+        let row = json!({"id":"f","inputs_sha256":"s","pattern":"*","pending":false,
+                         "test_directory":"tests","successful":false,"failure_set":0});
+        let mut input = json!({"timeline":[row],
+            "target":{"selectors":["a.Case"],"test_directory":"tests"},
+            "failure_sets":{"ids":["unittest.loader._FailedTest.a","other.test"],
+                "sets":[{"ids_complete":true,"failed_slots":[1,1],"selectors":["a"]},
+                        {"ids_complete":true,"failed_slots":[0,1],"selectors":["b"]}]}});
+        let pair = VerificationCoverage::pair_timeline;
+        assert_eq!(pair(&input), Some(json!({"positions":[0]})));
+        input["timeline"][0]["failure_set"] = json!(1);
+        assert_eq!(pair(&input), Some(json!({"invalidated_by":0})));
+        input["failure_sets"]["sets"][1]["ids_complete"] = json!(false);
+        assert_eq!(pair(&input), Some(json!({"positions":[0]})));
+        for bad in [
+            json!([2]),
+            json!([true]),
+            json!([-1]),
+            json!(["1"]),
+            json!(vec![1; 1025]),
+        ] {
+            let mut malformed = input.clone();
+            malformed["failure_sets"]["sets"][0]["failed_slots"] = bad;
+            assert!(pair(&malformed).is_none());
+        }
+        input["failure_sets"]["ids"][1] = json!("a".repeat(512));
+        input["failure_sets"]["sets"][0]["failed_slots"] = json!(vec![1; 129]);
+        assert!(pair(&input).is_none());
+        input["failure_sets"]["sets"][0]["failed_slots"] = json!(vec![1; 128]);
+        assert!(pair(&input).is_some());
+        input["failure_sets"]["sets"][0]["failed_ids"] = json!([]);
+        assert!(pair(&input).is_none());
+    }
 
     #[test]
     fn partial_failures_consume_only_negative_evidence_in_both_orders() {

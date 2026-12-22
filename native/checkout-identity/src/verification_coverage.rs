@@ -82,9 +82,11 @@ impl VerificationCoverage {
                 (rows.as_slice(), None)
             }
             (None, Some(rows), Some(sets)) if payload.get("target").is_some() => {
-                let (rows, sets) = (rows.as_array()?, sets.as_array()?);
-                timeline::validate(rows, sets, false)?;
-                (rows.as_slice(), Some(sets))
+                let rows = rows.as_array()?;
+                (
+                    rows.as_slice(),
+                    Some(timeline::validate(rows, sets, false)?),
+                )
             }
             _ => return None,
         };
@@ -102,18 +104,18 @@ impl VerificationCoverage {
                 if fact["successful"].as_bool()? || fact["test_directory"].as_str()? != directory {
                     continue;
                 }
-                let failure = if let Some(sets) = failures {
+                let affected = if let Some(sets) = &failures {
                     let slot = usize::try_from(fact["failure_set"].as_u64()?).ok()?;
                     // Pair and filter by directory before sharing overlap work.
                     // An earlier match would already have returned its witness.
                     if !checked.insert(slot) {
                         continue;
                     }
-                    sets.get(slot)?
+                    let (failure, ids) = sets.get(slot)?;
+                    resolved_selectors(failure, strings(&failure["selectors"])?, ids)?
                 } else {
-                    fact
+                    affected_selectors(fact, strings(&fact["selectors"])?)?
                 };
-                let affected = affected_selectors(failure, strings(&failure["selectors"])?)?;
                 // Single tests and narrow batches only need one witness, not a set of hits.
                 let overlaps = if selectors.len() <= 4 || affected.len() <= 4 {
                     direct_overlap(&selectors, &affected)
@@ -239,11 +241,9 @@ impl VerificationCoverage {
         let Some(sets) = payload.get("failure_sets") else {
             return Some(Vec::new());
         };
-        let failures = sets.as_array()?;
-        timeline::validate(payload.get("indexed_facts")?.as_array()?, failures, true)?;
-        failures
-            .iter()
-            .map(|row| affected_selectors(row, strings(&row["selectors"])?))
+        timeline::validate(payload.get("indexed_facts")?.as_array()?, sets, true)?
+            .into_iter()
+            .map(|(row, ids)| resolved_selectors(row, strings(&row["selectors"])?, &ids))
             .collect()
     }
 
@@ -460,8 +460,17 @@ fn failure_labels<'a>(wanted: &HashSet<&'a str>, affected: &[&'a str]) -> HashSe
 }
 
 fn affected_selectors<'a>(fact: &'a Value, requested: Vec<&'a str>) -> Option<Vec<&'a str>> {
-    let failed: Vec<_> = strings(&fact["failed_ids"])?
-        .into_iter()
+    resolved_selectors(fact, requested, &strings(&fact["failed_ids"])?)
+}
+
+fn resolved_selectors<'a>(
+    fact: &Value,
+    requested: Vec<&'a str>,
+    ids: &[&'a str],
+) -> Option<Vec<&'a str>> {
+    let failed: Vec<_> = ids
+        .iter()
+        .copied()
         .map(|item| {
             item.strip_prefix("unittest.loader._FailedTest.")
                 .unwrap_or(item)
