@@ -12,6 +12,33 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_crossing_single_rows_keep_the_earliest_tie_and_recover_a_bad_tail(self):
+        from itertools import groupby
+
+        old = [line for i in range(1500) for line in (str(i % 150), "old")]
+        new = [line for i in range(1500) for line in (str((i + 1) % 150), "new")]
+        texts = ["\n".join(lines) for lines in (old, new)]
+        # Every possible seed has width one. The earliest old row wins
+        # even though the first equal new row is late in the first cycle.
+        expected = list(difflib.unified_diff(old, new, "a/r.txt", "b/r.txt", lineterm=""))
+        self.assertEqual(expected.index(" 0"), 3 + 298)
+        ops = expected[:3] + [[key, len(list(run))]
+                              for key, run in groupby(expected[3:], key=lambda line: line[0])]
+        for rows in (ops, ops[:-1]):
+            def respond(_, action, payload):
+                if action == "normalize-lines":
+                    self.assertEqual(payload["change"], {"before": "a/r.txt", "after": "b/r.txt"})
+                    return {"lines": [old, new], "change": {"line_ops": rows}}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond) as probe,
+                  patch.object(difflib, "unified_diff", wraps=difflib.unified_diff) as fallback):
+                actual = packet._packet_change("r.txt", *texts)
+            self.assertEqual(actual, (new, (expected, None, [], False), False))
+            self.assertEqual(fallback.call_count, int(rows is not ops))
+            if rows is ops:
+                probe.assert_called_once()
+
     def test_dense_display_extends_popular_edges_without_seeding_a_second_match(self):
         seeds = [str(i) for i in range(100)] * 201
         self.assertGreater(100 * 201 ** 2, 4_000_000)

@@ -6,6 +6,8 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[path = "review_isolated_seeds.rs"]
+mod review_isolated_seeds;
 #[path = "review_suffix_match.rs"]
 mod review_suffix_match;
 
@@ -36,10 +38,18 @@ impl super::CompletionProcess {
         let threshold = new.len() / 100 + 1;
         let filtered = new.len() >= 200 && positions.values().any(|rows| rows.len() > threshold);
         let collect = |index: &HashMap<&str, Vec<usize>>, budget: &mut usize| {
+            // Even a cheap first sweep can exhaust the shared allowance
+            // when each winner leaves almost the entire suffix to rescan.
+            let grid = old.len().saturating_mul(new.len() + 1);
+            if allow_runs && grid.saturating_mul(old.len().min(new.len())) > *budget && old != new {
+                if let Some(blocks) = review_isolated_seeds::collect(old, new, index, budget) {
+                    return Some(blocks);
+                }
+            }
             // Decide before consuming any pairs. The display index may
             // have fewer seeds, and shares the exact pass's remainder.
             if allow_runs
-                && old.len().saturating_mul(new.len() + 1) > *budget
+                && grid > *budget
                 && old != new
                 && old
                     .iter()
