@@ -502,6 +502,37 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.assertEqual(len(result), status.call_count)
         self.assertEqual([],self.calls)
 
+    def test_cli_compares_seven_shared_groups_and_rejects_bad_tail_evidence(self):
+        old = dict(self.a, blob="c"*40)
+        other = dict(self.a, blob="d"*40)
+        groups = [[self.a], [self.b], [old], [other], [old,self.b], [self.b,old], [self.a,self.b]]
+        self.groups = [row for group in groups for row in (group, [])] + groups
+        self.groups.insert(9, [old])
+        expected = self.run_cli(None, admitted=False)
+        statuses = [memory._source_checks(Path("synthetic"), g, self.hashes.copy()) for g in groups]
+        reply = {"blobs":self.hashes, "result":statuses}
+        with patch.object(memory, "_source_checks", side_effect=AssertionError("Python replay")):
+            self.assertEqual(expected, self.run_cli(reply))
+        packet, = self.calls
+        self.assertEqual([1,1,1,1,2,2,2], packet["sizes"])
+        self.assertEqual([], self.reads)
+        for bad in (statuses[:-1], statuses[:4]+[None]+statuses[5:],
+                    statuses[:4]+[statuses[5],statuses[4],statuses[6]],
+                    statuses[:-1]+[self.unchanged]):
+            self.assertEqual(expected, self.run_cli(dict(reply, result=bad)))
+            self.assertEqual(["a","b"], self.reads)
+        self.assertEqual(expected, self.run_cli({"blobs":{"a":self.hashes["a"]}, "result":None}))
+        self.assertEqual(["b"], self.reads)
+
+    def test_cli_shared_paths_stop_at_sixteen_entries_without_splitting_a_row(self):
+        self.groups = [[dict(self.a, blob=c*40), self.b] for c in "abcdef012"]
+        expected = self.run_cli(None, admitted=False)
+        statuses = [memory._source_checks(Path("synthetic"), g, self.hashes.copy()) for g in self.groups]
+        self.assertEqual(expected, self.run_cli({"blobs":self.hashes, "result":statuses[:8]}))
+        packet, = self.calls
+        self.assertEqual([2]*8, packet["sizes"])
+        self.assertEqual([], self.reads)
+
     def test_verified_expectations_keep_file_order_and_independent_warning_lists(self):
         from support.native_memory_status import NativeMemoryStatus
 

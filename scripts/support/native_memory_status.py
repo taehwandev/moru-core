@@ -44,17 +44,29 @@ def _source_groups(pairs, blobs, *, budgeted=False, cli=False):
 
 
 def _cli_groups(pairs, start, blobs):
-    # Plain rows have no status to compare. Keep at most four source
-    # positions, even when the gaps between them are large.
-    positions = []
+    # Only the first four groups may introduce paths. Use the remaining
+    # file budget for independent expectations on those same resolutions.
+    positions, paths, seen = [], set(), set()
+    remaining = 16
     for index in range(start, len(pairs)):
         files = pairs[index][0].get("source_files", [])
         if type(files) is list and not files:
             if index == start:
                 break
             continue
+        if not NativeMemoryStatus._files(files) or len(files) > remaining:
+            break
+        remaining -= len(files)  # Bound lookahead even for cache-only repeats.
+        key = _expectation(files)
+        if len(positions) < 4:
+            paths.update(f["path"] for f in files)
+        elif any(f["path"] not in paths for f in files):
+            break
+        elif key in seen:
+            continue
+        seen.add(key)
         positions.append(index)
-        if len(positions) == 4 or not NativeMemoryStatus._files(files):
+        if not remaining:
             break
     groups = _source_groups((pairs[i] for i in positions), blobs, cli=True) if len(positions) > 1 else []
     return positions[:len(groups)], groups
@@ -154,7 +166,7 @@ class NativeMemoryStatus:
         """Bind source evidence to original CLI positions, including repeated paths."""
         output, blobs, pending, verified = [], {}, {}, {}
         for index, (record, previous) in enumerate(pairs):
-            evidence = _verified_status(verified, record.get("source_files")) if trusted and not pending else None
+            evidence = _verified_status(verified, record.get("source_files")) if trusted and index not in pending else None
             if trusted and not pending and evidence is None:
                 positions, groups = _cli_groups(pairs, index, blobs)
                 if groups:

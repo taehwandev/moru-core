@@ -145,7 +145,7 @@ impl MemoryStatus {
             if pending.len() > 4 {
                 return None;
             }
-            Some(Self::groups(files, sizes, context.is_some())?)
+            Some(Self::groups(files, sizes, payload)?)
         } else if files.len() <= 4 {
             None
         } else {
@@ -248,19 +248,33 @@ impl MemoryStatus {
     fn groups<'a>(
         mut files: &'a [Value],
         sizes: &Value,
-        context: bool,
+        payload: &Value,
     ) -> Option<Vec<&'a [Value]>> {
         let sizes = sizes.as_array()?;
-        if !(2..=4).contains(&sizes.len()) {
+        let context = payload.get("context").is_some();
+        let cli = !context && payload.get("unchanged_only").is_none();
+        if sizes.len() < 2 || (sizes.len() > 4 && (!cli || sizes.len() > files.len())) {
             return None;
         }
         let mut groups = Vec::new();
+        let mut resolved = HashSet::new();
         for size in sizes {
             let len = usize::try_from(size.as_u64()?).ok()?;
             if (len == 0 && !context) || len > 4 || len > files.len() {
                 return None;
             }
             let (row, rest) = files.split_at(len);
+            // Reject speculative reads before resolving even the first row.
+            if cli && sizes.len() > 4 {
+                for file in row {
+                    let path = file["path"].as_str()?;
+                    if groups.len() < 4 {
+                        resolved.insert(path);
+                    } else if !resolved.contains(path) {
+                        return None;
+                    }
+                }
+            }
             groups.push(row);
             files = rest;
         }
@@ -351,6 +365,31 @@ mod tests {
         assert_eq!(statuses[0]["source_status"], "changed");
         assert_eq!(statuses[2], json!({"source_status":"unchanged"}));
         assert_eq!(statuses[3]["source_status"], "unavailable");
+    }
+
+    #[test]
+    fn cli_tail_only_compares_paths_from_the_resolution_window() {
+        let a = json!({"path":"a","blob":"now"});
+        let old = json!({"path":"a","blob":"old"});
+        let b = json!({"path":"b","blob":"missing"});
+        let mut request = payload(
+            json!([a, b, old, old, old, b, b, old, a, b]),
+            json!({"a":"now","b":""}),
+        );
+        request["sizes"] = json!([1, 1, 1, 1, 2, 2, 2]);
+        let reply = MemoryStatus::evaluate(&request).unwrap();
+        let rows = reply["result"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[2], rows[3]);
+        assert_eq!(rows[4]["unverified_sources"], json!(["a", "b"]));
+        assert_eq!(rows[5]["unverified_sources"], json!(["b", "a"]));
+        assert_eq!(rows[6]["source_status"], "unavailable");
+        assert_eq!(reply["blobs"], json!({}));
+        request["unchanged_only"] = json!(true);
+        assert!(MemoryStatus::evaluate(&request).is_none());
+        request.as_object_mut().unwrap().remove("unchanged_only");
+        request["files"][9]["path"] = json!("new");
+        assert!(MemoryStatus::evaluate(&request).is_none());
     }
 
     #[test]
