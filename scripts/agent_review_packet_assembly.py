@@ -47,6 +47,33 @@ def _compact_pool(request):
     return request
 
 
+def _interleaved_indices(indices):
+    # Preserve adjacent runs. Between them, a printable byte names a slot
+    # in this segment, independent of the size of the shared line pool.
+    packed = []
+    for plain, group in groupby(indices, key=lambda entry: type(entry) is int):
+        if not plain:
+            packed.extend(group)
+            continue
+        rows = list(group)
+        slots, order = {}, bytearray()
+        for slot in rows:
+            code = slots.setdefault(slot, len(slots) + ord(" "))
+            if code > ord("~"):
+                break
+            order.append(code)
+        else:
+            if len(slots) == len(rows):
+                packed.extend(rows)
+                continue
+            entry = {"slots": list(slots), "order": order.decode("ascii")}
+            if len(json.dumps([entry])) < len(json.dumps(rows)):
+                packed.append(entry)
+                continue
+        packed.extend(rows)
+    return packed
+
+
 def _compact_diff_indices(request):
     # Repeated insertions can overflow even with a tiny line pool. Older
     # readers require scalar indices and will decline the entire request.
@@ -64,6 +91,10 @@ def _compact_diff_indices(request):
                 else:
                     packed.extend([slot] * count)
             diff["lines"] = packed
+    if not _fits_transport(request):
+        for diff in request["bounded_groups"]["diffs"]:
+            if isinstance(diff["lines"], list):
+                diff["lines"] = _interleaved_indices(diff["lines"])
     return request
 
 

@@ -271,17 +271,60 @@ fn pooled_entry<'a>(entry: &'a Value, pool: &'a [Value]) -> Option<(&'a str, usi
     Some((line_text(slot, Some(pool))?, count))
 }
 
+// Visit a segment without allocating one JSON value per row. Each local
+// slot must be used in first-occurrence order and name a distinct pool row.
+fn visit_pooled<'a>(
+    entry: &'a Value,
+    pool: &'a [Value],
+    mut visit: impl FnMut(&'a str, usize) -> Option<()>,
+) -> Option<()> {
+    let Some(table) = entry.as_object() else {
+        let (text, count) = pooled_entry(entry, pool)?;
+        return visit(text, count);
+    };
+    let slots = table.get("slots")?.as_array()?;
+    let order = table.get("order")?.as_str()?;
+    if table.len() != 2
+        || slots.is_empty()
+        || slots.len() > usize::from(b'~' - b' ' + 1)
+        || order.is_empty()
+        || order.len() > MAX_MESSAGE / 3
+    {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut texts = Vec::with_capacity(slots.len());
+    for slot in slots {
+        if !seen.insert(slot.as_u64()?) {
+            return None;
+        }
+        texts.push(line_text(slot, Some(pool))?);
+    }
+    let mut used = 0;
+    for code in order.bytes() {
+        let index = usize::from(code.checked_sub(b' ')?);
+        if index > used {
+            return None;
+        }
+        used += usize::from(index == used);
+        visit(*texts.get(index)?, 1)?;
+    }
+    (used == slots.len()).then_some(())
+}
+
 // Expand only sections considered for inclusion. Every run has already
 // consumed the shared expansion budget during reference validation.
 fn pooled_lines<'a>(entries: &'a [Value], pool: &'a [Value]) -> Option<Vec<&'a str>> {
     let mut rows = Vec::with_capacity(entries.len());
     for entry in entries {
-        let (line, count) = pooled_entry(entry, pool)?;
-        if count == 1 {
-            rows.push(line);
-        } else {
-            rows.resize(rows.len().checked_add(count)?, line);
-        }
+        visit_pooled(entry, pool, |line, count| {
+            if count == 1 {
+                rows.push(line);
+            } else {
+                rows.resize(rows.len().checked_add(count)?, line);
+            }
+            Some(())
+        })?;
     }
     Some(rows)
 }
@@ -344,16 +387,17 @@ fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
                         continue;
                     }
                     for line in lines.as_array()? {
-                        let (text, count) = pooled_entry(line, pool)?;
-                        if count > 1 {
-                            if !bounded || key != "diffs" {
-                                return None;
+                        visit_pooled(line, pool, |text, count| {
+                            if count > 1 || line.is_object() {
+                                if !bounded || key != "diffs" {
+                                    return None;
+                                }
+                                // Charge every encoded occurrence before section omissions.
+                                remaining = remaining
+                                    .checked_sub(text.len().checked_add(1)?.checked_mul(count)?)?;
                             }
-                            // Charge repeated UTF-8 bytes plus a separator,
-                            // including for empty rows, across every diff.
-                            remaining = remaining
-                                .checked_sub(text.len().checked_add(1)?.checked_mul(count)?)?;
-                        }
+                            Some(())
+                        })?;
                     }
                 } else if key != "source_spans"
                     && !(key == "contract_excerpts" && section["role"] == "call_contract")
@@ -938,6 +982,46 @@ mod tests {
                 "definitions":[1,0,2],"unindexed":false
             })
         );
+    }
+
+    #[test]
+    fn interleaved_diff_segments_restore_lines_and_share_the_run_budget() {
+        let mut input = json!({
+            "packet":{"kind":"review_packet","schema_version":1,"context_only":true,"no_execution":true,
+                      "packet_sha256":"0".repeat(64),"max_bytes":2048,"files":[],
+                      "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
+            "fixed":[], "line_pool":["head","+","한"],
+            "bounded_groups":{"diffs":[{"path":"p","lines":[0,{"slots":[2,1],"order":" ! !"},[1,3]]}],
+                              "source_excerpts":[],"findings":[],"contract_excerpts":[]}
+        });
+        let mut flat = input.clone();
+        flat["bounded_groups"]["diffs"][0]["lines"] = json!([0, 2, 1, 2, 1, 1, 1, 1]);
+        let expected = ReviewPacketAssembly::build(flat).unwrap();
+        assert_eq!(ReviewPacketAssembly::build(input.clone()), Some(expected));
+        for entry in [
+            json!({"slots":[0],"order":""}),
+            json!({"slots":[1],"order":"\n"}),
+            json!({"slots":[0,2],"order":"! "}),
+            json!({"slots":[1,2],"order":" "}),
+            json!({"slots":[0,0],"order":" !"}),
+            json!({"slots":[true],"order":" "}),
+            json!({"slots":[3],"order":" "}),
+            json!({"slots":[0],"order":" !"}),
+            json!({"slots":[1],"order":" ","count":1}),
+        ] {
+            let mut bad = input.clone();
+            bad["bounded_groups"]["diffs"][0]["lines"][1] = entry;
+            assert!(ReviewPacketAssembly::build(bad).is_none());
+        }
+        // The first section already exceeds the output budget. A second
+        // interleaved section must still fit the aggregate expansion budget.
+        input["bounded_groups"]["diffs"] = json!([
+            {"path":"p","lines":[[2,262141]]},
+            {"path":"q","lines":[{"slots":[2,1],"order":" ! !"}]}
+        ]);
+        assert!(prepare_groups(&mut input.clone(), 2048).is_some());
+        input["bounded_groups"]["diffs"][1]["lines"][0]["order"] = json!(" ! ! ");
+        assert!(prepare_groups(&mut input, 2048).is_none());
     }
 
     #[test]
