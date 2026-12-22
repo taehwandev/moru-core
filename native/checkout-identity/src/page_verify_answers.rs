@@ -60,7 +60,11 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     let sparse = match payload.get("sparse") {
         None => false,
         Some(Value::Bool(true))
-            if expanded && matches!(payload["kind"].as_str()?, "screen" | "code") =>
+            if expanded
+                && matches!(
+                    payload["kind"].as_str()?,
+                    "screen" | "screen-error" | "code"
+                ) =>
         {
             true
         }
@@ -285,17 +289,52 @@ fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>, sparse: bool) 
     } else {
         "evidence"
     };
-    let by_id = AnswerArray(block).last_answers(ids, field)?;
+    if let Some(by_id) = AnswerArray(block).last_answers(ids, field) {
+        let entries = ids
+            .iter()
+            .map(|id| {
+                let (answer, _) = by_id.get(id.as_str()?)?;
+                Some((id, answer))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let gaps = sparse && !screen.is_some_and(|context| context["kind"] == "screen-error");
+        return decision_rows(entries, screen, gaps);
+    }
+    if !sparse {
+        return None;
+    }
+    // Large repeated decisions can exceed the retained budget long before
+    // the transport limit. Ground the original citation once per live group.
+    let groups = AnswerArray(block).shared_answers(ids, field)?;
+    let entries = groups
+        .iter()
+        .map(|(answer, positions)| Some((ids.get(*positions.first()?)?, answer)))
+        .collect::<Option<Vec<_>>>()?;
+    let mut reply = decision_rows(entries, screen, false)?;
+    let rows = reply.get_mut("rows")?.as_array_mut()?;
+    if rows.len() != groups.len() {
+        return None;
+    }
+    for (row, (_, positions)) in rows.iter_mut().zip(groups) {
+        row["indices"] = json!(positions);
+    }
+    Some(reply)
+}
+
+fn decision_rows(
+    entries: Vec<(&Value, &Value)>,
+    screen: Option<&Value>,
+    sparse: bool,
+) -> Option<Value> {
     // A failed observation overrides every usable answer. Keep checking the
     // last answer for each ID so Python still raises on unhashable verdicts.
     let observer_failed = screen.is_some_and(|context| context["kind"] == "screen-error");
-    let mut rows = Vec::with_capacity(ids.len());
-    let mut citations = Vec::with_capacity(ids.len());
+    let mut rows = Vec::with_capacity(entries.len());
+    let mut citations = Vec::with_capacity(entries.len());
     // Only a never-assigned slot can be missing. An explicit empty answer
     // still needs its own verdict and must pass all scalar validation.
     let mut missing = 0;
-    for id in ids {
-        let (answer, _) = by_id.get(id.as_str()?)?;
+    for (id, answer) in entries {
         if sparse && answer.is_null() {
             missing += 1;
             continue;
@@ -409,6 +448,59 @@ mod code_merge_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_decisions_preserve_last_answer_grounding_and_malformed_tails() {
+        let ids = (0..4095).map(|i| format!("rule-{i}")).collect::<Vec<_>>();
+        let mut answers = ids[..4094]
+            .iter()
+            .map(|id| {
+                json!({"id":id,"verdict":"fail",
+            "evidence":"a.js:2","contradicting_step":"unknown","reason":"same failure ".repeat(6)})
+            })
+            .collect::<Vec<_>>();
+        answers.push(json!({"id":ids[1],"verdict":"pass"}));
+        let text = serde_json::to_string(&answers).unwrap();
+        for kind in ["code", "screen", "screen-error"] {
+            let mut payload =
+                json!({"kind":kind,"answer":{"stream":text},"ids":ids,"max_output_bytes":400000});
+            if kind == "screen" {
+                payload["labels"] = json!([]);
+                payload["has_timeline"] = json!(false);
+                payload["observer_error"] = Value::Null;
+            }
+            assert!(probe(&payload).is_none());
+            payload["sparse"] = json!(true);
+            let result = probe(&payload).unwrap();
+            let rows = result["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0]["indices"].as_array().unwrap().len(), 4093);
+            assert_eq!(rows[1]["indices"], json!([1]));
+            assert_eq!(rows[2]["indices"], json!([4094]));
+            assert_eq!(
+                rows[0]["verdict"],
+                if kind == "code" { "fail" } else { "unobserved" }
+            );
+            assert_eq!(
+                rows[1]["verdict"],
+                if kind == "screen-error" {
+                    "unobserved"
+                } else {
+                    "pass"
+                }
+            );
+            for bad in [
+                json!({"id":[]}),
+                json!({"id":ids[0],"verdict":{}}),
+                json!({"id":ids[1],"reason":"x".repeat(65536)}),
+            ] {
+                let mut broken = answers.clone();
+                broken.push(bad);
+                payload["answer"]["stream"] = json!(serde_json::to_string(&broken).unwrap());
+                assert!(probe(&payload).is_none());
+            }
+        }
+    }
 
     #[test]
     fn sparse_gaps_follow_the_last_answer_and_keep_coverage_bounded() {

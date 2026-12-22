@@ -8,6 +8,54 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_shared_streamed_answers_bind_all_positions_and_preserve_last_grounding(self):
+        keys = ["rule-" + str(i) for i in range(4095)]
+        items = [dict(id=key, claim="private", evidence=["code"], phase="any") for key in keys]
+        items.append(dict(items[0], claim="duplicate"))
+        common = dict(verdict="fail", reason="same failure " * 6, evidence="a.js:2", contradicting_step="unknown")
+        answers = [dict(id=key, **common) for key in keys[:-1]] + [dict(id=keys[1], verdict="pass")]
+        answer = json.dumps(answers, separators=(",", ":"))
+        self.assertLess(len(answer), 1024 * 1024)
+        self.assertGreater(sum(len(json.dumps(row["reason"])) for row in answers[:-1]), 65536)
+        for kind in ("screen", "code", "screen-error"):
+            def run(ask):
+                if kind == "code":
+                    return verify_judging.judge_code(items, "private source", ask=ask)
+                evidence = {"observerError": "private error"} if kind == "screen-error" else {}
+                return verify_judging.judge_loaded(items, evidence, {}, ask=ask)
+            with patch.object(verify.NativeProbe, "available", return_value=False), \
+                 patch.object(verify.NativeProbe, "request", return_value=None):
+                expected = run(Mock(return_value=answer))
+            if kind == "code":
+                rows = [dict(expected[key], id=key) for key in keys]
+                self.assertEqual(rows[0]["verdict"], "fail")
+            else:
+                fields = ("id", "verdict") if kind == "screen-error" else ("id", "verdict", "reason")
+                rows = [{k: row[k] for k in fields} for row in expected[:-1]]
+                self.assertEqual(rows[0]["verdict"], "unobserved")
+                self.assertEqual(expected[-1]["claim"], "duplicate")
+            indices = [0, *range(2, len(keys) - 1)]
+            first = dict(rows[0], indices=indices)
+            tail = [dict(rows[1], indices=[1]), dict(rows[-1], indices=[len(keys) - 1])]
+            for head in (first, dict(first, id=keys[1]), dict(first, indices=[False, *indices[1:]]),
+                         dict(first, indices=indices[:-1]), dict(first, indices=[0, 1, *indices[1:]]),
+                         dict(first, indices=indices[::-1]), dict(first, indices=[]), dict(first, extra=True)):
+                def respond(_, operation, packet):
+                    if operation == "page-verify-answers":
+                        self.assertEqual(packet["kind"], kind)
+                        self.assertIs(packet.get("sparse"), True)
+                        self.assertEqual(packet["max_output_bytes"], 400000)
+                        self.assertEqual(packet["answer"], {"stream": answer})
+                        self.assertNotIn("private", str(packet))
+                        return {"rows": [head, *tail]}
+                ask = Mock(return_value=answer)
+                with patch.object(verify.NativeProbe, "available", return_value=True), \
+                     patch.object(verify.NativeProbe, "request", side_effect=respond), \
+                     patch.object(verify_judging, "parse_array", wraps=verify_judging.parse_array) as parse:
+                    self.assertEqual(run(ask), expected)
+                    self.assertEqual(parse.call_count, int(head is not first))
+                    ask.assert_called_once()
+
     def test_menu_evidence_across_windows_keeps_exclusions_and_late_coverage(self):
         import verify_checklist
         # The longest coverage term straddles the first boundary, a second

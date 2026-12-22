@@ -400,7 +400,29 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     return text, [steps[i] for i in indices]
 
 
+def _restore_answer_groups(rows, ids):
+    restored = [None] * len(ids)
+    previous = -1
+    for row in rows:
+        indices = row.get("indices")
+        if (type(indices) is not list or not 0 < len(indices) <= len(ids)
+                or type(indices[0]) is not int or not previous < indices[0] < len(ids)
+                or row.get("id") != ids[indices[0]]):
+            return None
+        previous = indices[0]
+        last = -1
+        decision = {k: value for k, value in row.items() if k != "indices"}
+        for index in indices:
+            if type(index) is not int or not last < index < len(ids) or restored[index] is not None:
+                return None
+            restored[index] = dict(decision, id=ids[index])
+            last = index
+    return restored if None not in restored else None
+
+
 def _restore_answer_gaps(kind, rows, ids):
+    if rows and "indices" in rows[0]:
+        return _restore_answer_groups(rows, ids)
     missing = ({"verdict": "unobserved", "reason": "the judge gave no answer for this item"}
                if kind == "screen" else {"verdict": "unobserved", "reason": "", "evidence": ""})
     restored = []
@@ -440,7 +462,11 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         error = context["observer_error"]
         if type(error) is not str or not all(type(label) is str for label in context["labels"]):
             return None
+        if requested > 1024 and type(wire) is dict:
+            budget["sparse"] = True
         rows = native_rows("page-verify-answers", {"kind": "screen-error", "answer": wire, "ids": ids, **budget})
+        if rows and "sparse" in budget and "indices" in rows[0]:
+            rows = _restore_answer_groups(rows, ids)
         if (rows is None or len(rows) != len(ids)
                 or any(row != {"id": key, "verdict": "unobserved"} for row, key in zip(rows, ids))):
             return None

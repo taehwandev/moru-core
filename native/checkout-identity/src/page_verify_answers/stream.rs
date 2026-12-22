@@ -7,6 +7,7 @@ use serde::de::{Error, SeqAccess, Visitor};
 use serde::Deserializer;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 const ANSWER_LIMIT: usize = 65_536;
 
@@ -16,10 +17,10 @@ fn long(text: &str) -> bool {
 
 // Bound retained decisions across *all* selected IDs. Replacing a stale
 // answer releases its charge. Never truncate a citation before grounding.
-fn projected_bytes(row: &mut Value, citation: &str) -> Option<usize> {
+fn projected_bytes(row: &mut Value, citation: &str) -> Option<Vec<u8>> {
     row.as_object_mut()?
         .retain(|key, _| matches!(key.as_str(), "verdict" | "reason") || key == citation);
-    Some(serde_json::to_vec(row).ok()?.len())
+    serde_json::to_vec(row).ok()
 }
 
 struct Rows<F>(F);
@@ -91,7 +92,7 @@ impl AnswerArray<'_> {
                 Some(Value::String(id)) => {
                     if let Some((slot, bytes)) = slots.get_mut(id.as_str()) {
                         if let Some(limit) = &mut budget {
-                            let cost = projected_bytes(&mut row, citation)?;
+                            let cost = projected_bytes(&mut row, citation)?.len();
                             *limit = (*limit + *bytes).checked_sub(cost)?;
                             *bytes = cost;
                         }
@@ -107,12 +108,93 @@ impl AnswerArray<'_> {
         })?;
         Some(slots)
     }
+
+    pub(super) fn shared_answers(
+        self,
+        ids: &[Value],
+        citation: &str,
+    ) -> Option<Vec<(Value, Vec<usize>)>> {
+        // Charge the reference for every requested ID and the exact ordered
+        // JSON of each live decision once within the same retained limit.
+        let references = ids
+            .len()
+            .checked_mul(std::mem::size_of::<Option<Rc<Vec<u8>>>>())?;
+        let mut remaining = self.retained_budget()?.checked_sub(references)?;
+        let mut positions = HashMap::new();
+        for (index, id) in ids.iter().enumerate() {
+            if positions.insert(id.as_str()?, index).is_some() {
+                return None;
+            }
+        }
+        let mut pool: HashMap<Rc<Vec<u8>>, usize> = HashMap::new();
+        let mut order: Vec<Option<Rc<Vec<u8>>>> = vec![None; ids.len()];
+        self.visit(|mut row| {
+            let index = match row.get("id") {
+                Some(Value::String(id)) => positions.get(id.as_str()).copied(),
+                Some(Value::Array(_) | Value::Object(_)) => return None,
+                _ => None,
+            };
+            let Some(index) = index else { return Some(()) };
+            if let Some(old) = order[index].take() {
+                let uses = pool.get_mut(&old)?;
+                *uses = uses.checked_sub(1)?;
+                if *uses == 0 {
+                    pool.remove(&old);
+                    remaining += old.len();
+                }
+            }
+            let bytes = projected_bytes(&mut row, citation)?;
+            let key = match pool.get_key_value(&bytes) {
+                Some((key, _)) => Rc::clone(key),
+                None => {
+                    remaining = remaining.checked_sub(bytes.len())?;
+                    Rc::new(bytes)
+                }
+            };
+            *pool.entry(Rc::clone(&key)).or_default() += 1;
+            order[index] = Some(key);
+            Some(())
+        })?;
+        // A missing answer has its own group. An explicit {} is different.
+        let mut seen = HashMap::new();
+        let mut rows: Vec<(Value, Vec<usize>)> = Vec::new();
+        for (index, key) in order.into_iter().enumerate() {
+            let slot = *seen.entry(key.clone()).or_insert(rows.len());
+            if slot == rows.len() {
+                let value = match key {
+                    Some(bytes) => serde_json::from_slice(bytes.as_slice()).ok()?,
+                    None => Value::Null,
+                };
+                rows.push((value, Vec::new()));
+            }
+            rows[slot].1.push(index);
+        }
+        Some(rows)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn shared_replacements_refund_only_the_final_live_reference() {
+        let first = json!({"id":"a","reason":"x".repeat(40000)});
+        let second = json!({"id":"b","reason":"x".repeat(40000)});
+        let large = json!({"id":"a","reason":"y".repeat(40000)});
+        let ids = [json!("a"), json!("b")];
+        let held = json!([first, second, large]).to_string();
+        assert!(super::AnswerArray(&held)
+            .shared_answers(&ids, "evidence")
+            .is_none());
+        let freed = json!([first, second, {"id":"b"}, large]).to_string();
+        let groups = super::AnswerArray(&freed)
+            .shared_answers(&ids, "evidence")
+            .unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0["reason"], large["reason"]);
+    }
 
     #[test]
     fn streamed_replacements_keep_only_requested_decisions_and_validate_the_tail() {
