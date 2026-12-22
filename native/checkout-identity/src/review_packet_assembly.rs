@@ -22,6 +22,8 @@ mod review_added_excerpt;
 mod review_contract_groups;
 #[path = "review_nested_excerpt.rs"]
 mod review_nested_excerpt;
+#[path = "review_shared_diff_lines.rs"]
+mod shared_diff_lines;
 use review_contract_groups::ContractGroups;
 
 const MAX_MESSAGE: usize = 1024 * 1024;
@@ -257,9 +259,17 @@ impl ReviewPacketAssembly {
     }
 }
 
+fn source_literal<'a>(entry: &Value, pool: &'a [Value]) -> Option<&'a str> {
+    let text = pool.get(usize::try_from(entry.as_u64()?).ok()?)?.as_str()?;
+    text.strip_prefix('+').or_else(|| text.strip_prefix(' '))
+}
+
 fn line_text<'a>(line: &'a Value, pool: Option<&'a [Value]>) -> Option<&'a str> {
     match pool {
-        Some(lines) => lines.get(usize::try_from(line.as_u64()?).ok()?)?.as_str(),
+        Some(lines) => {
+            let entry = lines.get(usize::try_from(line.as_u64()?).ok()?)?;
+            entry.as_str().or_else(|| source_literal(entry, lines))
+        }
         None => line.as_str(),
     }
 }
@@ -351,6 +361,14 @@ fn too_wide(lines: &Value, limit: usize) -> Option<bool> {
 
 fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
     let bounded = input.get("bounded_groups").is_some();
+    let shared = input.get("shared_line_pool").is_some();
+    if shared {
+        if !bounded || input.get("line_pool").is_some() || input.get("line_pool_b64").is_some() {
+            return None;
+        }
+        let pool = input.get_mut("shared_line_pool")?.take();
+        input["line_pool"] = pool;
+    }
     if let Some(encoded) = input.get("line_pool_b64") {
         if !bounded || input.get("line_pool").is_some() {
             return None;
@@ -376,8 +394,12 @@ fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
             input.get_mut("packed_groups")?.take()
         };
         let pool = input.get("line_pool")?.as_array()?;
-        if !pool.iter().all(Value::is_string)
-            || packed.get("contract_excerpts").is_none()
+        if shared {
+            shared_diff_lines::validate(&packed, pool)?;
+        } else if !pool.iter().all(Value::is_string) {
+            return None;
+        }
+        if packed.get("contract_excerpts").is_none()
             || (packed.get("source_spans").is_some() == packed.get("source_excerpts").is_some())
         {
             return None;

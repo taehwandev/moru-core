@@ -162,6 +162,47 @@ class AssemblyTests(unittest.TestCase):
                 self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
                 self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
 
+    def test_modified_source_borrows_diff_text_without_dropping_the_definition(self):
+        paths = ["first.py", "second.py", "third.py"]
+        for path in paths:
+            self.write(path, "def work():\n    # +literal\n    return 0\n")
+        fixture.git(self.root, "add", *paths)
+        fixture.git(self.root, "commit", "-qm", "modified baselines")
+        for path in paths:
+            self.write(path, f"def work():\n    # +literal\n    return '{path}{'x' * 180000}'\n")
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=800000)
+        self.assertEqual([d["path"] for d in expected["diffs"]], paths)
+        self.assertEqual([d["path"] for d in expected["definitions"]], paths[:1])
+        self.assertEqual([d["path"] for d in expected["omissions"]], paths[1:])
+        for reply in ({"packet": expected}, None, {"packet": {"no_execution": False}}):
+            requests = []
+
+            def respond(_, action, payload):
+                if action == "assemble":
+                    # Local fallback fills the original packet in place.
+                    requests.append(json.loads(json.dumps(payload)))
+                    return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=800000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(fallback.called, reply != {"packet": expected})
+            self.assertEqual(len(requests), 1)
+            payload = requests[0]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertNotIn("line_pool", payload)
+            pool = payload["shared_line_pool"]
+            plain = [pool[v][1:] if type(v) is int else v for v in pool]
+            self.assertGreater(len(json.dumps(plain)), 1024 * 1024)
+            groups = payload["bounded_groups"]
+            for diff, source in zip(groups["diffs"], groups["source_excerpts"]):
+                self.assertEqual([plain[i] for i in source["lines"]],
+                                 (self.root / source["path"]).read_text().splitlines())
+                self.assertTrue(all(pool[i] in diff["lines"] for i in source["lines"]))
+
     def test_large_packet_render_preserves_unicode_types_and_canonical_bytes(self):
         packet = {"schema_version": 1, "z": "한😀" * 60000, "a": [{"q": True, "b": 42}]}
         expected = json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1) + "\n"

@@ -117,6 +117,39 @@ def _contract_bodies(groups):
     return dict(groups, contract_excerpts=list(bodies.values()))
 
 
+def _shared_line_pool(request, lookup):
+    pool = request.get("line_pool")
+    if not pool or _fits_transport(request):
+        return request
+    groups = request["bounded_groups"]
+
+    def slots(bucket):
+        for section in groups[bucket]:
+            if isinstance(section["lines"], list):
+                yield from section["lines"]
+
+    # Scalar diff slots are literals. A source line can name the earlier
+    # identical text with one context or insertion prefix, never a deletion.
+    diffs = set()
+    for slot in slots("diffs"):
+        if type(slot) is not int:
+            return request
+        diffs.add(slot)
+    sources = set(slots("source_excerpts")) - diffs
+    shared = pool.copy()
+    for slot in sorted(diffs):
+        line = pool[slot]
+        if line.startswith(("+", " ")):
+            source = lookup.get(line[1:])
+            if source in sources and slot < source:
+                shared[source] = slot
+                sources.remove(source)
+    if shared != pool:
+        del request["line_pool"]
+        request["shared_line_pool"] = shared
+    return request
+
+
 def _assembly_request(packet, groups, fixed, render_output, added_rows):
     available = NativeProbe.available()
     if available:
@@ -154,7 +187,7 @@ def _assembly_request(packet, groups, fixed, render_output, added_rows):
         request[key] = result
         request["line_pool"] = list(pool)
         if bounded:
-            return _compact_diff_indices(_compact_pool(request))
+            return _shared_line_pool(_compact_diff_indices(_compact_pool(request)), pool)
         if _fits_transport(request):
             break
         del request[key], request["line_pool"]
