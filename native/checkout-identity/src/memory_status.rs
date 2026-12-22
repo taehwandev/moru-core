@@ -111,7 +111,7 @@ impl MemoryStatus {
                 + usize::from(unchanged_only.is_some())
                 + usize::from(budget.is_some())
                 + usize::from(context.is_some())
-            || (context.is_some() && (sizes.is_none() || unchanged_only.is_some()))
+            || (context.is_some() && unchanged_only.is_some())
             || (budget.is_some() && unchanged_only.is_none())
             || unchanged_only
                 .is_some_and(|v| (sizes.is_none() && budget.is_none()) || v.as_bool() != Some(true))
@@ -235,7 +235,9 @@ impl MemoryStatus {
                 results.push(status);
             }
         }
-        let result = if payload.get("sizes").is_some() || budget.is_some() {
+        // A single prepared group uses the ordinary four-file admission.
+        // Keep its ordered result shape even after a skip or partial read.
+        let result = if payload.get("sizes").is_some() || budget.is_some() || context.is_some() {
             Value::Array(results)
         } else {
             results.pop()?
@@ -423,6 +425,51 @@ mod tests {
         }
         request.as_object_mut().unwrap().remove("unchanged_only");
         assert!(MemoryStatus::evaluate(&request).is_none());
+    }
+
+    #[test]
+    fn one_prepared_group_retains_order_and_validates_before_reading() {
+        let mut request = payload(
+            json!([{"path":"a","blob":"old"},{"path":"b","blob":"now"}]),
+            json!({"a":"now","b":"now"}),
+        );
+        request["context"] = json!({"remaining":60,"lengths":[60]});
+        let result = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(result["result"].as_array().unwrap().len(), 1);
+        assert_eq!(result["result"][0]["unverified_sources"], json!(["a"]));
+        request["blobs"] = json!({});
+        request["context"]["remaining"] = json!(59);
+        assert_eq!(
+            MemoryStatus::evaluate(&request),
+            Some(json!({"blobs":{},"result":[null]}))
+        );
+        for bad in [
+            json!({"remaining":60,"lengths":[60,60]}),
+            json!({"remaining":60,"lengths":[60],"slots":1}),
+            json!({"remaining":60,"lengths":[0]}),
+        ] {
+            request["context"] = bad;
+            assert!(MemoryStatus::evaluate(&request).is_none());
+        }
+        request["context"] = json!({"remaining":60,"lengths":[60]});
+        request["unchanged_only"] = json!(true);
+        assert!(MemoryStatus::evaluate(&request).is_none());
+    }
+
+    #[test]
+    fn one_shared_file_can_displace_a_warning_and_fill_the_last_slot() {
+        let mut request = payload(
+            json!([{"path":"a","blob":"old"},{"path":"a","blob":"now"},{"path":"a","blob":"old"}]),
+            json!({"a":"now"}),
+        );
+        request["sizes"] = json!([1, 0, 1, 1]);
+        request["context"] = json!({"remaining":100,"lengths":[99,3,2,1],"slots":2});
+        let result = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(result["result"].as_array().unwrap().len(), 3);
+        assert_eq!(result["result"][0]["source_status"], "changed");
+        assert_eq!(result["result"][1], json!({}));
+        assert_eq!(result["result"][2]["source_status"], "unchanged");
+        assert_eq!(result["blobs"], json!({}));
     }
 
     #[test]
