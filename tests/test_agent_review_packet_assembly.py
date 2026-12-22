@@ -567,6 +567,49 @@ class AssemblyTests(unittest.TestCase):
         wider = (slots + [999]) * 5
         self.assertEqual(_interleaved_indices(wider), wider)
 
+    def test_wide_interleaved_diffs_preserve_all_sections_and_first_use_order(self):
+        paths = [f"wide{i:02}.txt" for i in range(16)]
+        for i, path in enumerate(paths):
+            mixed = [str((j * 37 + i) % 200) for j in range(4000)]
+            self.write(path, path + "x" * 50000 + "\n" + "head\n" * 3 + "\n".join(mixed) + "\n")
+        fixture.git(self.root, "add", *paths)
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request", return_value=None)):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=135000)
+        self.assertEqual([row["path"] for row in expected["diffs"]], paths[:1])
+        self.assertEqual([row["path"] for row in expected["omissions"] if row["kind"] == "diff"], paths[1:])
+        for reply in ({"packet": expected}, None, {"packet": {}}):
+            requests = []
+
+            def respond(_, action, payload):
+                if action == "assemble":
+                    requests.append(payload)
+                    return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                self.assertEqual(ReviewPacket.build(self.root, paths, max_bytes=135000), expected)
+                self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+            payload, = requests
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            pool, rows = payload["line_pool"], payload["bounded_groups"]["diffs"]
+            self.assertEqual([row["path"] for row in rows], paths)
+            expanded = []
+            for i, row in enumerate(rows):
+                *lead, run, entry = row["lines"]
+                self.assertEqual(run[1], 3)
+                self.assertEqual(len(entry["slots"]), 200)
+                order = entry["pairs"]
+                self.assertEqual(len(order), 8000)
+                indices = [entry["slots"][(ord(a) - 32) * 95 + ord(b) - 32]
+                           for a, b in zip(order[::2], order[1::2])]
+                self.assertEqual(list(dict.fromkeys(indices)), entry["slots"])
+                self.assertEqual([pool[k] for k in indices], ["+" + str((j * 37 + i) % 200) for j in range(4000)])
+                expanded.append(lead + [run[0]] * 3 + indices)
+            self.assertGreater(len(json.dumps([pool, expanded])), 1024 * 1024)
+            self.assertEqual([pool[k] for k in expanded[0]], expected["diffs"][0]["lines"])
+
     def test_interleaved_diffs_keep_original_order_and_section_omissions_on_decline(self):
         paths = [f"alternating{i:02}.txt" for i in range(16)]
         for path in paths:

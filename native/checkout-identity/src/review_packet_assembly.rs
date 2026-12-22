@@ -322,12 +322,19 @@ fn visit_pooled<'a>(
         return visit(text, count);
     };
     let slots = table.get("slots")?.as_array()?;
-    let order = table.get("order")?.as_str()?;
+    let radix = usize::from(b'~' - b' ' + 1);
+    let (order, width) = match (table.get("order"), table.get("pairs")) {
+        (Some(value), None) if slots.len() <= radix => (value.as_str()?, 1),
+        (None, Some(value)) if slots.len() > radix && slots.len() <= radix * radix => {
+            (value.as_str()?, 2)
+        }
+        _ => return None,
+    };
     if table.len() != 2
         || slots.is_empty()
-        || slots.len() > usize::from(b'~' - b' ' + 1)
         || order.is_empty()
-        || order.len() > MAX_MESSAGE / 3
+        || order.len() % width != 0
+        || order.len() / width > MAX_MESSAGE / 3
     {
         return None;
     }
@@ -340,8 +347,14 @@ fn visit_pooled<'a>(
         texts.push(line_text(slot, Some(pool))?);
     }
     let mut used = 0;
-    for code in order.bytes() {
-        let index = usize::from(code.checked_sub(b' ')?);
+    for code in order.as_bytes().chunks_exact(width) {
+        let mut index = 0;
+        for &digit in code {
+            if !(b' '..=b'~').contains(&digit) {
+                return None;
+            }
+            index = index * radix + usize::from(digit - b' ');
+        }
         if index > used {
             return None;
         }
@@ -1038,6 +1051,36 @@ mod tests {
                 "definitions":[1,0,2],"unindexed":false
             })
         );
+    }
+
+    #[test]
+    fn wide_segments_preserve_first_use_and_charge_every_occurrence_before_omission() {
+        let pool: Vec<_> = (0..96).map(|i| json!(format!("+{i}"))).collect();
+        let slots: Vec<_> = (0..96).collect();
+        let order: String = (b' '..=b'~').flat_map(|b| [' ', char::from(b)]).collect();
+        let valid = format!("{order}!   ! ");
+        let mut entry = json!({"slots": slots, "pairs": valid});
+        let lines = pooled_lines(std::slice::from_ref(&entry), &pool).unwrap();
+        assert_eq!(&lines[94..], &["+94", "+95", "+0", "+95"]);
+        let mut input = json!({
+            "line_pool":pool, "bounded_groups":{"source_excerpts":[],"contract_excerpts":[],
+            "findings":[],"diffs":[{"path":"p","lines":[[0,MAX_MESSAGE / 3],entry]}]}
+        });
+        assert!(prepare_groups(&mut input, 2048).is_none());
+        for invalid in [
+            format!("{order}!"),
+            format!("{order}  "),
+            format!("{order}!!"),
+            format!("{order} \u{7f}"),
+            format!("{order}\n "),
+            "  ".repeat(MAX_MESSAGE / 3 + 1),
+        ] {
+            entry["pairs"] = json!(invalid);
+            assert!(pooled_lines(std::slice::from_ref(&entry), &pool).is_none());
+        }
+        entry["pairs"] = json!(valid);
+        entry["order"] = json!(" ");
+        assert!(pooled_lines(&[entry], &pool).is_none());
     }
 
     #[test]

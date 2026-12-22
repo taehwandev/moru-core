@@ -47,10 +47,12 @@ def _compact_pool(request):
     return request
 
 
-def _interleaved_indices(indices):
+def _interleaved_indices(indices, *, wide=False):
     # Preserve adjacent runs. Between them, a printable byte names a slot
     # in this segment, independent of the size of the shared line pool.
     packed = []
+    radix = ord("~") - ord(" ") + 1
+    limit = radix * radix if wide else radix
     for plain, group in groupby(indices, key=lambda entry: type(entry) is int):
         if not plain:
             packed.extend(group)
@@ -58,15 +60,17 @@ def _interleaved_indices(indices):
         rows = list(group)
         slots, order = {}, bytearray()
         for slot in rows:
-            code = slots.setdefault(slot, len(slots) + ord(" "))
-            if code > ord("~"):
+            code = slots.setdefault(slot, len(slots))
+            if code >= limit:
                 break
-            order.append(code)
+            if wide:
+                order.append(ord(" ") + code // radix)
+            order.append(ord(" ") + code % radix)
         else:
-            if len(slots) == len(rows):
+            if len(slots) == len(rows) or (wide and len(slots) <= radix):
                 packed.extend(rows)
                 continue
-            entry = {"slots": list(slots), "order": order.decode("ascii")}
+            entry = {"slots": list(slots), "pairs" if wide else "order": order.decode("ascii")}
             if len(json.dumps([entry])) < len(json.dumps(rows)):
                 packed.append(entry)
                 continue
@@ -91,10 +95,12 @@ def _compact_diff_indices(request):
                 else:
                     packed.extend([slot] * count)
             diff["lines"] = packed
-    if not _fits_transport(request):
+    for wide in (False, True):
+        if _fits_transport(request):
+            break
         for diff in request["bounded_groups"]["diffs"]:
             if isinstance(diff["lines"], list):
-                diff["lines"] = _interleaved_indices(diff["lines"])
+                diff["lines"] = _interleaved_indices(diff["lines"], wide=wide)
     return request
 
 
