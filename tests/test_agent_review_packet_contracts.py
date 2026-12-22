@@ -455,6 +455,37 @@ class ContractTests(unittest.TestCase):
             self.assertEqual([[words[i] for i in s['bindings']] for s in payload['scopes']],
                              [['middle', 'X', 'inner'], ['inner'], []])
 
+    def test_repeated_assignments_preserve_shadowing_across_nested_definitions(self):
+        import agent_review_packet_contracts as contracts
+
+        text = 'X=1\nY=2\nZ=3\n' + ''.join(
+            ' ' * i + f'def f{i}(' + ('X' if i == 0 else '') + '):\n' for i in range(7))
+        text += '       ' + 'Z,' * 51000 + '= data\n       return X, Y, Z\n'
+        self.assertLess(len(text.encode()), 256 * 1024)
+        names = ['.'.join(f'f{j}' for j in range(i + 1)) for i in range(7)]
+        args = self.root, 'app.py', text, names, None
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([s['symbol'] for s in expected[0]], ['Y', 'X'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol=n) for n in 'YX'], 'omissions': []}
+        for response in (plan, None, dict(plan, actions=[False])):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=response) as probe,
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            probe.assert_called_once()
+            self.assertEqual(fallback.call_count, int(response is not plan))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            words = payload['scope_words']
+            self.assertEqual(len(payload['scopes']), len(names))
+            for i, scope in enumerate(payload['scopes']):
+                self.assertNotIn('bindings', scope)
+                counts = {words[key]: count for key, count in scope['binding_counts']}
+                self.assertEqual(counts['Z'], 51000)
+                self.assertEqual('X' in counts, i == 0)
+                self.assertNotIn('Y', counts)
+
     def test_nested_walks_with_distinct_prefixes_share_fragments_and_recover_on_decline(self):
         import agent_review_packet_contracts as contracts
 

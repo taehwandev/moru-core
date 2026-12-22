@@ -405,6 +405,32 @@ impl ReviewPacketContractsPlan {
         Some(bindings)
     }
 
+    fn scope_bindings<'a>(scope: &'a Value, words: Option<&[&'a str]>) -> Option<HashSet<&'a str>> {
+        match (scope.get("bindings"), scope.get("binding_counts")) {
+            (Some(rows), None) => rows
+                .as_array()?
+                .iter()
+                .map(|value| Self::word(value, words))
+                .collect(),
+            (None, Some(rows)) => {
+                let mut names = HashSet::new();
+                for row in rows.as_array()? {
+                    let [key, count] = row.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    // Every positive count shadows the name in this scope.
+                    // Never allocate or iterate according to its multiplicity.
+                    let name = Self::word(key, words)?;
+                    if count.as_u64()? == 0 || name.is_empty() || !names.insert(name) {
+                        return None;
+                    }
+                }
+                (!names.is_empty()).then_some(names)
+            }
+            _ => None,
+        }
+    }
+
     fn references<'a>(
         payload: &'a Value,
         excluded: &HashSet<usize>,
@@ -448,12 +474,7 @@ impl ReviewPacketContractsPlan {
                 .as_array()?
                 .iter()
                 .map(|scope| {
-                    let bindings = scope
-                        .get("bindings")?
-                        .as_array()?
-                        .iter()
-                        .map(|value| Self::word(value, words.as_deref()))
-                        .collect::<Option<HashSet<_>>>()?;
+                    let bindings = Self::scope_bindings(scope, words.as_deref())?;
                     let loads = match (
                         sequences,
                         scope.get("loads"),
@@ -934,6 +955,52 @@ mod tests {
             .unwrap()
             .push(json!([0, 4]));
         assert!(ReviewPacketContractsPlan::references(&request, &HashSet::new()).is_none());
+    }
+
+    #[test]
+    fn counted_bindings_preserve_visibility_and_validate_excluded_scopes() {
+        let references = ReviewPacketContractsPlan::references;
+        let mut input = json!({
+            "scope_words":["X","Y","Z",""],
+            "scope_pairs":[[0,3],[1,3],[2,3]],
+            "scope_sequences":[[0,1,2]],
+            "scopes":[{"binding_counts":[[0,1],[2,51000]],"sequence":0},
+                      {"binding_counts":[[2,51000]],"sequence":0}]
+        });
+        assert_eq!(
+            references(&input, &HashSet::new()).unwrap(),
+            [("Y", ""), ("X", "")]
+        );
+        let excluded = HashSet::from([0]);
+        assert_eq!(
+            references(&input, &excluded).unwrap(),
+            [("X", ""), ("Y", "")]
+        );
+        for bad in [
+            json!([]),
+            json!([[0, 0]]),
+            json!([[1, false]]),
+            json!([[1, -1]]),
+            json!([[4, 2]]),
+            json!([[3, 3]]),
+            json!([[0, 1], [0, 2]]),
+            json!([[0]]),
+            json!([["X", 2]]),
+        ] {
+            let mut broken = input.clone();
+            broken["scopes"][0]["binding_counts"] = bad;
+            assert!(references(&broken, &excluded).is_none());
+        }
+        input["scopes"][0]["bindings"] = json!([]);
+        assert!(references(&input, &excluded).is_none());
+        let raw = json!({"scopes":[
+            {"binding_counts":[["X",5]],"loads":[["X",""],["Y",""]]},
+            {"bindings":[],"loads":[["X",""]]}
+        ]});
+        assert_eq!(
+            references(&raw, &HashSet::new()).unwrap(),
+            [("Y", ""), ("X", "")]
+        );
     }
 
     #[test]

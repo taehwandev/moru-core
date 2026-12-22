@@ -276,6 +276,25 @@ def _import_request(request):
     return len(json.dumps(indexed)), indexed
 
 
+def _binding_request(size, request):
+    # Nested walks can repeat thousands of assignments in every enclosing
+    # definition. Bindings are local membership facts. Keep their frequencies
+    # separate from the ordered loads, including uses hidden by a binding.
+    scopes = []
+    for original in request['scopes']:
+        counts = Counter(original['bindings'])
+        if len(counts) == len(original['bindings']):
+            scopes.append(original)
+            continue
+        scope = dict(original)
+        del scope['bindings']  # Older planners must decline before resolving any references.
+        scope['binding_counts'] = list(counts.items())
+        scopes.append(scope)
+    compact = dict(request, scopes=scopes)
+    cost = len(json.dumps(compact))
+    return (cost, compact) if cost < size else (size, request)
+
+
 def _plan_batches(requests):
     # Match the transport's ASCII JSON encoding including wrapper and commas.
     wrapper = len(json.dumps({'batch': []}))
@@ -289,6 +308,8 @@ def _plan_batches(requests):
         size, row = _pair_request(size, row)
         if size > _PROBE_BYTES and 'import_declarations' in row:
             size, row = _import_request(row)
+        if size > _PROBE_BYTES:
+            size, row = _binding_request(size, row)
         if size > _PROBE_BYTES:
             return []
         if batch and used + 2 + size > _PROBE_BYTES:
