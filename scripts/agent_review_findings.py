@@ -365,10 +365,17 @@ def _observe(reader, project, entry, ref, *, before=False):
 def _observed_packet(first, observations, changed_repo_paths):
     if not NativeProbe.available() or len(first) > MAX_FINDINGS:
         return None
+    # The Rust decision pass reads only these registered fact fields.
+    # Keep the full observations for independent validation and evidence.
+    decisions_input = {
+        fid: {phase: {key: fact[key] for key in ("ok", "id", "kind", "successful") if key in fact}
+              for phase, fact in facts.items()}
+        for fid, facts in observations.items()
+    }
     reply = NativeProbe.request("--completion-probe", "review-findings-normalize", {
         "mode": "observed_packet",
         "findings": [{k: v for k, v in row.items() if k not in ("claim", "symbol")} for row in first],
-        "observations": observations,
+        "observations": decisions_input,
         "changed_repo_paths": sorted({row["file"] for row in first if row["file"] in (changed_repo_paths or ())}),
     })
     if type(reply) is not dict or set(reply) != {"decisions", "summary"}:
@@ -411,12 +418,16 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
     from pathlib import Path
     from agent_verification_receipts import ExecutionReceipts
     snapshots = {}
-    for item in raw[:max_findings]:
+    admitted = raw[:max_findings]
+    for item in admitted:
         file = item.get('file') if isinstance(item, Mapping) else ''
         if isinstance(file, str) and file and file not in snapshots:
             snapshots[file] = read_source(file)
-    packet_paths = (changed_repo_paths or ()) if len(raw) <= MAX_FINDINGS else None
-    first, summary = _normalize_batch(raw, claim_bytes=claim_bytes, max_findings=max_findings,
+    # Only the original packet caller counts omissions. Normalization,
+    # duplicate detection and receipt lookup all use the same prefix.
+    batch = admitted if type(max_findings) is int and 0 <= max_findings <= MAX_FINDINGS else raw
+    packet_paths = (changed_repo_paths or ()) if len(batch) <= MAX_FINDINGS else None
+    first, summary = _normalize_batch(batch, claim_bytes=claim_bytes, max_findings=max_findings,
                                       source_snapshots=snapshots, packet_paths=packet_paths)
     reader, observations = ExecutionReceipts(project), {}
     for entry in first:
@@ -435,7 +446,7 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
     packet = _observed_packet(first, observations, changed_repo_paths)
     if packet is not None:
         return packet
-    normalized = normalize_findings(raw, claim_bytes=claim_bytes, max_findings=max_findings,
+    normalized = normalize_findings(batch, claim_bytes=claim_bytes, max_findings=max_findings,
                                    source_snapshots=snapshots, observations=observations)
     summary = _project_packet_context(normalized, changed_repo_paths)
     return normalized, summary
