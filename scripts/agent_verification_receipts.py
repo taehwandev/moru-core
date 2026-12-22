@@ -362,16 +362,32 @@ def _coverage_payload(request):
             for row, slot in zip(rows, refs):
                 del row['selectors']  # Private copies only. Legacy readers must decline.
                 row['selector_set'] = slot
-            return dict(payload, selector_sets=list(map(list, scopes)))
+            payload['selector_sets'] = list(map(list, scopes))
+            repeated = True
+            if len(json.dumps(payload)) <= 1024 * 1024:
+                return payload
+    if len(sets) > 1:
+        packed = _overlapping_pass_sets(sets, include_labels=True)
+        if packed is not None:
+            return dict(payload, pass_sets=packed)
     return payload if repeated else request
 
 
-def _overlapping_pass_sets(sets):
+def _overlapping_pass_sets(sets, *, include_labels=False):
     # A changing subset of one suite can overflow even when no two
     # observations are identical. Keep labels and ID order per observation.
     ids = {}
     rows = [([ids.setdefault(test, len(ids)) for test in passed], labels)
             for passed, labels in sets]
+    if include_labels:
+        # Observations need not cover the requested scope. Intern only
+        # names that actually passed, retaining every position per set.
+        observed = {}
+        indexed = [[slots, [observed.setdefault(name, len(observed)) for name in labels]]
+                   for slots, labels in rows]
+        if len(observed) < sum(len(labels) for _, labels in sets):
+            return {'ids': list(ids), 'labels': list(observed), 'sets': indexed}
+        return None
     if len(ids) < sum(len(passed) for passed, _ in sets):
         # Older readers require an array and decline this representation.
         return {'ids': list(ids), 'sets': rows}

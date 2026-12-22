@@ -58,6 +58,17 @@ pub(super) fn hits<'a>(
         .collect()
 }
 
+// Include every matching parent and loader suffix. A hit in one set
+// cannot short-circuit the scan of another set.
+fn hits_by_position<'a>(wanted: &HashSet<&str>, names: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut hits = vec![Vec::new(); names.len()];
+    visit_matches(wanted, names.iter().copied(), |label, index| {
+        hits[index].push(label);
+        false
+    });
+    hits
+}
+
 fn overlapping_hits<'a>(
     table: &'a Value,
     facts: &[Value],
@@ -65,29 +76,44 @@ fn overlapping_hits<'a>(
 ) -> Option<Vec<HashSet<&'a str>>> {
     let sets = table.get("sets")?.as_array()?;
     let ids = strings(table.get("ids")?)?;
-    if table.as_object()?.len() != 2 || ids.iter().any(|id| id.len() > 512) {
+    if ids.iter().any(|id| id.len() > 512) {
         return None;
     }
     validate_slots(facts, sets.len())?;
-    // Index every label hit by each shared ID, including loader suffixes.
-    // A match in one set cannot short-circuit the scan of another set.
-    let mut by_id = vec![Vec::new(); ids.len()];
-    visit_matches(wanted, ids.iter().copied(), |label, index| {
-        by_id[index].push(label);
-        false
-    });
+    let observed = match (table.as_object()?.len(), table.get("labels")) {
+        (2, None) => None,
+        (3, Some(names)) => {
+            let labels = strings(names)?;
+            let hits = hits_by_position(wanted, &labels);
+            Some((labels, hits))
+        }
+        _ => return None,
+    };
+    let by_id = hits_by_position(wanted, &ids);
     let mut remaining = 8 * 1024 * 1024usize; // enclosing execution ledger limit
     let mut result = Vec::with_capacity(sets.len());
     for set in sets {
         let [slots, labels] = set.as_array()?.as_slice() else {
             return None;
         };
-        let (slots, labels) = (slots.as_array()?, strings(labels)?);
-        if slots.len() > 1024 || labels.len() > 64 {
+        let slots = slots.as_array()?;
+        if slots.len() > 1024 || labels.as_array()?.len() > 64 {
             return None;
         }
         let mut bytes = 65536usize;
-        let mut matched = successful_labels(wanted, labels.into_iter());
+        let mut matched = if let Some((names, by_label)) = &observed {
+            let mut found = HashSet::new();
+            for slot in labels.as_array()? {
+                let index = usize::try_from(slot.as_u64()?).ok()?;
+                remaining = remaining.checked_sub(names.get(index)?.len())?;
+                if found.len() < wanted.len() {
+                    found.extend(by_label[index].iter().copied());
+                }
+            }
+            found
+        } else {
+            successful_labels(wanted, strings(labels)?.into_iter())
+        };
         for slot in slots {
             let index = usize::try_from(slot.as_u64()?).ok()?;
             let len = ids.get(index)?.len();
@@ -106,6 +132,39 @@ fn overlapping_hits<'a>(
 mod tests {
     use super::super::VerificationCoverage;
     use serde_json::json;
+
+    #[test]
+    fn observed_names_match_only_in_their_own_pass_set() {
+        let first = json!({"id":"one","pattern":"p","inputs_sha256":"s","test_directory":"tests",
+                           "pending":false,"successful":true,"pass_set":0,"selectors":["a","b","c"]});
+        let mut next = first.clone();
+        next["id"] = json!("two");
+        next["pass_set"] = json!(1);
+        let mut payload = json!({"selectors":["a","b","c"],"test_directory":"tests",
+            "indexed_facts":[first,next],
+            "pass_sets":{"ids":["a.Case.test"],"labels":["b","c"],
+                         "sets":[[[0],[1,1]],[[0],[0]]] }});
+        let expected = json!({"coverage":[["a","two"],["c","one"],["b","two"]]});
+        assert_eq!(
+            VerificationCoverage::collect(&payload),
+            Some(expected.clone())
+        );
+        payload["indexed_facts"].as_array_mut().unwrap().reverse();
+        assert_eq!(VerificationCoverage::selection(&payload), Some(expected));
+        for bad in [
+            json!([0, true]),
+            json!([2]),
+            json!(["b"]),
+            json!(vec![0; 65]),
+        ] {
+            let mut invalid = payload.clone();
+            invalid["pass_sets"]["sets"][1][1] = bad;
+            assert!(VerificationCoverage::selection(&invalid).is_none());
+        }
+        payload["pass_sets"]["labels"][0] = json!("x".repeat(131072));
+        payload["pass_sets"]["sets"][1][1] = json!(vec![0; 64]);
+        assert!(VerificationCoverage::selection(&payload).is_none());
+    }
 
     #[test]
     fn scope_slots_cannot_broaden_later_proofs_or_restore_failed_labels() {
