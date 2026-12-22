@@ -112,6 +112,51 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 else:
                     self.assertEqual(calls["extract-offline-files"]["root"], str(Path.cwd() / root))
 
+    def test_dense_signed_scores_keep_boosts_ties_and_deferred_document_positions(self):
+        import workflow_search as search
+
+        size = 280_005
+        bases = [8, 8, 1] + [-1, -4] * 140_000 + [0, -1]
+        self.assertGreater(len(json.dumps(bases)), 1024 * 1024)
+        valid = {"weighted": [[size - 1, ["topic"], 79], [0, [], 8], [1, ["topic"], 8],
+                              [size - 2, [], 6]], "titles": ["X"]}
+        for reply in (valid, None, {"weighted": [[1, [], 8], [0, [], 8]], "titles": ["wrong"]}):
+            def inventory(rows, raw, expanded, deferred):
+                deferred[size - 2] = "# X"
+                return ([dict(path=c, score=n) for c, n in zip("abc", bases[:3])]
+                        + [dict(path="d", score=-1), dict(path="d", score=-4)] * 140_000
+                        + [dict(path="y", score=0, description="", title=""), dict(path="z", score=-1)])
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_scored_offline_rows", side_effect=inventory))
+                stack.enter_context(patch.object(search, "facet_docs", return_value={"b"}))
+                stack.enter_context(patch.object(search, "CONCERNS", {"topic": ("z",)}))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request", return_value={"selected": reply}))
+                recover = stack.enter_context(patch.object(search, "_recover_markdown", wraps=search._recover_markdown))
+                result = search._legacy_search_docs(Path("."), ["x"], [], ["topic"], {}, -1,
+                                                    weighting=([], [("z",)]))
+            self.assertEqual([(r["path"], r["score"], r["matched_facets"]) for r in result],
+                             [("z", 79, ["topic"]), ("a", 8, []), ("b", 8, ["topic"]), ("y", 6, [])])
+            self.assertEqual(result[-1]["title"], "X")
+            self.assertEqual(recover.call_count, int(reply is not valid))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            scores = payload["ordered_scores"]
+            self.assertEqual([scores["values"][ord(c) - 32] for c in scores["order"]], bases)
+            self.assertEqual(payload["boosts"]["members"], [(size - 1, 0)])
+            self.assertEqual(payload["deferred"]["fields"][0][0], size - 2)
+            self.assertEqual(payload["facet_slots"], [("topic", [1], [size - 1])])
+
+    def test_dense_scores_decline_boolean_aliases_and_preserve_small_arrays(self):
+        import workflow_search as search
+
+        for values in ([1, 2] * 100, [1, True] * 180_000, list(range(96)) * 4000):
+            payload = {"ordered_scores": values}
+            search._compact_ordered_scores(payload)
+            self.assertIs(payload["ordered_scores"], values)
+
     def test_sparse_inventory_recovers_zero_bases_before_boosts_and_signed_ranking(self):
         import workflow_search as search
 

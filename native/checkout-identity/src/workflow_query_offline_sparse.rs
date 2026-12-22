@@ -1,4 +1,4 @@
-//! owner: sparse offline score ordinals; allowed imports: parent selection, serde, serde_json and std;
+//! owner: compact offline score ordinals; allowed imports: parent selection, serde, serde_json and std;
 //! forbidden imports: files, retrieval, policy and scoring rules;
 //! callers/tests: workflow_query_offline and WorkflowOfflineFileTests;
 //! verification: dense parity, pending ordinals, malformed indices and signed slicing.
@@ -14,10 +14,46 @@ struct Bases {
 }
 
 pub(super) fn rank(mut payload: Value) -> Option<Selection> {
+    if payload.get("ordered_scores")?.get("order").is_some() {
+        // No remapping is needed. Boosts, deferred work and facets still
+        // address the original ordinal, including every equal-score tie.
+        payload["ordered_scores"] = dense(payload.get("ordered_scores")?)?;
+        return super::select_rows(payload);
+    }
     let order = project(&mut payload)?;
     let mut result = super::select_rows(payload)?;
     restore(&mut result, &order)?;
     Some(result)
+}
+
+fn dense(input: &Value) -> Option<Value> {
+    let values = input.get("values")?.as_array()?;
+    let order = input.get("order")?.as_str()?;
+    if input.as_object()?.len() != 2
+        || values.is_empty()
+        || values.len() > 95
+        || order.len() <= values.len()
+    {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for value in values {
+        if !seen.insert(value.as_i64()?) {
+            return None;
+        }
+    }
+    // Allocation is proportional to the actual message, never a declared size.
+    let mut rows = Vec::with_capacity(order.len());
+    let mut used = 0;
+    for byte in order.bytes() {
+        let index = usize::from(byte.checked_sub(b' ')?);
+        if index > used {
+            return None;
+        }
+        rows.push(values.get(index)?.clone());
+        used += usize::from(index == used);
+    }
+    (used == values.len()).then_some(Value::Array(rows))
 }
 
 // Absent rows start at zero. Only a pending field or boost can make one
@@ -104,6 +140,36 @@ fn restore(result: &mut Selection, order: &[usize]) -> Option<()> {
         Selection::Recovery(_) => {}
     }
     Some(())
+}
+
+#[test]
+fn dense_ordinals_preserve_signed_ranking_and_pending_joins() {
+    let mut input = json!({"ordered_scores":[8,8,1,-1,-4,0,-1], "limit":-1,
+        "facet_slots":[["topic",[1],[6]]],
+        "boosts":{"plan":{"facets":[[80,[0]]],"groups":[],"rank_base":80,"rank_step":5},
+                  "members":[[6,0]]},
+        "deferred":{"raw":[["x"],2],"expanded":[[],1],"unicode_version":"0.0.0",
+            "partial_fields":true,"rank_partial":true,"fields":[[5,{"markdown":"# X","description":""}]]}
+    });
+    let compact = json!({"values":[8,1,-1,-4,0],"order":"  !\"#$\""});
+    for body in ["# X", "# ΟΣ"] {
+        input["deferred"]["fields"][0][1]["markdown"] = json!(body);
+        let expected = json!(super::select(input.clone()).unwrap());
+        let mut packed = input.clone();
+        packed["ordered_scores"] = compact.clone();
+        assert_eq!(json!(super::select(packed).unwrap()), expected);
+    }
+    for bad in [
+        json!({"values":[1,1],"order":" ! "}),
+        json!({"values":[1,2],"order":"!  "}),
+        json!({"values":[1,2],"order":"   "}),
+        json!({"values":[1],"order":" !"}),
+        json!({"values":[false],"order":"  "}),
+        json!({"values":[1],"order":"\n "}),
+        json!({"values":[1],"order":"  ","size":2}),
+    ] {
+        assert!(dense(&bad).is_none());
+    }
 }
 
 #[test]

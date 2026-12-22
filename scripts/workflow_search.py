@@ -364,16 +364,23 @@ def _compact_ordered_scores(payload):
     zeros = scores.count(0)
     # Each omitted zero saves three bytes. Retained scores pay for [slot, value].
     digits = len(str(size))
-    if 3 * zeros <= (size - zeros) * (digits + 4) + digits + 26:
-        return
-    if 3 * size <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024:
+    if not size or (3 * size <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024):
         return
     # Keep original row ordinals everywhere else, including deferred scores
     # and boosts that can turn an absent base into a positive match.
-    payload["ordered_scores"] = {
-        "size": size,
-        "nonzero": [(i, score) for i, score in enumerate(scores) if type(score) is not int or score],
-    }
+    if 3 * zeros > (size - zeros) * (digits + 4) + digits + 26:
+        payload["ordered_scores"] = {
+            "size": size,
+            "nonzero": [(i, score) for i, score in enumerate(scores) if type(score) is not int or score],
+        }
+        if size > 1024 * 1024 or len(json.dumps(payload)) <= 1024 * 1024:
+            return
+    # A broad term can give every document a nonzero score. Share values
+    # without folding equal rows together or converting bools to integers.
+    if size <= 1024 * 1024 and all(type(score) is int for score in scores):
+        compact = _compact_line_order(scores, 1024 * 1024, key="values")
+        if compact and len(compact[0]["values"]) < size:
+            payload["ordered_scores"] = compact[0]
 
 
 def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms, weighting):
@@ -734,9 +741,8 @@ def _python_offline_fields(text):
     return title, " ".join(headings), " ".join(body_lines)[:_OFFLINE_BODY_CHARS]
 
 
-def _compact_line_order(source, budget):
-    # Interleaved headings have few distinct lines but no adjacent runs.
-    # One printable ASCII character indexes each row; charge JSON escapes
+def _compact_line_order(source, budget, *, key="lines"):
+    # One printable ASCII character indexes each row. Charge JSON escapes
     # (notably quotes and backslashes) against the same retention budget.
     if len(source) > budget:
         return None
@@ -746,7 +752,7 @@ def _compact_line_order(source, budget):
         if code > ord("~"):
             return None
         order.append(code)
-    document = {"lines": list(table), "order": order.decode("ascii")}
+    document = {key: list(table), "order": order.decode("ascii")}
     cost = len(json.dumps(document))
     return (document, cost) if cost <= budget else None
 
