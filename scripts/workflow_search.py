@@ -548,6 +548,21 @@ def _offline_terms(raw_terms, expanded_terms):
     }
 
 
+def _offline_metadata(batch, descriptions, boosts):
+    rows = [[descriptions.get(rel, ""), boosts.get(rel, 0)] for rel, _ in batch]
+    # A single index bullet can describe many paths. Keep the legacy array
+    # whenever it fits, even when file reads return a shorter prefix.
+    chars = sum(len(desc) for desc, _ in rows)
+    if (len(rows) < 2 or chars * 12 < 1024 * 1024
+            or (chars <= 1024 * 1024 and len(json.dumps(rows)) <= 1024 * 1024)):
+        return rows
+    slots = {}
+    ordered = [[slots.setdefault(desc, len(slots)), boost] for desc, boost in rows]
+    if len(slots) == len(rows):
+        return rows
+    return {"descriptions": list(slots), "rows": ordered}
+
+
 def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):
     descriptions = _parse_index_descriptions(root)
 
@@ -555,7 +570,7 @@ def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):
         return {
             **_offline_terms(raw_terms, expanded_terms),
             "partial_fields": True,
-            "metadata": [[descriptions.get(rel, ""), doc_boosts.get(rel, 0)] for rel, _ in batch],
+            "metadata": _offline_metadata(batch, descriptions, doc_boosts),
         }
 
     for rel, row in _offline_fields(root, scoring):

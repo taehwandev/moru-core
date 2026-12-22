@@ -203,6 +203,32 @@ impl<'a> OfflineScore<'a> {
             .map(Value::Array)
     }
 
+    fn description_scores(&self, table: &Value) -> Option<Vec<Option<i64>>> {
+        // Moving this contribution before the other columns preserves
+        // checked sums only for nonnegative weights and nonempty terms.
+        if table.as_object()?.len() != 2
+            || self.pooled.is_some()
+            || self
+                .groups
+                .iter()
+                .any(|(terms, weight)| *weight < 0 || terms.contains(&""))
+        {
+            return None;
+        }
+        table
+            .get("descriptions")?
+            .as_array()?
+            .iter()
+            .map(|value| {
+                let field = json!({"raw":value.as_str()?});
+                match normalized(&field, self.matching_unicode) {
+                    Some(text) => Some(Some(self.weighted(0, &[(&text, DESCRIPTION_POINTS)])?)),
+                    None => Some(None), // preserve Python whole-string casing for this column
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn score_rows(
         scoring: &'a Value,
         mut rows: Vec<Value>,
@@ -213,7 +239,15 @@ impl<'a> OfflineScore<'a> {
             None => false,
             Some(value) => value.as_bool()?,
         };
-        let metadata = scoring.get("metadata")?.as_array()?;
+        let table = scoring.get("metadata")?;
+        let (metadata, descriptions) = if table.is_object() {
+            (
+                table.get("rows")?.as_array()?,
+                Some(scorer.description_scores(table)?),
+            )
+        } else {
+            (table.as_array()?, None)
+        };
         if metadata.len() != requested || rows.is_empty() || rows.len() > requested {
             return None;
         }
@@ -221,7 +255,16 @@ impl<'a> OfflineScore<'a> {
             let [description, boost] = meta.as_array()?.as_slice() else {
                 return None;
             };
-            let (description, boost) = (description.as_str()?, boost.as_i64()?);
+            let boost = boost.as_i64()?;
+            let (description, boost, pending) = if let Some(scores) = &descriptions {
+                let slot = usize::try_from(description.as_u64()?).ok()?;
+                match scores.get(slot)? {
+                    Some(points) => ("", boost.checked_add(*points)?, false),
+                    None => ("", boost, true),
+                }
+            } else {
+                (description.as_str()?, boost, false)
+            };
             if row.is_null() {
                 continue;
             }
@@ -235,10 +278,20 @@ impl<'a> OfflineScore<'a> {
                 json!({"raw": headings}),
                 json!({"raw": body}),
             ];
+            if pending && !partial {
+                continue;
+            }
             if let Some(score) = scorer.score(boost, &fields) {
+                if pending {
+                    *row = json!({"title":title,"score":score,"pending":[true,false,null,null]});
+                    continue;
+                }
                 *row = json!([title, score]);
             } else if partial {
-                if let Some(remainder) = scorer.partial_row(boost, &fields) {
+                if let Some(mut remainder) = scorer.partial_row(boost, &fields) {
+                    if pending {
+                        remainder["pending"][0] = Value::Bool(true);
+                    }
                     *row = remainder;
                 }
             }
@@ -343,6 +396,48 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
         .map(Value::as_str)
         .collect::<Option<_>>()?;
     Some((words, weight.as_i64()?))
+}
+
+#[test]
+fn shared_descriptions_match_individual_rows_and_pending_columns() {
+    let mut input = json!({
+        "raw":[["x","ος"],2], "expanded":[["yes"],1], "partial_fields":true,
+        "metadata":[["X yes",-2],["ΟΣ",1],["X yes",3],["ΟΣ",-1],["X yes",5]]
+    });
+    let rows = vec![
+        json!(["X", "Y", "z"]),
+        json!(["ΟΣ", "X", "yes"]),
+        Value::Null,
+        json!(["X", "", ""]),
+        json!(["A", "X", ""]),
+    ];
+    let score =
+        |query: &Value, count: usize| OfflineScore::score_rows(query, rows[..count].to_vec(), 5);
+    let mut compact = input.clone();
+    compact["metadata"] =
+        json!({"descriptions":["X yes","ΟΣ"],"rows":[[0,-2],[1,1],[0,3],[1,-1],[0,5]]});
+    for partial in [true, false] {
+        compact["partial_fields"] = json!(partial);
+        input["partial_fields"] = json!(partial);
+        for count in 1..=5 {
+            let expected = score(&input, count).unwrap();
+            assert_eq!(score(&compact, count), Some(expected));
+        }
+    }
+    for invalid in [
+        json!([2, 0]),
+        json!([false, 0]),
+        json!([0, true]),
+        json!([0, i64::MAX]),
+    ] {
+        let mut bad = compact.clone();
+        bad["metadata"]["rows"][0] = invalid;
+        assert!(score(&bad, 5).is_none());
+    }
+    compact["raw"][0][0] = json!("");
+    assert!(score(&compact, 5).is_none());
+    compact["raw"] = json!([["x"], -1]);
+    assert!(score(&compact, 5).is_none());
 }
 
 #[test]

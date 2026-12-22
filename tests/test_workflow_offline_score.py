@@ -8,6 +8,57 @@ import workflow_search as search
 
 
 class OfflineFieldPoolTests(unittest.TestCase):
+    def test_shared_index_text_keeps_per_file_boosts_across_partial_reads_and_declines(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [(f"{i}.md", root / f"{i}.md") for i in range(12)]
+            for i, (_, path) in enumerate(paths):
+                path.write_text(f"# Item{i}\n" + ("yes" if i % 2 else "no"), encoding="utf-8")
+            shared = "한" * 20000 + " YES"
+            descriptions = {name: shared if i % 5 else "other" for i, (name, _) in enumerate(paths)}
+            boosts = {name: i - 2 for i, (name, _) in enumerate(paths)}
+            args = (root, ["yes"], [], [], boosts, -1)
+            with (patch.object(search, "_searchable_markdown_paths", return_value=paths),
+                  patch.object(search, "_parse_index_descriptions", return_value=descriptions),
+                  patch.object(search.NativeProbe, "available", return_value=False)):
+                expected = search._legacy_search_docs(*args)
+            scores = [[f"Item{i}", boosts[name] + (8 if i % 5 else 0) + (2 if i % 2 else 0)]
+                      for i, (name, _) in enumerate(paths)]
+            self.assertGreater(len(json.dumps(list(descriptions.values()))), 1024 * 1024)
+            for mode in ("prefix", "text", "malformed", "decline"):
+                requests = []
+
+                def reply(_, op, payload):
+                    if op not in ("extract-offline-files", "extract-offline"):
+                        return None
+                    requests.append(op)
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    if mode == "prefix" and len(requests) == 2:
+                        self.assertEqual(payload["scoring"]["metadata"],
+                                         [[descriptions[p], boosts[p]] for p, _ in paths[6:]])
+                        return {"scored": scores[6:]}
+                    table = payload["scoring"]["metadata"]
+                    self.assertEqual(table["descriptions"], ["other", shared])
+                    self.assertEqual(table["rows"], [[int(i % 5 != 0), i - 2] for i in range(len(paths))])
+                    if mode == "prefix":
+                        return {"scored": scores[:6], "consumed": 6}
+                    if op == "extract-offline" and mode == "text":
+                        return {"scored": scores}
+                    if mode == "malformed":
+                        return {"scored": scores[:1], "consumed": True}
+
+                with (patch.object(search, "_searchable_markdown_paths", return_value=paths),
+                      patch.object(search, "_parse_index_descriptions", return_value=descriptions),
+                      patch.object(search.NativeProbe, "available", return_value=True),
+                      patch.object(search.NativeProbe, "request", side_effect=reply),
+                      patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read):
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+                self.assertEqual(requests, ["extract-offline-files",
+                                            "extract-offline-files" if mode == "prefix" else "extract-offline"])
+                self.assertEqual(read.call_count, 0 if mode == "prefix" else len(paths))
+
     def test_irregular_headings_keep_wide_line_indices_and_exact_fallback(self):
         from random import Random
 
