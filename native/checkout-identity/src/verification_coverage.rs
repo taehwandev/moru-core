@@ -90,7 +90,7 @@ impl VerificationCoverage {
             }
             _ => return None,
         };
-        let positions = Self::paired_positions(facts)?;
+        let (positions, terminals) = Self::paired_positions(facts)?;
         if let Some(target) = payload.get("target") {
             let selectors = strings(&target["selectors"])?;
             let directory = target["test_directory"].as_str()?;
@@ -128,11 +128,18 @@ impl VerificationCoverage {
                 }
             }
         }
-        Some(json!({"positions": positions}))
+        let mut result = json!({"positions": positions});
+        if payload["include_terminals"] == true {
+            if let Some(indices) = terminals {
+                result["terminals"] = json!(indices);
+            }
+        }
+        Some(result)
     }
 
-    fn paired_positions(facts: &[Value]) -> Option<Vec<usize>> {
-        let mut completed = HashSet::new();
+    fn paired_positions(facts: &[Value]) -> Option<(Vec<usize>, Option<Vec<usize>>)> {
+        let mut completed = HashMap::new();
+        let mut terminals = Some(Vec::new());
         let mut positions = Vec::new();
         let mut remaining = 8 * 1024 * 1024usize; // admitted ledger bytes
                                                   // Python admits rows in reverse ledger order. A null is an invalidation.
@@ -155,15 +162,21 @@ impl VerificationCoverage {
                     pattern,
                 );
                 if !fact["pending"].as_bool()? {
-                    completed.insert(key);
-                } else if completed.contains(&key) {
+                    completed.insert(key, position);
+                } else if let Some(&terminal) = completed.get(&key) {
+                    if let Some(indices) = &mut terminals {
+                        indices.push(terminal);
+                    }
                     continue;
+                } else {
+                    // An interrupted run needs the reference absence check.
+                    terminals = None;
                 }
             }
             positions.push(position);
         }
         positions.reverse();
-        Some(positions)
+        Some((positions, terminals))
     }
 
     fn history(payload: &Value) -> Option<&[Value]> {
@@ -182,8 +195,14 @@ impl VerificationCoverage {
         // Only coverage discards history at a reset. Keep full pairing for
         // timeline consumers that must explain earlier invalidations.
         let end = facts.iter().position(Value::is_null).unwrap_or(facts.len());
-        let positions = Self::paired_positions(&facts[..end])?;
-        Self::coverage(payload, positions.into_iter().map(|pos| &facts[pos]))
+        let (positions, terminals) = Self::paired_positions(&facts[..end])?;
+        let mut result = Self::coverage(payload, positions.into_iter().map(|pos| &facts[pos]))?;
+        if payload["include_terminals"] == true {
+            if let Some(indices) = terminals {
+                result["terminals"] = json!(indices);
+            }
+        }
+        Some(result)
     }
 
     pub(super) fn collect(payload: &Value) -> Option<Value> {
@@ -625,6 +644,23 @@ mod tests {
             "successful": !pending, "passed_ids": [selector], "passed_selectors": [],
             "ids_complete": false, "failed_ids": [],
         })
+    }
+
+    #[test]
+    fn repeated_commands_bind_each_start_to_its_own_terminal_even_on_failure() {
+        let mut failure = observation("2", "a", false);
+        failure["successful"] = json!(false);
+        let mut payload = json!({"include_terminals":true,"selectors":["a","a"],
+            "test_directory":"tests", "facts":[failure, observation("2","a",true),
+                observation("1","a",false), observation("1","a",true)]});
+        let result = VerificationCoverage::selection(&payload).unwrap();
+        assert_eq!(result["terminals"], json!([0, 2]));
+        let timeline = VerificationCoverage::pair_timeline(&payload).unwrap();
+        assert_eq!(timeline, json!({"positions":[2,0],"terminals":[0,2]}));
+        assert_eq!(result["coverage"], json!([]));
+        payload["facts"][1]["pattern"] = json!("other");
+        let interrupted = VerificationCoverage::selection(&payload).unwrap();
+        assert!(interrupted.get("terminals").is_none());
     }
 
     #[test]
