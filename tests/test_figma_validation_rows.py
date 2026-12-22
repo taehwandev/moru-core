@@ -23,6 +23,78 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_dense_diagnostics_preserve_mixed_positions_and_both_reports(self):
+        data = {
+            "layoutNodes": [],
+            "screens": [{"id": str(i)} for i in range(4000)] + [False, {}, {"id": []}],
+            "colors": [{"hex": "#ABCDEF"}] * 4000 + [None, {}, {"hex": "#bad"}],
+            "textStyles": [{"fontSize": 12}] * 4000 + [False, {}, {"fontSize": True}],
+            "gradients": [{"stops": [{"position": 0.5}] * 8}] * 1000 + [
+                False, {"stops": None}, {}, {"stops": [False, {}, {"position": -1}]},
+                {"stops": [{"position": True}]},
+            ],
+        }
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("gradients[1003].stops[2].position out of [0,1]: -1", expected)
+        self.assertIn("gradients[1004].stops[0].position out of [0,1]: True", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+
+        def decode(column, field):
+            values = iter(column["values"])
+            self.assertLessEqual(set(column["masks"]), {"-", "0"})
+            rows = [None if mask == "-" else {field: next(values)} for mask in column["masks"]]
+            self.assertEqual(list(values), [])
+            return rows
+
+        def reply(command, **kwargs):
+            rest, rows, sections = json.loads(json.loads(kwargs["input"])["layout_text"])
+            reduced = dict(rest, layoutNodes=rows)
+            for key, field in (("screens", "id"), ("colors", "hex"), ("textStyles", "fontSize")):
+                reduced[key] = decode(sections[key], field)
+            groups = sections["gradients"]
+            stops = iter(decode(groups["positions"], "position"))
+            self.assertEqual(groups["widths"][:-5], [8] * 1000)
+            self.assertIs(groups["widths"][-4], False)
+            reduced["gradients"] = [
+                None if n is None else {"stops": None if n is False else [next(stops) for _ in range(n)]}
+                for n in groups["widths"]]
+            self.assertEqual(list(stops), [])
+            self.assertEqual(schema._validate_summary_reference(reduced), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(reduced), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 4)
+            data["effects"] = [None] * 11000
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 4)
+        self.assertIs(data["gradients"][-1]["stops"][0]["position"], True)
+
+    def test_dense_positions_charge_every_stop_and_never_truncate_diagnostics(self):
+        stops = [{"position": 0.5}] * 20000
+        data = {"layoutNodes": [], "gradients": [{"stops": stops}], "effects": [None] * 11999}
+        self.assertIn("layout_text", _validation_payload(data))
+        data["effects"].append(None)
+        self.assertIsNone(_validation_payload(data))
+        data["effects"].pop()
+        for bad in (float("inf"), "x" * 1048576):
+            stops[-1] = {"position": bad}
+            self.assertIsNone(_validation_payload(data))
+
     def test_shared_paint_and_reason_observations_reach_both_validators(self):
         large = "unobserved" * 120000
         ids = [str(i) for i in range(3600)]
