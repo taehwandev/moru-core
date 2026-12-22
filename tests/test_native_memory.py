@@ -16,6 +16,74 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_mixed_statuses_beyond_the_pool_keep_all_ranked_positions(self):
+        import base64
+        from support.native_memory import _ranked_slots
+        from support import native_memory_analysis as analysis
+        from support import native_memory_consolidation as groups
+        from support.native_probe_transport import NativeProbe
+
+        count = 68001
+        today = date(2026,12,22)
+        binding = {"question":"Q","context":"C"}
+        rows = [dict(id=f"{i:016x}",replaces=f"{i-1:016x}" if i else None,scope="task",
+                     status="active" if i%2 == 0 else "pending",body="retry",source="guide",
+                     review_on="2099-01-01",analysis=binding) for i in range(count)]
+        expected = source._recall_reference("task",today,rows,"retry")
+        self.assertEqual([rows[-1]],expected)
+        lines = source._recall_lines_reference(Path("."),"task",records=rows,_selected=expected)
+        item, size = source._analysis_output_reference(rows[-1])
+        span = {"first":0,"last":count-1}
+        links = {"count":count-1,"targets":[*range(1,count),None]}
+        with patch.object(NativeProbe,"available",return_value=True), \
+             patch("support.native_memory._encode_ordered_ids",side_effect=AssertionError("ranking sort")), \
+             patch.object(analysis,"_encode_ordered_ids",side_effect=AssertionError("analysis sort")), \
+             patch.object(groups,"_encode_ordered_ids",side_effect=AssertionError("report sort")), \
+             patch.object(NativeProbe,"request") as probe:
+            probe.return_value = {"indices":[count-1]}
+            for query in ("","retry"):
+                self.assertEqual(expected,NativeMemory.recall("task",today,rows,query,"",()))
+            probe.return_value = {"candidates":[count-1],"parent_indices":[count-2]}
+            self.assertEqual(lines,source.recall_lines(Path("."),"task",request="retry",records=rows))
+            probe.return_value = {"indices":[count-1],"plans":[[size,list(item)[:-1]]]}
+            output = []
+            self.assertEqual((expected,True),analysis.NativeMemoryAnalysis.shortlist(
+                "task",today,rows,binding,output_rows=output))
+            self.assertEqual(item,output[0]["item"])
+            probe.return_value = {"positions":[span,[],[],[span],[span],links]}
+            plan, attempted = groups.NativeMemoryConsolidation.report_plan(
+                rows,today,14,source.RECALLABLE_STATUSES,render_dates=True)
+            self.assertTrue(attempted)
+            self.assertEqual(rows,plan[0][0])
+            self.assertEqual(count-1,len(plan[1][1]))
+            self.assertEqual(["recall","recall","recall-context","analysis-recall","report-text-groups"],
+                             [call.args[1] for call in probe.call_args_list])
+            for call in probe.call_args_list:
+                packet = call.args[2]
+                self.assertLessEqual(len(json.dumps(packet)),1024*1024)
+                ranking = packet.get("ranking",packet)
+                column = ranking["id_bytes"]
+                column = column.get("active",column)
+                self.assertGreater(len(json.dumps(column["ids"])) + (count*4+2)//3,1024*1024)
+                self.assertEqual(count,column["slots"]["count"])
+                bits = base64.b64decode(column["slots"]["packed"]+"==")
+                self.assertEqual(b"\x55"*(count//8)+b"\x00",bits)
+                self.assertEqual([0,1],[row[0] for row in ranking["records"]])
+            for size,width in ((3,2),(4,2),(5,4),(16,4),(17,8)):
+                positions = bytes(i%size for i in range(count))
+                slots = _ranked_slots(column["ids"],positions,size)
+                if width == 8:
+                    self.assertEqual(positions,base64.b64decode(slots+"=="))
+                    continue
+                self.assertEqual(count,slots["count"])
+                bits = base64.b64decode(slots["packed"]+"==")
+                decoded = bytes((byte >> shift) & ((1<<width)-1)
+                                for byte in bits for shift in range(8-width,-1,-width))
+                self.assertEqual(positions,decoded[:count])
+                self.assertFalse(any(decoded[count:]))
+            probe.return_value = {"indices":[False]}
+            self.assertEqual(expected,source._recall(Path("."),"task",records=rows,today=today))
+
     def test_shuffled_chain_keeps_actual_ids_and_parent_beyond_the_pool(self):
         import base64
         import struct

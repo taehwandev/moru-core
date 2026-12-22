@@ -295,6 +295,19 @@ def _chunk_table(table, records):
     return table if len(json.dumps(table)) <= budget else _utf8_text_table(table, budget)
 
 
+def _ranked_slots(ids, positions, size):
+    # Reuse byte slots while the identifier and position columns fit.
+    # A short profile dictionary needs only one, two or four bits per row.
+    if (2 <= size <= 16 and len(json.dumps(ids)) + (4*len(positions)+2)//3 > _MEMORY_PACKET_BYTES):
+        bits = 1 if size == 2 else 2 if size <= 4 else 4
+        packed = bytearray((bits*len(positions)+7)//8)
+        for index, slot in enumerate(positions):
+            byte, offset = divmod(bits*index,8)
+            packed[byte] |= slot << (8-bits-offset)
+        return {"count":len(positions),"packed":base64.b64encode(packed).rstrip(b"=").decode("ascii")}
+    return base64.b64encode(positions).rstrip(b"=").decode("ascii")
+
+
 def _share_ranked_runs(candidate):
     """Keep one identifier and link per row, sharing only the non-id slots."""
     if "id_bytes" not in candidate:
@@ -318,7 +331,7 @@ def _share_ranked_runs(candidate):
         else:
             if len(table) < len(records):
                 unique = list(map(list, table))
-                slots = base64.b64encode(positions).rstrip(b"=").decode("ascii")
+                slots = _ranked_slots(candidate["id_bytes"], positions, len(table))
                 if len(json.dumps([unique, slots])) < len(json.dumps([records, runs])):
                     candidate.update(records=unique, id_bytes={"ids":candidate["id_bytes"], "slots":slots})
                     return True

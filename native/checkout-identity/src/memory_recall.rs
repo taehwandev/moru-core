@@ -232,7 +232,42 @@ impl MemoryRecall {
         (seen * 8 == pool.len()).then_some(stream)
     }
 
-    // Each byte names a tuple of non-id slots in first-appearance order.
+    // Short dictionaries can use a fraction of a byte per position. Check
+    // the count against the ID stream before expanding any references.
+    fn ranked_slots(value: &Value, size: usize, limit: usize) -> Option<Vec<u8>> {
+        if let Some(text) = value.as_str() {
+            return MemoryJson::base64_bytes(text);
+        }
+        let bits: usize = match size {
+            2 => 1,
+            3..=4 => 2,
+            5..=16 => 4,
+            _ => return None,
+        };
+        let count = usize::try_from(value.get("count")?.as_u64()?).ok()?;
+        if value.as_object()?.len() != 2 || count <= size || count > limit {
+            return None;
+        }
+        let bytes = MemoryJson::base64_bytes(value.get("packed")?.as_str()?)?;
+        let used = count.checked_mul(bits)?;
+        let padding = (8 - used % 8) % 8;
+        if bytes.len() != used.checked_add(padding)? / 8
+            || *bytes.last()? & ((1u8 << padding) - 1) != 0
+        {
+            return None;
+        }
+        let mask = (1u8 << bits) - 1;
+        Some(
+            (0..count)
+                .map(|i| {
+                    let offset = i * bits;
+                    (bytes[offset / 8] >> (8 - bits - offset % 8)) & mask
+                })
+                .collect(),
+        )
+    }
+
+    // Each position names a tuple of non-id slots in first-appearance order.
     // Verify the dictionary and bound the expansion before cloning any row.
     fn restore_slot_rows(
         encoded: &Value,
@@ -249,7 +284,7 @@ impl MemoryRecall {
                 return None;
             }
         }
-        let slots = MemoryJson::base64_bytes(encoded.get("slots")?.as_str()?)?;
+        let slots = Self::ranked_slots(encoded.get("slots")?, rows.len(), limit)?;
         if slots.len() <= rows.len() || slots.len() > limit {
             return None;
         }
@@ -866,6 +901,30 @@ fn interleaved_slots_keep_distinct_links_and_reject_partial_dictionaries() {
         "records":[[0],[1]]});
     let run = |p: &Value| MemoryRecall::evaluate("recall", p);
     assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    let mut compact = query.clone();
+    compact["id_bytes"]["slots"] = json!({"count":6,"packed":"FA"});
+    assert_eq!(run(&compact), run(&query));
+    for bad in [
+        json!({"count":6,"packed":"FQ"}),
+        json!({"count":6,"packed":"FA","extra":1}),
+        json!({"count":6,"packed":"FAA"}),
+        json!({"count":7,"packed":"FA"}),
+        json!({"count":6,"packed":"AA"}),
+        json!({"count":6,"packed":"gA"}),
+        json!({"count":true,"packed":"FA"}),
+        json!({"count":u64::MAX,"packed":"FA"}),
+    ] {
+        compact["id_bytes"]["slots"] = bad;
+        assert!(run(&compact).is_none());
+    }
+    assert_eq!(
+        MemoryRecall::ranked_slots(&json!({"count":5,"packed":"G0A"}), 4, 5),
+        Some(vec![0, 1, 2, 3, 1])
+    );
+    assert_eq!(
+        MemoryRecall::ranked_slots(&json!({"count":6,"packed":"ASNE"}), 5, 6),
+        Some(vec![0, 1, 2, 3, 4, 4])
+    );
     for (path, bad) in [
         ("/id_bytes/slots", json!("AAAAAAAA")),
         ("/id_bytes/slots", json!("AQAAAAAB")),
