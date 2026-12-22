@@ -274,10 +274,64 @@ class HistoryProjectionContractTests(unittest.TestCase):
                 self.assertIsNone(NativeMemoryHistory.select("1", rows))
             probe.assert_not_called()
 
-    def test_dense_history_floor_above_budget_declines_before_probe(self):
-        # Two 18-bit links take five bytes even without a schema or header.
+    def test_reciprocal_links_restore_shuffled_forks_and_dangling_targets_within_budget(self):
+        marker = object()
+        rows = [dict(id=str(i), replaces=str(i-1), replaced_by=str(i+1),
+                     **({"body":marker} if i % 2 else {})) for i in range(160000)]
+        rows[19]["replaced_by"] = None
+        rows[47]["replaced_by"] = "lost"
+        rows[70]["replaced_by"] = "22"
+        rows[88]["replaces"] = "20"
+        random.Random(812).shuffle(rows)
+        expected = source._history_reference("1", rows)
+        self.assertEqual("47", expected[0]["id"])
+        positions = {row["id"]: i for i, row in enumerate(rows, 1)}
+        indices = [positions[row["id"]] - 1 for row in expected]
+        fields = [[i for i, key in enumerate(source._HISTORY_FIELDS) if key in row] for row in expected]
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows, 0)), \
+             patch.object(NativeProbe, "request", return_value={"indices":indices, "fields":fields}) as probe:
+            with patch.object(source, "_history_reference", side_effect=AssertionError("Python traversal")):
+                result = source._history(Path("."), "1")
+            self.assertEqual(expected, result)
+            self.assertIs(marker, result[0]["body"])
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([0, 18, 1, 1], packet["width"])
+            self.assertEqual(positions["1"], packet["record_id"])
+            data = base64.b64decode(packet["columns"], validate=True)
+            self.assertEqual(3 * len(rows), len(data))
+            forward = dict(packet["forward"])
+            dangling = {}
+            for index, row in enumerate(rows, 1):
+                cell = int.from_bytes(data[3*index-3:3*index], "big")
+                prior = cell >> 2
+                if cell & 2:
+                    self.assertNotIn(prior, forward)
+                    forward[prior] = index
+                self.assertEqual("body" in row, packet["fields"][2] in packet["schemas"][cell & 1])
+                self.assertEqual(positions.get(row["replaces"], len(rows) + 1) > len(rows), prior > len(rows))
+                if prior <= len(rows):
+                    self.assertEqual(positions[row["replaces"]], prior)
+            for index, row in enumerate(rows, 1):
+                target = row["replaced_by"]
+                actual = forward.get(index)
+                if target and target not in positions:
+                    self.assertGreater(actual, len(rows))
+                    dangling[target] = actual
+                else:
+                    self.assertEqual(positions.get(target), actual)
+            self.assertEqual(2, len(set(dangling.values())))
+            probe.return_value = {"indices":indices}
+            self.assertEqual([rows[i] for i in indices], NativeMemoryHistory.select("1", rows))
+            self.assertEqual([0, 18, 1], probe.call_args.args[2]["width"])
+            probe.return_value = {"indices":[True], "fields":[[0]]}
+            self.assertEqual(expected, source._history(Path("."), "1"))
+
+    def test_nonreciprocal_history_above_budget_declines_before_probe(self):
+        # Every forward link conflicts with the reverse direction.
         count = (1024 * 1024 * 3 // 4) // 5 + 1
-        rows = [{"id":str(i), "replaces":str(i-1), "replaced_by":str(i+1)} for i in range(count)]
+        rows = [{"id":str(i), "replaces":str(i-1), "replaced_by":str(i+2)} for i in range(count)]
         random.Random(812).shuffle(rows)
         with patch.object(NativeProbe, "request", side_effect=AssertionError("above budget")):
             self.assertIsNone(NativeMemoryHistory.select("1", rows, fields=("id",)))

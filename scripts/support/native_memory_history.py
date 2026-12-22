@@ -83,6 +83,32 @@ def _history_positions(records, packed_link):
     return positions
 
 
+def _reciprocal_history(dense, budget, records, positions, packed_link):
+    """Encode both directions of an exact link once, keeping all other forward targets."""
+    widths = dense["width"]
+    if not widths[1] or not widths[2]:
+        return None
+    widths[2] = 1
+    stride = (sum(widths) + 7) // 8
+    dense["forward"] = []
+    remaining = budget - len(json.dumps(dense)) - (4 * stride * len(records) + 2) // 3
+    if stride > 8 or remaining < 0:
+        return None
+    for index, record in enumerate(records, 1):
+        target = packed_link(record)[2]
+        if not target:
+            continue
+        slot = positions.setdefault(target, len(positions))
+        if slot <= len(records) and records[slot - 1].get("replaces") == record["id"]:
+            continue
+        entry = [index, slot]
+        remaining -= len(json.dumps(entry)) + (2 if dense["forward"] else 0)
+        if remaining < 0:
+            return None
+        dense["forward"].append(entry)
+    return stride
+
+
 def _dense_history(packet, schemas, records, packed_link, symbol_count):
     # Shuffled chains can have large deltas in every column. Preserve the
     # input order and encode each schema only once, even for interleaved rows.
@@ -138,14 +164,16 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
                     dense["positional"] = True
                     stride = (sum(widths) + 7) // 8
                     size = (4 * stride * len(records) + 2) // 3
-                    if not 1 <= stride <= 8 or not any(widths[1:3]) or size > budget:
+                    if not any(widths[1:3]) or 4 * len(records) > 3 * budget:
                         return None
                     positions = _history_positions(records, packed_link)
                     if positions is None:
                         return None
                     dense["record_id"] = positions.setdefault(packet["record_id"], len(positions))
-                    if size + len(json.dumps(dense)) > budget:
-                        return None
+                    if stride > 8 or size + len(json.dumps(dense)) > budget:
+                        stride = _reciprocal_history(dense, budget, records, positions, packed_link)
+                        if stride is None:
+                            return None
     if schemas:
         dense["schemas"] = entries
     encode = "".join(f"{{{i}:0{n}x}}" for i, n in enumerate(widths) if n).format
@@ -155,6 +183,10 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
         row = packed_link(record)
         if positions is not None:
             row = [0, *(positions.setdefault(link, len(positions)) for link in row[1:])]
+            if "forward" in dense:
+                prior = row[1]
+                row[2] = int(0 < prior <= len(records) and
+                             records[prior - 1].get("replaced_by") == record["id"])
         if schemas:
             reference = packet["records"][index][3]
             row.append(table[reference if type(reference) is int else index])
