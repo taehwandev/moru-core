@@ -7,6 +7,8 @@ use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "marketing_campaigns.rs"]
+mod campaigns;
 #[path = "marketing_funnel_rates.rs"]
 mod funnel_rates;
 #[path = "marketing_numbers.rs"]
@@ -560,8 +562,12 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
         return Some(json!({"selected":selected}));
     }
     let [tier, lang] = keyword_tags(payload.get("filters")?)?;
-    if let Some(catalog) = payload.get("catalog") {
-        if catalog.as_u64()? != 1 || payload.get("tags").is_some() {
+    let campaign = payload.get("campaign");
+    if payload.get("catalog").is_some() || campaign.is_some() {
+        if payload.get("tags").is_some()
+            || (campaign.is_none() && payload.get("catalog")?.as_u64()? != 1)
+            || (campaign.is_some() && payload.get("catalog").is_some())
+        {
             return None;
         }
         let mut selected = Vec::new();
@@ -577,6 +583,9 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
                     selected.push(2 * i + j);
                 }
             }
+        }
+        if let Some(keys) = campaign {
+            return Some(json!({"selected":selected, "order":campaigns::merge(keys)?}));
         }
         return Some(json!({"selected": selected}));
     }
