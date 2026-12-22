@@ -403,10 +403,14 @@ def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_
         if batch is not None:
             request['batch'] = batch
         operation = 'verification-receipt-selection' if admitted_newest else 'verification-coverage'
+        if admitted_newest:
+            request['include_terminals'] = True
         result = NativeProbe.request('--completion-probe', operation, _coverage_payload(request))
-        if isinstance(result, dict) and (set(result) == {'coverage'}
-                or batch is not None and set(result) == {'coverage', 'batch'}):
-            newest = (fact for _, fact in _newest_first(enumerate(facts))) if admitted_newest else reversed(facts)
+        keys = {'coverage', 'terminals'} if admitted_newest else {'coverage'}
+        if batch is not None:
+            keys.add('batch')
+        if isinstance(result, dict) and 'coverage' in result and set(result) <= keys:
+            newest = _selection_history(facts, result) if admitted_newest else reversed(facts)
             covered = _bound_coverage(result['coverage'], newest, selectors, test_directory)
             if covered is not None:
                 return covered, result.get('batch')
@@ -524,6 +528,7 @@ def _timeline(rows, preflight, reuse, *, live, target=None):
     facts = _admitted_facts(rows, preflight, reuse, live=live)
     if facts and NativeProbe.available():
         payload = _timeline_payload(facts, target)
+        payload['include_terminals'] = True
         result = NativeProbe.request('--completion-probe', 'verification-receipt-timeline', payload)
         if target is not None and type(result) is dict and set(result) == {'invalidated_by'}:
             pos = result['invalidated_by']
@@ -537,7 +542,10 @@ def _timeline(rows, preflight, reuse, *, live, target=None):
         if (isinstance(positions, list)
                 and all(type(pos) is int and 0 <= pos < len(facts) for pos in positions)
                 and positions == sorted(set(positions), reverse=True)):
-            if (len(positions) == len(facts) and not any(f and f['pending'] for _, f in facts)
+            if _closed_starts([row for _, row in facts], result):
+                if positions == [pos for pos in reversed(range(len(facts))) if not facts[pos][1]['pending']]:
+                    return (facts[pos] for pos in positions)
+            elif (len(positions) == len(facts) and not any(f and f['pending'] for _, f in facts)
                     or [facts[pos] for pos in positions] == list(_pair_timeline(facts))):
                 return (facts[pos] for pos in positions)
     return _pair_timeline(facts)
@@ -575,14 +583,44 @@ def _coverage_verdict(covered, selectors):
             'execution_ids': list(dict.fromkeys(covered.values()))}
 
 
+def _closed_starts(rows, result):
+    """Check each dropped start against a newer terminal without rebuilding the pairing index."""
+    terminals = result.get('terminals')
+    if type(terminals) is not list:
+        return False
+    cursor = 0
+    for position, row in enumerate(rows):
+        if row is None:
+            return False  # Preserve invalidations through reference pairing.
+        if not row['pending']:
+            continue
+        slot = terminals[cursor] if cursor < len(terminals) else None
+        if type(slot) is not int or not 0 <= slot < position:
+            return False
+        terminal = rows[slot]
+        if terminal['pending'] or any(terminal[k] != row[k] for k in (
+                'id', 'inputs_sha256', 'test_directory', 'pattern')):
+            return False
+        cursor += 1
+    return cursor == len(terminals)
+
+
+def _selection_history(rows, result):
+    if _closed_starts(rows, result):
+        return (row for row in rows if not row['pending'])
+    return (fact for _, fact in _newest_first(enumerate(rows)))
+
+
 def _selection_verdict(facts, selectors, directory):
     """Pair and fold the admitted ledger in one request, without rereading live inputs."""
     if facts and NativeProbe.available():
+        rows = [fact for _, fact in facts]
         result = NativeProbe.request('--completion-probe', 'verification-receipt-selection', _coverage_payload({
-            'include_verdict': True, 'facts': [fact for _, fact in facts], 'selectors': selectors, 'test_directory': directory,
+            'include_verdict': True, 'include_terminals': True, 'facts': rows,
+            'selectors': selectors, 'test_directory': directory,
         }))
-        if isinstance(result, dict) and set(result) in ({'coverage'}, {'coverage', 'verdict'}):
-            paired = (fact for _, fact in _newest_first(facts))
+        if isinstance(result, dict) and 'coverage' in result and set(result) <= {'coverage', 'verdict', 'terminals'}:
+            paired = _selection_history(rows, result)
             covered = _bound_coverage(result['coverage'], paired, selectors, directory)
             if covered is not None:
                 expected = _coverage_verdict(covered, selectors)

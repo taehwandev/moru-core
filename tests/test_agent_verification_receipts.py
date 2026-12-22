@@ -584,6 +584,60 @@ class ExecutionReceiptTests(unittest.TestCase):
                 check(payload.get('facts', payload.get('indexed_facts')))
         self.assertTrue(all('pattern' in row and 'pattern_from' not in row for row in facts))
 
+    def test_history_keeps_partial_failure_and_rejects_omitted_terminal(self):
+        import agent_verification_receipts as receipts
+        f = self.fixture()
+        label = 'test_sample.Case.test_ok'
+        self.assertEqual(0, f.run([label]))
+        self.assertEqual(1, f.run([label, 'test_sample.Case.test_missing']))
+        reader = ExecutionReceipts(f.project)
+        with patch.object(receipts.NativeProbe, 'available', return_value=False):
+            expected = reader.history(f.path)
+            rows = reader.history(f.path, admitted_newest=True)
+        self.assertEqual([True, False], [row['successful'] for row in expected])
+        self.assertIn(label, expected[1]['passed_ids'])
+        self.assertTrue(expected[1]['failed_ids'])
+        with patch.object(receipts, 'NativeProbe') as native, \
+                patch.object(receipts, '_newest_first', wraps=receipts._newest_first) as local:
+            native.available.return_value = True
+            native.request.return_value = {'positions': [2, 0], 'terminals': [0, 2]}
+            self.assertEqual(expected, reader.history(f.path))
+            local.assert_not_called()
+            # The precise failure concerns only the missing method. The earlier
+            # pass remains authoritative, never the partially passing retry.
+            earlier = expected[0]['id']
+            native.request.return_value = {'coverage': [[label, earlier]], 'terminals': [0, 2]}
+            self.assertEqual(({label: earlier}, None), receipts.covered_execution_plan(
+                rows, [label], expected[0]['test_directory'], {}, admitted_newest=True))
+            local.assert_not_called()
+            native.request.return_value = {'positions': [2], 'terminals': [0, 2]}
+            self.assertEqual(expected, reader.history(f.path))
+            local.assert_called_once()
+
+    def test_repeated_selection_binds_terminal_witnesses_without_python_pairing(self):
+        import agent_verification_receipts as receipts
+        f = self.fixture()
+        label = 'test_sample.Case.test_ok'
+        for _ in range(2):
+            self.assertEqual(0, f.run([label]))
+        reader = ExecutionReceipts(f.project)
+        request = dict(selectors=[label, label], test_directory='tests')
+        with patch.object(receipts.NativeProbe, 'available', return_value=False):
+            expected = reader.inspect_selection(f.path, **request)
+            facts = reader.history(f.path, admitted_newest=True)
+        self.assertEqual([False, True, False, True], [row['pending'] for row in facts])
+        self.assertEqual([facts[0]['id']], expected['execution_ids'])
+        valid = [0, 2]
+        for terminals in (valid, [0, 0], [0], [False, 2], [2, 0], [0, 1], None):
+            reply = {'coverage': [[label, facts[0]['id']]], 'verdict': expected, 'terminals': terminals}
+            with self.subTest(terminals=terminals), patch.object(receipts, 'NativeProbe') as native, \
+                    patch.object(receipts, '_newest_first', wraps=receipts._newest_first) as local:
+                native.available.return_value = True
+                native.request.return_value = reply
+                self.assertEqual(expected, reader.inspect_selection(f.path, **request))
+                self.assertEqual(local.called, terminals is not valid)
+                self.assertTrue(native.request.call_args.args[2]['include_terminals'])
+
     def test_selection_pairs_and_covers_in_one_probe_after_admission(self):
         from agent_verification_receipts import NativeProbe, _local_coverage
         f = self.fixture()
