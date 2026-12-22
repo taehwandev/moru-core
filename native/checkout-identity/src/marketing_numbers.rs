@@ -299,6 +299,34 @@ mod tests {
     }
 
     #[test]
+    fn numeric_bodies_between_variable_ends_use_existing_field_plans() {
+        let op = "marketing-copy-claims";
+        let templates = json!([
+            ["100"],
+            ["١,٢٣٤", "1.2.3", "7"],
+            ["500"],
+            ["101", "801"],
+            ["501"]
+        ]);
+        let mut input = json!({"version":7,"verified":["١٢٣٤","1.2",null],
+            "claims":{"templates":templates,"order":[0,1,2,3,1,4]},
+            "fields":[[1,1,-1,-1,-1,-1,-1,-1],[1,0,-1,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe(op, &input).unwrap(),
+            json!({
+                "issues":[0,2],"widths":[[3],[5,3,1,1],[3],[3,3],[3]],
+                "rejected":[[0],[2,3],[0],[0,1],[0]],"rejected_fields":[[0,1,2],[3,1,4]]
+            })
+        );
+        // Six references and nine segmented tokens, even though only eight
+        // raw runs were transmitted.
+        input["verified"] = json!(vec!["7"; 4337]);
+        assert!(probe(op, &input).is_some());
+        input["verified"] = json!(vec!["7"; 4338]);
+        assert!(probe(op, &input).is_none());
+    }
+
+    #[test]
     fn field_rejections_preserve_order_repeats_and_distinct_variant_masks() {
         let op = "marketing-copy-claims";
         let mut data = json!({"version":7,"verified":["١٢٣٤"],

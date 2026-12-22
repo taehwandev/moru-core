@@ -1249,6 +1249,59 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(check(variants, ledger + ["5"] * 3289), expected)
             send.assert_not_called()
 
+    def test_shared_body_keeps_numeric_runs_between_distinct_ends_in_one_ledger(self):
+        body = ["١,٢٣٤", "1.2.3", "7"] * 12
+        ledger = ["١٢٣٤", "1.2", "not numeric"]
+        for align_right in (False, True):
+            variants, templates, order = [], [], []
+            for i in range(128):
+                start, end = [str(100 + i)], [str(500 + i)]
+                if i % 2:
+                    (start if align_right else end).append(str(800 + i))
+                variants.append(dict(headline="private " + " ".join(start + body + end),
+                                     cta="Try" if i != 4 else "", meta=i))
+                order.extend([len(templates), 1, len(templates) + 1 + (i == 0)])
+                templates.append(start)
+                if i == 0:
+                    templates.append(body)
+                templates.append(end)
+            expected = [self.mod._local_copy_variant(row, ledger) for row in variants]
+            widths = [[len(n) for n in row] for row in templates]
+            widths[1] = [5, 3, 1, 1] * 12
+            rejected = [list(range(len(row))) for row in templates]
+            rejected[1] = [i for i in range(48) if i % 4 >= 2]
+            plan = [order[i:i + 3] for i in range(0, len(order), 3)]
+            good = dict(issues=[2 if i == 4 else 0 for i in range(128)], widths=widths,
+                        rejected=rejected, rejected_fields=plan)
+            for reply in (good, dict(good, widths=[widths[0], [5, 1, 3, 1] * 12, *widths[2:]]),
+                          dict(good, rejected=[rejected[0], [], *rejected[2:]]),
+                          dict(good, rejected_fields=[plan[0][::-1], *plan[1:]]), None):
+                with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send, \
+                     patch.object(self.mod, "_local_copy_variant", wraps=self.mod._local_copy_variant) as local:
+                    result = self.mod._validate_copy_batch(variants, ledger)
+                    self.assertEqual(result, expected)
+                    self.assertEqual(local.call_count, 0 if reply is good else 128)
+                    self.assertIs(result[4]["variant"], variants[4])
+                    self.assertIsNot(result[4]["issues"], result[5]["issues"])
+                    send.assert_called_once()
+                    packet = send.call_args.args[-1]
+                    self.assertEqual(packet["version"], 7)
+                    self.assertEqual(packet["claims"], dict(templates=templates, order=order))
+                    self.assertNotIn("private", str(packet))
+                    self.assertNotIn("not numeric", str(packet))
+
+    def test_shared_body_charges_references_and_all_three_parts(self):
+        variants = [dict(headline=f"{100+i} " + "7 " * 36 + str(500+i), cta="Try") for i in range(128)]
+        # 3840 slots, 384 references, 256 distinct ends and 36 shared claims.
+        ledger = ["7"] * 3164
+        expected = [self.mod._local_copy_variant(row, ledger) for row in variants]
+        with patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
+            self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
+            send.assert_called_once()
+            send.reset_mock()
+            self.assertEqual(self.mod._validate_copy_batch(variants, ledger + ["7"]), expected)
+            send.assert_not_called()
+
     def test_common_numeric_edges_keep_distinct_messages_and_repeated_rejections(self):
         repeated = ["١,٢٣٤", "7", "7"] * 12
         allowed = ["١٢٣٤", "5"]

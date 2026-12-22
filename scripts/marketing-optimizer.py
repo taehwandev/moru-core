@@ -481,6 +481,34 @@ def _claim_parts(rows, slots):
     return {"parts": parts}
 
 
+def _shared_interior(rows, slots):
+    """Reuse the three ordered field slots for a common body between varying runs."""
+    if len(rows) < 2 or slots <= 3 * len(rows):
+        return None
+    # A variant can add a number on either side. Scan both alignments once,
+    # splitting only between runs so punctuation remains a Rust decision.
+    shortest = min(map(len, rows))
+    best = start = 0
+    from_end = False
+    for reverse in (False, True):
+        length = 0
+        for offset in range(1, shortest - 1):
+            index = -offset - 1 if reverse else offset
+            if all(row[index] == rows[0][index] for row in rows):
+                length += 1
+                if length > best:
+                    best, start, from_end = length, offset + 1 - length, reverse
+            else:
+                length = 0
+    if not best:
+        return None
+    parts = []
+    for row in rows:
+        left = len(row) - start - best if from_end else start
+        parts.extend((row[:left], row[left:left + best], row[left + best:]))
+    return _shared_claims(parts, slots, by_field=True)
+
+
 def _field_rejections(plan, order, rejected):
     if type(plan) is not list or len(plan) * 3 != len(order):
         return False
@@ -538,8 +566,11 @@ def _validate_copy_batch(variants, allowed_numbers):
             if shared is None:
                 shared = _claim_parts(claims, slots)
                 if shared is None:
-                    return [_local_copy_variant(v, allowed_numbers) for v in variants]
+                    shared = _shared_interior(claims, slots)
+                    if shared is None:
+                        return [_local_copy_variant(v, allowed_numbers) for v in variants]
                 by_field = True
+            if "parts" in shared:
                 slots -= 2 * len(fields)
                 claims = shared["parts"]
                 order = [slot for i in range(len(fields)) for slot in (0, i + 1, len(claims) - 1)]
