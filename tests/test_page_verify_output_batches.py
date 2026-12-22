@@ -8,6 +8,61 @@ import agy_hook_verify as hook
 
 
 class PageOutputBatchTests(unittest.TestCase):
+    def test_dense_blocked_round_joins_floor_basic_and_observer_without_sending_point_text(self):
+        pointer = "input-reaches-controls"
+        items = [dict(id=pointer, claim="first"), dict(id="loads-clean", claim="private"),
+                 dict(id=pointer, claim="last"), dict(id="other", claim="private")] * 1024
+        point = dict(x=-1, y=2, by="private", text="\0{}\n한", reaches=False, invisible=True)
+        template = "mobile primary: input at (\0,\0) for the main action lands on invisible <\0> \0"
+        for mode, count in (("basic", 257), ("floor", 16384), ("observer", 512)):
+            evidence = {"steps": [{"label": "last"}], "consoleErrors": ["error"],
+                        "mobileInputProbes": {"primary": [point] * count}}
+            if mode == "observer":
+                evidence["observerError"] = "lost"
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                if mode == "floor":
+                    expected = verify._judged_floor(items, evidence)
+                else:
+                    failing = verify.floor_results(items, evidence)
+                    expected = verify.finalize(verify.basic_results(items, evidence, failing), evidence)
+            self.assertEqual(expected[0]["claim"], "first" if mode == "observer" else "last")
+            self.assertEqual(len(expected[0]["reason"]), 400)
+            rows = [{k: v for k, v in expected[i].items() if k != "claim"} for i in (0, 1, 3)]
+            rows[0]["reason"] = "\0"
+            report = {"count": count, "prefix": [[3, i, template] for i in range(6)]}
+            good = dict(rows=rows, report=report)
+            run = verify._judged_floor if mode == "floor" else verify.native_basic_round
+            for reply in (good, dict(good, report=dict(report, count=True)), dict(good, report=dict(report, prefix=[])),
+                          dict(good, rows=[dict(rows[0], reason="forged"), *rows[1:]]),
+                          dict(good, rows=[dict(rows[0], verdict="pass"), *rows[1:]]),
+                          dict(good, rows=rows[:-1]), dict(good, rows=[None]), None):
+                def respond(_, operation, packet):
+                    if operation == "page-verify-output" and "report" in packet:
+                        return reply
+                with patch.object(verify.NativeProbe, "request", side_effect=respond) as send:
+                    actual = run(items, evidence)
+                    packet = send.call_args_list[0].args[-1]
+                    self.assertEqual(packet["mode"], mode)
+                    self.assertEqual(packet["report"], ["", "", "", "2" * count, "", ""])
+                    self.assertNotIn("private", str(packet))
+                    self.assertEqual(send.call_count == 1, reply is good)
+                    self.assertEqual(actual, expected if mode == "floor" or reply is good else None)
+            evidence["mobileInputProbes"]["primary"][-1] = dict(reaches=False, invisible=True)
+            with patch.object(verify.NativeProbe, "request", return_value=good), self.assertRaises(KeyError):
+                run(items, evidence)
+
+    def test_dense_blocked_floor_declines_unprojectable_capture_before_export(self):
+        points = [dict(x=1, y=2, reaches=False, invisible=True)] * 257
+        items = [{"id": "input-reaches-controls"}]
+        evidence = {"inputProbes": {"primary": points},
+                    "steps": [{"text": ["private frame"]}, {"text": "new"}]}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._judged_floor(items, evidence)
+        with patch.object(verify.NativeProbe, "request", return_value=None) as send:
+            self.assertEqual(verify._judged_floor(items, evidence), expected)
+            self.assertIsNone(verify.native_basic_round(items, evidence))
+            self.assertNotIn("private frame", str(send.call_args_list))
+
     def test_large_disclosure_selects_original_indices_and_binds_missing_fields(self):
         hidden = {"id": "hidden", "verdict": "pass", "basis": "unverified", "claim": "private"}
         other = dict(hidden, verdict="fail", basis="unchecked")

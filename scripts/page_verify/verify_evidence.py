@@ -358,7 +358,7 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
     last = {item["id"]: item for item in items}
     roles = _round_roles(items)
     keys = [{"id": key} for key in dict.fromkeys(roles.values())]
-    masks = _clear_pointer_masks(evidence)
+    masks, capture = _round_masks(evidence, keys)
     blockers = [] if masks else _verdict_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     if error:
@@ -368,11 +368,14 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
             return None
         prefix = "unverified: observer failed: "
         visible = error[:400 - len(prefix)]
-        rows = native_rows("page-verify-output", {
+        packet = {
             "mode": "observer", "items": keys, "observer_error": visible,
-            **({"groups": masks} if masks else {}),
             "probed": probed, "invisible_blockers": _visible_blockers(blockers),
-        })
+        }
+        if capture:
+            rows, blockers = _blocked_round(packet, masks, capture, evidence)
+        else:
+            rows = native_rows("page-verify-output", {**packet, **({"groups": masks} if masks else {})})
         for row in rows or []:
             if row.get("id") == "input-reaches-controls":
                 basis = "contradicted" if blockers else None if probed else "unverified"
@@ -382,10 +385,12 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
                 return None
     else:
         payload = _floor_payload(keys, evidence, steps, errors, blockers)
-        if len(steps) > 1024 and payload["steps"] is steps:
+        if len(steps) > 1 and payload["steps"] is steps:
             return None
         payload.update(observer_error=error, probed=probed)
-        if masks:
+        if capture:
+            rows, blockers = _blocked_round({"mode": "basic", "floor": payload}, masks, capture, evidence)
+        elif masks:
             rows = native_rows("page-verify-output", {"mode": "basic", "groups": masks, "floor": payload})
         else:
             rows = native_rows("page-verify-basic-round", payload)
@@ -529,9 +534,38 @@ def _pointer_masks(groups):
                     for p in entries) for _, _, entries in groups]
 
 
-def _clear_pointer_masks(evidence):
-    masks = _capture_masks(_pointer_groups(evidence))
-    return None if masks and any("2" in group for group in masks) else masks
+def _round_masks(evidence, keys):
+    groups = _pointer_groups(evidence)
+    masks = _capture_masks(groups)
+    if not masks or not any("2" in group for group in masks):
+        return masks, None
+    if (sum(map(len, masks)) > 256 and any(item["id"] == "input-reaches-controls" for item in keys)
+            and _safe_blocker_fields(groups)):
+        return masks, groups
+    return None, None
+
+
+def _blocked_round(packet, masks, capture, evidence):
+    """Bind the pointer slot only after the complete round and report agree."""
+    reply = NativeProbe.request("--completion-probe", "page-verify-output", {**packet, "report": masks})
+    floor = packet.get("floor", packet)
+    if type(reply) is dict and set(reply) == {"rows", "report"}:
+        lines = _bind_blocker_prefix(capture, masks, reply["report"])
+        rows = reply["rows"]
+        items = floor["items"]
+        if (lines and type(rows) is list and len(rows) == len(items)
+                and all(type(row) is dict and row.get("id") == item["id"] for row, item in zip(rows, items))):
+            index = next(i for i, item in enumerate(items) if item["id"] == "input-reaches-controls")
+            if rows[index] == dict(id="input-reaches-controls", verdict="fail", basis="contradicted", reason="\0"):
+                restored = rows.copy()
+                restored[index] = dict(rows[index], reason="; ".join(lines)[:400])
+                return restored, lines
+    # Older probes cannot return both results. Preserve the two-request path.
+    blockers = _verdict_blockers(evidence)
+    legacy = dict(floor, invisible_blockers=_visible_blockers(blockers))
+    if packet["mode"] == "basic":
+        return native_rows("page-verify-basic-round", legacy), blockers
+    return native_rows("page-verify-output", legacy if packet is floor else dict(packet, floor=legacy)), blockers
 
 
 def _capture_masks(groups):

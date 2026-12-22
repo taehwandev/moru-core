@@ -13,6 +13,41 @@ mod verdict_groups;
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     let mut fields = payload.as_object()?.len();
+    let mut blocked;
+    let mut occlusion = None;
+    let payload =
+        if matches!(mode, "basic" | "floor" | "observer") && payload.get("report").is_some() {
+            let report = offline(
+                "page-verify-pointer-occlusion",
+                &json!({"report":payload.get("report")?}),
+            )?;
+            if report.get("count")?.as_u64()? == 0 || payload.get("groups").is_some() {
+                return None;
+            }
+            blocked = payload.clone();
+            let floor = if mode == "observer" {
+                &mut blocked
+            } else {
+                blocked.get_mut("floor")?
+            };
+            if !floor
+                .get("items")?
+                .as_array()?
+                .iter()
+                .any(|item| item["id"] == "input-reaches-controls")
+                || !floor.get("invisible_blockers")?.as_array()?.is_empty()
+            {
+                return None;
+            }
+            // A private slot drives the existing failure and skip rules. The
+            // caller binds the corresponding local text after validating both.
+            floor["invisible_blockers"] = json!(["\0"]);
+            fields -= 1;
+            occlusion = Some(report);
+            &blocked
+        } else {
+            payload
+        };
     if let Some(groups) = payload.get("groups") {
         // An occlusion needs a local description. Never settle a clear
         // round when any of the six groups contains a blocked point.
@@ -38,8 +73,8 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         }
         fields -= 1;
     }
-    match (mode, fields) {
-        ("basic", 2) if payload.get("groups").is_some() => {
+    let mut result = match (mode, fields) {
+        ("basic", 2) if payload.get("groups").is_some() || occlusion.is_some() => {
             offline("page-verify-basic-round", payload.get("floor")?)
         }
         ("floor", 3) => floor_round(payload),
@@ -130,7 +165,11 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             report(rows, mode)
         }
         _ => None,
+    }?;
+    if let Some(report) = occlusion {
+        result["report"] = report;
     }
+    Some(result)
 }
 
 fn slotted_round(effects: &[Value]) -> Option<Value> {
@@ -463,6 +502,52 @@ mod tests {
         payload["groups"][4] = json!("");
         payload["invisible_blockers"] = json!(["conflict"]);
         assert!(probe(&payload).is_none());
+    }
+
+    #[test]
+    fn occluded_rounds_settle_the_report_before_skip_and_observer_normalization() {
+        let items = json!([{"id":"input-reaches-controls"},{"id":"other"}]);
+        let report = json!(["", "", "", "2".repeat(16384), "", ""]);
+        let floor = json!({"items":items,"steps":[],"first_console_error":null,
+            "invisible_blockers":[],"has_primary_action":false,"has_secondary_controls":false});
+        let mut basic = floor.clone();
+        basic["probed"] = json!(false);
+        basic["observer_error"] = Value::Null;
+        for (mut packet, basis) in [
+            (
+                json!({"mode":"floor","floor":floor,"probed":false,"report":report}),
+                json!("unchecked"),
+            ),
+            (
+                json!({"mode":"basic","floor":basic,"report":report}),
+                Value::Null,
+            ),
+            (
+                json!({"mode":"observer","items":items,"probed":false,"observer_error":"lost",
+                "invisible_blockers":[],"report":report}),
+                json!("unverified"),
+            ),
+        ] {
+            let result = probe(&packet).unwrap();
+            assert_eq!(result["report"]["count"], 16384);
+            assert_eq!(
+                result["rows"][0],
+                json!({"id":"input-reaches-controls",
+                "verdict":"fail","basis":"contradicted","reason":"\0"})
+            );
+            assert_eq!(result["rows"][1]["basis"], basis);
+            for bad in [
+                json!(["1", "", "", "", "", ""]),
+                json!(["x", "", "", "", "", ""]),
+                json!([]),
+            ] {
+                packet["report"] = bad;
+                assert!(probe(&packet).is_none());
+            }
+            packet["report"] = report.clone();
+            packet["groups"] = json!(["1", "", "", "", "", ""]);
+            assert!(probe(&packet).is_none());
+        }
     }
 
     #[test]

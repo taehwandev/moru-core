@@ -39,7 +39,7 @@ from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ens
 from verify_evidence import (  # noqa: E402,F401
     _floor_failure_ids, _floor_payload, _floor_reference, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
     native_finalized, native_rows, native_verdict_fields, observe, observe_mobile, observe_with_mobile,
-    project_fingerprint, settle_input_items, _round_roles, _clear_pointer_masks, _verdict_blockers,
+    project_fingerprint, settle_input_items, _round_roles, _round_masks, _blocked_round, _verdict_blockers,
     _capture_masks, _pointer_groups)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
@@ -493,19 +493,26 @@ def _judged_floor(items, evidence):
     steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
     if (0 < len(items) <= 4096 and type(steps) is list and len(steps) <= 4096
             and type(errors) is list and NativeProbe.available()):
-        masks = _clear_pointer_masks(evidence)
-        blockers = [] if masks else _verdict_blockers(evidence)
         if not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items):
+            blockers = _verdict_blockers(evidence)
             failing = _floor_reference(items, evidence, steps, errors, blockers)
             return _skipped_round(items, failing, evidence) if failing else []
         roles = _round_roles(items)
         keys = [{"id": key} for key in dict.fromkeys(roles.values())]
+        masks, capture = _round_masks(evidence, keys)
+        blockers = [] if masks else _verdict_blockers(evidence)
         payload = _floor_payload(keys, evidence, steps, errors, blockers)
-        failures = _floor_failure_ids(payload, steps, errors, blockers)
-        rows = native_rows("page-verify-output", {
-            "mode": "floor", "probed": bool(evidence.get("inputProbes")),
-            "floor": payload, **({"groups": masks} if masks else {}),
-        }) if failures is not None else None
+        packet = {"mode": "floor", "probed": bool(evidence.get("inputProbes")), "floor": payload}
+        failures = _floor_failure_ids(payload, steps, errors, capture or blockers)
+        if capture and failures is None:
+            blockers = _verdict_blockers(evidence)
+            rows = None
+        elif capture:
+            rows, blockers = _blocked_round(packet, masks, capture, evidence)
+        else:
+            if masks:
+                packet["groups"] = masks
+            rows = native_rows("page-verify-output", packet) if failures is not None else None
         if rows == [] and not failures:
             return []
         failing = [item for item in items if item["id"] in failures] if failures else []
