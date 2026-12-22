@@ -42,12 +42,16 @@ fn integer_coercion_preserves_python_unicode_and_separators() {
         ("\u{85}-2\u{85}", -2),
         ("-0", 0),
     ] {
-        assert_eq!(OverheadCli::integer(text), Some(Ok(expected)));
+        assert_eq!(OverheadCli::integer(text, false), Some(Ok(expected)));
     }
     for text in ["", "_1", "1_", "1__2", "+ 1", "1.0", "\u{1c}1", "²"] {
-        assert_eq!(OverheadCli::integer(text), Some(Err(())), "{text:?}");
+        assert_eq!(OverheadCli::integer(text, false), Some(Err(())), "{text:?}");
     }
-    assert_eq!(OverheadCli::integer("9223372036854775808"), None);
+    assert_eq!(OverheadCli::integer("9223372036854775808", false), None);
+    assert_eq!(
+        OverheadCli::integer("9223372036854775808", true),
+        Some(Ok(i64::MAX))
+    );
 }
 #[test]
 fn ambiguous_names_and_negative_numbers_match_builder_profile() {

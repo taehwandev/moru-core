@@ -125,7 +125,7 @@ fn report_runs_restore_each_active_id_before_reinserting_retired_positions() {
 #[test]
 fn binary_links_preserve_zero_parent_across_separate_index_spaces() {
     // 2 replaces 0, then 0 with no link.
-    let ids = json!("AQAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAA");
+    let ids = json!("AQAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAA");
     let mut packet = plan_payload(json!([[0, 0, 1], "retired", [1, 0, 1]]));
     packet["packed"] = json!(true);
     packet["id_bytes"] = ids;
@@ -491,7 +491,11 @@ fn fragments_preserve_ordered_sources_across_punctuation_whitespace_and_case() {
         ("/review/render_days", json!(14)),
     ] {
         let mut bad = input.clone();
-        *bad.pointer_mut(pointer).unwrap() = value;
+        if pointer == "/review/render_days" {
+            bad["review"]["render_days"] = value;
+        } else {
+            *bad.pointer_mut(pointer).unwrap() = value;
+        }
         assert!(evaluate(&bad).is_none(), "{pointer}");
     }
 }

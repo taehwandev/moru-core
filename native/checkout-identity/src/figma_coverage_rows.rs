@@ -307,7 +307,7 @@ mod tests {
         let max = json!(["coverage-rows", {"icon-coverage":"22".repeat(32000)}]);
         assert_eq!(
             compute(&max.to_string()).as_deref(),
-            Some("[32000,32000,32000]")
+            Some("[32000, 32000, 32000]")
         );
         for bad in [
             json!({"component-coverage":{"usage":[1],"states":"22"}}),
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(counts["implementation-coverage"], json!([1, 1]));
         assert_eq!(counts["layout-coverage"], json!([0, 1, 1, 0, 1, 1, 1, 1]));
         let single = r#"["coverage-rows",{"component-coverage":[[4,[]],[-2,{}]]}]"#;
-        assert_eq!(compute(single).as_deref(), Some("[2,0]"));
+        assert_eq!(compute(single).as_deref(), Some("[2, 0]"));
     }
 
     #[test]
@@ -373,7 +373,7 @@ mod tests {
         let mixed = r#"["coverage-rows",{"icon-coverage":[[true]],"component-coverage":[[4,0]]}]"#;
         assert_eq!(
             compute(mixed).as_deref(),
-            Some(r#"[["icon-coverage",null],["component-coverage",[4,0]]]"#)
+            Some(r#"[["icon-coverage", null], ["component-coverage", [4, 0]]]"#)
         );
     }
 }

@@ -394,7 +394,8 @@ fn edges(input: &Json) -> Option<Json> {
 fn individual_named_styles_join_normalized_ids() {
     let packet = r#"{"named":[[{"style_type":"EFFECT","node_id":"2-3"}],{"2:3":{"effects":[]}}]}"#;
     let rows = styles(packet, "figma-named-effect").unwrap();
-    assert!(rows.contains(r#""nodeId":"2:3""#));
+    let parsed = PythonJson::parse(&rows).unwrap();
+    assert_eq!(parsed.as_array().unwrap()[0]["nodeId"].as_str(), Some("2:3"));
     assert_eq!(styles(packet, "figma-named-text").unwrap(), "[]");
     assert!(styles(r#"{"named":[]}"#, "figma-named-fill").is_none());
 }

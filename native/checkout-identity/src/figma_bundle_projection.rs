@@ -234,7 +234,7 @@ fn source_masks_select_normalized_first_positions_without_echoing_unchanged_ids(
     };
     assert_eq!(
         packet("1%2D2\n1:2\n\nI١-２\nh\nh", "010000", &["I١:２"]).as_deref(),
-        Some(r#"["index-flags","v--vh-",[[0,"1:2"],[3,"I١:２"]]]"#)
+        Some(r#"["index-flags", "v--vh-", [[0, "1:2"], [3, "I١:２"]]]"#)
     );
     assert!(packet("x\nx", "01", &[]).is_none());
     assert!(packet("x\n", "1", &[]).is_none());
@@ -247,8 +247,8 @@ fn source_masks_select_normalized_first_positions_without_echoing_unchanged_ids(
     let literal = serde_json::json!(["summary-index", [ids, []]]).to_string();
     assert!(literal.len() < 1024 * 1024);
     assert_eq!(
-        compute(&literal).unwrap(),
-        serde_json::json!(["index-flags", "h".repeat(30000), []]).to_string()
+        serde_json::from_str::<serde_json::Value>(&compute(&literal).unwrap()).unwrap(),
+        serde_json::json!(["index-flags", "h".repeat(30000), []])
     );
     assert!(packet(&"x\n".repeat(32000), &"1".repeat(32001), &[]).is_none());
 }
@@ -274,7 +274,7 @@ fn wide_index_filters_after_normalization_and_keeps_hidden_names() {
 fn summary_index_preserves_first_id() {
     assert_eq!(
         compute(r#"["summary-index",[["1-2","","1:2","3:4"],["1:2"]]]"#).as_deref(),
-        Some(r#"[[0,"1:2",true],[3,"3:4",false]]"#)
+        Some(r#"[[0, "1:2", true], [3, "3:4", false]]"#)
     );
     let ids = r#"["summary-index",[["I١-２","I١:２"],["I١:２"]]]"#;
     let rows: serde_json::Value = serde_json::from_str(&compute(ids).unwrap()).unwrap();

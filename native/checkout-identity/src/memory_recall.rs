@@ -936,8 +936,6 @@ fn sparse_targets_preserve_duplicate_ids_zero_and_dangling_references() {
     assert_eq!(first[0]["replaces"], "0000000000000000");
     assert!(decode(json!(""))
         .unwrap()
-        .as_array()
-        .unwrap()
         .iter()
         .all(|row| row["replaces"].is_null()));
     for bad in [

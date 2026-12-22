@@ -342,7 +342,7 @@ mod tests {
     fn unicode_batch_ids_use_full_claims_before_rendering() {
         let mut payload = json!({
             "raw_findings_b64":"WyLtlZzwn5iAYSIsIu2VnPCfmIBiIl0",
-            "claim_bytes":8,"max_findings":50,"compact":false,
+            "claim_bytes":7,"max_findings":50,"compact":false,
             "source_snapshots":{},"observations":{}
         });
         let result = normalize_batch(&payload).unwrap();

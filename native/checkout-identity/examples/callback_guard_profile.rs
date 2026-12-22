@@ -1,6 +1,8 @@
 //! Developer-only timing of the unchanged callback guard, never an admission path.
 #![allow(dead_code)]
 
+#[path = "../src/grok_offline_decisions.rs"]
+mod grok_offline_decisions;
 #[path = "../src/pretool_guard.rs"]
 mod pretool_guard;
 #[path = "../src/python_text.rs"]

@@ -747,11 +747,14 @@ mod tests {
         start.as_object_mut().unwrap().remove("pattern");
         start["pattern_from"] = json!(0);
         let pair = VerificationCoverage::paired_positions;
-        assert_eq!(pair(&[done.clone(), start.clone()]), Some(vec![0]));
+        assert_eq!(
+            pair(&[done.clone(), start.clone()]),
+            Some((vec![0], Some(vec![0])))
+        );
         for field in ["id", "inputs_sha256", "test_directory"] {
             let mut other = start.clone();
             other[field] = json!("different");
-            assert_eq!(pair(&[done.clone(), other]), Some(vec![1, 0]));
+            assert_eq!(pair(&[done.clone(), other]), Some((vec![1, 0], None)));
         }
         let mut invalid = start.clone();
         invalid["pattern"] = done["pattern"].clone();

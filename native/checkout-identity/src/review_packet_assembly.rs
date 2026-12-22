@@ -1072,7 +1072,15 @@ mod tests {
         }
         let mixed = "# a\n# b\n".repeat(1100);
         let shifted = "# b\n# a\n".repeat(1100);
-        let declined = review(&mixed, &shifted);
+        let shifted_result = review(&mixed, &shifted);
+        assert_eq!(shifted_result["change"]["definitions"], json!([0]));
+        assert_eq!(shifted_result["change"]["unindexed"], true);
+        // Invalid spans must preserve normalized rows even for a large diff.
+        let declined = normalize_lines(json!({
+            "texts":[format!("def run():\n    return 0\n{repeated}{mixed}"),
+                     format!("def run():\n    return 1\n{repeated}{shifted}")],
+            "change":{"before":"a/p","after":"b/p","definition_spans":false}
+        })).unwrap();
         assert!(declined.get("change").is_none());
         assert_eq!(declined["lines"][1][1], "    return 1");
         assert_eq!(declined["lines"][0][4097], "    # same");

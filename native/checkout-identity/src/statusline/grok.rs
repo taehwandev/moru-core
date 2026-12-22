@@ -255,9 +255,11 @@ mod tests {
         assert_eq!(line.matches("7d ").count(), 1);
         assert!(line.contains(" · 5h "));
         let bad = r#"{"fetched_at":10,"data":{"week":{"percent":"bad"}}}"#;
-        assert!(GrokStatusline::plan(bad, 3610.0, false).is_none());
+        assert_eq!(GrokStatusline::plan(bad, 3610.0, false).as_deref(), Some(""));
+        let ambiguous = bad.replace("bad", "NaN");
+        assert!(GrokStatusline::plan(&ambiguous, 3610.0, false).is_none());
         assert_eq!(
-            GrokStatusline::plan(bad, 3611.0, false).as_deref(),
+            GrokStatusline::plan(&ambiguous, 3611.0, false).as_deref(),
             Some("")
         );
     }

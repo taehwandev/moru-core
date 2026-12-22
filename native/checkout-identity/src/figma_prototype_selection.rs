@@ -112,14 +112,14 @@ fn indexed_actions_keep_explicit_and_legacy_targets_and_positions() {
     assert_eq!(rows.len(), 4);
     for (row, slot) in rows
         .iter()
-        .zip(["[0,1,1]", "[0,1,2]", "[0,2,0]", "[1,0,0]"])
+        .zip(["[0, 1, 1]", "[0, 1, 2]", "[0, 2, 0]", "[1, 0, 0]"])
     {
         let pair = row.as_array().unwrap();
         assert_eq!(Py::render(&pair[0], false, false).as_deref(), Some(slot));
         assert!(pair[1].get("rawAction").is_none());
         assert_eq!(
             pair[1]["toNodeId"].as_str(),
-            Some(if slot == "[0,1,1]" { "5:6" } else { "3:4" })
+            Some(if slot == "[0, 1, 1]" { "5:6" } else { "3:4" })
         );
     }
     let first = &rows[0].as_array().unwrap()[1];
