@@ -1,4 +1,4 @@
-//! owner: isolated seeds in review snapshot matching;
+//! owner: earliest indexed seeds with provable maximum width in review snapshot matching;
 //! allowed imports: parent block type and edge extension, standard collections;
 //! forbidden imports: structural decisions, filesystem, execution and writes;
 //! callers/tests: CompletionProcess review snapshots and DisplayChangeTests;
@@ -30,9 +30,24 @@ fn prefix(old: &[&str], new: &[&str], bounds: (usize, usize, usize, usize), bloc
     }
 }
 
-// Without a common indexed pair every nonempty seed ties at width one.
-// Choosing the earliest old row and then the earliest available new row
-// leaves a seedless left window. It can contribute only its common prefix,
+// An indexed seed cannot cross an unindexed row. Keep the upper bound
+// for each old suffix only where its first row could attain that bound.
+fn suffix_widths(old: &[&str], index: &HashMap<&str, Vec<usize>>) -> Vec<usize> {
+    let mut widths = vec![0; old.len()];
+    let (mut run, mut longest) = (0, 0);
+    for (i, line) in old.iter().enumerate().rev() {
+        run = if index.contains_key(line) { run + 1 } else { 0 };
+        longest = longest.max(run);
+        if run == longest {
+            widths[i] = run;
+        }
+    }
+    widths
+}
+
+// The earliest old row with a remaining hit must start a maximum seed.
+// Otherwise leave the entire comparison to the general matcher. After a
+// proven match the seedless left window contributes only its common prefix,
 // including popular rows excluded from the display index.
 pub(super) fn collect(
     old: &[&str],
@@ -41,12 +56,16 @@ pub(super) fn collect(
     budget: &mut usize,
 ) -> Option<Blocks> {
     // Bound the adjacency proof, monotone cursors and disjoint extensions.
-    let cost = old.len().checked_add(new.len())?.checked_mul(3)?;
-    let remaining = budget.checked_sub(cost)?;
-    if !isolated(old, new, index) {
-        return None;
-    }
-    *budget = remaining;
+    let size = old.len().checked_add(new.len())?;
+    let mut remaining = budget.checked_sub(size.checked_mul(3)?)?;
+    // Without a common indexed pair every nonempty seed ties at width one.
+    let widths = if isolated(old, new, index) {
+        None
+    } else {
+        remaining = remaining.checked_sub(old.len())?;
+        Some(suffix_widths(old, index))
+    };
+    let mut comparisons = size;
     let mut offsets = HashMap::new();
     let (mut left, mut right) = (0, 0);
     let mut blocks = Vec::new();
@@ -61,26 +80,78 @@ pub(super) fn collect(
         while hits.get(*cursor).is_some_and(|&j| j < right) {
             *cursor += 1;
         }
-        let Some(&j) = hits.get(*cursor) else {
+        if *cursor == hits.len() {
             continue;
+        }
+        let width = widths.as_ref().map_or(1, |bounds| bounds[i]);
+        if width == 0 {
+            return None;
+        }
+        // Earlier new starts can share just the first line. Charge each
+        // full comparison and stop before retries become quadratic.
+        let j = loop {
+            let &j = hits.get(*cursor)?;
+            if width == 1 {
+                break j;
+            }
+            comparisons = comparisons.checked_sub(width)?;
+            remaining = remaining.checked_sub(width)?;
+            if new.get(j..j + width) == Some(&old[i..i + width]) {
+                break j;
+            }
+            *cursor += 1;
         };
         let (a, b, size) = StructureMoveMatching::extend_seed(
             old,
             new,
             (left, old.len(), right, new.len()),
-            (i, j, 1),
+            (i, j, width),
         );
         prefix(old, new, (left, a, right, b), &mut blocks);
         blocks.push((a, b, size));
         (left, right) = (a + size, b + size);
     }
     prefix(old, new, (left, old.len(), right, new.len()), &mut blocks);
+    *budget = remaining;
     Some(blocks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossed_pairs_keep_each_first_full_match_and_decline_partial_prefixes() {
+        let names: Vec<_> = (0..300).map(|i| i.to_string()).collect();
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for i in 0..1200 {
+            let (a, b) = (i % 150, (i + 1) % 150);
+            old.extend([names[a].as_str(), names[a + 150].as_str(), "old"]);
+            new.extend([names[b].as_str(), names[b + 150].as_str(), "new"]);
+        }
+        let compare = super::super::super::CompletionProcess::review_snapshot_blocks;
+        assert!(compare(&old, &new, true, false).is_none());
+        let (display, exact) = compare(&old, &new, true, true).unwrap();
+        let expected = (0..1051)
+            .map(|i| (3 * i, 3 * i + 447, 2))
+            .collect::<Blocks>();
+        assert_eq!(display, expected);
+        assert_eq!(exact, Some(expected));
+
+        let new = ["p", "x", "gap", "p", "y", "gap", "x"];
+        let index = StructureMoveMatching::positions(&new);
+        let mut budget = 100;
+        assert_eq!(
+            collect(&["p", "y", "old", "x"], &new, &index, &mut budget),
+            Some(vec![(0, 3, 2), (3, 6, 1)])
+        );
+        let before = budget;
+        for old in [["x", "old", "p", "y", "old"], ["p", "p", "old", "p", "y"]] {
+            assert!(collect(&old, &new, &index, &mut budget).is_none());
+            assert_eq!(budget, before);
+        }
+    }
 
     #[test]
     fn crossing_ties_exceed_the_repeated_window_budget_but_keep_first_offsets() {

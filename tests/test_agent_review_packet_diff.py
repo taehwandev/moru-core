@@ -12,6 +12,31 @@ from support.native_probe_transport import NativeProbe
 
 
 class DisplayChangeTests(unittest.TestCase):
+    def test_crossing_pairs_keep_longest_ties_and_reject_a_truncated_suffix(self):
+        from itertools import groupby
+
+        def rows(shift, gap):
+            return [line for i in range(1200) for line in
+                    (str((i + shift) % 150), str(150 + (i + shift) % 150), gap)]
+
+        old, new = rows(0, "old"), rows(1, "new")
+        blocks = difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
+        self.assertEqual(blocks[:-1], [(3 * i, 3 * i + 447, 2) for i in range(1051)])
+        expected = list(difflib.unified_diff(old, new, "a/r.txt", "b/r.txt", lineterm=""))
+        ops = expected[:3] + [[key, len(list(run))]
+                              for key, run in groupby(expected[3:], key=lambda line: line[0])]
+        for lines in (ops, ops[:-1], None):
+            def respond(_, action, payload):
+                if action == "normalize-lines" and lines is not None:
+                    return {"lines": [old, new], "change": {"line_ops": lines}}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(difflib, "unified_diff", wraps=difflib.unified_diff) as fallback):
+                actual = packet._packet_change("r.txt", "\n".join(old), "\n".join(new))
+            self.assertEqual(actual, (new, (expected, None, [], False), False))
+            self.assertEqual(fallback.call_count, int(lines is not ops))
+
     def test_crossing_single_rows_keep_the_earliest_tie_and_recover_a_bad_tail(self):
         from itertools import groupby
 
