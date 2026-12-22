@@ -196,6 +196,42 @@ class AssemblyTests(unittest.TestCase):
             self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
             self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
 
+    def test_dense_diff_runs_keep_one_whole_file_and_recover_omissions_on_decline(self):
+        paths = [f"dense{i:02}.txt" for i in range(16)]
+        for path in paths:
+            self.write(path, path + "x" * 56000 + "\n" * 4096)
+        fixture.git(self.root, "add", *paths)
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=135000)
+        self.assertEqual([d["path"] for d in expected["diffs"]], paths[:1])
+        self.assertEqual(expected["omissions"], [
+            *[{"kind": "definition", "path": p, "reason": "unsupported_language"} for p in paths],
+            *[{"kind": "diff", "path": p, "reason": "exceeds_max_bytes"} for p in paths[1:]],
+        ])
+
+        for answer in ({"packet": expected}, None, {"packet": {"context_only": False}}):
+            def respond(_, operation, payload):
+                if operation != "assemble":
+                    return None
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                table = payload["line_pool"]
+                diffs = payload["bounded_groups"]["diffs"]
+                self.assertEqual([d["path"] for d in diffs], paths)
+                for diff in diffs:
+                    self.assertEqual(diff["lines"][4:], [[table.index("+"), 4095]])
+                flat = [diff["lines"][:4] + [table.index("+")] * 4095 for diff in diffs]
+                self.assertGreater(len(json.dumps([table, flat])), 1024 * 1024)
+                self.assertEqual([table[i] for i in flat[0]], expected["diffs"][0]["lines"])
+                return answer
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond) as probe,
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as recover):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=135000)
+            self.assertEqual(actual, expected)
+            self.assertEqual(sum(c.args[1] == "assemble" for c in probe.call_args_list), 1)
+            self.assertEqual(recover.call_count, int(answer != {"packet": expected}))
+
     def test_unique_large_sections_keep_tiny_added_definitions_and_omit_whole_bodies(self):
         paths = ["left.py", "right.py", "app.py"]
         for path in paths[:2]:

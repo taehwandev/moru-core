@@ -1,11 +1,12 @@
 """Owner: deterministic review section packing and source deduplication.
-Allowed imports: base64, hashlib, JSON and the private native transport. Forbidden: source I/O, Git and provider execution.
+Allowed imports: base64, hashlib, itertools, JSON and the private native transport. Forbidden: source I/O, Git and provider execution.
 Callers/tests: ReviewPacket; test_agent_review_packet_assembly.
 Verification: whole sections, explicit omissions, added-source fallback.
 """
 import base64
 import hashlib
 import json
+from itertools import groupby
 from support.native_probe_transport import NativeProbe
 
 
@@ -46,6 +47,26 @@ def _compact_pool(request):
     return request
 
 
+def _compact_diff_indices(request):
+    # Repeated insertions can overflow even with a tiny line pool. Older
+    # readers require scalar indices and will decline the entire request.
+    if _fits_transport(request):
+        return request
+    for diff in request["bounded_groups"]["diffs"]:
+        indices = diff["lines"]
+        if isinstance(indices, list):
+            packed = []
+            for slot, run in groupby(indices):
+                count = sum(1 for _ in run)
+                # Three scalar indices cost more than one [index, count].
+                if count >= 3:
+                    packed.append([slot, count])
+                else:
+                    packed.extend([slot] * count)
+            diff["lines"] = packed
+    return request
+
+
 def _assembly_request(packet, groups, fixed, render_output, added_rows):
     request = {"packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output}
     if not NativeProbe.available() or _fits_transport(request):
@@ -80,7 +101,7 @@ def _assembly_request(packet, groups, fixed, render_output, added_rows):
         request[key] = result
         request["line_pool"] = list(pool)
         if bounded:
-            return _compact_pool(request)
+            return _compact_diff_indices(_compact_pool(request))
         if _fits_transport(request):
             break
         del request[key], request["line_pool"]
