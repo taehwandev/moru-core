@@ -138,13 +138,74 @@ fn summary_index(data: &Value) -> Option<Vec<Value>> {
             }
             (ids, rendered)
         }
+        [Value::String(tag), Value::String(source), Value::String(mask), extra]
+            if tag == "source-lines" && (1..=32000).contains(&mask.len()) =>
+        {
+            let mut rendered = string_set(extra)?;
+            if rendered.len() != extra.as_array()?.len()
+                || rendered.len() > mask.len()
+                || rendered
+                    .iter()
+                    .any(|key| key.is_empty() || key.contains('\n'))
+            {
+                return None;
+            }
+            let mut ids = source.split('\n');
+            for flag in mask.bytes() {
+                let raw = ids.next()?;
+                match flag {
+                    b'0' => (),
+                    b'1' if !raw.is_empty() => {
+                        rendered.insert(raw);
+                    }
+                    _ => return None,
+                }
+            }
+            if ids.next().is_some()
+                || rendered.len() > mask.len()
+                || source
+                    .split('\n')
+                    .zip(mask.bytes())
+                    .any(|(raw, flag)| rendered.contains(raw) != (flag == b'1'))
+            {
+                return None;
+            }
+            return select_ids(source.split('\n').map(Some), &rendered, true);
+        }
         _ => return None,
     };
+    // The request can fit while a literal result repeating each key with
+    // its index, escaped quotes and visibility bit exceeds the reply budget.
+    let compact = ids.iter().try_fold(0usize, |bytes, id| {
+        bytes.checked_add(id.as_str()?.len() + 20)
+    })? > 1024 * 1024;
+    select_ids(ids.iter().map(Value::as_str), &rendered, compact)
+}
+
+fn select_ids<'a>(
+    ids: impl Iterator<Item = Option<&'a str>>,
+    rendered: &HashSet<&str>,
+    compact: bool,
+) -> Option<Vec<Value>> {
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
-    for (position, id) in ids.iter().enumerate() {
-        let key = Target::offline_id(id.as_str()?)?;
-        if !key.is_empty() && seen.insert(key.clone()) {
+    let mut flags = String::new();
+    for (position, id) in ids.enumerate() {
+        let raw = id?;
+        let key = Target::offline_id(raw)?;
+        let first = !key.is_empty() && seen.insert(key.clone());
+        if compact {
+            flags.push(if !first {
+                '-'
+            } else if rendered.contains(key.as_str()) {
+                'v'
+            } else {
+                'h'
+            });
+            if key != raw {
+                rows.push(Value::Array(vec![index(position), Value::String(key)]));
+            }
+        } else if first {
             let visible = Value::Bool(rendered.contains(key.as_str()));
             rows.push(Value::Array(vec![
                 index(position),
@@ -153,7 +214,43 @@ fn summary_index(data: &Value) -> Option<Vec<Value>> {
             ]));
         }
     }
+    if compact {
+        return Some(vec![
+            string("index-flags"),
+            Value::String(flags),
+            Value::Array(rows),
+        ]);
+    }
     Some(rows)
+}
+
+#[test]
+fn source_masks_select_normalized_first_positions_without_echoing_unchanged_ids() {
+    let packet = |source: &str, mask: &str, extra: &[&str]| {
+        compute(
+            &serde_json::json!(["summary-index", ["source-lines", source, mask, extra]])
+                .to_string(),
+        )
+    };
+    assert_eq!(
+        packet("1%2D2\n1:2\n\nI١-２\nh\nh", "010000", &["I١:２"]).as_deref(),
+        Some(r#"["index-flags","v--vh-",[[0,"1:2"],[3,"I١:２"]]]"#)
+    );
+    assert!(packet("x\nx", "01", &[]).is_none());
+    assert!(packet("x\n", "1", &[]).is_none());
+    assert!(packet("x", "2", &[]).is_none());
+    assert!(packet("x", "0", &["x"]).is_none());
+    assert!(packet("x", "1", &["y"]).is_none());
+    let ids: Vec<_> = (0..30000)
+        .map(|i| format!("I123456:123456;{i}:100"))
+        .collect();
+    let literal = serde_json::json!(["summary-index", [ids, []]]).to_string();
+    assert!(literal.len() < 1024 * 1024);
+    assert_eq!(
+        compute(&literal).unwrap(),
+        serde_json::json!(["index-flags", "h".repeat(30000), []]).to_string()
+    );
+    assert!(packet(&"x\n".repeat(32000), &"1".repeat(32001), &[]).is_none());
 }
 
 #[test]

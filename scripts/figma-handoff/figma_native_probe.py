@@ -1166,7 +1166,7 @@ def _summary_index_text(payload):
         return None
     ids, rendered = payload
     if (type(ids) is not list or type(rendered) is not list
-            or not 0 < len(rendered) <= len(ids) <= 32000
+            or not 0 < len(ids) <= 32000 or len(rendered) > len(ids)
             or any(type(key) is not str for key in ids)):
         return None
     # IDs are opaque here. Rust normalizes source IDs before testing membership.
@@ -1177,7 +1177,21 @@ def _summary_index_text(payload):
         remaining -= len(key) + 1
         if remaining < 0 or "\n" in key:
             return None
-    return _summary_text(["summary-index", ["rendered-lines", ids, "\n".join(rendered)]])
+    if rendered:
+        text = _summary_text(["summary-index", ["rendered-lines", ids, "\n".join(rendered)]])
+        if text is not None:
+            return text
+    # Keep the original IDs once. Flags refer to exact raw spellings only,
+    # with normalized IDs absent from the raw column carried separately.
+    remaining = 1024 * 1024
+    for key in ids:
+        remaining -= len(key) + 1
+        if remaining < 0 or "\n" in key:
+            return None
+    keys = set(rendered)
+    mask = "".join("1" if key in keys else "0" for key in ids)
+    extra = list(keys.difference(ids))
+    return _summary_text(["summary-index", ["source-lines", "\n".join(ids), mask, extra]])
 
 
 def _indexed_prototype_sources(nodes):

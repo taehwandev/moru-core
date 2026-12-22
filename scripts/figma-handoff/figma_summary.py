@@ -191,10 +191,49 @@ def _layout_sources(documents, paths, rows, rendered):
     return (selected, names) if rendered <= names.keys() else None
 
 
+def _bind_index_flags(rows, nodes, rendered):
+    if (len(rows) != 3 or type(rows[1]) is not str or len(rows[1]) != len(nodes)
+            or type(rows[2]) is not list or len(rows[2]) > len(nodes)):
+        return None
+    changes = {}
+    previous = -1
+    for pair in rows[2]:
+        if (type(pair) is not list or len(pair) != 2 or type(pair[0]) is not int
+                or not previous < pair[0] < len(nodes) or type(pair[1]) is not str):
+            return None
+        previous = pair[0]
+        changes[previous] = pair[1]
+    selected, names = [], {}
+    for i, (node, state) in enumerate(zip(nodes, rows[1])):
+        raw = node.get("id", "")
+        if type(raw) is not str:
+            return None
+        key = changes.get(i, raw)
+        if "%" in raw or "-" in raw or raw.strip() != raw:
+            if key != normalize_node_id(raw):
+                return None
+        elif i in changes:
+            return None
+        if state == "-":
+            if key and key not in names:
+                return None
+            continue
+        if not key or key in names or state != ("v" if key in rendered else "h"):
+            return None
+        if state == "v":
+            selected.append(node)
+        names[key] = str(node.get("name", ""))
+    return selected, names
+
+
 def _summary_index(documents, rendered):
     nodes = [node for document in documents.values() for node in iter_nodes(document)]
     rows = bundle_projection("summary-index", [[node.get("id", "") for node in nodes], list(rendered)], __file__)
-    if rows:
+    if rows and rows[0] == "index-flags":
+        bound = _bind_index_flags(rows, nodes, rendered)
+        if bound is not None:
+            return bound
+    elif rows:
         selected, names = [], {}
         previous = -1
         for row in rows:
