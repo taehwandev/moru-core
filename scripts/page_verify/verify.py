@@ -616,15 +616,20 @@ def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
             rows.append(basis if compact else [basis, item_id])
     reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
     if compact:
-        if type(reply) is not dict or set(reply) != {"counts", "failing"}:
-            return None
-        indices = reply["failing"]
-        if (type(indices) is not list or any(type(i) is not int for i in indices)
-                or reply["counts"] != [rows.count(key) for key in (None, *_ROUND_BUCKETS[1:])]
-                or indices != [i for i, basis in enumerate(rows) if basis is not None]):
-            return None
-        reply = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
+        return _positional_summary(reply, rows, results)
     return _round_summary_fields(reply, len(results))
+
+
+def _positional_summary(reply, rows, results):
+    if type(reply) is not dict or set(reply) != {"counts", "failing"}:
+        return None
+    indices = reply["failing"]
+    if (type(indices) is not list or any(type(i) is not int for i in indices)
+            or reply["counts"] != [rows.count(key) for key in (None, *_ROUND_BUCKETS[1:])]
+            or indices != [i for i, basis in enumerate(rows) if basis is not None]):
+        return None
+    bound = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
+    return _round_summary_fields(bound, len(results))
 
 
 def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None:
@@ -653,10 +658,55 @@ def _table_reasons(rows):
     return rows
 
 
+def _oversized_table(rows):
+    # The renderer charges expanded UTF-8 bytes, even for shared reasons.
+    remaining = 400_000 - len(_TABLE_HEADER) - 11 * len(rows)
+    for row in rows:
+        for key in ("id", "verdict", "reason"):
+            value = row[key]
+            if len(value) > remaining:
+                return True
+            remaining -= len(value) if value.isascii() else len(value.encode("utf-8", "surrogatepass"))
+            if remaining < 0:
+                return True
+    return False
+
+
+def _slotted_round(rows):
+    effects = []
+    for row in rows:
+        if row["verdict"] == "pass":
+            effects.append(None)
+        elif row["verdict"] == "fail":
+            basis = row.get("basis", "contradicted")
+            if type(basis) is not str or basis not in _ROUND_BUCKETS[1:]:
+                return None
+            effects.append(basis)
+        else:
+            return None
+    reply = NativeProbe.request("--completion-probe", "page-verify-output", {
+        "mode": "round_slots", "rows": effects,
+    })
+    if type(reply) is not dict or set(reply) != {"table", "summary"} or type(reply["table"]) is not str:
+        return None
+    summary = _positional_summary(reply["summary"], effects, rows)
+    lines = reply["table"].split("\n")
+    if summary is None or len(lines) != len(rows) + 2 or lines[:2] != _TABLE_HEADER.split("\n"):
+        return None
+    expected = {"pass": "| \0 | pass | \0 |", "fail": "| \0 | fail | \0 |"}
+    if any(line != expected[row["verdict"]] for line, row in zip(lines[2:], rows)):
+        return None
+    # Parse only the checked template. Source strings can contain any delimiters.
+    fields = [row[key] for row in rows for key in ("id", "reason")]
+    return reply["table"].replace("\0", "{}").format(*fields), summary
+
+
 def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
     rows = native_verdict_fields(results, 4096)
     if rows is None:
         return None
+    if _oversized_table(rows):
+        return _slotted_round(rows)
     mode = "round"
     if len(rows) > 1024:
         if sum(len(value) for row in rows for value in row.values()) > 400_000:
@@ -773,6 +823,9 @@ def render(results: list[dict]) -> str:
     if type(results) is list and 0 < len(results) <= 4096 and NativeProbe.available():
         keys = ("id", "verdict", "reason")
         if all(type(row) is dict and all(type(row.get(key)) is str for key in keys) for row in results):
+            if _oversized_table(results):
+                report = _slotted_round(results)
+                return report[0] if report is not None else _local_table(results)
             native = native_projection("page-verify-result-table", _table_reasons([
                 {key: row[key] for key in keys} for row in results
             ]))
