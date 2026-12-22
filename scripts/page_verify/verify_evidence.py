@@ -332,7 +332,7 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
     roles = _round_roles(items)
     keys = [{"id": key} for key in dict.fromkeys(roles.values())]
     masks = _clear_pointer_masks(evidence)
-    blockers = [] if masks else invisible_blockers(evidence)
+    blockers = [] if masks else _verdict_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     if error:
         if (not all(type(step) is dict for step in steps)
@@ -404,7 +404,7 @@ def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     errors = evidence.get("consoleErrors", [])
     blockers = None
     if isinstance(steps, list) and isinstance(errors, list) and NativeProbe.available():
-        blockers = invisible_blockers(evidence)
+        blockers = _verdict_blockers(evidence)
         native = _floor_decisions(items, evidence, steps, errors, blockers)
         if native is not None:
             return native
@@ -519,7 +519,62 @@ def _clear_pointer_masks(evidence):
 def invisible_blockers(evidence: dict) -> list[str]:
     """Where pointer input lands on something invisible (transparent or hidden) instead of the control or scene."""
     groups = _pointer_groups(evidence)
-    native = _native_occluded_indices(groups)
+    return _blocker_lines(groups, _native_occluded_indices(groups))
+
+
+def _verdict_blockers(evidence):
+    """Restrict formatting to the 400-character verdict. Full diagnostics remain separate."""
+    groups = _pointer_groups(evidence)
+    if (not all(type(points) is list for _, _, points in groups)
+            or not 256 < sum(len(points) for _, _, points in groups) <= 16_384 or not NativeProbe.available()):
+        return _blocker_lines(groups, _native_occluded_indices(groups))
+    for _, _, points in groups:
+        for point in points:
+            if (type(point) is not dict or any(type(point.get(k)) not in (bool, int, float, str, list, dict, type(None))
+                                               for k in ("reaches", "invisible"))):
+                return _blocker_lines(groups, None)
+            if point.get("reaches", True) or not point.get("invisible"):
+                continue
+            # Never hide a missing coordinate or a custom formatting error in the tail.
+            if "x" not in point or "y" not in point:
+                return _blocker_lines(groups, None)
+            for key in ("x", "y", "by", "text"):
+                value = point.get(key)
+                if (type(value) not in (str, int, float, bool, type(None))
+                        or (type(value) is int and value.bit_length() > 1024)):
+                    return _blocker_lines(groups, None)
+    masks = _pointer_masks(groups)
+    reply = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {"report": masks})
+    lines = _bind_blocker_prefix(groups, masks, reply)
+    return _blocker_lines(groups, None) if lines is None else lines
+
+
+def _bind_blocker_prefix(groups, masks, reply):
+    if (type(reply) is not dict or set(reply) != {"count", "prefix"} or type(reply["count"]) is not int
+            or reply["count"] != sum(mask.count("2") for mask in masks) or type(reply["prefix"]) is not list):
+        return None
+    hits = ((g, i) for g, mask in enumerate(masks) for i, value in enumerate(mask) if value == "2")
+    minimum, lines = 0, []
+    for row in reply["prefix"]:
+        if (minimum >= 400 or type(row) is not list or len(row) != 3
+                or type(row[0]) is not int or type(row[1]) is not int or type(row[2]) is not str
+                or (row[0], row[1]) != next(hits, None)):
+            return None
+        group, i, line = row
+        viewport, name, points = groups[group]
+        target = "the main action" if name == "primary" else "the scene"
+        if line != f"{viewport} {name}: input at (\0,\0) for {target} lands on invisible <\0> \0":
+            return None
+        minimum += len(line) - 4 + (2 if lines else 0)
+        point = points[i]
+        lines.append(line.replace("\0", "{}").format(
+            point["x"], point["y"], point.get("by"), repr(point.get("text", ""))))
+    if minimum < 400 and len(lines) != reply["count"]:
+        return None
+    return _visible_blockers(lines)
+
+
+def _blocker_lines(groups, native):
     found = []
     for index, (viewport, name, entries) in enumerate(groups):
         if native is None:
@@ -576,7 +631,7 @@ def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[st
     """The input-reach item is decided from the probes alone; no model reads it."""
 
     if blockers is None:
-        blockers = invisible_blockers(evidence)
+        blockers = _verdict_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     target = "input-reaches-controls"
     if not any(row["id"] == target for row in results):

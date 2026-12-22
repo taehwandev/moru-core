@@ -58,7 +58,7 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         "page-verify-menu-coverage" => return menu_coverage::flags(input),
         "page-verify-pointer-occlusion" if input.len() == 1 => {
-            return pointer_occlusion::indices(input.get("groups")?.as_array()?);
+            return pointer_occlusion::project(input);
         }
         "page-verify-timeline-text" if input.len() == 1 => {
             return timeline::render(input.get("samples")?.as_array()?);

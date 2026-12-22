@@ -339,6 +339,65 @@ class PageOutputBatchTests(unittest.TestCase):
                 dict(id=k, verdict="pass", reason="clear") for k in ("loads-clean", "other")]}):
             self.assertIsNone(verify.native_basic_round(items, evidence))
 
+    def test_dense_blocker_reports_bound_rendering_without_losing_tail_diagnostics(self):
+        from test_page_verify import verify_evidence as evidence_module
+
+        point = dict(x=1, y=2, by="div", text="private \0{}\n한", reaches=False, invisible=True)
+        evidence = {"inputProbes": {"primary": [point, {}], "canvasRunning": point},
+                    "mobileInputProbes": {"canvasInitial": [point] * 16381}}
+        target = {"id": "input-reaches-controls"}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            full = verify.invisible_blockers(evidence)
+        self.assertEqual(len(full), 16383)
+        reason = "; ".join(full)[:400]
+        failed = dict(target, verdict="fail", reason=reason)
+        templates = [
+            "desktop primary: input at (\0,\0) for the main action lands on invisible <\0> \0",
+            "desktop canvasRunning: input at (\0,\0) for the scene lands on invisible <\0> \0",
+            "mobile canvasInitial: input at (\0,\0) for the scene lands on invisible <\0> \0",
+        ]
+        prefix = [[0, 0, templates[0]], [2, 0, templates[1]]] + [[4, i, templates[2]] for i in range(4)]
+        valid = {"count": len(full), "prefix": prefix}
+
+        def respond(_, operation, packet):
+            if operation == "page-verify-pointer-occlusion":
+                self.assertEqual(packet, {"report": ["21", "", "2", "", "2" * 16381, ""]})
+                return valid
+            if operation == "page-verify-basic-round":
+                self.assertEqual("; ".join(packet["invisible_blockers"])[:400], reason)
+                return {"rows": [dict(failed, basis="contradicted")]}
+            return None
+
+        with patch.object(verify.NativeProbe, "request", side_effect=respond), \
+             patch.object(evidence_module, "_blocker_lines", side_effect=AssertionError("rendered all")), \
+             patch.object(evidence_module, "_native_occluded_indices", side_effect=AssertionError("full list")):
+            self.assertEqual(verify.floor_results([target], evidence), [failed])
+            self.assertEqual(verify.native_basic_round([target], evidence), [dict(failed, basis="contradicted")])
+            self.assertEqual(verify.settle_input_items([target], evidence), [failed])
+            self.assertEqual(verify.finalize([target], evidence), [dict(failed, basis="contradicted")])
+            self.assertEqual(verify._judged_floor([target], evidence), [dict(failed, basis="contradicted")])
+        with patch.object(verify.NativeProbe, "request", return_value=valid):
+            self.assertEqual(verify.invisible_blockers(evidence), full)
+
+    def test_dense_blocker_reports_reject_missing_false_or_unsafe_positions(self):
+        point = dict(x=1, y=2, by="div", text="x", reaches=False, invisible=True)
+        evidence = {"inputProbes": {"primary": [point] * 257}}
+        target = {"id": "input-reaches-controls"}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.floor_results([target], evidence)
+        template = "desktop primary: input at (\0,\0) for the main action lands on invisible <\0> \0"
+        prefix = [[0, i, template] for i in range(6)]
+        for count, rows in ((0, []), (257, prefix[:1]), (257, prefix[::-1]),
+                            (257, [[False, 0, template], *prefix[1:]]),
+                            (257, [[0, 0, "{}"], *prefix[1:]])):
+            with patch.object(verify.NativeProbe, "request", return_value={"count": count, "prefix": rows}) as send:
+                self.assertEqual(verify.floor_results([target], evidence), expected)
+                self.assertIn("report", send.call_args_list[0].args[-1])
+        evidence["inputProbes"]["primary"][-1] = dict(reaches=False, invisible=True)
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            with self.assertRaises(KeyError):
+                verify.floor_results([target], evidence)
+
     def test_clear_probe_groups_share_basic_and_judged_floor_requests(self):
         items = [{"id": "input-reaches-controls"}]
         evidence = {"inputProbes": {"primary": {"reaches": True, "text": "private"}},
@@ -407,7 +466,7 @@ class PageOutputBatchTests(unittest.TestCase):
             expected = verify._judged_floor(items, evidence)
         self.assertEqual("unchecked", expected[1]["basis"])
         for rows in (expected, [], expected[::-1], expected[:1], None):
-            with (patch.object(verify, "invisible_blockers", return_value=[]) as blockers,
+            with (patch.object(verify, "_verdict_blockers", return_value=[]) as blockers,
                   patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
                                {"rows": rows} if data.get("mode") == "floor" else None) as send):
                 actual = verify._judged_floor(items, evidence if rows != [] else {})
