@@ -90,15 +90,65 @@ def _changed_defs(index, old, new):
     return names, unindexed
 
 
+def _call_target(node):
+    target = node.func if isinstance(node, ast.Call) else None
+    if isinstance(target, ast.Attribute) and getattr(target.value, "id", None) in ("self", "cls"):
+        return True, target.attr
+    if isinstance(target, ast.Name):
+        return False, target.id
+
+
 def _direct_calls(node):
-    candidates = []
-    for call in ast.walk(node):
-        target = call.func if isinstance(call, ast.Call) else None
-        if isinstance(target, ast.Attribute) and getattr(target.value, "id", None) in ("self", "cls"):
-            candidates.append([True, target.attr])
-        elif isinstance(target, ast.Name):
-            candidates.append([False, target.id])
-    return candidates
+    return [list(target) for call in ast.walk(node) if (target := _call_target(call))]
+
+
+def _helper_keys(func_names):
+    owners, keys = {"": 0}, []
+    for name in func_names:
+        owner, _, leaf = name.rpartition(".")
+        keys.append((owners.setdefault(owner, len(owners)), leaf))
+    return keys
+
+
+def _nested_change(changed):
+    for name in changed:
+        while "." in name:
+            name = name.rpartition(".")[0]
+            if name in changed:
+                return True
+    return False
+
+
+def _nested_helper_plan(index, names, func_names):
+    changed = {index[name]: name for name in names}
+    spans, events, table = {}, [], {}
+    # The index visits parents first. Track actual nodes so duplicate names
+    # and setters cannot attribute a different subtree to the first definition.
+    for root, node in index.items():
+        if node not in changed or root in spans:
+            continue
+        stack = [(node, 0)]
+        while stack:
+            item, depth = stack.pop()
+            if isinstance(item, str):
+                spans[item].append(len(events))
+                continue
+            if item in changed:
+                name = changed[item]
+                spans[name] = [len(events)]
+                stack.append((name, depth))
+            if target := _call_target(item):
+                events.append((depth, table.setdefault(target, len(table))))
+            stack.extend((child, depth + 1) for child in reversed(list(ast.iter_child_nodes(item))))
+    if not events:
+        return []
+    slots = {name: i for i, name in enumerate(func_names)}
+    if any(name not in slots for name in names):
+        return None
+    payload = {"mode": "nested_helpers", "func_keys": _helper_keys(func_names),
+               "calls": [[slots[name], spans[name]] for name in names],
+               "events": events, "call_targets": list(table)}
+    return _request_helpers(func_names, payload)
 
 
 def _helper_plan(func_names, calls):
@@ -112,19 +162,18 @@ def _helper_plan(func_names, calls):
         slots = {name: i for i, name in enumerate(func_names)}
         if any(name not in slots for name, _ in calls):
             return None
-        owners, keys = {"": 0}, []
-        for name in func_names:
-            owner, _, leaf = name.rpartition(".")
-            keys.append((owners.setdefault(owner, len(owners)), leaf))
-        payload = {"mode": "helpers", "func_keys": keys,
+        payload = {"mode": "helpers", "func_keys": _helper_keys(func_names),
                    "calls": [[slots[name], targets] for name, targets in calls]}
         if large_calls or len(json.dumps(payload)) > limit:
-            # A nested call can occur in every changed ancestor's AST walk.
-            # Share only its spelling and receiver, never its resolved owner.
+            # Share only spelling and receiver, never the resolved owner.
             table = {}
             for group in payload["calls"]:
                 group[1] = [table.setdefault(tuple(target), len(table)) for target in group[1]]
             payload["call_targets"] = list(table)
+    return _request_helpers(func_names, payload)
+
+
+def _request_helpers(func_names, payload):
     reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", payload)
     if not isinstance(reply, dict):
         return None
@@ -139,13 +188,17 @@ def _helper_plan(func_names, calls):
 
 def _helpers(index, name):
     names = [name] if isinstance(name, str) else name
-    calls = [[owner, _direct_calls(index[owner])] for owner in names]
-    if not any(candidates for _, candidates in calls):
-        return []
     changed = set(names)
-    if NativeProbe.available():
+    native = NativeProbe.available()
+    calls = None
+    if not native or not _nested_change(changed):
+        calls = [[owner, _direct_calls(index[owner])] for owner in names]
+        if not any(candidates for _, candidates in calls):
+            return []
+    if native:
         func_names = [k for k, node in index.items() if isinstance(node, _FUNCS)]
-        helpers = _helper_plan(func_names, calls)
+        helpers = (_nested_helper_plan(index, names, func_names) if calls is None
+                   else _helper_plan(func_names, calls))
         if (
             isinstance(helpers, list)
             and all(isinstance(c, str) and c not in changed and isinstance(index.get(c), _FUNCS)
@@ -153,6 +206,8 @@ def _helpers(index, name):
             and len(set(helpers)) == len(helpers)
         ):
             return helpers
+    if calls is None:
+        calls = [[owner, _direct_calls(index[owner])] for owner in names]
     return _local_helpers(index, calls, changed)
 
 

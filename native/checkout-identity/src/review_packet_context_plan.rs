@@ -14,6 +14,7 @@ impl ReviewPacketContextPlan {
         match mode {
             "changed_defs" => Self::changed_defs(payload),
             "helpers" => Self::helpers(payload),
+            "nested_helpers" => Self::direct_helpers(payload, payload.get("calls")?.as_array()?),
             "sections" => Self::sections(payload),
             _ => None,
         }
@@ -133,7 +134,7 @@ impl ReviewPacketContextPlan {
                 split(name.as_str()?)
             };
             available.remove(&key);
-            groups.push((key.0, candidates.as_array()?));
+            groups.push((key.0, candidates.as_array()?.as_slice()));
         }
         let table = match payload.get("call_targets") {
             Some(rows) if indexed => Some(
@@ -145,6 +146,14 @@ impl ReviewPacketContextPlan {
             Some(_) => return None,
             None => None,
         };
+        if payload["mode"] == "nested_helpers" {
+            return Self::nested_helpers(
+                groups,
+                &available,
+                table.as_deref()?,
+                payload.get("events")?.as_array()?,
+            );
+        }
         let mut found = Vec::new();
         for (owner, candidates) in groups {
             for call in candidates {
@@ -168,6 +177,52 @@ impl ReviewPacketContextPlan {
             let names: Vec<_> = found.into_iter().map(|i| &functions[i]).collect();
             Some(json!({"helpers": names}))
         }
+    }
+
+    fn nested_helpers(
+        groups: Vec<(usize, &[Value])>,
+        available: &HashMap<(usize, &str), usize>,
+        table: &[(bool, &str)],
+        events: &[Value],
+    ) -> Option<Value> {
+        let mut calls = Vec::with_capacity(events.len());
+        for event in events {
+            let [depth, target] = event.as_array()?.as_slice() else {
+                return None;
+            };
+            let (member, leaf) = *table.get(usize::try_from(target.as_u64()?).ok()?)?;
+            calls.push((depth.as_u64()?, member, leaf));
+        }
+        // Spans overlap and many events can share a long target. Charge
+        // repeated hashing against the same byte budget as the input.
+        let mut remaining = 1024 * 1024usize;
+        let mut first = HashMap::new();
+        for (order, (owner, span)) in groups.into_iter().enumerate() {
+            let [start, end] = span else {
+                return None;
+            };
+            let start = usize::try_from(start.as_u64()?).ok()?;
+            let end = usize::try_from(end.as_u64()?).ok()?;
+            let subtree = calls.get(start..end)?;
+            for (position, &(depth, member, leaf)) in subtree.iter().enumerate() {
+                remaining = remaining.checked_sub(leaf.len().max(1))?;
+                if member && owner == 0 {
+                    continue;
+                }
+                let scope = if member { owner } else { 0 };
+                if let Some(&slot) = available.get(&(scope, leaf)) {
+                    // At each depth, preorder visits siblings in ast.walk order.
+                    // All depths in a subtree share the same root offset.
+                    let rank = (order, depth, position, slot);
+                    let best = first.entry(slot).or_insert(rank);
+                    *best = (*best).min(rank);
+                }
+            }
+        }
+        let mut ranked: Vec<_> = first.into_values().collect();
+        ranked.sort_unstable();
+        let slots: Vec<_> = ranked.into_iter().map(|row| row.3).collect();
+        Some(json!({"helper_slots": slots}))
     }
 
     fn sections(payload: &Value) -> Option<Value> {
@@ -298,6 +353,34 @@ mod tests {
         let mut invalid = payload;
         invalid["call_targets"][2] = json!([0, "unused"]);
         assert!(ReviewPacketContextPlan::plan(&invalid).is_none());
+    }
+
+    #[test]
+    fn nested_helpers_rank_by_owner_then_depth_then_visit_and_reject_bad_ranges() {
+        let payload = json!({
+            "mode":"nested_helpers",
+            "func_keys":[[1,"run"], [2,"inner"], [1,"step"], [2,"step"], [0,"shared"], [0,"early"]],
+            "calls":[[0,[0,4]], [1,[0,2]]],
+            "call_targets":[[true,"step"], [false,"shared"], [false,"early"], [true,"run"]],
+            "events":[[3,0], [3,1], [2,2], [2,3]]
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&payload),
+            Some(json!({"helper_slots":[5,2,4,3]}))
+        );
+        for bad in [json!([3, 2]), json!([0, 5]), json!([false, 1]), json!([])] {
+            let mut broken = payload.clone();
+            broken["calls"][1][1] = bad;
+            assert!(ReviewPacketContextPlan::plan(&broken).is_none());
+        }
+        for bad in [json!([-1, 0]), json!([0, 4]), json!([0, false]), json!([1])] {
+            let mut broken = payload.clone();
+            broken["events"][0] = bad;
+            assert!(ReviewPacketContextPlan::plan(&broken).is_none());
+        }
+        let mut expanded = payload;
+        expanded["call_targets"][0][1] = json!("x".repeat(524288));
+        assert!(ReviewPacketContextPlan::plan(&expanded).is_none());
     }
 
     #[test]

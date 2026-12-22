@@ -649,12 +649,50 @@ class ReviewPacketTest(unittest.TestCase):
             payload = probe.call_args.args[2]
             self.assertLess(len(json.dumps(payload)), 1024 * 1024)
             self.assertEqual(payload["call_targets"], [(True, "step"), (False, "step")])
+            self.assertEqual(payload["mode"], "nested_helpers")
+            self.assertEqual(payload["events"], [(2, 0), (3, 1)] + [(4, 1)] * 22000 + [(2, 0)])
             self.assertEqual(payload["calls"], [
-                [names.index("C.run"), [0] + [1] * 22001],
-                [names.index("C.run.inner"), [1] * 22001],
-                [names.index("C.run.inner.leaf"), [1] * 22000],
-                [names.index("D.run"), [0]],
+                [names.index("C.run"), [0, 22002]],
+                [names.index("C.run.inner"), [1, 22002]],
+                [names.index("C.run.inner.leaf"), [2, 22002]],
+                [names.index("D.run"), [22002, 22003]],
             ])
+
+    def test_nested_order_matches_breadth_first_across_owners_without_rewalking(self):
+        import agent_review_packet_context as context
+
+        index = context.ReviewContext.index(
+            "class C:\n"
+            "    def run(self):\n"
+            "        def step(): pass\n"
+            "        async def inner(): self.step(); shared()\n"
+            "        early(); self.run()\n"
+            "    def step(self): pass\n"
+            "def shared(): pass\ndef early(): pass\n")
+        names = [name for name in index if name != "C"]
+        for changed in (["C.run", "C.run.inner"], ["C.run.inner", "C.run"]):
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = context.ReviewContext.helpers(index, changed)
+
+            def request(protocol, action, payload):
+                self.assertEqual((protocol, action, payload["mode"]),
+                                 ("--completion-probe", "review-packet-context-plan", "nested_helpers"))
+                self.assertEqual(len(payload["events"]), 4)
+                keys, selected = payload["func_keys"], []
+                for slot, (start, end) in payload["calls"]:
+                    rows = sorted(payload["events"][start:end], key=lambda event: event[0])
+                    for _, target in rows:
+                        member, leaf = payload["call_targets"][target]
+                        key = (keys[slot][0] if member else 0, leaf)
+                        if key in keys and names[keys.index(key)] not in changed:
+                            selected.append(keys.index(key))
+                return {"helper_slots": list(dict.fromkeys(selected))}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=request) as probe,
+                  patch.object(context, "_direct_calls", side_effect=AssertionError("repeated walk"))):
+                self.assertEqual(context.ReviewContext.helpers(index, changed), expected)
+            probe.assert_called_once()
 
     def test_oversized_definition_names_use_sorted_slots_and_recover_bad_selections(self):
         import agent_review_packet_context as context
