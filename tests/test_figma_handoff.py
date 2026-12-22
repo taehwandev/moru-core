@@ -29,6 +29,79 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_component_report_projects_screen_counts_and_nested_blueprint_windows(self):
+        import subprocess
+        from unittest.mock import patch
+        import figma_markdown as md
+        from figma_native_probe import _summary_text
+
+        components = [dict(componentId=str(i), componentSetName="세트", name="button",
+                           usageCount=i + 1, variantProperties={"state": "on"},
+                           usedInScreens=["private"] * (i + 1), instanceNodeIds=["private"])
+                      for i in range(60)] + [None] + [dict(componentId="private", usageCount=1)] * 9939
+        children = [dict(type="TEXT", depth=2, name=str(i), text="한", assetDedupKey="0123456789abcdef",
+                         w=1, h=2, componentId="child", unused="private") for i in range(24)] + [None] * 476
+        blueprints = [dict(componentId=str(i), name="box", usageCount=2, structure=children,
+                           size={"w": 3, "h": 4}) for i in range(8)] + [None] + [
+                               dict(componentId="private", structure=[], usageCount=1)] * 10991
+        summary = dict(meta=dict(fileKey="file", startNodeId="1", generatedAt="now"), components=components,
+                       componentBlueprints=blueprints, screens=[], flowEdges=[], colors=[], textStyles=[],
+                       layoutNodes=[], layoutMetrics={}, assetCandidates=[], warnings=[])
+        self.assertIsNone(_summary_text(summary))
+        counts = list(range(1, 61))
+        parts = {"markdown_" + k: getattr(md, "_markdown_" + k + "_reference")(summary)
+                 for k in ("overview", "tokens", "candidates", "layout")}
+        expected = "\n".join(line for part in parts.values() for line in part) + "\n"
+        self.assertIn("x60 (60 screens)", expected)
+        self.assertEqual(expected.count("[asset 0123456789abcd]"), 192)
+        receipt = dict(parts, layout_rows=[], component_rows=[60] + [24] * 8)
+        reference = md._markdown_candidates_reference
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-bundle-prepare")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(packet["worklist"], [10000, 11000, counts, [500] * 8])
+            self.assertNotIn("private", str(packet))
+            view = packet["markdown_view"]
+            self.assertEqual(len(view["components"]), 60)
+            self.assertEqual([len(r["structure"]) for r in view["componentBlueprints"]], [24] * 8)
+            for row, count in zip(view["components"], counts):
+                self.assertNotIn("usedInScreens", row)
+                row["usedInScreens"] = [None] * count
+            self.assertEqual(reference(view), parts["markdown_candidates"])
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(md, "_markdown_candidates_reference", side_effect=AssertionError("Python worklist")):
+            self.assertEqual(render_markdown(summary), expected)
+            self.assertEqual(md._render_sections(summary), expected)
+            self.assertEqual(run.call_count, 2)
+        lines = parts["markdown_candidates"]
+        for bad in (dict(receipt, component_rows=[60, True]), dict(receipt, component_rows=[60] + [23] * 8),
+                    dict(receipt, markdown_candidates=[s.replace("60 screens", "5 screens") for s in lines]),
+                    dict(receipt, markdown_candidates=lines[:70] + lines[71:]), None):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+                 patch("figma_summary_validate._probe", return_value=bad), \
+                 patch.object(md, "_markdown_candidates_reference", wraps=reference) as fallback:
+                self.assertEqual(md._render_sections(summary), expected)
+                fallback.assert_called_once()
+
+    def test_component_report_declines_bad_visible_shapes_and_cumulative_overflow(self):
+        from unittest.mock import patch
+        import figma_markdown as md
+        component = dict(componentId="x", usageCount=2, usedInScreens=[None] * 32000)
+        summary = dict(components=[component] * 61, colors=[], textStyles=[], layoutMetrics={})
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), \
+             patch("figma_summary_validate._probe", return_value=None) as send:
+            self.assertEqual(md._dense_sections(summary), {})
+            component["usedInScreens"] = None
+            self.assertEqual(md._dense_sections(summary), {})
+            with self.assertRaises(TypeError):
+                md._markdown_candidates_reference(summary)
+            send.assert_not_called()
+
     def test_projected_bundle_combines_manifest_and_validation_without_truncating_documents(self):
         import subprocess
         from unittest.mock import patch

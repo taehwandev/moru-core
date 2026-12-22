@@ -153,11 +153,59 @@ fn exclusion_inventory(packet: &PythonValue) -> Option<PythonValue> {
     Some(PythonValue::Object(inventory))
 }
 
+fn worklist_view(view: &mut Object, packet: &PythonValue) -> Option<Vec<usize>> {
+    let [total, plans, counts, widths] = packet.as_array()?.as_slice() else {
+        return None;
+    };
+    let size = |n: &PythonValue| usize::try_from(scalar(n)?.as_u64()?).ok();
+    let (total, plans) = (size(total)?, size(plans)?);
+    let mut remaining = 32000usize.checked_sub(total)?.checked_sub(plans)?;
+    let components = view.get("components")?.as_array()?;
+    let blueprints = view.get("componentBlueprints")?.as_array()?;
+    let (counts, widths) = (counts.as_array()?, widths.as_array()?);
+    if counts.len() != total.min(60)
+        || components.len() != counts.len()
+        || widths.len() != plans.min(8)
+        || blueprints.len() != widths.len()
+    {
+        return None;
+    }
+    let mut sizes = vec![components.len()];
+    for (row, width) in blueprints.iter().zip(widths) {
+        let count = size(width)?;
+        remaining = remaining.checked_sub(count)?;
+        let visible = count.min(24);
+        if row.get("structure")?.as_array()?.len() != visible {
+            return None;
+        }
+        sizes.push(visible);
+    }
+    // Screen membership is not displayed. Reuse the existing component
+    // formatter with bounded placeholders for the observed count only.
+    let mut rows = Vec::with_capacity(counts.len());
+    for (row, count) in components.iter().zip(counts) {
+        let count = size(count)?;
+        remaining = remaining.checked_sub(count)?;
+        let mut item = row.as_object()?.clone();
+        if item.contains_key("usedInScreens") {
+            return None;
+        }
+        item.insert(
+            "usedInScreens".into(),
+            PythonValue::Array(vec![PythonValue::Null; count]),
+        );
+        rows.push(PythonValue::Object(item));
+    }
+    view.insert("components".into(), PythonValue::Array(rows));
+    Some(sizes)
+}
+
 fn markdown_view(input: &PythonValue) -> Option<Value> {
     let mut view = input.get("markdown_view")?.as_object()?.clone();
     let flags = input.get("visibility")?.as_str()?;
     let samples = input.get("samples")?.as_object()?;
     let exclusions = input.get("exclusions");
+    let worklist = input.get("worklist");
     let variable_total = match input.get("variable_total") {
         Some(count) => {
             let count = usize::try_from(scalar(count)?.as_u64()?).ok()?;
@@ -180,10 +228,12 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
         None => None,
     };
     if input.as_object()?.len()
-        != 3 + usize::from(exclusions.is_some()) + usize::from(variable_total.is_some())
+        != 3 + usize::from(exclusions.is_some())
+            + usize::from(variable_total.is_some())
+            + usize::from(worklist.is_some())
         || view.get("layoutNodes").is_some()
         || flags.len() > 32000
-        || (flags.is_empty() && variable_total.is_none())
+        || (flags.is_empty() && variable_total.is_none() && worklist.is_none())
         || !flags.bytes().all(|b| matches!(b, b'0' | b'1'))
     {
         return None;
@@ -212,7 +262,14 @@ fn markdown_view(input: &PythonValue) -> Option<Value> {
             exclusion_inventory(packet)?,
         );
     }
+    let sizes = match worklist {
+        Some(packet) => Some(worklist_view(&mut view, packet)?),
+        None => None,
+    };
     let mut result = markdown_only(&PythonValue::Object(view), variable_total)?;
+    if let Some(sizes) = sizes {
+        result["component_rows"] = json!(sizes);
+    }
     if let Some(count) = variable_total {
         result["variable_total"] = json!(count);
     }
@@ -333,6 +390,38 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
         .as_object_mut()?
         .insert("problems".into(), json!(problems));
     Some(receipt)
+}
+
+#[test]
+fn worklist_renders_only_visible_structure_and_charges_screen_counts() {
+    let mut packet = json!({"markdown_view":{"components":[{"componentId":"a","name":"A","usageCount":4}],
+        "componentBlueprints":[{"componentId":"a","usageCount":4,"structure":vec![json!({"name":"row"});24]}],
+        "colors":[],"textStyles":[],"warnings":[]},"visibility":"","samples":{},
+        "worklist":[1,1,[30000],[1998]]});
+    let result = prepare(&packet.to_string(), true).unwrap();
+    assert_eq!(result["component_rows"], json!([1, 24]));
+    let lines = result["markdown_candidates"].as_array().unwrap();
+    assert_eq!(lines[3], "- `a` A x4 (30000 screens)");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|v| v.as_str() == Some("    - row ()"))
+            .count(),
+        24
+    );
+    for bad in [
+        json!([1, 1, [30001], [1998]]),
+        json!([2, 1, [2], [24]]),
+        json!([1, 1, [false], [24]]),
+        json!([1, 1, [2], [23]]),
+        json!([1, 1, [2], []]),
+    ] {
+        packet["worklist"] = bad;
+        assert!(prepare(&packet.to_string(), true).is_none());
+    }
+    packet["worklist"] = json!([1, 1, [2], [24]]);
+    packet["markdown_view"]["components"][0]["usedInScreens"] = json!([]);
+    assert!(prepare(&packet.to_string(), true).is_none());
 }
 
 #[test]

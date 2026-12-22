@@ -459,15 +459,74 @@ def _matches_variable_preview(lines, preview):
     return True
 
 
+def _worklist_preview(summary):
+    components = summary.get("components", [])
+    blueprints = summary.get("componentBlueprints", [])
+    if type(components) is not list or type(blueprints) is not list:
+        return None
+    remaining = 32000 - len(components) - len(blueprints)
+    if remaining < 0:
+        return None
+    counts, widths, visible, plans = [], [], [], []
+    for row in components[:60]:
+        if type(row) is not dict or type(row.get("componentId")) is not str or "usageCount" not in row:
+            return None
+        screens = row.get("usedInScreens", [])
+        if type(screens) not in (list, dict, str) or len(screens) > remaining:
+            return None
+        counts.append(len(screens))
+        remaining -= len(screens)
+        visible.append({k: row[k] for k in ("componentId", "componentSetName", "name", "variantProperties",
+                                           "usageCount") if k in row})
+    fields = ("depth", "name", "type", "w", "h", "componentId", "assetDedupKey", "text")
+    for row in blueprints[:8]:
+        if type(row) is not dict or type(row.get("componentId")) is not str or "usageCount" not in row:
+            return None
+        items = row.get("structure", [])
+        if type(items) is not list or len(items) > remaining or any(type(item) is not dict for item in items[:24]):
+            return None
+        widths.append(len(items))
+        remaining -= len(items)
+        plan = {k: row[k] for k in ("componentId", "name", "size", "usageCount") if k in row}
+        plan["structure"] = [{k: item[k] for k in fields if k in item} for item in items[:24]]
+        plans.append(plan)
+    if len(components) <= 60 and len(blueprints) <= 8 and not any(n > 24 for n in widths) and not any(counts):
+        return None
+    return [len(components), len(blueprints), counts, widths], visible, plans
+
+
+def _matches_worklist(lines, preview):
+    spec, components, blueprints = preview
+    i = 3
+    for row, count in zip(components, spec[2]):
+        if (i >= len(lines) or not lines[i].startswith(f"- `{row['componentId']}` ")
+                or not lines[i].endswith(f" x{row['usageCount']} ({count} screens)")):
+            return False
+        i += 1
+    i += not components
+    if lines[i:i + 3] != ["", "## Component Blueprints (internal structure — assemble from this)", ""]:
+        return False
+    i += 3
+    for row in blueprints:
+        if (i >= len(lines) or not lines[i].startswith(f"- `{row['componentId']}` **")
+                or not lines[i].endswith(f" x{row['usageCount']}")):
+            return False
+        i += 1 + len(row["structure"])
+    i += not blueprints
+    return lines[i:i + 3] == ["", "## Rendered Color Candidates (usage order)", ""]
+
+
 def _dense_sections(summary):
-    """Project display operands when layout or variable data dominates a report."""
+    """Project only the display operands of oversized reports."""
     if type(summary) is not dict or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
         return {}
     preview = _variable_preview(summary.get("designTokens"))
+    worklist = _worklist_preview(summary)
     nodes = summary.get("layoutNodes", [])
     if (type(nodes) is not list or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes)
-            or (preview is None and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
+            or (preview is None and worklist is None
+                and (len(nodes) <= 120 or sum(1 + 2 * len(node) for node in nodes) <= 32000))
             or not Path(__file__).with_name("figma_summary_validate.py").is_file()):
         return {}
     from figma_summary_validate import _probe
@@ -498,6 +557,8 @@ def _dense_sections(summary):
                 return {}
             view[key] = summary[key][:limit]
     packet = {"markdown_view": view, "visibility": flags, "samples": samples}
+    if worklist is not None:
+        packet["worklist"], view["components"], view["componentBlueprints"] = worklist
     if preview is not None:
         packet["variable_total"], data = preview
         view["designTokens"] = dict(view["designTokens"], variables=data)
@@ -515,7 +576,15 @@ def _dense_sections(summary):
         if type(total) is not int or total != preview[0]:
             return {}
         receipt = {k: v for k, v in receipt.items() if k != "variable_total"}
+    if worklist is not None:
+        sizes = receipt.get("component_rows")
+        if (type(sizes) is not list or any(type(n) is not int for n in sizes)
+                or sizes != [len(worklist[1]), *(len(row["structure"]) for row in worklist[2])]):
+            return {}
+        receipt = {k: v for k, v in receipt.items() if k != "component_rows"}
     sections = _checked_sections({k: v for k, v in receipt.items() if k != "layout_rows"})
+    if worklist is not None and "candidates" in sections and not _matches_worklist(sections["candidates"], worklist):
+        del sections["candidates"]
     if preview is not None and "tokens" in sections and not _matches_variable_preview(sections["tokens"], preview):
         del sections["tokens"]
     if slots is not None and "overview" in sections:
