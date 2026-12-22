@@ -34,6 +34,84 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_relative_offline_walk_and_scoring_share_root_without_rereading_files(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            stack.callback(os.chdir, Path.cwd())
+            os.chdir(directory)
+            root = Path("rules")
+            (root / "nested").mkdir(parents=True)
+            (root / "scripts").mkdir()
+            (root / "scripts/drop.md").write_text("# X")
+            (root / "ignored.md").write_text("# X")
+            (root / "nested/b.md").write_text("# B\nx")
+            (root / "a.md").write_text("# X\n")
+            stack.enter_context(patch.object(search, "git_ignored", return_value={"ignored.md"}))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={"a.md": "first"}))
+            args = (["x"], [], [], {"nested/b.md": 7}, 8)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(root, *args)
+            self.assertEqual([r["path"] for r in expected], ["nested/b.md", "a.md"])
+            scores = {r["path"]: [r["title"], r["score"]] for r in expected}
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for base in (root, Path(".")):
+                if base == Path("."):
+                    os.chdir(root)
+                absolute = Path.cwd() / base
+                seen = []
+
+                def respond(_, operation, payload):
+                    if operation == "project-walk-paths":
+                        self.assertEqual(payload["root"], str(absolute))
+                        self.assertIn(".moru", payload["pruned"])
+                        seen.append(operation)
+                        return {"paths": ["nested/b.md", "scripts/drop.md", "ignored.md", "a.md"]}
+                    if operation == "extract-offline-files":
+                        self.assertEqual(payload["root"], str(absolute))
+                        seen.append(payload["paths"])
+                        self.assertEqual(payload["scoring"]["metadata"],
+                                         [["first", 0], ["", 7]] if len(seen) == 2 else [["", 7]])
+                        if len(seen) == 2:
+                            return {"scored": [scores["a.md"]], "consumed": 1}
+                        return {"scored": [scores["nested/b.md"]]}
+
+                with (patch.object(search.NativeProbe, "request", side_effect=respond),
+                      patch.object(Path, "read_text", side_effect=AssertionError("reopened source")),
+                      patch("os.walk", side_effect=AssertionError("replayed walk"))):
+                    self.assertEqual(search._legacy_search_docs(base, *args), expected)
+                self.assertEqual(seen, ["project-walk-paths", ["a.md", "nested/b.md"], ["nested/b.md"]])
+
+    def test_relative_offline_declines_keep_original_paths_and_decode_once(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            stack.callback(os.chdir, Path.cwd())
+            os.chdir(directory)
+            Path("real/child").mkdir(parents=True)
+            Path("link").symlink_to("real/child", target_is_directory=True)
+            Path("real/doc.md").write_bytes(b"# Right\r\nbody\xff")
+            Path("doc.md").write_text("# Wrong")
+            root = Path("link/..")
+            stack.enter_context(patch.object(search, "git_ignored", return_value=set()))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for missing_cwd in (False, True):
+                with ExitStack() as case:
+                    if missing_cwd:
+                        case.enter_context(patch.object(Path, "cwd", side_effect=OSError("unavailable")))
+                    probe = case.enter_context(patch.object(search.NativeProbe, "request", return_value=None))
+                    read = case.enter_context(patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text))
+                    self.assertEqual(list(search._offline_fields(root)),
+                                     [("doc.md", search._python_offline_fields("# Right\nbody"))])
+                self.assertEqual(read.call_count, 1)
+                calls = {call.args[1]: call.args[2] for call in probe.call_args_list}
+                self.assertEqual(calls["extract-offline"]["texts"], ["# Right\nbody"])
+                if missing_cwd:
+                    self.assertNotIn("extract-offline-files", calls)
+                    self.assertNotIn("project-walk-paths", calls)
+                else:
+                    self.assertEqual(calls["extract-offline-files"]["root"], str(Path.cwd() / root))
+
     def test_sparse_inventory_recovers_zero_bases_before_boosts_and_signed_ranking(self):
         import workflow_search as search
 

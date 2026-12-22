@@ -576,14 +576,24 @@ def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):
 
 
 def _offline_fields(root, scoring=None):
-    paths = iter(_searchable_markdown_paths(root))
     native = NativeProbe.available()
+    relative = not root.is_absolute()
+    if native and relative:
+        try:
+            # The guarded walk and file reader both need an absolute root.
+            # Keep symlink/.. components intact and all document keys relative.
+            root = Path.cwd() / root
+        except OSError:
+            pass
+    paths = iter(_searchable_markdown_paths(root))
     if not native or not root.is_absolute():
         yield from _offline_fields_from_python(paths, native=native, scoring=scoring)
         return
     pending = []
     while batch := pending + list(islice(paths, _OFFLINE_READ_DOCS - len(pending))):
-        fields = _extract_offline_file_batch(root, batch, scoring)
+        # A different inventory base cannot be reconstructed from these keys.
+        paired = not relative or all(path == root / rel for rel, path in batch)
+        fields = _extract_offline_file_batch(root, batch, scoring) if paired else None
         if fields is None:
             yield from _offline_fields_from_python(chain(batch, paths), native=True, scoring=scoring)
             return
