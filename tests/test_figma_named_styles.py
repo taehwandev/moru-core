@@ -14,6 +14,67 @@ from figma_summary import _named_style_groups
 
 
 class NamedStyleGroups(unittest.TestCase):
+    def test_dense_metadata_stays_local_for_palette_and_mixed_style_groups(self):
+        detail = {"fills": [{"type": "SOLID", "color": {"r": 0, "g": 0, "b": 1}}],
+                  "style": {"fontFamily": "Inter"}, "effects": [{"type": "LAYER_BLUR", "radius": 2.675}]}
+        docs = {"1:1": detail, "1:2": detail}
+        kinds = ["FILL"] * 8 + ["TEXT", "EFFECT"]
+        styles = [dict(style_type=kinds[i % 10], node_id=f"1-{1 + i % 2}", key=str(i),
+                       name=f"private{i}", description="x" * 125) for i in range(4800)]
+        named = {"meta": {"styles": styles}}
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = _named_style_groups(named, docs)
+        self.assertGreater(len(json.dumps(expected)), 1024 * 1024)
+        self.assertIsNone(bridge._summary_text([styles, docs]))
+
+        def reply(command, **kwargs):
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("private", text)
+            self.assertNotIn("description", text)
+            bundled = command[-1] == "figma-bundle-projection"
+            wire = json.loads(text)
+            columns, details = wire[1] if bundled else wire["named"]
+            self.assertEqual(details[0], "named-details")
+            self.assertEqual(len(details[1]), 1)
+            self.assertEqual(columns["kinds"], "FFFFFFFFTE" * 480 if bundled else "F" * 3840)
+            groups = []
+            for kind, values in zip("FTE", expected.values()):
+                if not bundled and kind != "F":
+                    break
+                ids = [key.replace("-", ":") for key, tag in zip(columns["ids"], columns["kinds"]) if tag == kind]
+                self.assertEqual(ids, [row["nodeId"] for row in values])
+                fields = {k: v for k, v in values[0].items() if k not in ("nodeId", "name", "key", "description")}
+                groups.append(["named-slots", [fields], [[key, 0] for key in ids]])
+            receipt = {"result_json": json.dumps(groups if bundled else groups[0])}
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024 - 64)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            actual = _named_style_groups(named, docs)
+            run.assert_called_once()
+            self.assertTrue(json.dumps(actual) == json.dumps(expected))
+            self.assertIsNot(actual["effectStyles"][0]["effects"][0], actual["effectStyles"][1]["effects"][0])
+            run.reset_mock()
+            palette = StyleParser.parse_named_color_styles(named, docs)
+            run.assert_called_once()
+            self.assertTrue(palette == expected["colorStyles"])
+            self.assertIsNot(palette[0]["hexValues"], palette[1]["hexValues"])
+
+    def test_invalid_named_slots_never_publish_partial_styles(self):
+        items = [{"node_id": "1-2", "style_type": "FILL"}] * 2
+        value = {"named": [items, {}]}
+        fields = {"hexValues": ["#000000"], "gradientValues": []}
+        refs = [["1:2", 0], ["1:2", 0]]
+        for table, order in (([fields], refs[:1]), ([fields], [["1:2", False], refs[1]]),
+                             ([fields], [["1-2", 0], refs[1]]), ([fields, fields], refs),
+                             ([fields], [refs[0], ["1:2", -1]]), ([dict(fields, key="bad")], refs),
+                             ([dict(fields, hexValues=["x" * 530000])], refs)):
+            reply = {"result_json": json.dumps(["named-slots", table, order])}
+            with patch.object(bridge, "request", return_value=reply):
+                self.assertIsNone(bridge.extraction_rows("figma-named-fill", value, __file__))
+
     def test_shared_details_keep_distinct_metadata_and_normalized_lookups(self):
         palette = [dict(style_type="FILL", key=str(i), name=f"Color {i}", description="", node_id=f"1-{i}")
                    for i in range(1600)]

@@ -12,6 +12,8 @@ mod bundle_projection;
 mod flow_admission;
 #[path = "figma_flow_frontier.rs"]
 mod flow_frontier;
+#[path = "figma_named_slots.rs"]
+mod named_slots;
 #[path = "figma_nodes_partition.rs"]
 mod nodes_partition;
 #[path = "figma_render_cap.rs"]
@@ -160,6 +162,9 @@ fn named_style_groups(data: &Value) -> Option<Vec<Value>> {
     let [styles, documents] = data.as_array()?.as_slice() else {
         return None;
     };
+    if styles.is_object() {
+        return named_slots::project(styles, documents);
+    }
     let shared = shared_details(documents)?;
     let mut projections = HashMap::new();
     let mut groups: [Vec<Value>; 3] = Default::default();

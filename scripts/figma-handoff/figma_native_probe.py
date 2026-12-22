@@ -1035,7 +1035,7 @@ def _paint_text(value, section=None):
 
 
 def _named_style_text(payload, *, bundled):
-    """Group document keys only. The style list still owns order and metadata."""
+    """Keep style order and metadata at the source when the list itself is too large."""
     if type(payload) is not list or len(payload) != 2:
         return None
     styles, docs = payload
@@ -1043,14 +1043,85 @@ def _named_style_text(payload, *, bundled):
             or any(type(key) is not str for key in docs)):
         return None
     shared = _intern_templates(list(docs.values()))
-    if shared is None:
+    details = docs
+    if shared is not None:
+        templates, order = shared
+        groups = [[[], template] for template in templates]
+        for key, slot in zip(docs, order):
+            groups[slot][0].append(key)
+        details = ["named-details", groups]
+        batch = [styles, details]
+        text = _summary_text(["named-style-groups", batch] if bundled else {"named": batch})
+        if text is not None:
+            return text
+    # Count each row, key and value. Do not admit a single oversized field
+    # merely because the bridge could omit its metadata.
+    if (len(styles) < 2 or any(type(s) is not dict or s.get("style_type") not in ("FILL", "TEXT", "EFFECT")
+            or type(s.get("node_id", "")) is not str for s in styles)
+            or sum(1 + 2 * len(s) for s in styles) <= 32000):
         return None
-    templates, order = shared
-    groups = [[[], template] for template in templates]
-    for key, slot in zip(docs, order):
-        groups[slot][0].append(key)
-    batch = [styles, ["named-details", groups]]
+    batch = [{"ids": [s.get("node_id", "") for s in styles],
+              "kinds": "".join(s["style_type"][0] for s in styles)}, details]
     return _summary_text(["named-style-groups", batch] if bundled else {"named": batch})
+
+
+def _named_slot_rows(payload, groups, kinds):
+    from copy import deepcopy
+    from figma_util import extract_text_style, normalize_node_id
+
+    if type(payload) is not list or len(payload) != 2 or len(groups) != len(kinds):
+        return None
+    styles, docs = payload
+    if type(styles) is not list or type(docs) is not dict or len(styles) + len(docs) > 32000:
+        return None
+    by_kind = {kind: [] for kind in kinds}
+    for item in styles:
+        if type(item) is not dict or item.get("style_type") not in kinds:
+            return None
+        by_kind[item["style_type"]].append(item)
+    expected = {"FILL": ("hexValues", "gradientValues"), "EFFECT": ("effects",)}
+    if by_kind.get("TEXT"):
+        expected["TEXT"] = tuple(extract_text_style({}))
+    remaining = 1024 * 1024
+    restored, normalized = [], {}
+    for kind, group in zip(kinds, groups):
+        if type(group) is not list or len(group) != 3 or group[0] != "named-slots":
+            return None
+        _, table, refs = group
+        items = by_kind[kind]
+        if (type(table) is not list or type(refs) is not list or len(refs) != len(items)
+                or len(table) > len(items)):
+            return None
+        rows, widths, assigned = [], [], {}
+        for item, ref in zip(items, refs):
+            if type(ref) is not list or len(ref) != 2:
+                return None
+            key, slot = ref
+            raw = item.get("node_id", "")
+            if type(raw) is not str:
+                return None
+            if raw not in normalized:
+                normalized[raw] = normalize_node_id(raw)
+            if (type(key) is not str or normalized[raw] != key
+                    or type(slot) is not int or not 0 <= slot < len(table)
+                    or slot > len(widths) or assigned.setdefault(key, slot) != slot):
+                return None
+            fields = table[slot]
+            if slot == len(widths):
+                if type(fields) is not dict or tuple(fields) != expected[kind]:
+                    return None
+                if kind != "TEXT" and any(type(v) is not list for v in fields.values()):
+                    return None
+                widths.append(len(json.dumps(fields, ensure_ascii=False, allow_nan=False).encode()))
+            remaining -= widths[slot] + len(key.encode())
+            if remaining < 0:
+                return None
+            base = {name: item.get(name, "") for name in ("key", "name", "description")}
+            rows.append({**base, "nodeId": key, **deepcopy(fields)})
+        if len(table) != len(widths):
+            return None
+        restored.append(rows)
+    return restored
 
 
 def _screen_text(payload):
@@ -1373,6 +1444,15 @@ def extraction_rows(operation, value, source_file):
         return None
     try:
         rows = json.loads(receipt["result_json"])
+        if type(rows) is list and rows:
+            if (operation == "figma-bundle-projection" and type(value) is list
+                    and len(value) == 2 and value[0] == "named-style-groups"
+                    and type(rows[0]) is list and rows[0][:1] == ["named-slots"]):
+                return _named_slot_rows(value[1], rows, ("FILL", "TEXT", "EFFECT"))
+            if (operation in ("figma-named-fill", "figma-named-text", "figma-named-effect")
+                    and type(value) is dict and "named" in value and rows[0] == "named-slots"):
+                restored = _named_slot_rows(value["named"], [rows], [operation.split("-")[-1].upper()])
+                return None if restored is None else restored[0]
     except (ValueError, RecursionError):
         return None
     return rows if type(rows) is list else None
