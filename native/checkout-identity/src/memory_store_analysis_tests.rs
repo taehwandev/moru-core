@@ -53,6 +53,36 @@ fn raw_store_query_trims_without_folding_and_declines_invalid_bindings() {
 }
 
 #[test]
+fn oversized_shared_query_keeps_ranked_evidence_and_output_costs() {
+    let question = "문".repeat(300);
+    let context = "답".repeat(300);
+    let records = (0..1200)
+        .rev()
+        .map(|i| {
+            let mut row = candidate(&format!("{i:016x}"));
+            row["analysis"] =
+                json!({"context":context,"inputs":format!("{i:064x}"),"question":question});
+            row
+        })
+        .collect::<Vec<_>>();
+    let mut input = packet(Value::Array(records));
+    input["binding"] = json!({"question":question,"context":context});
+    let output = analysis(input).unwrap();
+    assert!(super::MemoryJson::projection_fits(&output));
+    let table = &output["item_texts"];
+    assert_eq!(table["queries"], json!([question, context]));
+    assert_eq!(output["rows"].as_array().unwrap().len(), 1200);
+    let keys = table["keys"][0].as_array().unwrap();
+    let column = keys.iter().position(|key| key == "analysis").unwrap() + 1;
+    for (i, row) in output["items"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            row[column].to_string(),
+            json!({"context":1,"inputs":format!("{i:064x}"),"question":0}).to_string()
+        );
+    }
+}
+
+#[test]
 fn projection_retains_evidence_only_in_the_original_candidates() {
     let row = candidate("a");
     let result = analysis(packet(json!([row]))).unwrap();

@@ -471,11 +471,39 @@ def _restore_source_files(rows, files):
     return used == len(files)
 
 
+def _restore_queries(rows, queries):
+    if (type(queries) is not list or not queries
+            or any(type(text) is not str or not 1 <= len(text) <= 300 or not text.isprintable()
+                   or text != text.strip() for text in queries)
+            or len(set(queries)) != len(queries)):
+        return False
+    used = 0
+    for row in rows:
+        if "analysis" not in row:
+            continue
+        analysis = row["analysis"]
+        if (not row.get("source_files") or type(analysis) is not dict
+                or set(analysis) != {"question","context","inputs"} or type(analysis["inputs"]) is not str
+                or not re.fullmatch("[0-9a-f]{64}",analysis["inputs"])):
+            return False
+        restored = analysis.copy()
+        for key in ("question","context"):
+            slot = analysis[key]
+            if type(slot) is not int or not 0 <= slot < len(queries) or slot > used:
+                return False
+            used = max(used, slot + 1)
+            restored[key] = queries[slot]
+        row["analysis"] = restored
+    return used == len(queries)
+
+
 def _restore_record_text(rows, texts, *, ordered):
     """Scans are filename-ordered. Selected records retain the supplied relevance order."""
-    if type(texts) is dict and set(texts) in ({"keys","values"}, {"keys","values","files"}):
+    if type(texts) is dict and set(texts) in ({"keys","values"}, {"keys","values","files"},
+                                             {"keys","values","files","queries"}):
         rows = _restore_keys(rows, texts["keys"])
-        if rows is None or "files" in texts and not _restore_source_files(rows, texts["files"]):
+        if (rows is None or "files" in texts and not _restore_source_files(rows, texts["files"])
+                or "queries" in texts and not _restore_queries(rows, texts["queries"])):
             return None
         texts = texts["values"]
     if (type(texts) is not list or not texts

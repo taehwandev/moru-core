@@ -38,6 +38,12 @@ mod shared_bucket_recall;
 #[path = "memory_store_profiles.rs"]
 mod store_profiles;
 
+enum ReplyText {
+    Record,
+    Previous,
+    Query(Vec<Option<usize>>),
+}
+
 pub(crate) struct MemoryProcess;
 impl MemoryProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
@@ -165,7 +171,7 @@ impl MemoryProcess {
         } else {
             ("items", "item_texts")
         };
-        let texts = Self::share_text(&mut result, column, false)?;
+        let texts = Self::share_text(&mut result, column, ReplyText::Record)?;
         result[table] = texts;
         if MemoryJson::projection_fits(&result) {
             return Some(result);
@@ -175,33 +181,54 @@ impl MemoryProcess {
             return Some(result);
         }
         Self::share_source_files(&mut result, column, table)?;
-        if result[table].get("files").is_some() && MemoryJson::projection_fits(&result) {
-            return Some(result);
+        if result[table].get("files").is_some() {
+            if MemoryJson::projection_fits(&result) {
+                return Some(result);
+            }
+            // Even identical queries can refer to different evidence. Keep
+            // the inputs fingerprint and the nested field order on each row.
+            let columns = Self::field_columns(&result[table], "analysis")?;
+            if columns.iter().any(Option::is_some) {
+                let queries = Self::share_text(&mut result, column, ReplyText::Query(columns))?;
+                result[table]["queries"] = queries;
+                if MemoryJson::projection_fits(&result) {
+                    return Some(result);
+                }
+            }
         }
         // Forks can repeat one clipped predecessor across thousands of CLI
         // pairs. Keep empty overrides and any previously stored fields intact.
         if column != "items" {
             return None;
         }
-        let previous = Self::share_text(&mut result, column, true)?;
+        let previous = Self::share_text(&mut result, column, ReplyText::Previous)?;
         result[table]["previous"] = previous;
         MemoryJson::projection_fits(&result).then_some(result)
     }
 
-    fn share_text(result: &mut Value, column: &str, previous: bool) -> Option<Value> {
-        let keys: &[&str] = if previous {
-            &["previously"]
-        } else {
-            &["body", "source", "applies_when", "not_when"]
+    fn share_text(result: &mut Value, column: &str, source: ReplyText) -> Option<Value> {
+        let keys: &[&str] = match &source {
+            ReplyText::Record => &["body", "source", "applies_when", "not_when"],
+            ReplyText::Previous => &["previously"],
+            ReplyText::Query(_) => &["question", "context"],
         };
         let mut slots = std::collections::BTreeMap::new();
         let mut remaining = crate::memory_json::PROJECTION_BYTES;
         for item in result.get_mut(column)?.as_array_mut()? {
-            let row = if previous {
-                item.get(0)?.as_array()?;
-                item.get_mut(1)?
-            } else {
-                Self::reply_record(item, column)?
+            let row = match &source {
+                ReplyText::Record => Self::reply_record(item, column)?,
+                ReplyText::Previous => {
+                    item.get(0)?.as_array()?;
+                    item.get_mut(1)?
+                }
+                ReplyText::Query(columns) => {
+                    let row = Self::packed_record(item)?;
+                    let layout = usize::try_from(row.get(0)?.as_u64()?).ok()?;
+                    let Some(index) = *columns.get(layout)? else {
+                        continue;
+                    };
+                    row.get_mut(index + 1)?
+                }
             };
             row.as_object()?;
             for &key in keys {
@@ -230,33 +257,33 @@ impl MemoryProcess {
         Some(Value::Array(texts))
     }
 
-    // Only an oversized key table needs this step. File order, key
-    // order and the blob expected by each individual record are significant.
-    fn share_source_files(result: &mut Value, column: &str, table: &str) -> Option<()> {
-        let columns = result
-            .get(table)?
+    fn field_columns(table: &Value, field: &str) -> Option<Vec<Option<usize>>> {
+        table
             .get("keys")?
             .as_array()?
             .iter()
-            .map(|keys| {
-                Some(
-                    keys.as_array()?
-                        .iter()
-                        .position(|key| key == "source_files"),
-                )
-            })
-            .collect::<Option<Vec<_>>>()?;
+            .map(|keys| Some(keys.as_array()?.iter().position(|key| key == field)))
+            .collect()
+    }
+
+    fn packed_record(item: &mut Value) -> Option<&mut Value> {
+        // Flat records start with a numeric layout. Only CLI pairs have
+        // another array in the first position.
+        if item.get(0)?.is_array() {
+            item.get_mut(0)
+        } else {
+            Some(item)
+        }
+    }
+
+    // File order, key order and the expected blob per record are significant.
+    fn share_source_files(result: &mut Value, column: &str, table: &str) -> Option<()> {
+        let columns = Self::field_columns(&result[table], "source_files")?;
         let mut slots = std::collections::BTreeMap::new();
         let mut files = Vec::new();
         let mut remaining = crate::memory_json::PROJECTION_BYTES;
         for item in result.get_mut(column)?.as_array_mut()? {
-            // After key sharing a flat record starts with its numeric layout.
-            // Only CLI pairs have another array in the first position.
-            let row = if item.get(0)?.is_array() {
-                item.get_mut(0)?
-            } else {
-                item
-            };
+            let row = Self::packed_record(item)?;
             let layout = usize::try_from(row.get(0)?.as_u64()?).ok()?;
             let Some(index) = *columns.get(layout)? else {
                 continue;

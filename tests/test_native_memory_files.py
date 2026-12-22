@@ -16,6 +16,67 @@ from support.native_probe_transport import NativeProbe
 
 
 class ScanResponseTests(unittest.TestCase):
+    def test_shared_analysis_queries_keep_each_input_digest_and_reject_stale_sources(self):
+        def wire(packet):
+            envelope = {"schema_version":1,"result":packet}
+            return NativeProbe._result(json.dumps(envelope,ensure_ascii=False,separators=(",",":")).encode())
+
+        query = ["문"*300,"답"*300]
+        files = [{"path":"guide","blob":"a"*40}]
+        current = "f"*64
+        rows, layouts, legacy, packed, plans = [], {}, [], [], []
+        for i in range(1200):
+            row = self.row(i)
+            fields = {"question":query[0],"context":query[1],"inputs":current if i in (9,13) else f"{i:064x}"}
+            row["analysis"] = fields if i%2 == 0 else dict(reversed(list(fields.items())))
+            row["source_files"] = files
+            row["digest"] = source._digest(row)
+            item, size = source._analysis_output_reference(row)
+            plans.append([size,list(item)[:-1]])
+            rows.append(row)
+        for record in self.packet(rows)["records"]:
+            record["source_files"] = [0]
+            layout = layouts.setdefault(tuple(record),len(layouts))
+            legacy.append([layout,*record.values()])
+            record["analysis"] = dict(record["analysis"],question=0,context=1)
+            packed.append([layout,*record.values()])
+        table = {"keys":list(layouts),"files":files,"values":self.packet([])["scan_texts"]}
+        self.assertIsNone(wire({"items":legacy,"item_texts":table}))
+        table["queries"] = query
+        reply = wire({"items":packed,"item_texts":table,"plans":plans})
+        self.assertIsNotNone(reply)
+        with patch.object(source,"store_dir",return_value=Path("synthetic")), \
+             patch.object(source,"ordered_paths",side_effect=AssertionError("rescan")), \
+             patch.object(source.EvidenceInputs,"capture",return_value=current), \
+             patch.object(source,"_source_status",side_effect=[{"source_status":"changed"},
+                                                              {"source_status":"unchanged"}]) as status, \
+             patch.object(NativeProbe,"request",side_effect=[reply]) as probe:
+            result = source._analysis_recall(Path("synthetic"),"task",*query)
+            self.assertEqual([source._analysis_output_reference(rows[13])[0]],result)
+            self.assertEqual([rows[9],rows[13]],[c.args[1] for c in status.call_args_list])
+            self.assertEqual(["store-analysis"],[c.args[1] for c in probe.call_args_list])
+        scan = wire({"records":packed,"scan_texts":table,"unreadable":3})
+        with patch.object(NativeProbe,"request",return_value=scan):
+            restored = NativeMemory.files("scan",Path("synthetic"))
+            self.assertEqual(3,restored["unreadable"])
+            self.assertEqual(json.dumps(rows),json.dumps(restored["records"]))
+
+    def test_decline_invalid_query_tables_before_accepting_analysis_candidates(self):
+        from support.native_memory import store_profile
+
+        binding = {"question":0,"context":1,"inputs":"b"*64}
+        queries = ["Q","C"]
+        for texts, change in [
+                (None,{}), ([],{}), (["Q","Q"],{}), (["Q","C","D"],{}), ([" Q","C"],{}),
+                (["Q","C"*301],{}), (["Q","C\n"],{}), ([1,"C"],{}), (queries,{"inputs":"old"}),
+                (queries,{"context":True}), (queries,{"question":1,"context":0}),
+                (queries,{"context":2}), (queries,{"context":-1}), (queries,{"extra":"!"})]:
+            table = {"keys":[["id","source_files","analysis","body","source"]],"queries":texts,
+                     "files":[{"path":"a","blob":"a"*40}],"values":["body","src"]}
+            data = [[0,"0"*16,[0],dict(binding,**change),0,1]]
+            with patch.object(NativeProbe,"request",return_value={"items":data,"item_texts":table}):
+                self.assertIsNone(store_profile("analysis",Path("synthetic")))
+
     def test_previous_table_preserves_rank_gaps_overrides_and_source_checks_without_rescan(self):
         from types import SimpleNamespace
 
