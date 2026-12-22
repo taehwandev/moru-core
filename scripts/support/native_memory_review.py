@@ -1,23 +1,56 @@
-"""Owner: NativeMemoryReview; allowed: stdlib/NativeProbe/typed upkeep guards.
+"""Owner: NativeMemoryReview; allowed: stdlib/NativeProbe/typed upkeep guards and memory transport bounds.
 Forbidden: date classification, sorting decisions, store IO/writes/providers.
 Callers/tests: consolidation review inputs and native review parity tests.
 """
+import base64
 from datetime import date, timedelta
+import json
+import re
 import unicodedata
 
+from support.native_memory import _MEMORY_PACKET_BYTES, _oversized_ranking
 from support.native_memory_upkeep import NativeMemoryUpkeep
 from support.native_probe_transport import NativeProbe
 
 _NATIVE_DATE, _NATIVE_DELTA = date, timedelta
 
 
+def _pack_dates(packet):
+    """Send every original position, including inactive rows with no id or date."""
+    rows = packet["records"]
+    if 10 * len(rows) > _MEMORY_PACKET_BYTES * 3 // 4:
+        return False
+    profiles, raw = {}, bytearray()
+    for row in rows:
+        status, review = row.get("status"), row.get("review")
+        if status is not None and len(status) > 41:
+            return False
+        if "id" in row:
+            if (not re.fullmatch("[0-9a-f]{16}", row["id"])
+                    or type(review) is not str or len(review) != 10):
+                return False
+            raw.extend(bytes.fromhex(row["id"]))
+        else:
+            raw.extend(bytes(8))
+        slot = profiles.setdefault((status,review), len(profiles))
+        if slot > 65535:
+            return False
+        raw.extend(slot.to_bytes(2, "big"))
+    packet["records"] = [{**({"status":s} if s is not None else {}),
+                          **({"review":d} if d is not None else {})} for s,d in profiles]
+    packet["id_bytes"] = base64.b64encode(raw).rstrip(b"=").decode("ascii")
+    return len(json.dumps(packet)) <= _MEMORY_PACKET_BYTES
+
+
 class NativeMemoryReview:
     @staticmethod
     def _request(operation, records, today, horizon, **fields):
         try:
-            return NativeProbe.request("--memory-probe", operation, {
-                "unicode":unicodedata.unidata_version,"records":records,
-                "today":today.isoformat(),"horizon":horizon.isoformat(),**fields})
+            packet = {"unicode":unicodedata.unidata_version,"records":records,
+                      "today":today.isoformat(),"horizon":horizon.isoformat(),**fields}
+            if _oversized_ranking(packet) and not _pack_dates(packet):
+                return None
+            return NativeProbe.request("--memory-probe", operation, packet)
         except (OSError, ValueError, RuntimeError):
             return None
 

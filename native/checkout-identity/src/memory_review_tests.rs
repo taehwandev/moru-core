@@ -11,6 +11,53 @@ fn fused(records: Value) -> Value {
 }
 
 #[test]
+fn shared_date_profiles_keep_unsorted_and_live_duplicate_rules() {
+    let mut combined = fused(json!([
+        {"status":"active","review":"2026-11-13"}, {"status":"retired"},
+        {"status":"approved","review":"2026-11-13"},{"status":"active","review":"2026-11-27"}
+    ]));
+    combined["id_bytes"] = json!("AAAAAAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAAQACAAAAAAAAAAMAAw");
+    assert_eq!(
+        MemoryReview::evaluate("review-findings", &combined),
+        Some(json!({"live":[2,0,3],"expired":[2],"expiring":[0,3]}))
+    );
+    combined["records"][0]["review"] = json!("2026-02-29");
+    assert!(MemoryReview::evaluate("review-findings", &combined).is_none());
+
+    let mut direct =
+        packet(json!([{"review":"2026-11-12"},{"review":"2026-11-13"},{"review":"2026-11-27"}]));
+    direct["id_bytes"] = json!("AAAAAAAAAAMAAAAAAAAAAAABAAEAAAAAAAAAAwAC");
+    assert_eq!(
+        MemoryReview::evaluate("review-partition", &direct),
+        Some(json!({"live":[0,1,2],"expired":[1],"expiring":[0,2]}))
+    );
+}
+
+#[test]
+fn packed_dates_require_whole_rows_exact_profiles_and_status_only_gaps() {
+    let mut value = fused(json!([{"status":"active","review":"2026-11-13"}]));
+    for bad in ["", "AA", "AAAAAAAAAAMAAQ", "AAAAAAAAAAMAAA!"] {
+        value["id_bytes"] = json!(bad);
+        assert!(MemoryReview::evaluate("review-findings", &value).is_none());
+    }
+    value["id_bytes"] = json!("AAAAAAAAAAAAAA");
+    assert_eq!(
+        MemoryReview::evaluate("review-findings", &value).unwrap()["live"],
+        json!([0])
+    );
+    value["id_bytes"] = json!("AAAAAAAAAAMAAA");
+    for invalid in [
+        json!({"status":"retired"}),
+        json!({"status":"active"}),
+        json!({"status":"active","review":"2026-11-13","id":"overwritten"}),
+        json!({"status":"retired","review":"2026-11-13"}),
+    ] {
+        value["records"][0] = invalid;
+        assert!(MemoryReview::evaluate("review-findings", &value).is_none());
+    }
+}
+
+#[test]
 fn borrowed_store_dates_match_review_rows_without_relaxing_wire_validation() {
     let mut rows = json!([
         {"id":"b","status":"active","review_on":"2026-11-13","body":"text"},

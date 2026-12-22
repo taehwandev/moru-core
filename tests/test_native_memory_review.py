@@ -27,6 +27,78 @@ HORIZON = TODAY + timedelta(days=14)
 
 
 class InactiveSelectionTests(unittest.TestCase):
+    def test_large_review_packets_keep_unsorted_duplicates_and_original_inactive_positions(self):
+        import base64
+
+        days = ["2026-11-12", "2026-11-13", "2026-11-27", "2026-11-28"]
+        rows = [dict(id=f"{i:016x}", status="approved" if i%2 else "active",
+                     review_on=days[i%4], body=object()) for i in reversed(range(68000))]
+        rows.insert(5, dict(rows[-1], review_on=days[-1]))
+        statuses = source.RECALLABLE_STATUSES
+        for fused in (False, True):
+            if fused:
+                rows.insert(1, {"status":"retired","id":object(),"review_on":object()})
+            live = source._live_records_reference(rows) if fused else rows
+            expired, expiring = (list(bucket) for bucket in source._review_buckets_reference(live,TODAY,HORIZON))
+            positions = {id(row):i for i,row in enumerate(rows)}
+            result = {key:[positions[id(row)] for row in group] for key,group in
+                      zip(("live","expired","expiring"), (live,expired,expiring))}
+            wire = json.dumps({"schema_version":1,"result":result}, separators=(",",":"))
+            reply = NativeProbe._result(wire.encode())
+            self.assertIsNotNone(reply)
+            with patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                 patch.object(source, "_review_buckets_reference", side_effect=AssertionError("date replay")), \
+                 patch.object(source, "_live_records_reference", side_effect=AssertionError("sort replay")):
+                if fused:
+                    # A custom relation callback disables the full plan without affecting date classification.
+                    with patch.object(source, "_report_relations", return_value={}):
+                        selected, *_ = source._report_inputs(rows,TODAY,14)
+                    self.assertEqual((live,expired,expiring), selected)
+                else:
+                    self.assertEqual((expired,expiring), source._review_buckets(rows,TODAY,HORIZON))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            raw = base64.b64decode(packet["id_bytes"]+"===")
+            self.assertEqual(len(rows)*10, len(raw))
+            for i,row in enumerate(rows):
+                entry = raw[10*i:10*i+10]
+                profile = packet["records"][int.from_bytes(entry[8:],"big")]
+                if row["status"] == "retired":
+                    self.assertEqual((bytes(8),{"status":"retired"}), (entry[:8],profile))
+                else:
+                    self.assertEqual(row["id"],entry[:8].hex())
+                    expected = {"review":row["review_on"]}
+                    if fused:
+                        expected["status"] = row["status"]
+                    self.assertEqual(expected,profile)
+
+    def test_date_projection_declines_oversize_and_never_trusts_bad_positions(self):
+        record = {"id":"0"*16,"status":"active","review_on":"2026-11-13"}
+        rows = [record] * 24000
+        with patch.object(NativeProbe, "request", return_value={"live":[False],"expired":[],"expiring":[]}) as probe:
+            expected = source._review_buckets(rows,TODAY,HORIZON)
+            self.assertEqual((rows, []), tuple(list(b) for b in expected))
+            probe.assert_called_once()
+            self.assertIn("id_bytes",probe.call_args.args[2])
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("oversize request")):
+            for invalid in ([record]*80000, [dict(record,id="not-canonical")]*24000,
+                            [dict(record,review_on="x"*50)]*24000):
+                self.assertIsNone(NativeMemoryReview.partition(invalid,TODAY,HORIZON))
+
+    def test_declined_date_packets_keep_earliest_invalid_date_even_before_duplicate(self):
+        valid = {"id":"0"*16,"review_on":"2026-11-13"}
+        rows = [dict(valid,review_on="2026-02-29")] + [valid]*24000
+        with patch.object(NativeProbe, "request", return_value=None) as probe:
+            with self.assertRaises(ValueError) as expected:
+                source._review_buckets_reference(rows,TODAY,HORIZON)
+            with self.assertRaises(ValueError) as actual:
+                source._review_buckets(rows,TODAY,HORIZON)
+            self.assertEqual(str(expected.exception),str(actual.exception))
+            probe.assert_called_once()
+            self.assertEqual([{"review":"2026-02-29"},{"review":"2026-11-13"}],
+                             probe.call_args.args[2]["records"])
+
     def test_sparse_live_and_review_preserve_positions_and_decline_invalid_indices(self):
         from support.native_memory_upkeep import NativeMemoryUpkeep
         rows = [{"id":"b","status":"active","review_on":"2099-01-01"},
