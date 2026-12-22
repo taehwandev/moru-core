@@ -180,6 +180,69 @@ impl MemoryConsolidation {
         Some(restored)
     }
 
+    fn unlinked_rows(
+        mut rows: Vec<Value>,
+        data: &Value,
+        repeated: Option<&Value>,
+    ) -> Option<Vec<Value>> {
+        // Standalone groups have no replacement column. Require exactly
+        // one complete canonical id for every original text-slot row.
+        if data.as_object()?.len() != 1 || rows.is_empty() {
+            return None;
+        }
+        let raw = MemoryJson::base64_bytes(data.get("unlinked")?.as_str()?)?;
+        if let Some(metadata) = repeated {
+            let width = rows.first()?.as_array()?.len();
+            rows = MemoryRecall::repeated_rows(metadata, &rows, width, raw.len() / 8)?;
+        }
+        if raw.len() != rows.len().checked_mul(8)? {
+            return None;
+        }
+        for (row, bytes) in rows.iter_mut().zip(raw.chunks_exact(8)) {
+            let id = u64::from_be_bytes(bytes.try_into().ok()?);
+            row.as_array_mut()?
+                .insert(0, Value::String(format!("{id:016x}")));
+        }
+        Some(rows)
+    }
+
+    fn group_rows(mut rows: Vec<Value>, data: &Value, links: bool) -> Option<Vec<Value>> {
+        let metadata = data.get("group_rows")?;
+        let scopes = data.get("scopes")?.as_array()?;
+        let width = rows.first()?.as_array()?.len();
+        if data.as_object()?.len() != 2
+            || !(1..=3).contains(&width)
+            || (width == 1) != scopes.is_empty()
+            || (links && width != 3)
+            || scopes
+                .iter()
+                .any(|v| !v.as_str().is_some_and(|s| s.chars().count() <= 41))
+        {
+            return None;
+        }
+        if links {
+            metadata.get("ids")?;
+            MemoryRecall::restore_ranked_identifiers(metadata, &mut rows, width)?;
+            for row in &mut rows {
+                row.as_array_mut()?.get_mut(2..5)?.rotate_left(1);
+            }
+        } else {
+            rows = Self::unlinked_rows(rows, metadata.get("ids")?, Some(metadata))?;
+        }
+        let mut used = 0;
+        if !scopes.is_empty() {
+            for row in &mut rows {
+                let slot = usize::try_from(row.get(1)?.as_u64()?).ok()?;
+                if slot > used {
+                    return None;
+                }
+                row[1] = scopes.get(slot)?.clone();
+                used = used.max(slot + 1);
+            }
+        }
+        (used == scopes.len()).then_some(rows)
+    }
+
     fn decoded_records(
         records: &[Value],
         bytes: Option<&Value>,
@@ -193,22 +256,13 @@ impl MemoryConsolidation {
                 return Self::report_runs(rows, data);
             }
         }
-        if let (Some(data), None, false, false) = (bytes, chunks, review, links) {
-            // Standalone groups have no replacement column. Require exactly
-            // one complete canonical id for every original text-slot row.
-            if data.as_object()?.len() != 1 || rows.is_empty() {
-                return None;
+        if let (Some(data), None, false) = (bytes, chunks, review) {
+            if data.get("group_rows").is_some() {
+                return Self::group_rows(rows, data, links);
             }
-            let raw = MemoryJson::base64_bytes(data.get("unlinked")?.as_str()?)?;
-            if raw.len() != rows.len().checked_mul(8)? {
-                return None;
+            if !links {
+                return Self::unlinked_rows(rows, data, None);
             }
-            for (row, bytes) in rows.iter_mut().zip(raw.chunks_exact(8)) {
-                let id = u64::from_be_bytes(bytes.try_into().ok()?);
-                row.as_array_mut()?
-                    .insert(0, Value::String(format!("{id:016x}")));
-            }
-            return Some(rows);
         }
         // Status-only review positions have no identifier in the stream.
         let live = rows.iter_mut().filter(|row| !review || !row.is_string());
@@ -1030,3 +1084,44 @@ impl MemoryConsolidation {
 #[cfg(test)]
 #[path = "memory_consolidation_tests.rs"]
 mod tests;
+
+#[test]
+fn standalone_group_slots_keep_original_positions_and_relations() {
+    // IDs 4, 2, 3, 1 in input order. Only the first row replaces the last.
+    let ids = json!({"unlinked":"AAAAAAAAAAQAAAAAAAAAAgAAAAAAAAADAAAAAAAAAAE"});
+    let mut request = json!({"unicode":MemoryTerms::version(), "packed":true,
+        "texts":["retry", "Docs!", "docs"], "records":[[0,0,1],[1,0,2]],
+        "id_bytes":{"scopes":["task","all"],"group_rows":{"ids":ids, "slots":"AAEAAQ"}}});
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    let mut expected = json!({"duplicates":[[3,1,2,0]],"shared_sources":[[3,1,2,0]]});
+    assert_eq!(run(&request), Some(expected.clone()));
+    for (pointer, value) in [
+        ("/id_bytes/scopes", json!(["task"])),
+        ("/id_bytes/scopes", json!(["task", "all", "extra"])),
+        ("/id_bytes/scopes/1", json!("x".repeat(42))),
+        ("/id_bytes/group_rows/slots", json!("AAEA")),
+        ("/id_bytes/group_rows/slots", json!("AAEAAQA")),
+        ("/id_bytes/group_rows/ids/unlinked", json!("AA")),
+        ("/records/0/0", json!(1)),
+        ("/records/1/1", json!(true)),
+    ] {
+        let mut bad = request.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(run(&bad).is_none(), "{pointer}");
+    }
+    let mut shared = request.clone();
+    shared["records"] = json!([[1]]);
+    shared["id_bytes"] = json!({"scopes":[], "group_rows":{"ids":ids, "runs":[4]}});
+    let sources = |p: &Value| MemoryConsolidation::evaluate("shared-source-text-groups", p);
+    assert_eq!(sources(&shared), Some(json!({"groups":[[3,1,2,0]]})));
+    for count in [3, 5, u64::MAX] {
+        shared["id_bytes"]["group_rows"]["runs"][0] = json!(count);
+        assert!(sources(&shared).is_none());
+    }
+    request["relations"] = json!(true);
+    assert!(run(&request).is_none());
+    request["id_bytes"]["group_rows"]["ids"] =
+        json!("AQAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAIAAAAAAAAAAAMAAAAAAAAAAAE");
+    expected["findings"] = json!([{"index":3,"replacements":[0]}]);
+    assert_eq!(run(&request), Some(expected));
+}

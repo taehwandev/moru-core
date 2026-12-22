@@ -234,7 +234,12 @@ impl MemoryRecall {
 
     // Each byte names a tuple of non-id slots in first-appearance order.
     // Verify the dictionary and bound the expansion before cloning any row.
-    fn restore_slot_rows(encoded: &Value, rows: &mut Vec<Value>, width: usize) -> Option<()> {
+    fn restore_slot_rows(
+        encoded: &Value,
+        rows: &[Value],
+        width: usize,
+        limit: usize,
+    ) -> Option<Vec<Value>> {
         if encoded.as_object()?.len() != 2 || rows.is_empty() || rows.len() > 256 {
             return None;
         }
@@ -244,9 +249,8 @@ impl MemoryRecall {
                 return None;
             }
         }
-        let bytes = Self::identifier_stream(encoded.get("ids")?)?;
         let slots = MemoryJson::base64_bytes(encoded.get("slots")?.as_str()?)?;
-        if slots.len() <= rows.len() || slots.len() > bytes.len() / 9 {
+        if slots.len() <= rows.len() || slots.len() > limit {
             return None;
         }
         let mut seen = 0;
@@ -262,9 +266,7 @@ impl MemoryRecall {
         if seen != rows.len() {
             return None;
         }
-        Self::restore_stream(&bytes, &mut expanded)?;
-        *rows = expanded;
-        Some(())
+        Some(expanded)
     }
 
     // Runs cover profile and optional lexical/detail slots only. Every
@@ -274,26 +276,40 @@ impl MemoryRecall {
         rows: &mut Vec<Value>,
         width: usize,
     ) -> Option<()> {
-        if encoded.get("slots").is_some() {
-            return Self::restore_slot_rows(encoded, rows, width);
-        }
-        let Some(runs) = encoded.get("runs") else {
+        if encoded.get("slots").is_none() && encoded.get("runs").is_none() {
             return Self::restore_identifiers(encoded, rows);
-        };
-        let runs = runs.as_array()?;
+        }
+        let bytes = Self::identifier_stream(encoded.get("ids")?)?;
+        // A linked ID always includes a presence byte, even without a target.
+        let mut expanded = Self::repeated_rows(encoded, rows, width, bytes.len() / 9)?;
+        Self::restore_stream(&bytes, &mut expanded)?;
+        *rows = expanded;
+        Some(())
+    }
+
+    // The caller derives the expansion bound from the actual ID stream
+    // and checks exact consumption before accepting any expanded rows.
+    pub(super) fn repeated_rows(
+        encoded: &Value,
+        rows: &[Value],
+        width: usize,
+        limit: usize,
+    ) -> Option<Vec<Value>> {
+        encoded.get("ids")?;
+        if encoded.get("slots").is_some() {
+            return Self::restore_slot_rows(encoded, rows, width, limit);
+        }
+        let runs = encoded.get("runs")?.as_array()?;
         if encoded.as_object()?.len() != 2 || runs.is_empty() || runs.len() != rows.len() {
             return None;
         }
-        let bytes = Self::identifier_stream(encoded.get("ids")?)?;
-        // Each decoded id needs a presence flag and eight bytes, even if
-        // there is no predecessor. Bound expansion before cloning any slots.
         let mut expanded = Vec::new();
         for (row, count) in rows.iter().zip(runs) {
             let count = usize::try_from(count.as_u64()?).ok()?;
             let end = expanded.len().checked_add(count)?;
             let cells = row.as_array()?;
             if count == 0
-                || end > bytes.len() / 9
+                || end > limit
                 || cells.len() != width
                 || !cells.iter().all(Value::is_u64)
                 || expanded.last() == Some(row)
@@ -305,9 +321,7 @@ impl MemoryRecall {
         if expanded.len() == rows.len() {
             return None;
         }
-        Self::restore_stream(&bytes, &mut expanded)?;
-        *rows = expanded;
-        Some(())
+        Some(expanded)
     }
 
     pub(super) fn restore_identifiers<'a>(

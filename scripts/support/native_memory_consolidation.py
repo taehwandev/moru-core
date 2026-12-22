@@ -136,8 +136,21 @@ def _fit_group_identifiers(candidate):
     candidate.update(column)
     if _fit_group_text(candidate):
         return True
-    if "review" not in candidate or "id_bytes" not in column:
+    if "id_bytes" not in column:
         return False
+    if "review" not in candidate:
+        # Direct grouping has no status/date profile. Use an exact scope
+        # table so only bounded numeric slots are repeated by the decoder.
+        scopes = {}
+        for cells in packed:
+            if len(cells) > 1:
+                if len(cells[0]) > 41:
+                    return False
+                cells[0] = scopes.setdefault(cells[0], len(scopes))
+        if not _share_ranked_runs(candidate):
+            return False
+        candidate["id_bytes"] = {"group_rows":candidate["id_bytes"], "scopes":list(scopes)}
+        return _fit_group_text(candidate)
     # Only the live profile and two text slots repeat. Keep every original
     # identifier and link, and retain inactive positions for the date buckets.
     active = {"records": packed, "id_bytes": column["id_bytes"]}

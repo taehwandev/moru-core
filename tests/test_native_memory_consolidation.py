@@ -18,6 +18,56 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_standalone_groups_share_metadata_without_coding_distinct_ids(self):
+        import base64
+        from support import native_memory_consolidation as owner
+
+        # Even the narrowest one-slot-per-row shared-source packet overflows.
+        count = 68000
+        rows = [dict(id=f"{i:016x}", scope="task" if i%2 else "all", body="retry",
+                     source="Docs!" if i%2 else "docs") for i in reversed(range(count))]
+        rows[0]["replaces"] = rows[-1]["id"]
+        order = list(reversed(range(count)))
+        group = [order]
+        report = {"duplicates":group, "shared_sources":group}
+        findings = [{"index":count-1, "replacements":[0]}]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for mode in ("duplicate-groups", "shared-source-groups", "report", "relations"):
+                if mode == "relations":
+                    probe.return_value = dict(report, findings=findings)
+                    (groups, links), attempted = NativeMemoryConsolidation.report_relations(rows)
+                    self.assertEqual([(rows[-1],[rows[0]["id"]])], links)
+                elif mode == "report":
+                    probe.return_value = report
+                    groups, attempted = NativeMemoryConsolidation.report_groups(rows)
+                else:
+                    probe.return_value = {"groups":group}
+                    bucket, attempted = NativeMemoryConsolidation.raw_groups(mode, rows)
+                    groups = (bucket,)
+                self.assertTrue(attempted)
+                for bucket in groups:
+                    self.assertEqual(list(map(id, reversed(rows))), list(map(id, bucket[0])))
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                self.assertLess(len(json.dumps(probe.return_value, separators=(",",":"))), 1024*1024-64)
+                fields = packet["id_bytes"]
+                self.assertEqual([] if mode == "shared-source-groups" else ["task","all"], fields["scopes"])
+                data = fields["group_rows"]
+                self.assertEqual(bytes([0,1])*(count//2), base64.b64decode(data["slots"]+"=="))
+                raw = b"".join(i.to_bytes(8,"big") for i in order)
+                if mode == "relations":
+                    expected = b"\x01"+raw[:8]+bytes(8)+b"".join(
+                        b"\0"+i.to_bytes(8,"big") for i in order[1:])
+                    self.assertEqual(expected, base64.b64decode(data["ids"]+"=="))
+                else:
+                    self.assertEqual(raw, base64.b64decode(data["ids"]["unlinked"]+"=="))
+                probe.reset_mock()
+            probe.return_value = dict(report, findings=[{"index":count-1,"replacements":[1]}])
+            self.assertEqual((None, True), NativeMemoryConsolidation.report_relations(rows))
+
     def test_overflow_positions_preserve_dates_groups_and_every_replacement(self):
         from support.native_probe_transport import NativeProbe
 
