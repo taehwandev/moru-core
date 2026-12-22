@@ -451,30 +451,36 @@ def _selected_response(result, paired):
     return {"items":[[r,p[1]] for r,p in zip(records, items)] if paired else records}
 
 
-def _cli_matches(ranking, rows, records, parent_rows):
+def _cli_matches(ranking, rows, records, parent_rows, previous):
     """Request all selected positions, without applying the context display limits."""
     from support.native_memory_context import _candidate_context
 
-    if rows is None or type(parent_rows) is not list or parent_rows:
+    if (rows is None or type(parent_rows) is not list or parent_rows
+            or (previous is not None and (type(previous) is not dict or previous))):
         return None
-    previous, ordered = "", True
+    last_id, ordered = "", True
     for row in rows:
         key = row.get("id")
         if (type(key) is not str or not key
                 or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
             return None
-        ordered = ordered and previous < key
-        previous = key
+        ordered = ordered and last_id < key
+        last_id = key
     payload = {"ranking":ranking, "all_matches":True}
     try:
         _compact_recall(payload)
         result = NativeProbe.request("--memory-probe", "recall-context", payload)
     except (OSError, ValueError, RuntimeError):
         return None
-    decoded = _candidate_context(result, records, {})
+    projected = type(result) is dict and "previous" in result
+    positions = {k:v for k,v in result.items() if k != "previous"} if projected else result
+    decoded = _candidate_context(positions, records, {})
     if not decoded:
-        return decoded
+        return None if projected else decoded
     parents = decoded.get("parents")
+    if projected and (ranking.get("sparse") or not parents
+                      or not _checked_previous(result["previous"], parents)):
+        return None
     if parents is None:
         # A large reply can omit positions and still retain native ranking.
         parent_rows.extend(records)
@@ -487,8 +493,25 @@ def _cli_matches(ranking, rows, records, parent_rows):
                     return None
                 if not pending:
                     break
+        if projected and previous is not None:
+            previous.update((row["id"], body) for row,body in zip(parents, result["previous"]))
         parent_rows.extend(parents)
     return decoded["selected"]
+
+
+def _checked_previous(values, parents):
+    if type(values) is not list or len(values) != len(parents):
+        return False
+    for value, row in zip(values, parents):
+        body = row["body"]
+        if type(value) is not str:
+            return False
+        if len(body) > 160:
+            if len(value) != 160 or not value.endswith("…") or not body.startswith(value[:-1]):
+                return False
+        elif value != body:
+            return False
+    return True
 
 
 class NativeMemory:
@@ -561,7 +584,7 @@ class NativeMemory:
         return _scan_response(result)
 
     @staticmethod
-    def recall(scope, today, records, request, summary, paths, *, parent_rows=None):
+    def recall(scope, today, records, request, summary, paths, *, parent_rows=None, previous=None):
         if (type(scope) is not str or type(today) is not date or type(records) is not list
                 or type(request) is not str or type(summary) is not str
                 or type(paths) not in (tuple, list)
@@ -580,7 +603,7 @@ class NativeMemory:
         if listing and rows is not None:
             payload["sparse"] = True
         if parent_rows is not None:
-            return _cli_matches(payload, rows, records, parent_rows)
+            return _cli_matches(payload, rows, records, parent_rows, previous)
         try:
             if rows is not None:
                 _compact_recall(payload)

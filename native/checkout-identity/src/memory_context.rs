@@ -35,7 +35,14 @@ impl MemoryContext {
                 let indices = MemoryRecall::preloaded(&ranking)?;
                 let targets = Self::targets(records, &indices);
                 let prior = Self::predecessor_map(records, targets, |i, _| i);
-                return Self::candidate_packet(records, indices, &prior);
+                let mut result = Self::candidate_packet(records, indices, &prior)?;
+                if let Some(previous) = Self::cli_previous(&ranking, records, &result) {
+                    result["previous"] = previous;
+                    if !MemoryJson::projection_fits(&result) {
+                        result.as_object_mut()?.remove("previous");
+                    }
+                }
+                return Some(result);
             }
             if object.len() != 3 {
                 return None;
@@ -846,8 +853,43 @@ impl MemoryContext {
         found
     }
 
+    // The lexical query already supplied body text. Clip once per unique
+    // predecessor. Sparse listings and joined terms have no body boundary.
+    fn cli_previous(ranking: &Value, records: &[Value], result: &Value) -> Option<Value> {
+        let positions = result.get("parent_indices")?.as_array()?;
+        if positions.is_empty() {
+            return None;
+        }
+        let mut previous = Vec::with_capacity(positions.len());
+        let mut remaining = PROJECTION_BYTES;
+        for position in positions {
+            let row = records.get(usize::try_from(position.as_u64()?).ok()?)?;
+            let body = match row.get("slot") {
+                Some(slot) => {
+                    let slot = usize::try_from(slot.as_u64()?).ok()?;
+                    ranking
+                        .get("lexical")?
+                        .as_array()?
+                        .get(slot)?
+                        .as_array()?
+                        .first()?
+                        .as_str()?
+                }
+                None => row.get("body")?.as_str()?,
+            };
+            let clipped = Self::clip_body(body, 160)?;
+            remaining = remaining.checked_sub(clipped.as_str()?.len() + 3)?;
+            previous.push(clipped);
+        }
+        Some(Value::Array(previous))
+    }
+
     pub(crate) fn previous_body(record: &Value, limit: usize) -> Option<Value> {
-        let mut chars = record.get("body")?.as_str()?.chars();
+        Self::clip_body(record.get("body")?.as_str()?, limit)
+    }
+
+    fn clip_body(body: &str, limit: usize) -> Option<Value> {
+        let mut chars = body.chars();
         let mut prefix: String = chars.by_ref().take(limit.checked_sub(1)?).collect();
         if let Some(last) = chars.next() {
             prefix.push(if chars.next().is_some() { '…' } else { last });
@@ -933,6 +975,35 @@ fn all_matches_skip_display_limits_and_keep_last_and_dangling_targets() {
     request.as_object_mut().unwrap().remove("limits");
     request["ranking"]["records"][0][0] = json!("");
     assert!(MemoryContext::evaluate(&request).is_none());
+}
+
+#[test]
+fn cli_previous_preserves_last_duplicate_and_clips_exact_unicode_boundaries() {
+    let long = "한😀".repeat(100);
+    let mut request = json!({"all_matches":true,"ranking":{
+        "scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "context":["word",""], "lexical":[["word","s",""],[long,"s",""]],
+        "records":[{"id":"old","status":"retired","scope":"task","review_on":"2099-01-01","slot":0},
+                   {"id":"a","status":"active","scope":"task","review_on":"2099-01-01","slot":0,"replaces":"old"},
+                   {"id":"b","status":"active","scope":"task","review_on":"2099-01-01","slot":0,"replaces":"old"},
+                   {"id":"old","status":"retired","scope":"task","review_on":"2099-01-01","slot":1}]
+    }});
+    assert_eq!(
+        MemoryContext::evaluate(&request),
+        Some(json!({"candidates":[1,2],
+        "parent_indices":[3], "previous":[format!("{}한…","한😀".repeat(79))]}))
+    );
+    let ranking = request["ranking"].as_object_mut().unwrap();
+    ranking.remove("lexical");
+    let rows = ranking.get_mut("records").unwrap().as_array_mut().unwrap();
+    for row in rows.iter_mut() {
+        row.as_object_mut().unwrap().remove("slot");
+        row["body"] = json!("word");
+        row["source"] = json!("s");
+    }
+    rows[3]["body"] = json!("한".repeat(160));
+    let result = MemoryContext::evaluate(&request).unwrap();
+    assert_eq!(result["previous"], json!(["한".repeat(160)]));
 }
 
 #[test]

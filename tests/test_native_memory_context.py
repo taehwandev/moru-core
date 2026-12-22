@@ -75,6 +75,52 @@ class CliParentSelectionTests(unittest.TestCase):
             self.assertEqual(["a","b","c","d"], [r["id"] for r in result])
             self.assertEqual(self.rows[-1]["body"][:159]+"…", result[0]["previously"])
 
+    def test_lexical_matches_reuse_one_clipped_parent_and_batch_only_selected_sources(self):
+        from support.native_memory import NativeMemory
+
+        self.args.request = "body"
+        self.rows[0]["source_files"] = [{"path":"never", "blob":"9"*40}]
+        self.rows[1]["source_files"] = [{"path":"a", "blob":"a"*40}]
+        self.rows[3]["source_files"] = [{"path":"b", "blob":"b"*40}, {"path":"a", "blob":"a"*40}]
+        prior = self.rows[-1]["body"][:159]+"…"
+        status = {"blobs":{"a":"a"*40,"b":""}, "result":[{"source_status":"unchanged"},
+                  {"source_status":"unavailable","unverified_sources":["b"],
+                   "warning":"Source evidence unavailable — verify before use"}]}
+        expected = [dict(record) for record in self.rows[1:5]]
+        for index, state in zip((0,2), status["result"]):
+            expected[index].update(previously=prior, **state)
+        with patch.object(source, "store_dir", return_value=Path("synthetic")), \
+             patch.object(source, "scan_records", return_value=(self.rows, 0)), \
+             patch.object(source, "_recall_reference", side_effect=AssertionError("reranking")), \
+             patch.object(source, "_source_blob", side_effect=AssertionError("rehash")), \
+             patch.object(NativeMemory, "_source_profile", return_value=True), \
+             patch.object(NativeProbe, "request", side_effect=[None,dict(self.reply,previous=[prior]),status]) as calls:
+            actual = source._cli_recall(Path.cwd(), self.args)
+        self.assertEqual(expected, actual)
+        self.assertIs(actual[0]["previously"], actual[2]["previously"])
+        self.assertEqual(["store-recall","recall-context","source-status"],
+                         [call.args[1] for call in calls.call_args_list])
+        packet = calls.call_args.args[2]
+        self.assertEqual([1,2], packet["sizes"])
+        self.assertEqual(["a","b","a"], [f["path"] for f in packet["files"]])
+        self.assertNotIn("한", str(packet))
+
+    def test_clipped_parent_must_match_last_original_and_legacy_limits(self):
+        self.args.request = "body"
+        expected, _ = self.run_cli(self.reply)
+        previous = expected[0]["previously"]
+        actual, _ = self.run_cli(dict(self.reply, previous=[previous]))
+        self.assertEqual(expected, actual)
+        self.assertIs(previous, actual[0]["previously"])
+        for bad in (None, [], [False], ["earlier"], [previous[:-1]], [previous,previous]):
+            with patch.object(source, "_recall_reference", wraps=source._recall_reference) as fallback:
+                actual, _ = self.run_cli(dict(self.reply, previous=bad))
+            self.assertEqual(expected, actual)
+            fallback.assert_called_once()
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 3):
+            actual, _ = self.run_cli(dict(self.reply, previous=[previous]))
+            self.assertEqual("한😀…", actual[0]["previously"])
+
     def test_no_links_and_duplicate_positions_use_only_validated_records(self):
         from support.native_memory import NativeMemory
 

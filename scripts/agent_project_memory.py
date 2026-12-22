@@ -942,11 +942,23 @@ def _cli_recall(project, args):
             and _context_bound(NativeMemory.recall, _RECALL_BINDING)
             and all(_context_bound(globals().get(name), mark) for name, mark in _CONTEXT_BINDINGS.items())):
         today = date.today()
-        selected_parents = []
+        selected_parents, previous = [], {}
         ranked = NativeMemory.recall(args.scope, today, records, args.request, args.target_summary,
-                                     tuple(args.target_path), parent_rows=selected_parents)
+                                     tuple(args.target_path), parent_rows=selected_parents, previous=previous)
         if ranked is not None:
             parents = selected_parents
+            has_sources = any(row.get("source_files") for row in ranked)
+            if type(MAX_PREVIOUS_CHARS) is int and MAX_PREVIOUS_CHARS == 160 and (previous or has_sources):
+                from support.native_memory_status import NativeMemoryStatus
+                if previous:
+                    fields = {key:{"previously":body} for key, body in previous.items()}
+                    if not has_sources:
+                        return [{**row, **fields.get(row.get("replaces"), {})} for row in ranked]
+                    pairs = [(row, fields.get(row.get("replaces"), {})) for row in ranked]
+                else:
+                    by_id = {row["id"]:row for row in parents}
+                    pairs = [(row, _previously(row, by_id)) for row in ranked]
+                return NativeMemoryStatus.attach_sources(project, pairs, _source_status, True)
     by_id = {record["id"]: record for record in parents}
     if today is None:
         ranked = _recall(project, args.scope, records=records, request=args.request,
