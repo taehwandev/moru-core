@@ -25,6 +25,54 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_dangling_link_keeps_prepared_sources_and_last_available_parent(self):
+        files = [{"path": "checked", "blob": "a"*40}]
+        rows = [row("a", replaces="gone", source_files=files), row("b", replaces="old"),
+                row("old", body="first"), row("old", status="retired", body='한"\n😀tail')]
+        items = [{k: r[k] for k in ("id", "body", "source", "review_on")} for r in rows[:2]]
+        items[1]["previously"] = '한"\n…'
+        bases = [json.dumps(item, ensure_ascii=False) for item in items]
+        indexed = {"indices": [0, 1], "parents": {"old": 3}, "missing_parents": True, "bases": bases}
+        compact = {"candidates": [0, 1], "parent_indices": [3], "missing_parents": True}
+        project = Path(".")
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 4), patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+             patch.object(source, "_source_blob", return_value="a"*40) as read:
+            expected = source._recall_lines_reference(project, "task", records=rows, _selected=rows[:2])
+            self.assertNotIn("previously", json.loads(expected[1][2:]))
+            self.assertEqual(items[1]["previously"], json.loads(expected[2][2:])["previously"])
+            for packet in (indexed, compact):
+                if packet is compact:
+                    rows.extend(row(str(i), scope="other", not_when="한"*500) for i in range(360))
+                read.reset_mock()
+                with patch.object(NativeProbe, "request", return_value=packet) as probe, \
+                     patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")), \
+                     patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
+                    self.assertEqual(expected, source.recall_lines(project, "task", records=rows))
+                    probe.assert_called_once()
+                    read.assert_called_once_with(project, "checked")
+                    self.assertEqual([rows[3]], render.call_args.kwargs["records"])
+                    self.assertEqual(bases if packet is indexed else None, render.call_args.kwargs["_bases"])
+
+    def test_missing_parent_marker_cannot_hide_existing_rows_or_inject_previous_text(self):
+        from support.native_memory_context import _candidate_context, _indexed_context
+        rows = [row("a", replaces="gone"), row("b", replaces="old"), row("old")]
+        limits = {"items": 3, "chars": 1200, "previous": 160}
+        packet = {"indices": [0, 1], "parents": {"old": 2}, "missing_parents": True}
+        for bad in (dict(packet, parents={}), dict(packet, indices=[1]), dict(packet, missing_parents=1),
+                    dict(packet, missing_parents=False), dict(packet, parents={"gone": 2}),
+                    {"indices": [0], "missing_parents": True}):
+            self.assertIsNone(_indexed_context(bad, rows, limits))
+        base = {k: rows[0][k] for k in ("id", "body", "source", "review_on")}
+        forged = json.dumps(dict(base, previously="forged"), ensure_ascii=False)
+        self.assertIsNone(_indexed_context(dict(packet, indices=[0], parents={}, bases=[forged]), rows, limits))
+        compact = {"candidates": [0, 1], "parent_indices": [2], "missing_parents": True}
+        for extra in (row("old", status="retired"), row("", status="retired")):
+            self.assertIsNone(_candidate_context(compact, [*rows, extra], limits))
+        rows.append(row("gone", status="retired"))
+        self.assertIsNone(_indexed_context(packet, rows, limits))
+        self.assertIsNone(_candidate_context(compact, rows, limits))
+
     def test_distinct_width_columns_keep_lazy_sources_and_exact_clipped_parent_costs(self):
         self.check_width_columns(12000, sparse=False)
 

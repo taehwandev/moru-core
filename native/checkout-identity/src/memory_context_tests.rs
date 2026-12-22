@@ -176,7 +176,7 @@ fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
     shared["ranking"]["records"][0]["replaces"] = json!("missing");
     assert_eq!(
         MemoryContext::evaluate(&shared),
-        Some(json!({"candidates":[0,1]}))
+        Some(json!({"candidates":[0,1],"parent_indices":[4],"missing_parents":true}))
     );
     shared["ranking"]["records"][0]
         .as_object_mut()
@@ -602,8 +602,12 @@ fn prepared_positions_charge_last_clipped_predecessor_before_handoff() {
     assert_eq!(packet["parents"], json!({}));
     input["records"][1]["replaces"] = json!("missing");
     let packet = MemoryContext::evaluate(&input).unwrap();
-    assert!(packet.get("parents").is_none());
-    assert!(packet.get("bases").is_none());
+    assert_eq!(packet["parents"], json!({}));
+    assert_eq!(packet["missing_parents"], true);
+    assert_eq!(
+        packet["bases"][0],
+        MemoryContext::base(&input["records"][1], None).unwrap()
+    );
 }
 
 #[test]
@@ -780,8 +784,43 @@ fn prepared_indices_bound_projection_without_dropping_later_candidates() {
     );
     input["records"][1]["replaces"] = json!("missing");
     let incomplete = MemoryContext::evaluate(&input).unwrap();
-    assert!(incomplete.get("bases").is_none());
-    assert!(incomplete.get("indices").is_some());
+    assert_eq!(incomplete["missing_parents"], true);
+    assert_eq!(incomplete["indices"][0], 1);
+    assert_eq!(
+        incomplete["bases"][0],
+        MemoryContext::base(&input["records"][1], None).unwrap()
+    );
+}
+
+#[test]
+fn prepared_dangling_links_charge_zero_and_keep_present_predecessors() {
+    let mut current = row("a", "now");
+    current["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    current["replaces"] = json!("missing");
+    let mut next = row("b", "x");
+    next["replaces"] = json!("z");
+    let mut input = payload(json!([current, next, row("z", "old"), row("z", "last")]));
+    for key in [
+        "render", "evidence", "indexed", "parents", "prefix", "prepared",
+    ] {
+        input[key] = json!(true);
+    }
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(packet["missing_parents"], true);
+    assert_eq!(packet["parents"], json!({"z":3}));
+    assert_eq!(packet["indices"], json!([0, 1]));
+    assert_eq!(
+        packet["bases"][1],
+        MemoryContext::base(&input["records"][1], Some(&json!("last"))).unwrap()
+    );
+    // A plain row with a missing predecessor has fixed cost. When only one
+    // slot remains, no longer row can follow it even if the source is skipped.
+    input["records"][1]["replaces"] = json!("gone");
+    input["limits"]["items"] = json!(1);
+    assert_eq!(
+        MemoryContext::evaluate(&input).unwrap()["indices"],
+        json!([0, 1])
+    );
 }
 
 #[test]

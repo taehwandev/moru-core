@@ -120,25 +120,7 @@ impl MemoryContext {
         if has_source {
             // The filter above never drops a row before the first source.
             // Drop the entire processed span, including oversized plain rows.
-            let start = rendered.as_ref().map_or(0, |(end, _)| *end);
-            let mut packet =
-                Self::handoff(records, &indices[start..], limits, indexed, parent_indices)?;
-            if let Some((_, lines)) = rendered {
-                packet["prefix"] = Value::Array(lines);
-            }
-            if prepared && indexed {
-                if let Some(bases) = Self::indexed_bases(&packet, records, limits) {
-                    packet["bases"] = bases;
-                    if !MemoryJson::projection_fits(&packet) {
-                        packet.as_object_mut()?.remove("bases");
-                    }
-                }
-            } else if prepared {
-                if let Some(bases) = Self::prepare_store(&packet, limits) {
-                    return Some(bases);
-                }
-            }
-            return Some(packet);
+            return Self::handoff(payload, &indices, rendered, parent_indices);
         }
         let projected = Self::project(records, &indices, limits, render)?;
         Some(Self::packet(
@@ -343,7 +325,7 @@ impl MemoryContext {
         }
         // Original identifiers may be much larger than their ranking codes.
         // Reuse the exact rows charged above, including retired duplicates.
-        // Missing targets or an implicit empty-id parent need the legacy map.
+        // Implicit empty-id parents still need the legacy map.
         let mut result = json!({"candidates": candidates});
         if !candidates.is_empty() && !prior.contains_key("") {
             let mut seen = HashSet::new();
@@ -351,15 +333,18 @@ impl MemoryContext {
             for index in candidates {
                 let id = link(index);
                 if !id.is_empty() && seen.insert(id) {
-                    let Some(&position) = prior.get(id) else {
-                        return Some(result);
-                    };
-                    positions.push(position);
+                    if let Some(&position) = prior.get(id) {
+                        positions.push(position);
+                    }
                 }
             }
             result["parent_indices"] = json!(positions);
+            if positions.len() < seen.len() {
+                result["missing_parents"] = json!(true);
+            }
             if !MemoryJson::projection_fits(&result) {
                 result.as_object_mut()?.remove("parent_indices");
+                result.as_object_mut()?.remove("missing_parents");
             }
         }
         Some(result)
@@ -401,7 +386,7 @@ impl MemoryContext {
         for index in packet.get("indices")?.as_array()?.iter().take(slots) {
             let row = records.get(index.as_u64()? as usize)?;
             let prior = match row.get("replaces").and_then(Value::as_str) {
-                Some(id) if !id.is_empty() => {
+                Some(id) if parents.contains_key(id) => {
                     let old = records.get(parents.get(id)?.as_u64()? as usize)?;
                     Some(Self::previous_body(old, previous)?)
                 }
@@ -535,17 +520,16 @@ impl MemoryContext {
             };
             // Charge the last predecessor once across multiple successors.
             let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
-            let cost = if target.is_empty() {
-                Some(0)
-            } else {
-                parents.get(target).and_then(|&index| {
-                    *charges.entry(index).or_insert_with(|| {
-                        let prior = Self::previous_body(records.get(index)?, previous)?;
-                        Some(Self::measure([("previously", &prior)].into_iter())?.1)
-                    })
+            let cost = if let Some(&index) = parents.get(target) {
+                *charges.entry(index).or_insert_with(|| {
+                    let prior = Self::previous_body(records.get(index)?, previous)?;
+                    Some(Self::measure([("previously", &prior)].into_iter())?.1)
                 })
+            } else {
+                // The checked index covers every target. A dangling link
+                // contributes no previous text, just like an absent link.
+                Some(0)
             };
-            // Missing links retain the conservative Python handoff.
             Self::reachable(
                 &mut bounds,
                 size + cost.unwrap_or(0),
@@ -557,29 +541,66 @@ impl MemoryContext {
     // Only the caller can check workspace state. Reuse this ranking and send
     // the predecessor bodies needed for the bounded renderer.
     fn handoff(
-        records: &[Value],
+        payload: &Value,
         indices: &[usize],
-        limits: &Value,
-        indexed: bool,
+        rendered: Option<(usize, Vec<Value>)>,
         parents: Option<HashMap<&str, usize>>,
     ) -> Option<Value> {
+        let records = payload.get("records")?.as_array()?;
+        let limits = payload.get("limits")?;
         let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
         if limits.as_object()?.len() != 3 || previous_limit == 0 {
             return None;
         }
-        // Preloaded callers already own every row and predecessor.
-        // Return positions so duplicate ids retain their original evidence.
-        if indexed {
-            if let Some(mut prior) = parents {
-                let targets = Self::targets(records, indices);
-                prior.retain(|id, _| targets.contains(*id));
-                // Keep the full Python lookup for incomplete chains.
-                if prior.len() == targets.len() {
-                    return Some(json!({"indices":indices, "parents":prior}));
+        let start = rendered.as_ref().map_or(0, |(end, _)| *end);
+        let indices = indices.get(start..)?;
+        let indexed = payload.get("indexed").is_some();
+        let prepared = payload.get("prepared").is_some();
+        let mut packet = if indexed {
+            Self::indexed_packet(records, indices, parents, prepared)
+        } else {
+            Self::store_packet(records, indices, previous_limit)?
+        };
+        if let Some((_, lines)) = rendered {
+            packet["prefix"] = Value::Array(lines);
+        }
+        if prepared && indexed {
+            if let Some(bases) = Self::indexed_bases(&packet, records, limits) {
+                packet["bases"] = bases;
+                if !MemoryJson::projection_fits(&packet) {
+                    packet.as_object_mut()?.remove("bases");
                 }
             }
-            return Some(json!({"indices": indices}));
+        } else if prepared {
+            if let Some(bases) = Self::prepare_store(&packet, limits) {
+                return Some(bases);
+            }
         }
+        Some(packet)
+    }
+
+    fn indexed_packet(
+        records: &[Value],
+        indices: &[usize],
+        parents: Option<HashMap<&str, usize>>,
+        prepared: bool,
+    ) -> Value {
+        // Preloaded callers already own every row and predecessor.
+        // Return positions so duplicate ids retain their original evidence.
+        if let Some(mut prior) = parents {
+            let targets = Self::targets(records, indices);
+            prior.retain(|id, _| targets.contains(*id));
+            if prior.len() == targets.len() {
+                return json!({"indices":indices, "parents":prior});
+            }
+            if prepared {
+                return json!({"indices":indices, "parents":prior, "missing_parents":true});
+            }
+        }
+        json!({"indices": indices})
+    }
+
+    fn store_packet(records: &[Value], indices: &[usize], previous_limit: usize) -> Option<Value> {
         if records.iter().any(|row| !row["id"].is_string()) {
             return None;
         }

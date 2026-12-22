@@ -197,7 +197,8 @@ class NativeMemoryContext:
 
 
 def _candidate_context(result, records, limits):
-    if type(result) is not dict or set(result) not in ({"candidates"}, {"candidates", "parent_indices"}):
+    if type(result) is not dict or set(result) not in (
+            {"candidates"}, {"candidates", "parent_indices"}, {"candidates", "parent_indices", "missing_parents"}):
         return None
     indices = result["candidates"]
     if type(indices) is list and not indices and "parent_indices" not in result:
@@ -214,6 +215,8 @@ def _candidate_context(result, records, limits):
         if len(parents) != len(positions):
             return None
         packet["parents"] = parents
+        if "missing_parents" in result:
+            packet["missing_parents"] = result["missing_parents"]
     return _indexed_context(packet, records, limits)
 
 
@@ -237,7 +240,10 @@ def _with_prefix(packet, result, limits, records=None):
 def _indexed_context(packet, records, limits):
     if type(packet) is not dict:
         return None
-    if set(packet) - {"prefix"} in ({"indices"}, {"indices", "parents"}, {"indices", "parents", "bases"}):
+    if "missing_parents" in packet and (packet["missing_parents"] is not True or "parents" not in packet):
+        return None
+    if set(packet) - {"prefix", "missing_parents"} in (
+            {"indices"}, {"indices", "parents"}, {"indices", "parents", "bases"}):
         indices = packet["indices"]
         if (type(indices) is list and indices
                 and all(type(i) is int and 0 <= i < len(records) for i in indices)
@@ -252,10 +258,20 @@ def _indexed_context(packet, records, limits):
                     for row in selected):
                 return None
             targets = {row["replaces"] for row in selected if row.get("replaces")}
-            if set(parents) != targets or any(
+            if not parents.keys() <= targets or any(
                     type(i) is not int or not 0 <= i < len(records) or records[i]["id"] != key
                     for key, i in parents.items()):
                 return None
+            missing = targets.difference(parents)
+            if bool(missing) != ("missing_parents" in packet):
+                return None
+            if missing:
+                # Confirm absence and the last occurrence of each supplied
+                # parent without rebuilding an index of the whole store.
+                for i, row in enumerate(records):
+                    key = row["id"]
+                    if not key or (key in targets and i > parents.get(key, -1)):
+                        return None
             result["parents"] = [records[i] for i in parents.values()]
             result = _with_prefix(packet, result, limits, records)
             if result is not None and "bases" in packet:
