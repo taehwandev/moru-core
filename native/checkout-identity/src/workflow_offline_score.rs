@@ -85,49 +85,61 @@ impl<'a> OfflineScore<'a> {
         if let Some(pool) = payload.get("field_pool") {
             // The caller lowercases each whole field before interning it.
             // Match terms once per distinct string, independent of its column.
-            scorer.pooled = Some(scorer.pool_scores(pool.as_array()?, payload.get("field_words"))?);
-        } else if payload.get("field_words").is_some() {
+            scorer.pooled = Some(scorer.pool_scores(pool.as_array()?, payload)?);
+        } else if payload.get("field_words").is_some() || payload.get("field_chunks").is_some() {
             return None;
         }
         Some(scorer)
     }
 
-    fn pool_scores(&self, pool: &[Value], words: Option<&Value>) -> Option<Vec<i64>> {
-        let Some(words) = words else {
-            return pool
-                .iter()
-                .map(|field| self.weighted(0, &[(field.as_str()?, 1)]))
-                .collect();
+    fn pool_scores(&self, pool: &[Value], payload: &Value) -> Option<Vec<i64>> {
+        let (table, separator) = match (payload.get("field_words"), payload.get("field_chunks")) {
+            (Some(words), None) => (words, " "),
+            (None, Some(chunks)) => (chunks, ""),
+            (Some(_), Some(_)) => return None,
+            (None, None) => {
+                return pool
+                    .iter()
+                    .map(|field| self.weighted(0, &[(field.as_str()?, 1)]))
+                    .collect();
+            }
         };
-        let words = words
+        let pieces = table
             .as_array()?
             .iter()
-            .map(|word| word.as_str().filter(|s| !s.contains(' ')))
+            .map(|part| {
+                part.as_str().filter(|s| {
+                    if separator.is_empty() {
+                        !s.is_empty()
+                    } else {
+                        !s.contains(' ')
+                    }
+                })
+            })
             .collect::<Option<Vec<_>>>()?;
-        if words.is_empty() || pool.is_empty() {
+        if pieces.is_empty() || pool.is_empty() {
             return None;
         }
         // At most four UTF-8 bytes per scalar in the caller's 256 Ki character
-        // batch. Charge all repeated words and spaces before expanding them.
+        // batch. Charge repeated pieces and any implicit spaces before appending.
         let mut remaining: usize = 4 * 256 * 1024;
         let mut field = String::new();
         let mut scores = Vec::with_capacity(pool.len());
         for parts in pool {
             let parts = parts.as_array()?;
-            if parts.is_empty() {
-                return None;
+            if !separator.is_empty() {
+                remaining = remaining.checked_sub(parts.len().checked_sub(1)?)?;
             }
-            remaining = remaining.checked_sub(parts.len() - 1)?;
             field.clear();
             for (i, slot) in parts.iter().enumerate() {
-                let word = words.get(usize::try_from(slot.as_u64()?).ok()?)?;
-                remaining = remaining.checked_sub(word.len())?;
+                let piece = pieces.get(usize::try_from(slot.as_u64()?).ok()?)?;
+                remaining = remaining.checked_sub(piece.len())?;
                 if i > 0 {
-                    field.push(' ');
+                    field.push_str(separator);
                 }
-                field.push_str(word);
+                field.push_str(piece);
             }
-            // Terms can straddle word boundaries and count only once per field.
+            // Terms can straddle pieces and count only once per field.
             scores.push(self.weighted(0, &[(&field, 1)])?);
         }
         Some(scores)
@@ -344,6 +356,31 @@ fn partial_rows_keep_supported_field_weights_and_decline_unsafe_masks() {
     input["raw"][0][0] = json!("x");
     input["metadata"] = json!([["X", i64::MAX], ["ΟΣ", i64::MAX]]);
     assert_eq!(score(&input), Some(json!({"scored":rows})));
+}
+
+#[test]
+fn chunked_fields_score_across_joins_once_and_bound_repeated_references() {
+    let mut input = json!({
+        "raw":[["ος","한😀한"],2], "expanded":[["😀i̇","a  b"],1],
+        "field_chunks":["ο","ς","한","😀한","😀","i̇","a  ","b"],
+        "field_pool":[[],[0,1],[6,7],[2,3,3,4,5]],
+        "rows":[[-1,[0,1,2,3]]]
+    });
+    assert_eq!(OfflineScore::batch(&input), Some(json!([10])));
+    let mut mixed = input.clone();
+    mixed["field_words"] = json!(["x"]);
+    assert!(OfflineScore::batch(&mixed).is_none());
+    for invalid in [json!([true]), json!([-1]), json!([8]), json!("x")] {
+        input["field_pool"][3] = invalid;
+        assert!(OfflineScore::batch(&input).is_none());
+    }
+    input["field_chunks"] = json!(["😀".repeat(256)]);
+    input["field_pool"] = json!([[], [], vec![0; 512], vec![0; 512]]);
+    assert_eq!(OfflineScore::batch(&input), Some(json!([-1])));
+    input["field_pool"][1] = json!([0]);
+    assert!(OfflineScore::batch(&input).is_none());
+    input.as_object_mut().unwrap().remove("field_pool");
+    assert!(OfflineScore::batch(&input).is_none());
 }
 
 #[test]

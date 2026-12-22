@@ -850,12 +850,28 @@ def _pool_large_fields(payload):
     if pool and len(json.dumps(payload)) > 1024 * 1024 and sum(map(len, pool)) <= _OFFLINE_BATCH_CHARS:
         # A document-specific prefix can defeat whole-field sharing. Preserve
         # empty words, including leading/trailing spaces, for substring queries.
-        words = {}
-        query["field_pool"] = [[words.setdefault(word, len(words)) for word in field.split(" ")]
-                               for field in pool]
-        query["field_words"] = list(words)
+        _index_field_parts(payload, query, pool)
     if documents:
         return title_slots
+
+
+def _index_field_parts(payload, query, pool):
+    words = {}
+    query["field_pool"] = [[words.setdefault(word, len(words)) for word in field.split(" ")]
+                           for field in pool]
+    query["field_words"] = list(words)
+    if len(json.dumps(payload)) <= 1024 * 1024:
+        return
+    # A distinct prefix can make each space-free body a unique word. Slice
+    # after whole-field casing. Older readers decline arrays without words.
+    del query["field_words"]
+    chunks = {}
+    width = 64
+    query["field_pool"] = [
+        [chunks.setdefault(field[i:i + width], len(chunks)) for i in range(0, len(field), width)]
+        for field in pool
+    ]
+    query["field_chunks"] = list(chunks)
 
 
 def _valid_score_mask(value, fields):
