@@ -261,6 +261,13 @@ def _coverage_payload(request):
     facts = request['facts']
     successes = [row for row in facts if type(row) is dict and row.get('successful') is True]
     failures = [row for row in facts if type(row) is dict and row.get('successful') is False]
+    # A partially passing suite is still a failure. Its successful tests
+    # cannot supply a witness and must not crowd the actual failures out
+    # of the bounded request. Preserve all pairing and revocation inputs.
+    if any(row.get('passed_ids') or row.get('passed_selectors') for row in failures):
+        facts = [{k: v for k, v in row.items() if k not in ('passed_ids', 'passed_selectors')}
+                 if type(row) is dict and row.get('successful') is False else row for row in facts]
+        request = dict(request, facts=facts)
     if len(successes) < 2 and len(failures) < 2:
         return request
     chars = failure_chars = 0

@@ -46,6 +46,45 @@ mod tests {
     use serde_json::{json, Value};
 
     #[test]
+    fn partial_failures_consume_only_negative_evidence_in_both_orders() {
+        let first = json!({"id":"first","inputs_sha256":"s","pattern":"*","pending":false,
+            "test_directory":"tests","successful":true,"selectors":[],
+            "passed_ids":["a.Case","b.Case","c.Case"],"passed_selectors":[]});
+        let fail = json!({"id":"fail","inputs_sha256":"s","pattern":"*","pending":false,
+            "test_directory":"tests","successful":false,"selectors":["a","b"],
+            "failed_ids":["a.Case.test_x"],"ids_complete":true});
+        let mut start = fail.clone();
+        start["pending"] = json!(true);
+        start["ids_complete"] = json!(false);
+        start["failed_ids"] = json!([]);
+        let mut payload = json!({"selectors":["a","b","c"],"test_directory":"tests",
+                                 "facts":[first,fail]});
+        let expected = json!({"coverage":[["b","first"],["c","first"]]});
+        assert_eq!(
+            VerificationCoverage::collect(&payload),
+            Some(expected.clone())
+        );
+        payload["facts"] = json!([fail, start, first]);
+        assert_eq!(
+            VerificationCoverage::selection(&payload),
+            Some(expected.clone())
+        );
+        payload["facts"][0]["passed_ids"] = json!(["b.Case.test_other"]);
+        payload["facts"][0]["passed_selectors"] = json!(["b"]);
+        assert_eq!(VerificationCoverage::selection(&payload), Some(expected));
+        payload["facts"][0]["ids_complete"] = json!(false);
+        assert_eq!(
+            VerificationCoverage::selection(&payload),
+            Some(json!({"coverage":[["c","first"]]}))
+        );
+        payload["facts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("failed_ids");
+        assert!(VerificationCoverage::selection(&payload).is_none());
+    }
+
+    #[test]
     fn repeated_failure_revokes_a_new_witness_after_each_rerun() {
         let passed = json!({"id":"first","inputs_sha256":"s","pattern":"*","pending":false,
                             "test_directory":"tests","successful":true,"selectors":[],"pass_set":0});
