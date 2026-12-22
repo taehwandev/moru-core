@@ -242,10 +242,19 @@ fn profile_layout(payload: &Value) -> Option<Value> {
             None
         };
         if let Some(ledger) = payload.get("ledger") {
-            if ledger.as_object()?.len() != 2 || numeric {
+            let standalone = match ledger.get("standalone") {
+                None => false,
+                Some(Value::Bool(true))
+                    if dense && count == 0 && ((pipe && rule) || table || list) =>
+                {
+                    true
+                }
+                _ => return None,
+            };
+            if ledger.as_object()?.len() != 2 + usize::from(standalone) || numeric {
                 return None;
             }
-            let mut ranked = rank_ledger(ledger, dense, kind)?;
+            let mut ranked = rank_ledger(ledger, dense && !standalone, kind)?;
             let selected = ranked.get_mut("selected")?.take();
             signals[0] = selected.as_array()?.len() >= 3 && ((pipe && rule) || table || list);
             result["signals"] = json!(signals);
@@ -1005,6 +1014,36 @@ mod tests {
         for invalid in [json!([0, 16]), json!([0, false]), json!(vec![0; 513])] {
             assert!(choose(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn linkless_tables_choose_the_catalog_before_bounded_numeric_ranking() {
+        let mut data = json!({"version":7,"url_masks":"","prefixes":"#".repeat(4096)+".|",
+            "evidence":[false,false,false,false,false,false,false,false,false,false,false,false],
+            "markers":[true,true,false,false,false,false,false,false,false,false,false],
+            "archetypes":[false,false,false,false,false,false],
+            "ledger":{"standalone":true,"defaults":[["0"],["1"],["2"],["8","9"],["4"]],
+                      "tokens":vec!["3";4096]}});
+        let op = "marketing-profile-ledger";
+        assert_eq!(
+            probe(op, &data),
+            Some(json!({
+                "primary":0,"signals":[true,false,false,false],"kind":3,"selected":[2,0,1],
+                "intro":4096,"evidence":[false,false]
+            }))
+        );
+        data["archetypes"][0] = json!(true);
+        let chosen = probe(op, &data).unwrap();
+        assert_eq!(chosen["kind"], 0);
+        assert_eq!(chosen["signals"][0], false);
+        data["ledger"]["tokens"] = json!(vec!["3"; 4097]);
+        assert!(probe(op, &data).is_none());
+        data["ledger"]["tokens"] = json!(["3"]);
+        data["ledger"]["standalone"] = json!(1);
+        assert!(probe(op, &data).is_none());
+        data["ledger"]["standalone"] = json!(true);
+        data["url_masks"] = json!("0");
+        assert!(probe(op, &data).is_none());
     }
 
     #[test]

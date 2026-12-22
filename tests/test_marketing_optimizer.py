@@ -224,6 +224,68 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     self.assertEqual(payload["ledger"], {"defaults": base, "runs": tokens})
                     self.assertNotIn("Private", str(payload))
 
+    def test_linkless_tables_route_default_and_single_catalog_with_ranked_intro(self):
+        from support import marketing_catalog as catalog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "README.md"
+            for label, markup, kind in (("Private", "|---|", 3), ("Private Unity", "<table>", 0),
+                                        ("Private Android", "<dl>", 2), ("Android CLI", "|---|", 4)):
+                path.write_text(f"# {label}\n- private\n원문\n{markup} 1,234 ٣ 1234")
+                with patch.object(catalog.NativeProbe, "available", return_value=False), \
+                     patch.object(catalog.NativeProbe, "request", return_value=None):
+                    expected = self.mod.resolve_profile(project=tmp)
+                self.assertEqual(expected["benefit"], "원문")
+                self.assertEqual(expected["archetype"], catalog._KINDS[kind])
+                self.assertTrue(expected["signals"]["verifiable_numeric_table"])
+                defaults = catalog.ARCHETYPES[expected["archetype"]]["defaults"]["verified_numbers"]
+                values = defaults + ["1234", "٣", "1234"]
+                selected = [values.index(v) for v in expected["verified_numbers"]]
+                good = dict(primary=0, intro=2, evidence=[False, False], signals=[True, False, False, False],
+                            kind=kind, selected=selected, widths=[5, 1, 4])
+                for reply in (good, dict(good, kind=(kind + 1) % 5), dict(good, selected=selected[:-1]),
+                              dict(good, widths=[1]), dict(good, intro=0, signals=[False] * 4), None):
+                    with patch.object(catalog.NativeProbe, "available", return_value=True), \
+                         patch.object(catalog.NativeProbe, "request", return_value=reply) as send, \
+                         patch.object(catalog, "_local_ledger", wraps=catalog._local_ledger) as local:
+                        self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                        if reply is good:
+                            local.assert_not_called()
+                    send.assert_called_once()
+                    packet = send.call_args.args[-1]
+                    self.assertEqual(packet["version"], 6)
+                    self.assertEqual(packet["url_masks"], [])
+                    self.assertEqual(packet["ledger"]["defaults"][kind], defaults)
+                    self.assertEqual(packet["ledger"]["runs"], ["1,234", "٣", "1234"])
+                    self.assertNotIn("private", str(packet).lower())
+                    self.assertNotIn("원문", str(packet))
+
+    def test_linkless_tables_keep_standalone_numeric_bounds_across_dense_lines(self):
+        from support import marketing_catalog as catalog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for length in (4096, 4097):
+                text = "#\n" * 4096 + "private\n|---| " + "3 " * length
+                with patch.object(catalog.NativeProbe, "available", return_value=False):
+                    expected = catalog._profile_evidence(Path(tmp), {}, text, text.lower())
+                base = catalog.ARCHETYPES["saas"]["defaults"]["verified_numbers"]
+                selected = [(base + ["3"]).index(v) for v in expected["verified_numbers"]]
+                reply = dict(primary=0, intro=4096, kind=3, evidence=[False, False], signals=[True, False, False, False])
+                if length == 4096:
+                    reply["selected"] = selected
+                with patch.object(catalog.NativeProbe, "available", return_value=True), \
+                     patch.object(catalog.NativeProbe, "request", return_value=reply) as send, \
+                     patch.object(catalog, "_local_ledger", wraps=catalog._local_ledger) as local:
+                    self.assertEqual(catalog._profile_evidence(Path(tmp), {}, text, text.lower()), expected)
+                    self.assertEqual(local.call_count, int(length > 4096))
+                send.assert_called_once()
+                data = send.call_args.args[-1]
+                self.assertEqual((data["version"], data["url_masks"]), (7, ""))
+                self.assertEqual(data["prefixes"], "#" * 4096 + ".|")
+                self.assertEqual("ledger" in data, length == 4096)
+                if length == 4096:
+                    self.assertIs(data["ledger"]["standalone"], True)
+
     def test_plain_profile_combines_catalog_numeric_rank_and_link_exclusions(self):
         from support import marketing_catalog as catalog
         tokens = ["١,٢٣٤", *map(str, range(75))]
@@ -401,7 +463,9 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 fallback = self.mod.resolve_profile(project=tmp)
             self.assertEqual(fallback["verified_numbers"], expected)
             self.assertTrue(fallback["signals"]["verifiable_numeric_table"])
-            receipt = {"schema_version": 1, "result": {"selected": selected, "widths": list(map(len, tokens))}}
+            ranking = {"selected": selected, "widths": list(map(len, tokens))}
+            receipt = {"schema_version": 1, "result": dict(ranking, primary=0, kind=3, intro=3,
+                                                         evidence=[False, False], signals=[True, False, False, False])}
             done = subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), b"")
             with (patch.dict("os.environ", {"OPENROUTER_API_KEY": "synthetic-key"}, clear=True),
                   patch.object(self.mod.NativeProbe, "available", return_value=True),
@@ -410,8 +474,25 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod.resolve_profile(project=tmp), fallback)
             run.assert_called_once()
             self.assertEqual(run.call_args.args[0][-2:], ["--completion-probe", "marketing-profile-ledger"])
-            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"defaults": defaults, "runs": tokens})
+            payload = json.loads(run.call_args.kwargs["input"])
+            self.assertEqual((payload["version"], payload["prefixes"], payload["url_masks"]), (6, "#||.", []))
+            self.assertEqual(payload["ledger"]["defaults"][3], defaults)
+            self.assertEqual(payload["ledger"]["runs"], tokens)
+            self.assertNotIn("PrivateProfile", str(payload))
             self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
+            # Without table structure the original standalone reader still owns the ranking.
+            (Path(tmp) / "README.md").write_text("# PrivateProfile\nsaas " + " ".join(tokens), encoding="utf-8")
+            receipt["result"] = ranking
+            done = subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), b"")
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                 patch("support.marketing_catalog.sorted", create=True, side_effect=AssertionError("fallback")), \
+                 patch("subprocess.run", return_value=done) as run:
+                plain = self.mod.resolve_profile(project=tmp)
+                self.assertEqual(plain["verified_numbers"], expected)
+                self.assertFalse(plain["signals"]["verifiable_numeric_table"])
+                run.assert_called_once()
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"defaults": defaults, "runs": tokens})
 
     def test_discovery_ledger_falls_back_on_invalid_projection_and_unbounded_input(self):
         with tempfile.TemporaryDirectory() as tmp:

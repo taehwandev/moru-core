@@ -318,7 +318,11 @@ def _layout_ledger(defaults, text, dense, *, plain_runs=None):
         if catalog:
             ledger["defaults"] = catalog
         if plain_runs is not None:
-            return ledger, None, False
+            # A long table can need dense line positions without acquiring
+            # the larger layout token allowance. Older readers reject the tag.
+            if dense:
+                ledger["standalone"] = True
+            return ledger, None, dense
         # A single series can expand past the ordinary layout frame. The
         # existing dense reader independently charges every resulting token.
         dense = dense or len(runs) > 4096 or (
@@ -381,6 +385,8 @@ def _content_archetype(signals, reply):
     hits[2] &= not signals[5]
     if isinstance(reply, dict):
         index = reply.get("kind")
+        if type(index) is int and index == _KINDS.index("saas") and not any(hits):
+            return "saas"
         if type(index) is int and 0 <= index < len(_KINDS) and hits[index] and not any(hits[:index]):
             return _KINDS[index]
     return next((kind for kind, hit in zip(_KINDS, hits) if hit), "saas")
@@ -456,7 +462,7 @@ def _layout_decision(layout, masks, dense, markers, nums):
         if "runs" in ledger:
             keys.add("widths")
         if type(reply) is dict and set(reply) == keys:
-            nums = _ranked_values(ledger, reply, dense=dense)
+            nums = _ranked_values(ledger, reply, dense=dense and not ledger.get("standalone"))
             if nums is None:
                 reply = None
     if type(reply) is not dict or set(reply) != keys:
@@ -503,9 +509,10 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults=None):
     )
     offline = not candidates and (llms or sitemap or schema or json_ld or fence or github
                                   or any(boundaries) or any(tests))
+    table_only = not candidates and not offline and ((pipe and rule) or table or listing)
     dense = len(lines) > 4096 or len(candidates) > 512
     use_layout = 0 < len(lines) <= 72_000 and (
-        offline or len(candidates) == 1 or (bool(candidates) and (dense or lines[0][0] in markup)))
+        offline or table_only or len(candidates) == 1 or (bool(candidates) and (dense or lines[0][0] in markup)))
     hints = _archetype_signals(lower) if defaults is None else None
     mixed = hints is not None and sum(hints[:5]) > 1
     # Plain multi-link guides otherwise dispatch separately for precedence,
@@ -513,12 +520,14 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults=None):
     plain_runs = None
     project_layout = (len(candidates) <= 16_384 and (use_layout or (not dense and (mixed or len(candidates) >= 2)))
                       and NativeProbe.available())
-    if project_layout and not use_layout:
+    if project_layout and (table_only or not use_layout):
         plain_runs = _numeric_runs(readme_text)
-        if mixed:
+        if mixed and not table_only:
             # A guide with no link or number only needs classification.
             project_layout = use_layout = bool(candidates or plain_runs)
-    combined = mixed and project_layout and use_layout
+    # Even a table with no keyword hints needs the default catalog before
+    # ranking. Resolve that choice in the same plan as the intro and evidence.
+    combined = hints is not None and (mixed or table_only) and project_layout and use_layout
     archetype = None
     if hints and not combined:
         choice = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
