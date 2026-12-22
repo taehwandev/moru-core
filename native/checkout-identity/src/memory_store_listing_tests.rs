@@ -166,6 +166,54 @@ fn mixed_sources_preserve_all_pairs_for_ordered_python_verification() {
 }
 
 #[test]
+fn prepared_source_rows_leave_only_status_fields_for_the_workspace() {
+    let mut plain = row("a", "한글");
+    plain["extra"] = json!({"z":[true,3],"a":null});
+    let mut sourced = row("b", "new");
+    sourced["status"] = json!("pending");
+    sourced["source_files"] = json!([{"path":"guide.md","blob":"a".repeat(40)}]);
+    sourced["replaces"] = json!("old");
+    sourced["previously"] = json!("stale");
+    let old = row("old", &"한".repeat(161));
+    let mut input = query(json!([plain, sourced, old]), "");
+    input["prepare_sources"] = json!(true);
+    let result = listing("store-recall", input.clone()).unwrap();
+    let rows = result["source_rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        json!([super::MemoryJson::command_output(&plain).unwrap(), null])
+    );
+    sourced.as_object_mut().unwrap().remove("status");
+    sourced["previously"] = json!(format!("{}…", "한".repeat(159)));
+    assert_eq!(
+        rows[1],
+        json!([
+            super::MemoryJson::command_output(&sourced).unwrap(),
+            "pending"
+        ])
+    );
+    for (key, value) in [
+        ("warning", json!("stored")),
+        ("source_status", json!("stale")),
+        ("tags", json!([])),
+        ("extra", json!(1.5)),
+        ("extra", json!("\\".repeat(270_000))),
+    ] {
+        let mut unsupported = input.clone();
+        unsupported["records"][1][key] = value.clone();
+        let fallback = listing("store-recall", unsupported).unwrap();
+        assert_eq!(fallback["items"][1][0][key], value);
+        assert_eq!(fallback["items"][1][1]["previously"], sourced["previously"]);
+    }
+    input["prepare_sources"] = json!(false);
+    assert!(listing("store-recall", input.clone()).is_none());
+    input["prepare_sources"] = json!(true);
+    input.as_object_mut().unwrap().remove("render");
+    assert!(listing("store-recall", input).is_none());
+}
+
+#[test]
 fn listing_budget_includes_separators_escapes_and_previous_text() {
     let mut rows = json!([{"id":"a","body":"한\n\""},{"id":"b","previously":"old","body":""}]);
     let original = super::MemoryJson::command_output(&rows).unwrap();

@@ -421,6 +421,59 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.assertEqual(1, sum("sizes" in p for p in self.calls))
         self.assertEqual(list("abcdef"), self.reads)
 
+    def test_rendered_sources_match_sorted_cli_bytes_with_legacy_states_and_warnings(self):
+        from types import SimpleNamespace
+
+        records = [
+            {"id":"a","body":'한"\\\n😀',"status":"approved","extra":{"z":None,"a":[False,3]}},
+            {"id":"b","body":"new","source_files":[self.a],"previously":"old…","status":"pending"},
+            {"id":"c","body":"guide","source_files":[self.b,self.a],"status":"active"},
+            {"id":"d","body":"other","source_files":[dict(self.a,blob="c"*40)],"status":"active"}]
+        rows = []
+        for record in records:
+            fields = record.copy()
+            state = fields.pop("status") if "source_files" in fields else None
+            rows.append([json.dumps(fields,ensure_ascii=False,sort_keys=True),state])
+        changed = {"source_status":"changed","unverified_sources":["a"],
+                   "warning":"Source evidence changed — verify before use"}
+        statuses = [self.unchanged,self.warning,changed]
+        expected = json.dumps([dict(record,**s) for record,s in zip(records,[{},*statuses])],
+                              ensure_ascii=False,sort_keys=True)
+        args = SimpleNamespace(scope="task",request="",target_summary="",target_path=[])
+        for response in ({"blobs":self.hashes,"result":statuses}, {"blobs":{"a":self.hashes["a"]},"result":None}):
+            def request(_, operation, packet):
+                if operation == "store-recall":
+                    self.assertIs(packet["prepare_sources"],True)
+                    return {"source_rows":rows}
+                self.assertEqual("source-status",operation)
+                self.assertNotIn("previously",str(packet))
+                return response if "sizes" in packet else None
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch.object(memory,"ordered_paths",side_effect=AssertionError("rescan")), \
+                 patch.object(NativeMemory,"_source_profile",return_value=True), \
+                 patch.object(NativeProbe,"request",side_effect=request), \
+                 patch.object(memory,"_source_blob",side_effect=lambda _,p:self.hashes[p]) as read:
+                self.assertEqual(expected,memory._cli_recall(Path.cwd(),args))
+                self.assertEqual([] if response["result"] else ["b"],[c.args[1] for c in read.call_args_list])
+
+    def test_rendered_sources_decline_malformed_rows_before_first_hash(self):
+        base = {"id":"a","source_files":[self.a]}
+        text = json.dumps(base,sort_keys=True)
+        for bad in [[text,None], [text,"retired"], [text+"\n","active"], [text[:-1]+',"id":"b"}',"active"],
+                    [json.dumps(dict(base,source_status="unchanged"),sort_keys=True),"active"],
+                    [json.dumps(dict(base,source_files=[dict(self.a,path="../x")]),sort_keys=True),"active"],
+                    ['{"id":"b"}',"active"], [None,"active"], None]:
+            with patch.object(memory,"store_dir",return_value=Path("synthetic")), \
+                 patch("support.native_memory.store_profile",return_value={"source_rows":[[text,"active"],bad]}), \
+                 patch.object(memory,"scan_records",return_value=([],0)) as fallback, \
+                 patch.object(memory,"_source_blob",side_effect=AssertionError("invalid record")), \
+                 patch.object(NativeProbe,"request",return_value={"candidates":[]}) as probe, \
+                 redirect_stdout(StringIO()) as output:
+                self.assertEqual(0,memory._main(["--project",".","recall"]))
+                self.assertEqual("[]\n",output.getvalue())
+                fallback.assert_called_once()
+                self.assertEqual(["recall-context"],[call.args[1] for call in probe.call_args_list])
+
     def test_custom_status_owner_retains_control(self):
         with patch.object(memory, "_source_status", return_value={"flag": "custom"}) as custom:
             rows = self.run_cli(None)

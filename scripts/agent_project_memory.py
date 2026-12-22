@@ -910,6 +910,57 @@ _ANALYSIS_SELECTION_BINDINGS = {name:_context_binding(globals()[name]) for name 
     ("_recall", "_recall_reference", "_analysis_candidates", "_analysis_candidates_reference", "_terms", "_relevance")}
 
 
+def _cli_sorted_object(pairs):
+    if any(a[0] >= b[0] for a,b in zip(pairs, pairs[1:])):
+        raise ValueError("unsorted or duplicate memory fields")
+    return dict(pairs)
+
+
+def _cli_source_text(project, rows):
+    from support.native_memory_status import NativeMemoryStatus
+
+    if type(rows) is not list or not rows:
+        return None
+    checks = []
+    for row in rows:
+        if type(row) is not list or len(row) != 2:
+            return None
+        text, state = row
+        if (type(text) is not str or not text.startswith("{") or not text.endswith("}")
+                or "\n" in text or "\r" in text):
+            return None
+        try:
+            item = json.loads(text, object_pairs_hook=_cli_sorted_object)
+        except (ValueError, RecursionError):
+            return None
+        if type(item.get("id")) is not str:
+            return None
+        if state is None:
+            if "source_files" in item:
+                return None
+            checks.append(({}, {}))
+        else:
+            if (type(state) is not str or state not in RECALLABLE_STATUSES
+                    or any(key >= "source_status" for key in item)
+                    or not _valid_source_files(item.get("source_files"))):
+                return None
+            checks.append(({"source_files":item["source_files"]}, {}))
+    if not any(record for record, _ in checks):
+        return None
+    # All rows must be valid before the first workspace read. The existing
+    # callback only needs the source list, never the body or predecessor.
+    statuses = NativeMemoryStatus.attach_sources(project, checks, _source_status, True)
+    output = []
+    for (text,state), evidence in zip(rows,statuses):
+        if state is not None:
+            del evidence["source_files"]
+            evidence["status"] = state
+            suffix = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
+            text = text[:-1] + ", " + suffix[1:]
+        output.append(text)
+    return "[" + ", ".join(output) + "]"
+
+
 def _cli_recall(project, args):
     from support.native_memory import store_profile
     selected = None
@@ -919,9 +970,13 @@ def _cli_recall(project, args):
         selected = store_profile("recall", store_dir(project),
             scope=args.scope, today=date.today().isoformat(),
             context=[args.request, args.target_summary, *args.target_path],
-            **({"render": True} if render else {}))
+            **({"render": True, "prepare_sources": True} if render else {}))
         if render and type(selected) is str:
             return selected
+        if render and type(selected) is dict and set(selected) == {"source_rows"}:
+            text = _cli_source_text(project, selected["source_rows"])
+            if text is not None:
+                return text
     if (type(selected) is dict and set(selected) == {"items"} and type(selected["items"]) is list
             and all(type(item) is list and len(item) == 2 and all(type(part) is dict for part in item)
                     and type(item[0].get("id")) is str

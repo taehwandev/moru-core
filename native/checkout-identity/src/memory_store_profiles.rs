@@ -99,6 +99,11 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
         None => false,
         _ => return None,
     };
+    let prepare = match payload.as_object_mut()?.remove("prepare_sources") {
+        Some(Value::Bool(true)) if render && operation == "store-recall" => true,
+        None => false,
+        _ => return None,
+    };
     if let Some(raw) = payload.as_object_mut()?.remove("raw") {
         if operation != "store-recall" || render || !raw.as_bool()? {
             return None;
@@ -114,8 +119,46 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
         if let Some(text) = command_text(operation, result.get("items")?) {
             return Some(json!({"text":text}));
         }
+        if prepare {
+            if let Some(packet) = source_rows(result.get("items")?.as_array()?) {
+                return Some(packet);
+            }
+        }
     }
     Some(result)
+}
+
+// The workspace supplies source_status, unverified_sources and warning.
+// Put status in the same sorted suffix. Unknown interleaved keys, floats
+// and over-budget text retain the original, unmodified pair response.
+fn source_rows(pairs: &[Value]) -> Option<Value> {
+    if !pairs
+        .iter()
+        .any(|pair| pair[0].get("source_files").is_some())
+    {
+        return None;
+    }
+    let mut remaining = crate::memory_json::PROJECTION_BYTES;
+    let mut rows = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let mut fields = pair[0].as_object()?.clone();
+        fields.extend(pair[1].as_object()?.clone());
+        let status = if fields.contains_key("source_files") {
+            let state = fields.remove("status")?;
+            if fields.keys().any(|key| key.as_str() >= "source_status") {
+                return None;
+            }
+            state
+        } else {
+            Value::Null
+        };
+        let text = MemoryJson::command_output(&Value::Object(fields))?;
+        remaining = remaining.checked_sub(text.len())?;
+        rows.push(Value::Array(vec![Value::String(text), status]));
+    }
+    let mut result = json!({});
+    result["source_rows"] = Value::Array(rows);
+    MemoryJson::projection_fits(&result).then_some(result)
 }
 
 fn command_text(operation: &str, items: &Value) -> Option<String> {
