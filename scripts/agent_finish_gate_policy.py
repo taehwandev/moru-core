@@ -129,24 +129,26 @@ def validate_gate_records(
     if RETROSPECTIVE_CHECK_GATE in evidence:
         allowed, loaded = skill_catalog_for_docs(project, rules, required_docs_for_route(route))
 
-    def check(records: dict[str, str]) -> list[str]:
-        return _validate(
-            records, list(records), route=route, project=project, gate_fields=None,
-            allowed_skill_ids=allowed, loaded=loaded,
-        )
-
-    failures = check(evidence)
-    if not failures:
-        return [], {}, set()
-    # Only the combined verdict decides acceptance. Attribute failures for hints.
     detailed = {check[0] for check in _evidence_checks(evidence, set(evidence))}
     independent = [gate for gate in evidence if gate in detailed or gate in {
         TEST_GATE, DOCUMENTATION_GATE,
         DOCUMENTATION_IMPACT_GATE, SOURCE_DOCS_GATE, PRODUCT_REENTRY_GATE, WORK_SURFACE_RESOLUTION_GATE,
         PRD_DRAFT_GATE, PLATFORM_SELECTION_GATE, REVIEW_READINESS_GATE,
     }]
-    hints = {}
-    if len(independent) > 1:
+    hints: dict[str, list[str]] = {}
+
+    def check(records: dict[str, str]) -> list[str]:
+        return _validate(
+            records, list(records), route=route, project=project, gate_fields=None,
+            allowed_skill_ids=allowed, loaded=loaded,
+            repair_hints=hints if 1 < len(records) == len(independent) else None,
+        )
+
+    failures = check(evidence)
+    if not failures:
+        return [], {}, set()
+    # Only the combined verdict decides acceptance. Older launchers need a second request.
+    if len(independent) > 1 and not hints:
         _probe_policy_batch(evidence, independent, route=route, project=project, allowed_skill_ids=allowed,
                             loaded=loaded, test_fields=None, hints=hints)
     by_gate = {
@@ -164,6 +166,7 @@ def _probe_policy_batch(
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
     test_fields: dict[str, object] | None, hints: dict[str, list[str]] | None = None,
     missing: list[str] | None = None,
+    on_failure: bool = False,
 ) -> tuple[list[str], list[str] | None, dict, list[str] | None, dict | None] | None:
     if not NativeProbe.available() or not required_gates:
         return None
@@ -185,11 +188,12 @@ def _probe_policy_batch(
     checks_requested = _evidence_checks(ev_map, set(req_list))
     details = ([gate for gate in req_list if gate in (TEST_GATE, DOCUMENTATION_GATE)]
                + [check[0] for check in checks_requested]) if hints is not None else []
+    hint_flag = "include_by_gate_on_failure" if on_failure else "include_by_gate"
     reply = NativeProbe.request("--completion-probe", "finish-gate-policy-batch", {
         **({"include_missing": True} if missing is not None else {}),
         **({"include_evidence": True} if checks_requested else {}),
         **({"detail_gates": details} if details else {}),
-        **({"include_by_gate": True} if hints is not None else {}),
+        **({hint_flag: True} if hints is not None else {}),
         **({"phrase_checks": phrases} if phrases else {}),
         "gate_evidence": ev_map,
         "required_gates": req_list,
@@ -214,13 +218,14 @@ def _probe_policy_batch(
     individual = None
     if hints is not None and type(reply) is dict:
         reply = reply.copy()
-        if details and reply.pop("detail_gates", None) != details:
-            return None
+        returned_details = reply.pop("detail_gates", []) if details or on_failure else []
         individual = reply.pop("by_gate", None)
-        if (type(individual) is not dict or set(individual) != set(req_list)
+        if (returned_details != details or type(individual) is not dict or set(individual) != set(req_list)
                 or not all(type(row) is list and all(type(item) is str and item for item in row)
                            for row in individual.values())):
-            return None
+            if not on_failure:
+                return None
+            individual = None
     checks = {}
     if phrases and isinstance(reply, dict) and "phrase_checks" in reply:
         reply = reply.copy()
@@ -265,6 +270,7 @@ def _validate(
     gate_fields: dict[str, dict[str, object]] | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
     missing: list[str] | None = None,
+    repair_hints: dict[str, list[str]] | None = None,
 ) -> list[str]:
     failures: list[str] = []
     required = set(required_gates)
@@ -272,6 +278,7 @@ def _validate(
         gate_evidence, required_gates, route=route, project=project,
         allowed_skill_ids=allowed_skill_ids, loaded=loaded,
         test_fields=(gate_fields or {}).get(TEST_GATE), missing=missing,
+        hints=repair_hints, on_failure=repair_hints is not None,
     )
     tests = None
     documentation = None

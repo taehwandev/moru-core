@@ -160,6 +160,61 @@ class FinishGatePolicyTests(unittest.TestCase):
             self.assertEqual([row["gate"] for row in signals[:4]], gates)
             self.assertEqual([row["signal"] for row in signals[:4]], ["FAIL", "SUCCESS", "FAIL", "FAIL"])
 
+    def test_combined_repair_hints_preserve_verdict_and_skip_second_probe(self):
+        from agent_finish_gate_policy import NativeProbe, validate_gate_records
+
+        evidence = {"roles": "worker", "tests": "ran", "documentation": "updated"}
+        hints = {"roles": ["role issue"], "tests": ["test issue"], "documentation": ["doc issue"]}
+        details = ["tests", "documentation", "roles"]
+        reply = {"failures": [], "memory_store_check": None, "test_failures": ["test issue"],
+                 "documentation_failures": ["doc issue"], "by_gate": hints, "detail_gates": details,
+                 "evidence_rows": {"gates": ["roles"], "results": [["role issue"]]}}
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value=reply
+        ) as probe:
+            failures, by_gate, _ = validate_gate_records(evidence, {}, ROOT, ROOT)
+        self.assertEqual(["doc issue", "test issue", "role issue"], failures)
+        self.assertEqual(hints, by_gate)
+        probe.assert_called_once()
+        payload = probe.call_args.args[2]
+        self.assertTrue(payload["include_by_gate_on_failure"])
+        self.assertNotIn("include_by_gate", payload)
+        self.assertEqual(details, payload["detail_gates"])
+
+    def test_invalid_optional_repair_hints_only_retry_attribution(self):
+        from agent_finish_gate_policy import NativeProbe, validate_gate_records
+
+        evidence = {"tests": "ran", "documentation": "updated"}
+        details = list(evidence)
+        hints = {"tests": ["test issue"], "documentation": []}
+        batch = {"failures": [], "memory_store_check": None, "test_failures": ["test issue"],
+                 "documentation_failures": [], "by_gate": hints, "detail_gates": details}
+        for invalid in ({"detail_gates": details[::-1]}, {"by_gate": {}}, {"by_gate": {**hints, "tests": [True]}}):
+            first = {**batch, "failures": ["combined only"], **invalid}
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=[first, batch]
+            ) as probe:
+                failures, by_gate, _ = validate_gate_records(evidence, {}, ROOT, ROOT)
+            self.assertEqual(["combined only", "test issue"], failures)
+            self.assertEqual(hints, by_gate)
+            self.assertEqual(2, probe.call_count)
+            self.assertTrue(probe.call_args.args[2]["include_by_gate"])
+
+    def test_combined_repair_cross_gate_failure_and_success_need_one_probe(self):
+        from agent_finish_gate_policy import NativeProbe, validate_gate_records
+
+        evidence = {"source docs": "a", "documentation impact": "b"}
+        for failures in ([], ["cross-check"]):
+            reply = {"failures": failures, "memory_store_check": None}
+            hints = {name: [] for name in evidence} if failures else {}
+            if failures:
+                reply["by_gate"] = hints
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=reply
+            ) as probe:
+                self.assertEqual((failures, hints), validate_gate_records(evidence, {}, ROOT, ROOT)[:2])
+            probe.assert_called_once()
+
     def test_repair_batch_attributes_specialized_failures_without_per_gate_probes(self):
         from agent_finish_gate_policy import NativeProbe, validate_gate_records
 

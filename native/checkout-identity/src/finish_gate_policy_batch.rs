@@ -84,7 +84,8 @@ impl FinishGatePolicyBatch {
             }
             out["phrase_checks"] = Value::Object(groups);
         }
-        if include_by_gate {
+        let repair = obj.get("include_by_gate_on_failure") == Some(&Value::Bool(true));
+        if include_by_gate || (repair && has_failures(&out)) {
             let mut by_gate = Map::new();
             for &gate in &required {
                 let single = [gate];
@@ -102,24 +103,9 @@ impl FinishGatePolicyBatch {
                 by_gate.insert(gate.to_owned(), json!(gf));
             }
             if let Some(details) = obj.get("detail_gates") {
-                let names = Learn::str_vec(details)?;
-                for name in names {
-                    let extra = match name {
-                        "tests" => out.get("test_failures")?,
-                        "documentation" => out.get("documentation_failures")?,
-                        _ => {
-                            let rows = out.get("evidence_rows")?;
-                            let index = rows["gates"]
-                                .as_array()?
-                                .iter()
-                                .position(|gate| gate.as_str() == Some(name))?;
-                            rows["results"].get(index)?
-                        }
-                    };
-                    by_gate
-                        .get_mut(name)?
-                        .as_array_mut()?
-                        .extend(extra.as_array()?.iter().cloned());
+                if add_details(&mut by_gate, details, &out).is_none() {
+                    // Optional repair data must never discard the combined verdict.
+                    return (!include_by_gate).then_some(out);
                 }
                 out["detail_gates"] = details.clone();
             }
@@ -190,6 +176,38 @@ impl FinishGatePolicyBatch {
     }
 }
 
+fn has_failures(out: &Value) -> bool {
+    let nonempty = |row: &Value| row.as_array().is_some_and(|items| !items.is_empty());
+    ["failures", "documentation_failures", "test_failures"]
+        .iter()
+        .any(|key| nonempty(&out[*key]))
+        || out["evidence_rows"]["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(nonempty))
+}
+
+fn add_details(by_gate: &mut Map<String, Value>, details: &Value, out: &Value) -> Option<()> {
+    for name in Learn::str_vec(details)? {
+        let extra = match name {
+            "tests" => out.get("test_failures")?,
+            "documentation" => out.get("documentation_failures")?,
+            _ => {
+                let rows = out.get("evidence_rows")?;
+                let index = rows["gates"]
+                    .as_array()?
+                    .iter()
+                    .position(|gate| gate.as_str() == Some(name))?;
+                rows["results"].get(index)?
+            }
+        };
+        by_gate
+            .get_mut(name)?
+            .as_array_mut()?
+            .extend(extra.as_array()?.iter().cloned());
+    }
+    Some(())
+}
+
 // Keep the validator order independent of the order of gates in a route.
 fn evidence_rows(required: &[&str], evidence: &Map<String, Value>) -> Option<Value> {
     let mut entries = Vec::new();
@@ -218,6 +236,63 @@ fn evidence_rows(required: &[&str], evidence: &Map<String, Value>) -> Option<Val
     }
     let results = super::finish_gate_evidence::validate(&json!({"entries":entries}))?;
     Some(json!({"gates":gates,"results":results.get("results")?}))
+}
+
+#[cfg(test)]
+#[test]
+fn optional_repairs_use_evidence_rows_only_on_failure() {
+    let mut input = json!({
+        "required_gates": ["roles", "write scopes"],
+        "gate_evidence": {"roles":"lead and worker", "write scopes":"owned source, forbidden tests"},
+        "skip_allowed_gates": [], "retrospective_contract":"legacy", "project_memory_contract":"legacy",
+        "has_project":true, "include_evidence":true, "include_by_gate_on_failure":true,
+        "detail_gates":["roles", "write scopes"]
+    });
+    let passed = FinishGatePolicyBatch::evaluate(&input).unwrap();
+    assert!(passed.get("by_gate").is_none());
+    assert!(passed.get("detail_gates").is_none());
+    input["gate_evidence"]["roles"] = json!("worker");
+    let failed = FinishGatePolicyBatch::evaluate(&input).unwrap();
+    assert_eq!(failed["failures"], json!([]));
+    assert_eq!(
+        failed["by_gate"]["roles"],
+        failed["evidence_rows"]["results"][0]
+    );
+    assert_eq!(failed["by_gate"]["roles"].as_array().unwrap().len(), 1);
+    assert_eq!(failed["by_gate"]["write scopes"], json!([]));
+    assert_eq!(failed["detail_gates"], input["detail_gates"]);
+    input["detail_gates"] = json!(["unknown"]);
+    let incomplete = FinishGatePolicyBatch::evaluate(&input).unwrap();
+    assert!(incomplete.get("by_gate").is_none());
+    assert_eq!(incomplete["evidence_rows"], failed["evidence_rows"]);
+    input["include_by_gate"] = json!(true);
+    assert!(FinishGatePolicyBatch::evaluate(&input).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn optional_repairs_do_not_attribute_cross_gate_failures() {
+    let input = json!({
+        "required_gates": ["source docs", "documentation impact"],
+        "gate_evidence": {"source docs":"none found", "documentation impact":"unchanged"},
+        "skip_allowed_gates": [], "retrospective_contract":"legacy", "project_memory_contract":"legacy",
+        "has_project":true, "include_by_gate_on_failure":true
+    });
+    let result = FinishGatePolicyBatch::evaluate(&input).unwrap();
+    let cross = Doc::source_to_artifact("none found", "unchanged");
+    assert_eq!(cross.len(), 1);
+    assert!(result["failures"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(cross[0])));
+    for gate in ["source docs", "documentation impact"] {
+        assert!(!result["by_gate"][gate]
+            .as_array()
+            .unwrap()
+            .contains(&json!(cross[0])));
+    }
+    assert!(has_failures(&json!({"test_failures":["test"]})));
+    assert!(has_failures(&json!({"documentation_failures":["doc"]})));
 }
 
 #[cfg(test)]
