@@ -1,4 +1,4 @@
-"""Owner: HQ history archive; allowed imports: standard library.
+"""Owner: HQ history archive; allowed imports: standard library and isolated native probe.
 Forbidden imports: dispatcher, runtime execution; callers/tests: archive CLI, test_agent_hq_archive.
 Verification: preview, round trip and protected continuation tests.
 """
@@ -150,6 +150,40 @@ def _records(archive):
     subs = {p: archive._read(p) for p in archive.hq.glob("sub-requests/subreq-*.json")}
     return runs, requests, receipts, subs
 
+def _verified_closure(eligible, links):
+    """Replay only justified removals and reject incomplete traversal."""
+    if not 128 <= len(links) <= 32768 or not 0 < len(eligible) <= 16384:
+        return None
+    if not any((a in eligible) != (b in eligible) for a, b in links):
+        return eligible
+    keys = list(eligible)
+    ids = {key: i for i, key in enumerate(keys)}
+    count = len(keys)
+    pairs = [[ids.get(a, count), ids.get(b, count)] for a, b in links]
+    try:
+        from support.native_probe_transport import NativeProbe
+        reply = NativeProbe.request("--completion-probe", "hq-archive-closure",
+                                    {"count": count, "links": pairs})
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    if type(reply) is not dict or set(reply) != {"edges"}:
+        return None
+    edges = reply["edges"]
+    if type(edges) is not list or len(edges) > count:
+        return None
+    remaining = set(range(count))
+    for index in edges:
+        if type(index) is not int or not 0 <= index < len(pairs):
+            return None
+        a, b = pairs[index]
+        if (a in remaining) == (b in remaining):
+            return None
+        remaining.difference_update((a, b))
+    if any((a in remaining) != (b in remaining) for a, b in pairs):
+        return None
+    return {keys[index] for index in remaining}
+
+
 def _closed_groups(archive):
     runs, requests, receipts, subs = _records(archive)
     eligible = {key for key, row in runs.items() if row.get("runId") == key and archive._run_closed(row)}
@@ -172,14 +206,22 @@ def _closed_groups(archive):
                      if isinstance(row.get(field), str) and row[field])
     # Settlement propagates across every request/run continuation. Missing
     # or nonterminal evidence protects the entire connected component.
-    changed = True
-    while changed:
-        changed = False
+    # Most graphs settle quickly. Pay transport costs only for deeper chains.
+    passes = 0
+    while True:
+        before = len(eligible)
         for left, right in links:
             if (left in eligible) != (right in eligible):
                 eligible.discard(left)
                 eligible.discard(right)
-                changed = True
+        if len(eligible) == before:
+            break
+        passes += 1
+        if passes == 2:
+            closed = _verified_closure(eligible, links)
+            if closed is not None:
+                eligible = closed
+                break
     return eligible, runs, requests, receipts, subs
 
 def _entry(archive, path, key, title, state, timestamp):

@@ -114,7 +114,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "grok-cached-windows", "grok-limit-marker", "grok-session-totals", "grok-setup-keep-statusline",
     "grok-setup-table-conflict", "grok-statusline-batch", "grok-window-display",
     "gate-record-template", "hook-gate-records",
-    "handoff-timing-count", "hq-decision-cli", "hq-delegation-status", "hq-finish-from-signals",
+    "handoff-timing-count", "hq-archive-closure", "hq-decision-cli", "hq-delegation-status", "hq-finish-from-signals",
     "incremental-scope-hashes", "incremental-scope-verify", "input-normalizer-decision-source-alias",
     "input-normalizer-intent-slug", "lab-continuation-task", "lesson-repair-selection",
     "kotlin-literal-mask", "structure-action-delta",

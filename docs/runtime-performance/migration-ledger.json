@@ -956,9 +956,9 @@
       "id": "scripts/agent_sub_run.py",
       "inventory_id": 66,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
-      "remaining": "Port the lead-side request writer, receipt and run-state reads, inbox and done markers, arguments and errors. Moru Control owns process execution. Verify against synthetic HQ state in tests/test_agent_sub_run.py and complete platform and installed acceptance.",
+      "remaining": "Rust handles bounded status, inbox reads and compact previews. Python retains command parsing, history fallback, request writes, stopping and done markers. Verify native CLI and installed behavior.",
       "verification": {}
     },
     {
@@ -1093,9 +1093,9 @@
       "id": "scripts/agent_hq_archive.py",
       "inventory_id": 81,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Preview, archive and restore HQ history while protecting active continuations.",
+      "remaining": "Rust computes exclusion witnesses for large mixed HQ graphs. Python verifies every edge and retains eligibility, fallback, filesystem checks, archive writes and restore. Verify transported and installed execution.",
       "verification": {}
     },
     {

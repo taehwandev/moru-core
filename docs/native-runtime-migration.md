@@ -77,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 56 of 83 units. Fifty-five
-are partial and one needs revalidation. Another 26 are planned and one has an
+The ledger records native implementation coverage for 58 of 83 units. Fifty-seven
+are partial and one needs revalidation. Another 24 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -247,7 +247,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 63 | `scripts/agent_review_packet.py` | Direct CLI | Partial native | Rust reads admitted descriptors, decodes and hashes captured Git blobs, packs the packet, and exclusively creates explicit ordinary outputs. Python owns disclosure, Git commands, source selection and compatibility |
 | 64 | `scripts/agent_hq_report.py` | `agent-hq-report` and direct `decision` CLI | Partial native | Rust assembles ordinary finish and decision reports from selected fields, trims decision options to fit, and encodes the result. Rust selects ordinary HQ run IDs and atomically replaces validated reports. The generated launcher runs ordinary decisions entirely in Rust. The direct Python entry also delegates to Rust. Python handles unsupported inputs. |
 | 65 | `scripts/agent_app_worker.py` | Direct available/start/stop CLI | Python retained | Discover the app helper and manage the requested visible worker session. |
-| 66 | `scripts/agent_sub_run.py` | Direct start/status/stop/inbox/inbox-done CLI | Python retained | Write headless sub-run requests and read receipts, run state and the lead inbox. Moru Control owns process execution. |
+| 66 | `scripts/agent_sub_run.py` | Direct start/status/stop/inbox/inbox-done CLI | Partial native | Write headless sub-run requests and read receipts, run state and the lead inbox. Moru Control owns process execution. |
 | 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Partial native | Compile the read-only context bundle with optional worker slicing. |
 | 70 | `scripts/agent_finish_status.py` | agent-finish-status; direct Python CLI | Partial native | Read and render project finish evidence for the selected run. |
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Python retained | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
@@ -261,7 +261,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 78 | `scripts/agent_aux_worktrees.py` | Direct Python CLI | Python retained | Create and reclaim detached worktrees with ownership, liveness and integration checks. |
 | 79 | `scripts/agent_context_budget.py` | context-budget; direct Python CLI | Partial native | Measure UTF-8 context bytes while preserving the source file. |
 | 80 | `scripts/agent_exhaustive_record.py` | Direct Python CLI | Python retained | Record per-item outcomes in the exhaustive manifest for finish verification. |
-| 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Python retained | Preview, archive and restore HQ history while protecting active continuations. |
+| 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Partial native | Preview, archive and restore HQ history while protecting active continuations. |
 | 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Python retained | Check integration or explicit discard authority before retiring recovery archives. |
 | 83 | `scripts/agent_retire_delivery.py` | Direct Python CLI | Python retained | Verify delivery, archive evidence and retire only the approved checkout and branch. |
 

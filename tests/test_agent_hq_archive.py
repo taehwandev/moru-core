@@ -6,8 +6,10 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from agent_hq_archive import HQArchive
+from agent_hq_archive import HQArchive, _verified_closure
+from unittest.mock import patch
 import agent_sub_run
+import agent_hq_archive
 
 
 class HQArchiveTests(unittest.TestCase):
@@ -26,6 +28,40 @@ class HQArchiveTests(unittest.TestCase):
         self.write(f"runs/{run_id}/status.json", {
             "runId": run_id, "state": state, "finishedAt": "2026-12-01T00:00:00Z", **fields,
         })
+
+    def test_large_chain_uses_only_verified_removals(self):
+        eligible = {str(i) for i in range(128)} | {"x", "y"}
+        links = [(str(i), str(i + 1)) for i in range(128)] + [("x", "y"), ("y", "x"), ("1", "1")]
+        trace = list(reversed(range(128)))
+        with patch("support.native_probe_transport.NativeProbe.request", return_value={"edges": trace}) as probe:
+            self.assertEqual(_verified_closure(eligible, links), {"x", "y"})
+            self.assertEqual(probe.call_args.args[1], "hq-archive-closure")
+            self.assertTrue(all(type(v) is int for pair in probe.call_args.args[2]["links"] for v in pair))
+        for bad in (None, {}, {"edges": trace[:-1]}, {"edges": [128]}, {"edges": [127, 127]},
+                    {"edges": [-1]}, {"edges": [True]}, {"edges": trace + [128]}):
+            with patch("support.native_probe_transport.NativeProbe.request", return_value=bad):
+                self.assertIsNone(_verified_closure(eligible, links))
+        self.assertEqual(len(eligible), 130)
+
+    def test_preview_protects_full_chain_when_native_reply_is_incomplete(self):
+        for i in range(128):
+            self.run_record(f"r{i}", "done", continuedBy=f"r{i + 1}")
+        self.run_record("independent", "done")
+        runs, *rest = agent_hq_archive._records(self.archive)
+        ordered = {f"r{i}": runs[f"r{i}"] for i in range(128)}
+        ordered["independent"] = runs["independent"]
+        with patch("agent_hq_archive._records", return_value=(ordered, *rest)), \
+             patch("support.native_probe_transport.NativeProbe.request", return_value={"edges": []}) as probe:
+            plan = self.archive.preview()
+        probe.assert_called_once()
+        self.assertEqual([entry["source"] for entry in plan], ["runs/independent"])
+
+    def test_shallow_mixed_graph_skips_native_transport(self):
+        for i in range(128):
+            self.run_record(f"r{i}", "done", continuedBy="missing")
+        with patch("support.native_probe_transport.NativeProbe.request") as probe:
+            self.assertEqual(self.archive.preview(), [])
+        probe.assert_not_called()
 
     def test_archive_and_restore_closed_request_with_run(self):
         self.write("lead-inbox/leadreq-a.json", {"id": "leadreq-a", "title": "Closed", "source": "direct"})

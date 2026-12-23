@@ -103,6 +103,8 @@ mod gate_record_template;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
 
+#[path = "hq_archive_closure.rs"]
+mod hq_archive_closure;
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
 #[path = "checkout_retirement.rs"]
@@ -718,6 +720,7 @@ impl CompletionProcess {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
+            Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
