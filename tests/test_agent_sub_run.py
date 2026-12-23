@@ -456,7 +456,8 @@ class SubRunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside the leader project"):
                 sub.land_run(self.project, "hqrun-9")
             result = sub.retire_finished_checkout(self.project, "hqrun-9")
-            self.assertIn("verification failed", result["kept"])
+            self.assertIn("outside the leader project", result["kept"])
+            self.assertIn("HQ dispatcher", result["kept"])
         self.assertTrue(work.is_dir())
         for action in ("land", "retire"):
             self.assertEqual("hqrun-9", sub._build_parser().parse_args([action, "--run", "hqrun-9"]).run_id)
@@ -1409,10 +1410,14 @@ class SubRunTests(unittest.TestCase):
     def test_start_model_is_written_to_the_request_and_checked_for_shape(self):
         with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
             self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",
-                                          "--brief-file", "-", "--wait", "0", "--model", "claude-opus-5-5"]))
+                                          "--brief-file", "-", "--wait", "0", "--model", "claude-opus-5-5", "--effort", "xhigh"]))
         request = next((self.hq / "sub-requests").glob("subreq-*.json"))
+        self.assertEqual("xhigh", json.loads(request.read_text())["effort"])
         self.assertEqual("claude-opus-5-5", json.loads(request.read_text())["model"])
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
+        with self.assertRaisesRegex(ValueError, "invalid effort"):
+            sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, effort="max")
+        self.assertNotIn("effort", json.loads((self.hq / "sub-requests" / f"{default['reqId']}.json").read_text()))
         self.assertNotIn("model", json.loads((self.hq / "sub-requests" / f"{default['reqId']}.json").read_text()))
         for bad in ("", "Opus 5", "../x"):
             with self.assertRaises(ValueError):

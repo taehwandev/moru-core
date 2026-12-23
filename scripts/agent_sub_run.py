@@ -62,6 +62,7 @@ except ModuleNotFoundError as error:
     path_inventory = None
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
+EFFORTS = ("low", "medium", "high", "xhigh")
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 MAX_JSON_BYTES = 256 * 1024
@@ -203,7 +204,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     inbox_id: str | None = None, terminal: bool = False,
                     target: Path | str | None = None, requested_effect: str | None = None,
                     approved_effect: str | None = None, command: str | None = None,
-                    allow_raw_agents: bool = False, model: str | None = None,
+                    allow_raw_agents: bool = False, model: str | None = None, effort: str | None = None,
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
                     emit: Any = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
@@ -220,6 +221,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         raise ValueError("brief must be non-empty and at most 20000 characters")
+    if effort is not None and effort not in EFFORTS:
+        raise ValueError("invalid effort")
     if model is not None and not MODEL_ID.fullmatch(model):
         raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
@@ -252,7 +255,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "requestedEffect": req_eff,
                 "approvedEffect": app_eff,
                 "moruCommand": _id_or_none(command),
-                "model": model,
+                "model": model, "effort": effort,
                 "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
     if madang_ticket is not None:
@@ -658,6 +661,10 @@ def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return done.stdout
 
 
+class _OutsideLeaderProject(ValueError):
+    """Only the HQ dispatcher may retire a member checkout across projects."""
+
+
 def _checkout_target(project: Path, record: dict[str, Any]) -> Path:
     target = Path(str(record.get("targetRepo") or project)).resolve()
     # A leader's shell admission covers its own primary only. The dispatcher
@@ -665,7 +672,7 @@ def _checkout_target(project: Path, record: dict[str, Any]) -> Path:
     if target != project.resolve() and os.environ.get("MORU_SESSION_ID"):
         from moru_project_leader import leader_project
         if leader_project(os.environ, project) == project:
-            raise ValueError("checkout is outside the leader project")
+            raise _OutsideLeaderProject("checkout is outside the leader project")
     return target
 
 
@@ -1074,6 +1081,9 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
         _sweep_archives(target_root)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
+    except _OutsideLeaderProject:
+        return kept("checkout verification failed: outside the leader project. "
+                    "Leave retirement to the HQ dispatcher. Do not retry from this leader.")
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
         return kept("checkout verification failed (" + type(error).__name__ + ")")
 
@@ -1537,6 +1547,7 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
     start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
+    start.add_argument("--effort", choices=EFFORTS)
     start.add_argument("--model", help="model id for the sub run (Moru Control accepts only its listed models "
                                        "for --runtime; default: the standard model)")
     start.add_argument("--allow-raw-agents", action="store_true",
@@ -1700,7 +1711,7 @@ def main(argv: list[str] | None = None) -> int:
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, command=args.moru_command,
-                                          allow_raw_agents=args.allow_raw_agents, model=args.model,
+                                          allow_raw_agents=args.allow_raw_agents, model=args.model, effort=args.effort,
                                           madang_ticket=args.madang_ticket, usage_budget=args.budget)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
