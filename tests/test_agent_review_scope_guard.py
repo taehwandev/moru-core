@@ -905,6 +905,19 @@ class ReviewScopeGuardTests(unittest.TestCase):
 
         self.assertEqual(["authored.py", "integrated.py"], resolved["changed_paths"])
 
+    def test_commit_range_keeps_deletion_hidden_by_a_parent_only_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            base, _ = self._integration_repository(project, authored=False, integrated_text="new_content = 99\n")
+            subprocess.run(["git", "config", "diff.renames", "true"], cwd=project, check=True)
+            (project / "integrated.py").rename(project / "moved.py")
+            head = commit(project, "move the integrated file")
+            # Base-to-head sees a deletion and addition. The parent has the
+            # new bytes, so rename detection there would hide the deletion.
+            result = resolve_commit_range_subject(project, base, head, run_command)
+            self.assertEqual(result["changed_paths"], ["integrated.py", "moved.py"])
+            self.assertEqual(result["integrated_paths"], [])
+
     def test_diff_check_ignores_whitespace_in_content_a_merge_brought_in(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir)

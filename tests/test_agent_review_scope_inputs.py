@@ -98,6 +98,68 @@ class UnbornReviewTests(unittest.TestCase):
 
 
 class CommitRangeProjectionTests(unittest.TestCase):
+    def test_linear_range_skips_probes_and_preserves_all_occurrences(self):
+        changed = ["one", "two", "one"]
+
+        def run(command, project):
+            self.assertEqual(command[1], "rev-list")
+            return {"returncode": 0, "stdout": ""}
+
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("unexpected probe")):
+            self.assertEqual(split_integrated_paths(Path("."), "base", "head", changed, run), (changed, []))
+
+    def test_merge_parents_and_exact_ordered_partition_must_match_git(self):
+        changed = ["edited\nfile", "a", "other", "b", "edited\nfile"]
+        authored = ["edited\nfile", "other", "edited\nfile"]
+        expected = (authored, ["a", "b"])
+
+        def run(command, project):
+            if command[1] == "rev-list":
+                return {"returncode": 0, "stdout": "merge first side-a base side-b side-a\n"}
+            self.assertIn("--no-renames", command)
+            seen.append(command[-3])
+            return {"returncode": 0, "stdout": "edited\nfile\0other\0" + command[-3][-1] + "\0"}
+
+        for selected, integrated in (([], changed), (authored, ["b", "a"]),
+                                     (["other", "edited\nfile", "other"], ["a", "b"]),
+                                     (["a", "b"], authored), expected):
+            seen = []
+            replies = [{"sources": ["side-a", "extra"]},
+                       {"authored": selected, "integrated": integrated, "integration_only": not selected}]
+            with (self.subTest(selected=selected, integrated=integrated),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=replies)):
+                self.assertEqual(split_integrated_paths(Path("."), "base", "head", changed, run), expected)
+                self.assertEqual(seen, ["side-a", "side-b"])
+
+    def test_large_parent_diff_streams_once_and_still_observes_late_errors(self):
+        import agent_review_commit_range as ranges
+
+        def run(command, project):
+            if command[1] == "rev-list":
+                return {"returncode": 0, "stdout": "merge first a b c"}
+            source = command[-3]
+            seen.append(source)
+            if source == "c":
+                self.assertEqual(parsed.call_count, 2)
+                return {"returncode": last_code, "stdout": "edited\0"}
+            suffix = "x" * (512 * 1024) if source == "b" else ""
+            return {"returncode": 0, "stdout": "edited\0" + suffix + "\0"}
+
+        for last_code in (0, 1):
+            seen = []
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=None) as probe,
+                  patch.object(ranges, "_parent_paths", wraps=ranges._parent_paths) as parsed):
+                args = (Path("."), "base", "head", ["edited", "side"], run)
+                if last_code:
+                    with self.assertRaisesRegex(ValueError, "integrated path discovery failed"):
+                        split_integrated_paths(*args)
+                else:
+                    self.assertEqual(split_integrated_paths(*args), (["edited"], ["side"]))
+                self.assertEqual(seen, ["a", "b", "c"])
+                self.assertEqual(probe.call_count, 1)
+
     def test_native_handoff_and_unsupported_fallback_use_the_same_git_facts(self):
         changed = ["authored", "side-a", "side-b", "authored"]
         rows = [["authored", "side-a"], ["side-b", "authored"]]
@@ -108,7 +170,8 @@ class CommitRangeProjectionTests(unittest.TestCase):
             row = rows[0 if command[-3] == "side-a" else 1]
             return {"returncode": 0, "stdout": "\0".join(row) + "\0"}
 
-        for reply in ({"authored": [0, 3]}, None, {"authored": [0, 4]}):
+        for reply in ({"authored": [0, 3]}, None, {"authored": [0, 4]},
+                      {"authored": []}, {"authored": [0]}, {"authored": [1, 2]}, {"authored": [False, 3]}):
             with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True):
                 with patch.object(
                     NativeProbe, "request",

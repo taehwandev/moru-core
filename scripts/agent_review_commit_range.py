@@ -152,80 +152,64 @@ def split_integrated_paths(
     if merges.get("returncode") != 0:
         raise ValueError("commit-range merge discovery failed")
     merges_stdout = str(merges.get("stdout") or "")
-    sources = _parse_merge_sources(merges_stdout)
-    if NativeProbe.available() and len(sources) <= 256:
+    if not merges_stdout.strip():
+        return list(changed_paths), []
+    # The initial base-to-head discovery already proves every changed path
+    # differs from base. Repeating that comparison cannot remove any path.
+    sources = [source for source in _parse_merge_sources(merges_stdout) if source != base]
+    if not sources:
+        return list(changed_paths), []
+    outputs = _parent_differences(project, head, sources, run_command)
+    budget = 512 * 1024 - sum(len(p) + 1 for p in changed_paths)
+    if budget > 0 and len(sources) <= 256 and NativeProbe.available():
         raw_outputs: list[str] = []
-        budget = 512 * 1024 - sum(len(p) + 1 for p in changed_paths)
-        bounded = budget > 0
-        for source in sources:
-            differing = run_command(
-                [
-                    "git",
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--diff-filter=ACDMRTUXB",
-                    source,
-                    head,
-                    "--",
-                ],
-                project,
-            )
-            if differing.get("returncode") != 0:
-                raise ValueError("commit-range integrated path discovery failed")
-            out = str(differing.get("stdout") or "")
-            raw_outputs.append(out)
+        for out in outputs:
             budget -= len(out) + 1
             if budget <= 0:
-                bounded = False
-        if bounded:
-            reply = NativeProbe.request("--completion-probe", "review-commit-range-classify", {
-                "changed_paths": changed_paths,
-                "parent_diff_outputs": raw_outputs,
-            })
-            if (
-                type(reply) is dict
-                and set(reply) == {"authored", "integrated", "integration_only"}
-                and type(reply["authored"]) is list
-                and type(reply["integrated"]) is list
-                and type(reply["integration_only"]) is bool
-                and all(type(p) is str for p in reply["authored"])
-                and all(type(p) is str for p in reply["integrated"])
-                and len(reply["authored"]) + len(reply["integrated"]) == len(changed_paths)
-                and set(reply["authored"]) | set(reply["integrated"]) == set(changed_paths)
-                and reply["integration_only"] == (not reply["authored"])
-            ):
+                # Stream the rest, including later failures, without repeating Git reads.
+                pending = chain(raw_outputs, (out,), outputs)
+                return _classify_paths_python(changed_paths, map(_parent_paths, pending))
+            raw_outputs.append(out)
+        reply = NativeProbe.request("--completion-probe", "review-commit-range-classify", {
+            "changed_paths": changed_paths,
+            "parent_diff_outputs": raw_outputs,
+        })
+        rows = map(_parent_paths, raw_outputs)
+        if type(reply) is dict and set(reply) == {"authored", "integrated", "integration_only"}:
+            authored, integrated = _classify_paths_python(changed_paths, rows)
+            if (reply["authored"] == authored and reply["integrated"] == integrated
+                    and reply["integration_only"] is (not authored)):
                 return reply["authored"], reply["integrated"]
-        return _classify_paths(changed_paths, (_nul_paths(out) for out in raw_outputs))
-    return _classify_paths(changed_paths, _parent_differences(
-        project, head, sources, run_command
-    ))
+            return authored, integrated
+        return _classify_paths(changed_paths, rows)
+    return _classify_paths(changed_paths, map(_parent_paths, outputs))
 
 
 def _parse_merge_sources(stdout: str) -> list[str]:
+    sources = list(dict.fromkeys(parent for line in stdout.splitlines() for parent in line.split()[2:]))
     if len(stdout) <= 512 * 1024:
         reply = _native_parse({"mode": "parse-merges", "stdout": stdout})
-        if (
-            type(reply) is dict
-            and set(reply) == {"sources"}
-            and type(reply["sources"]) is list
-            and all(type(item) is str and item for item in reply["sources"])
-        ):
+        if type(reply) is dict and reply == {"sources": sources}:
             return reply["sources"]
-    sources: list[str] = []
-    for line in stdout.splitlines():
-        sources.extend(line.split()[2:])
-    return list(dict.fromkeys(sources))
+    return sources
+
+
+def _parent_paths(output: str) -> list[str]:
+    # Verify against Git itself, not another native parser's selection.
+    if "\0" in output:
+        return [path for path in output.split("\0") if path]
+    return [line.strip() for line in output.splitlines() if line.strip()]
 
 
 def _parent_differences(
     project: Path, head: str, sources: list[str], run_command: CommandRunner,
-) -> Iterator[list[str]]:
+) -> Iterator[str]:
     for source in sources:
         differing = run_command(
             [
                 "git",
                 "diff",
+                "--no-renames",
                 "--name-only",
                 "-z",
                 "--diff-filter=ACDMRTUXB",
@@ -237,7 +221,7 @@ def _parent_differences(
         )
         if differing.get("returncode") != 0:
             raise ValueError("commit-range integrated path discovery failed")
-        yield _nul_paths(str(differing.get("stdout") or ""))
+        yield str(differing.get("stdout") or "")
 
 
 def _classify_paths(
@@ -255,11 +239,13 @@ def _classify_paths(
         result = NativeProbe.request("--review-packet-probe", "commit-range-paths", {
             "changed_paths": changed_paths, "parent_differences": rows,
         })
-        if result is not None and set(result) == {"authored"}:
+        if type(result) is dict and set(result) == {"authored"}:
             indices = result["authored"]
-            if (type(indices) is list
-                    and all(type(index) is int and 0 <= index < len(changed_paths) for index in indices)
-                    and all(a < b for a, b in zip(indices, indices[1:]))):
+            authored = set(changed_paths)
+            for row in rows:
+                authored.intersection_update(row)
+            if (type(indices) is list and all(type(index) is int for index in indices)
+                    and indices == [i for i, path in enumerate(changed_paths) if path in authored]):
                 selected = set(indices)
                 return (
                     [path for index, path in enumerate(changed_paths) if index in selected],
