@@ -107,6 +107,9 @@ def _segment_allowed(segment: list[str], cwd: Path, *, read_only: bool) -> bool:
         return len(command) > 2 and command[1] == "session" and command[2] in _ADE_READS
     if _is_test_runner_command(command):
         return False
+    if command == ["uptime"] or (command[0] == "sysctl" and len(command) > 1
+                                  and set(command[1:]) <= {"vm.loadavg", "hw.ncpu", "vm.swapusage"}):
+        return True
     if command in (["break"], ["continue"]):
         return True
     return simple_command_kind(command, cwd) == "read_only"
@@ -121,6 +124,13 @@ def shell_allowed(command: str, cwd: Path, *, read_only: bool = False) -> bool:
         without_fd_duplications, without_passive_heredocs,
     )
 
+    # Match the whole pipeline before shell normalization. Only numeric PID
+    # output may supply the final ps argument, never an executable or flags.
+    if re.fullmatch(
+        r"""ps -o [a-zA-Z0-9_,%.=]+ -p (?P<quote>"?)\$\(pgrep (?:-[fx] )?(?:[a-zA-Z0-9_./]+|'[a-zA-Z0-9_./ -]+')"""
+        r"""(?: \| (?:paste -sd, -|tr '\\n' ','))?\)(?P=quote)""", command.strip(),
+    ):
+        return True
     command = without_passive_heredocs(command)
     if SUBSTITUTION_PLACEHOLDER in command:
         return False
@@ -150,7 +160,7 @@ def shell_allowed(command: str, cwd: Path, *, read_only: bool = False) -> bool:
     if bodies and segments[0] == [f"f={SUBSTITUTION_PLACEHOLDER}"]:
         segments.pop(0)
     if any(segment[0] == "select" or (segment[0] == "for" and (
-        len(segment) < 3 or segment[1] not in {"f", "i", "j", "k"} or segment[2] != "in"
+        len(segment) < 3 or segment[1] not in {"f", "i", "j", "k", "d", "dir", "repo", "wt"} or segment[2] != "in"
     )) for segment in segments):
         return False
     commands = [part for segment in segments if (part := shell_keyword_command(segment))]
@@ -171,4 +181,11 @@ def denial(tool_name: str, tool_input: Mapping[str, object], env: Mapping[str, s
     if tool_name in EDIT_TOOLS:
         return LEADER_REFUSAL
     command = str(tool_input.get("command") or "")
-    return None if shell_allowed(command, cwd or project, read_only=tool_name == "Monitor") else LEADER_REFUSAL
+    if shell_allowed(command, cwd or project, read_only=tool_name == "Monitor"):
+        return None
+    # Never echo arguments, paths or heredoc contents into a refusal.
+    for marker, reason in (("<<", "heredoc"), ("$(", "명령 치환"), (">", "출력 리디렉션"),
+                           ("sysctl", "sysctl 옵션 또는 키"), ("for ", "반복 변수 또는 본문")):
+        if marker in command:
+            return f"{LEADER_REFUSAL} 차단 항목은 {reason}입니다."
+    return LEADER_REFUSAL
