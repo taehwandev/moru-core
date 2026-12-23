@@ -123,3 +123,59 @@ def archive_checkout_evidence(root, work, git, *, keep_audit=False):
                 (archive / entry.name).rename(entry)
         raise
     return archive
+
+
+def discard_snapshot(work, git):
+    """Binary patches in application order, plus non-ignored loose files only."""
+    def names(*args):
+        return [os.fsdecode(p) for p in git(work, *args, "-z").split(b"\0") if p]
+
+    loose = names("ls-files", "--others", "--exclude-standard")
+    ignored = names("ls-files", "--others", "--ignored", "--exclude-standard")
+    # An ignored file is outside the reviewed patch. Never delete private
+    # inputs (or copy them into a recovery archive) just because Git ignores them.
+    if any(not name.startswith(".moru/") for name in ignored):
+        raise ValueError("ignored files outside runtime metadata require preservation")
+    _runtime_entries(work, git)
+    files = {}
+    modes = {}
+    for i, name in enumerate(loose):
+        path = work / name
+        if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("unsafe untracked entry")
+        files[f"file-{i}"] = path.read_bytes()
+        modes[name] = path.stat().st_mode & 0o777
+    for key, flags in (("index", ("--cached", "HEAD")), ("work", ())):
+        files[key + ".patch"] = git(work, "diff", "--binary", "--full-index", "--no-renames",
+                                    "--no-ext-diff", "--no-textconv", *flags, "--")
+    files["inventory.json"] = json.dumps(dict(head=git(work, "rev-parse", "HEAD").decode().strip(),
+                                              untracked=loose, modes=modes, ignored=ignored)).encode()
+    return files
+
+
+def archive_discard(root, work, files):
+    parent = root / ".moru/cleanup-archives"
+    if parent.resolve() != parent or parent.is_relative_to(work):
+        raise ValueError("unsafe archive path")
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    archive = Path(tempfile.mkdtemp(prefix="discard-", dir=parent))
+    hashes = {}
+    for name, data in files.items():
+        with (archive / name).open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        hashes[name] = hashlib.sha256(data).hexdigest()
+    verify_discard(archive, hashes)
+    return dict(directory=archive.name, hashes=hashes)
+
+
+def verify_discard(archive, hashes):
+    if (archive.resolve(strict=True) != archive or not archive.name.startswith("discard-")
+            or not {"inventory.json", "index.patch", "work.patch"} <= hashes.keys()):
+        raise ValueError("invalid archive")
+    for name, digest in hashes.items():
+        path = archive / name
+        if (path.parent != archive or path.is_symlink() or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise ValueError("archive readback failed")

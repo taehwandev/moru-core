@@ -1124,6 +1124,7 @@
     "scripts/agent_build_memory.py",
     "scripts/agent_build_queue.py",
     "scripts/agent_checkout_archive.py",
+    "scripts/agent_checkout_discard.py",
     "scripts/agent_checkout_judgment.py",
     "scripts/agent_checkout_owner_message.py",
     "scripts/agent_checkout_retirement.py",
