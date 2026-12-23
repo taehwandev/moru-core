@@ -7,6 +7,7 @@ use crate::{
     discovery_fs::DiscoveryFs,
     python_input_file::{FileRead, PythonInputFile},
     python_json::{Object, ParseOutcome, PythonJson, Value},
+    python_text::PythonText,
 };
 use std::{ffi::OsString, path::Path};
 
@@ -17,16 +18,23 @@ pub(crate) fn render(args: &[OsString]) -> Option<String> {
     let mut run_id = None;
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let slot = match flag.to_str()? {
+        let raw = flag.to_str()?;
+        let (name, inline) = raw
+            .split_once('=')
+            .map_or((raw, None), |(k, v)| (k, Some(v)));
+        let slot = match name {
             "--project" => &mut project,
             "--run-id" => &mut run_id,
             _ => return None,
         };
-        let value = args.next()?.to_str()?;
-        if slot.is_some() || value.starts_with('-') {
-            return None; // Leave argparse's full grammar and diagnostics to Python.
-        }
-        *slot = Some(value);
+        // argparse stores the last value. An attached value is literal.
+        *slot = Some(match inline {
+            Some(value) => value,
+            None => {
+                let value = args.next()?.to_str()?;
+                PythonText::ordinary_option_value(value).then_some(value)?
+            }
+        });
     }
     let project = DiscoveryFs::resolve_allow_missing(Path::new(project?))?;
     let state = project.join(".moru");
@@ -185,6 +193,31 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_and_repeated_options_keep_argparse_precedence() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let attached = OsString::from(format!("--project={}", path.display()));
+        let args = [
+            "--run-id=deadbeef".into(),
+            "--project".into(),
+            "unused".into(),
+            attached.clone(),
+            "--run-id=-x=y".into(),
+        ];
+        let result: serde_json::Value = serde_json::from_str(&render(&args).unwrap()).unwrap();
+        assert_eq!(result["run_id"], "-x=y");
+        assert_eq!(result["finish_status"], "unavailable");
+        for (suffix, expected) in [(vec!["--run-id="], ""), (vec!["--run-id", "-1"], "-1")] {
+            let mut args = vec![attached.clone()];
+            args.extend(suffix.into_iter().map(OsString::from));
+            let result: serde_json::Value = serde_json::from_str(&render(&args).unwrap()).unwrap();
+            assert_eq!(result["run_id"], expected);
+        }
+        assert!(render(&["--run-id".into(), attached.clone()]).is_none());
+        assert!(render(&[attached.clone(), "--help".into()]).is_none());
+        assert!(render(&[attached, "--project".into()]).is_none());
+    }
 
     #[test]
     fn native_cli_renders_unavailable_and_failed_finish_projection() {

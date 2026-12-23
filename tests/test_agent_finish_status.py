@@ -16,6 +16,20 @@ from scripts.agent_finish_status import FinishStatusReader, NativeProbe
 
 
 class TestDirectFinishStatusCli(unittest.TestCase):
+    def test_python_option_precedence_and_diagnostics(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_finish_status.py"
+        def run(*args):
+            return subprocess.run([sys.executable, str(script), *args], capture_output=True,
+                                  env={**os.environ, "MORU_LAUNCHER_BACKEND": "python"})
+
+        project = f"--project={script}"
+        result = run("--run-id=deadbeef", "--project", "unused", project, "--run-id=-x=y")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["run_id"], "-x=y")
+        self.assertEqual(json.loads(result.stdout)["finish_status"], "unavailable")
+        self.assertEqual(run("--run-id", project).returncode, 2)
+        self.assertEqual(run(project, "--project").returncode, 2)
+
     def test_native_bridge_and_exact_python_fallback(self) -> None:
         script = Path(__file__).resolve().parents[1] / "scripts/agent_finish_status.py"
         with tempfile.TemporaryDirectory() as tmp:
