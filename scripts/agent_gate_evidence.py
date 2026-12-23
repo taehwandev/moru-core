@@ -1023,11 +1023,20 @@ def _ledger_matches_preflight(
 
 
 def _ledger_matches_route(ledger: dict[str, Any], evidence_path: Path, route: dict[str, Any]) -> bool:
+    return ledger_matches_snapshot(ledger, evidence_path, route, preflight_sha=None)
+
+
+def ledger_matches_snapshot(
+    ledger: dict[str, Any], evidence_path: Path, route: dict[str, Any], *, preflight_sha: str | None,
+) -> bool:
+    """Check the ledger against pinned preflight bytes, or the live file for ordinary gate readers."""
     if ledger.get("schema_version") != SCHEMA_VERSION:
         return False
     if not _same_evidence_path(ledger.get("preflight_evidence"), evidence_path):
         return False
-    if ledger.get("preflight_evidence_sha256") != preflight_evidence_sha256(evidence_path):
+    if preflight_sha is None:
+        preflight_sha = preflight_evidence_sha256(evidence_path)
+    if ledger.get("preflight_evidence_sha256") != preflight_sha:
         return False
     return ledger.get("route_fingerprint") == route_fingerprint(route)
 

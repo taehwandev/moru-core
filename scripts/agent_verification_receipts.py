@@ -14,8 +14,7 @@ import re
 import stat
 from pathlib import Path
 
-from agent_gate_evidence import (gate_evidence_path_for_preflight,
-    merge_gate_evidence_from_ledger, read_gate_evidence_ledger)
+from agent_gate_evidence import gate_evidence_path_for_preflight, ledger_matches_snapshot
 from agent_gate_reuse import GateEvidenceReuse
 from agent_registry_read import active_run_bindings
 from agent_route_state import route_fingerprint
@@ -44,6 +43,21 @@ def _bounded(path, limit):
     return data
 
 
+def _ledger_rows(raw, path, route, preflight_sha):
+    # Receipt history includes failures and interrupted starts. Bind the exact
+    # bytes we consume without folding current gate status or replaying snapshots.
+    try:
+        ledger = json.loads(raw.decode('utf-8'))
+    except json.JSONDecodeError as error:
+        raise _ReceiptError('invalid_gate_ledger_binding') from error
+    if ledger == {}:
+        return []
+    if (not isinstance(ledger, dict) or ledger.get('invalid_json')
+            or not ledger_matches_snapshot(ledger, path, route, preflight_sha=preflight_sha)):
+        raise _ReceiptError('invalid_gate_ledger_binding')
+    return [row for row in ledger.get('entries', []) if isinstance(row, dict)]
+
+
 def _bound(project, rules, path):
     state = project_state_dir_target(project).resolve()
     if not path.resolve().is_relative_to(state):
@@ -59,13 +73,13 @@ def _bound(project, rules, path):
         route = preflight.get('route') or {}
         if run.get('route_fingerprint') != route_fingerprint(route):
             raise _ReceiptError('invalid_verification_binding')
-        _, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
-        if diagnostics.get('warnings'):
-            raise _ReceiptError('invalid_gate_ledger_binding')
-        ledger = read_gate_evidence_ledger(ledger_path)
+        ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
+        if hashlib.sha256(ledger_raw).hexdigest() != ledger_sha:
+            raise _ReceiptError('verification_changed_during_read')
+        rows = _ledger_rows(ledger_raw, path, route, preflight_sha)
         if not _native_verify_unchanged(path, ledger_path, preflight_sha, ledger_sha):
             raise _ReceiptError('verification_changed_during_read')
-        return preflight, [r for r in ledger.get('entries', []) if isinstance(r, dict)]
+        return preflight, rows
     raw = _bounded(path, 1024 * 1024)
     preflight = json.loads(raw)
     if not isinstance(preflight, dict) or not isinstance(preflight.get('rules'), str):
@@ -81,14 +95,11 @@ def _bound(project, rules, path):
             or session.get('resume_generation', 0) != run.get('resume_generation', 0)):
         raise _ReceiptError('invalid_verification_binding')
     ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
-    _, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
-    if diagnostics.get('warnings'):
-        raise _ReceiptError('invalid_gate_ledger_binding')
-    ledger = read_gate_evidence_ledger(ledger_path)
+    rows = _ledger_rows(ledger_raw, path, route, hashlib.sha256(raw).hexdigest())
     if (ledger_raw != _bounded(ledger_path, 8 * 1024 * 1024)
             or raw != _bounded(path, 1024 * 1024)):
         raise _ReceiptError('verification_changed_during_read')
-    return preflight, [r for r in ledger.get('entries', []) if isinstance(r, dict)]
+    return preflight, rows
 
 
 def _native_bound_preflight(project, rules, state, path, ledger_path, run):

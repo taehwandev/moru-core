@@ -85,6 +85,65 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(['test_sample.Case.test_ok'], result['passed_ids'])
         self.assertEqual(1, result['tests_run'])
 
+    def test_receipt_reads_only_bound_rows_without_folding_gates(self):
+        import agent_verification_receipts as receipts
+
+        f = self.fixture()
+        self.assertEqual(0, f.run())
+        ledger = gate_evidence_path_for_preflight(f.path)
+        raw = ledger.read_bytes()
+        expected = json.loads(raw)['entries']
+        self.assertGreaterEqual(len(expected), 2)
+        preflight = f.path.read_bytes()
+        bindings = receipts.active_run_bindings(f.project, frozenset({'running', 'completed'}))
+        bound = dict(ok=True, preflight=json.loads(preflight),
+                     preflight_sha256=hashlib.sha256(preflight).hexdigest(),
+                     ledger_sha256=hashlib.sha256(raw).hexdigest())
+        with (patch.object(receipts, 'active_run_bindings', return_value=bindings),
+              patch.object(receipts.NativeProbe, 'available', return_value=True),
+              patch.object(receipts.NativeProbe, 'request', side_effect=[bound, {'ok': True}]) as probe,
+              patch.object(receipts, '_bounded', wraps=receipts._bounded) as read,
+              patch('agent_gate_evidence._admitted_fold_entries', side_effect=AssertionError('fold'))):
+            self.assertEqual(receipts._bound(f.project, f.project, f.path)[1], expected)
+            read.assert_called_once_with(ledger, 8 * 1024 * 1024)
+            self.assertEqual([call.args[2]['mode'] for call in probe.call_args_list],
+                             ['bound_preflight', 'verify_unchanged'])
+            # A substituted copy can disappear again before the final recheck.
+            probe.side_effect = [bound, {'ok': True}]
+            read.return_value = b'{}'
+            with self.assertRaisesRegex(receipts._ReceiptError, 'verification_changed_during_read'):
+                receipts._bound(f.project, f.project, f.path)
+            read.return_value = raw
+            probe.side_effect = [bound, {'ok': False, 'reason': 'verification_changed_during_read'}]
+            with self.assertRaisesRegex(receipts._ReceiptError, 'verification_changed_during_read'):
+                receipts._bound(f.project, f.project, f.path)
+
+    def test_receipt_fallback_pins_ledger_and_rejects_invalid_bindings(self):
+        import agent_verification_receipts as receipts
+
+        f = self.fixture()
+        self.assertEqual(0, f.run())
+        ledger = gate_evidence_path_for_preflight(f.path)
+        raw = ledger.read_bytes()
+        original = json.loads(raw)
+        with (patch.object(receipts.NativeProbe, 'available', return_value=False),
+              patch('agent_gate_evidence.read_gate_evidence_ledger', side_effect=AssertionError('reread')),
+              patch.object(receipts, '_bounded', wraps=receipts._bounded) as read):
+            self.assertEqual(receipts._bound(f.project, f.project, f.path)[1], original['entries'])
+            self.assertEqual([call.args[0] for call in read.call_args_list], [f.path, ledger, ledger, f.path])
+            with patch.object(receipts, '_bounded', side_effect=[f.path.read_bytes(), raw, b'{}']):
+                with self.assertRaisesRegex(receipts._ReceiptError, 'verification_changed_during_read'):
+                    receipts._bound(f.project, f.project, f.path)
+            ledger.write_bytes(b'{}')
+            self.assertEqual(receipts._bound(f.project, f.project, f.path)[1], [])
+            for key, value in (('preflight_evidence', str(ledger)), ('schema_version', -1),
+                               ('preflight_evidence_sha256', '0' * 64), ('route_fingerprint', 'other'),
+                               ('invalid_json', True), ('malformed', None)):
+                with self.subTest(key=key):
+                    ledger.write_text('{' if value is None else json.dumps({**original, key: value}))
+                    with self.assertRaisesRegex(receipts._ReceiptError, 'invalid_gate_ledger_binding'):
+                        receipts._bound(f.project, f.project, f.path)
+
     def test_native_receipt_and_timeline_use_admitted_evidence_with_fallback(self):
         f = self.fixture()
         self.assertEqual(0, f.run())
