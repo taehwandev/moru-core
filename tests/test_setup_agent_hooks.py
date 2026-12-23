@@ -40,16 +40,39 @@ class SetupAgentHooksTests(unittest.TestCase):
                 {"project": str(projects[1]), "markers": {**empty, "python_scripts": True, "gradle": True}}]
 
     def test_bulk_claude_preview_batches_markers_and_keeps_node_local(self):
+        self._check_node_preview(None, None, 2, legacy=True)
+
+    def test_bulk_claude_preview_reuses_node_groups_in_one_request(self):
+        self._check_node_preview([["lint"], ["lint", "한글"]], [[]], 0)
+
+    def test_bulk_claude_preview_declined_or_invalid_groups_rescan_only_one_project(self):
+        for invalid in (None, {}, [1], [[False]], [["a", "a"]], [["\ud800"]], [[]] * 4097,
+                        [[str(i) for i in range(4097)]], [["a" * (256 * 1024 + 1)]]):
+            with self.subTest(group_type=type(invalid)):
+                self._check_node_preview(invalid, [[]], 1)
+
+    def test_bulk_claude_preview_non_utf8_keeps_node_local(self):
+        self._check_node_preview([], [], 2, encoding="latin-1")
+
+    def _check_node_preview(self, first, second, rescans, *, legacy=False, encoding="utf-8"):
         with tempfile.TemporaryDirectory() as temp:
             projects = [Path(temp) / "one", Path(temp) / "two"]
             projects[0].mkdir()
             (projects[0] / "Cargo.toml").touch()
             (projects[0] / "package.json").write_text('{"scripts":{"lint":"check"}}')
+            (projects[0] / "child").mkdir()
+            (projects[0] / "child/package.json").write_text(json.dumps({"scripts": {"lint": "", "한글": ""}}))
+            (projects[0] / "node_modules").mkdir()
+            (projects[0] / "node_modules/package.json").write_text('{"scripts":{"excluded":"test"}}')
             (projects[1] / "src").mkdir(parents=True)
             (projects[1] / "src/main.py").touch()
             (projects[1] / "src/build.gradle.kts").touch()
+            (projects[1] / "package.json").write_text("{}")
             expected = [project_type_detection.detect_project_permissions(path) for path in projects]
             setup = setup_agent_hooks_impl
+            rows = self._preview_rows(projects)
+            if not legacy:
+                rows[0]["scripts"], rows[1]["scripts"] = first, second
             with (
                 patch.object(setup, "_has_claude", return_value=True),
                 patch.object(setup, "_find_github_projects", return_value=projects),
@@ -58,18 +81,25 @@ class SetupAgentHooksTests(unittest.TestCase):
                 patch.object(setup, "ensure_local_claude_excluded", return_value="ok"),
                 patch.object(setup, "merge_permissions_allow", return_value="ok") as merge,
                 patch.object(project_type_detection, "_has_python_sources", side_effect=AssertionError("rescan")),
-                patch.object(project_type_detection.NativeProbe, "request",
-                             return_value={"rows": self._preview_rows(projects)}) as probe,
+                patch.object(project_type_detection.locale, "getpreferredencoding", return_value=encoding),
+                patch.object(project_type_detection, "_find_package_jsons",
+                             wraps=project_type_detection._find_package_jsons) as scan,
+                patch.object(project_type_detection.NativeProbe, "request", return_value={"rows": rows}) as probe,
             ):
                 configure_target_projects(
                     setup.argparse.Namespace(target=None, github_projects=True),
                     selected_runtimes={"claude"}, dry_run=True, launcher_configured=True, spill_available=False,
                 )
-            probe.assert_called_once_with("--completion-probe", "doctor-permission-markers",
-                                          {"projects": list(map(str, projects))})
+            payload = {"projects": list(map(str, projects))}
+            if encoding == "utf-8":
+                payload["node_scripts"] = True
+            probe.assert_called_once_with("--completion-probe", "doctor-permission-markers", payload)
+            self.assertEqual(rescans, scan.call_count)
             self.assertEqual(expected, [call.args[1] for call in merge.call_args_list])
             self.assertTrue(all(call.args[2] for call in merge.call_args_list))
             self.assertIn("Bash(npm run lint)", expected[0])
+            self.assertIn("Bash(npm install)", expected[1])
+            self.assertNotIn("Bash(npm run excluded)", expected[0])
 
     def test_bulk_preview_declines_entire_malformed_snapshot(self):
         projects = [Path("/first"), Path("/second")]

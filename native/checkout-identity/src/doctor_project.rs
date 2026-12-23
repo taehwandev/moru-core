@@ -3,6 +3,7 @@
 //! forbidden imports: state mutation, launcher installation and permission grants.
 //! callers/tests: completion probe, Python doctor report and native parity fixtures.
 //! verification: stack order, glob semantics and managed instructions.
+use super::doctor_node_manifests::DoctorNodeManifests;
 use crate::atomic_sibling::AtomicSibling;
 use serde_json::{json, Value};
 use std::{
@@ -68,31 +69,41 @@ impl DoctorProject {
 
     pub(super) fn permission_markers(payload: &Value) -> Option<Value> {
         let Some(projects) = payload.get("projects") else {
-            return Self::marker_row(Self::project(payload)?);
+            return Some(Self::read_permission_markers(Self::project(payload)?)?.marker_row());
         };
         let projects = projects.as_array()?;
-        if payload.as_object()?.len() != 1 || !(2..=32).contains(&projects.len()) {
+        let scripts = payload.get("node_scripts") == Some(&Value::Bool(true));
+        if payload.as_object()?.len() != 1 + usize::from(scripts)
+            || !(2..=32).contains(&projects.len())
+        {
             return None;
         }
         let mut rows = Vec::with_capacity(projects.len());
         for path in projects {
             let request = json!({"project": path.as_str()?});
-            let markers = Self::marker_row(Self::project(&request)?)?;
-            rows.push(json!({"project": path, "markers": markers}));
+            let project = Self::project(&request)?;
+            let markers = Self::read_permission_markers(project)?;
+            let mut row = json!({"project": path, "markers": markers.marker_row()});
+            if scripts {
+                row["scripts"] = DoctorNodeManifests::preview_scripts(project, markers.entries)
+                    .unwrap_or(Value::Null);
+            }
+            rows.push(row);
         }
-        Some(json!({"rows": rows}))
+        let mut reply = json!({});
+        reply["rows"] = Value::Array(rows);
+        Some(reply)
     }
 
-    fn marker_row(project: &Path) -> Option<Value> {
-        let markers = Self::read_permission_markers(project)?;
-        Some(json!({
-            "swift": markers.swift,
-            "gradle": markers.gradle,
-            "rust": markers.rust,
-            "go": markers.go,
-            "python_packaged": markers.python_packaged,
-            "python_scripts": markers.python_scripts,
-        }))
+    fn marker_row(&self) -> Value {
+        json!({
+            "swift": self.swift,
+            "gradle": self.gradle,
+            "rust": self.rust,
+            "go": self.go,
+            "python_packaged": self.python_packaged,
+            "python_scripts": self.python_scripts,
+        })
     }
 
     pub(super) fn read_permission_markers(project: &Path) -> Option<Self> {
@@ -280,6 +291,45 @@ impl DoctorProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_node_groups_preserve_order_and_decline_per_project() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let root = base.join(format!("moru-node-batch-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let first = root.join("one");
+        let second = root.join("two");
+        fs::create_dir_all(first.join("child")).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::write(
+            first.join("package.json"),
+            r#"{"scripts":{"lint":"private","test":""}}"#,
+        )
+        .unwrap();
+        fs::write(
+            first.join("child/package.json"),
+            r#"{"scripts":{"lint":"","한글":""}}"#,
+        )
+        .unwrap();
+        let request = json!({"projects":[first, second], "node_scripts":true});
+        let reply = DoctorProject::permission_markers(&request).unwrap();
+        let standalone = DoctorNodeManifests::inspect(&json!({"project":first})).unwrap();
+        assert_eq!(reply["rows"][0]["scripts"], standalone["scripts"]);
+        assert_eq!(
+            reply["rows"][0]["scripts"],
+            json!([["lint", "test"], ["lint", "한글"]])
+        );
+        assert_eq!(reply["rows"][1]["scripts"], json!([]));
+        fs::write(second.join("package.json"), "{}").unwrap();
+        fs::write(first.join("package.json"), r#"{"scripts":["legacy"]}"#).unwrap();
+        let reply = DoctorProject::permission_markers(&request).unwrap();
+        assert!(reply["rows"][0]["scripts"].is_null());
+        assert_eq!(reply["rows"][1]["scripts"], json!([[]]));
+        fs::write(first.join("package.json"), vec![b' '; 256 * 1024 + 1]).unwrap();
+        let reply = DoctorProject::permission_markers(&request).unwrap();
+        assert!(reply["rows"][0]["scripts"].is_null());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn preview_preserves_order_and_declines_unresolved_projects() {

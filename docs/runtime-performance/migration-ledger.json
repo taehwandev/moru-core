@@ -458,7 +458,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "setup-agent-hooks",
-      "remaining": "Rust batches project permission markers for multi-project Claude setup previews. Python retains live configuration, writes, Node scripts and fallback. Verify native previews and installed parity.",
+      "remaining": "Rust batches project permission markers and bounded Node script names for multi-project Claude setup previews. Python retains live configuration, writes and unsupported manifest fallback. Verify native previews and installed parity.",
       "verification": {}
     },
     {

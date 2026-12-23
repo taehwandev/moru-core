@@ -286,9 +286,11 @@ def configure_target_projects(
         previews = preview_project_markers(target_paths)
     for project_path in target_paths:
         if configure_claude_target:
+            preview = previews.get(project_path)
             results += configure_external_project(
                 project_path, SCRIPTS_DIR, dry_run, spill_available=spill_available,
-                preview_markers=previews.get(project_path),
+                preview_markers=preview.markers if preview else None,
+                preview_scripts=preview.scripts if preview else None,
             )
         if configure_codex_target:
             config_target = Path.home() / ".codex" / "config.toml"
@@ -471,6 +473,7 @@ def configure_external_project(
     *,
     spill_available: bool = True,
     preview_markers: dict[str, bool] | None = None,
+    preview_scripts: list[list[str]] | None = None,
 ) -> list[dict]:
     """Install Moru Core + project-type-specific permissions for an external project.
 
@@ -482,7 +485,8 @@ def configure_external_project(
     target = project_path / ".claude" / "settings.json"
     entries = claude_project_permission_entries(scripts_dir, spill_available=spill_available)
     if dry_run and preview_markers is not None:
-        entries += detect_project_permissions(project_path, preview_markers=preview_markers)
+        entries += detect_project_permissions(project_path, preview_markers=preview_markers,
+                                              preview_scripts=preview_scripts)
     else:
         entries += detect_project_permissions(project_path)
     status = merge_permissions_allow(

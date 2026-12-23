@@ -6,13 +6,20 @@ import json
 import locale
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 from support.native_probe_transport import NativeProbe
+
+
+class PermissionPreview(NamedTuple):
+    markers: dict[str, bool]
+    scripts: list[list[str]] | None
 
 
 def detect_project_permissions(
     project_path: Path, *, native_node_scan: bool = False, native_markers: bool = False,
     preview_markers: dict[str, bool] | None = None,
+    preview_scripts: list[list[str]] | None = None,
 ) -> list[str]:
     """Return permission entries for a project based on detected build tools.
 
@@ -22,7 +29,7 @@ def detect_project_permissions(
     markers = _native_permission_markers(project_path) if native_markers else (preview_markers or {})
     entries: list[str] = []
     entries += _swift_permissions(project_path, present=markers.get("swift"))
-    entries += _node_permissions(project_path, native_scan=native_node_scan)
+    entries += _node_permissions(project_path, native_scan=native_node_scan, preview=preview_scripts)
     entries += _gradle_permissions(project_path, present=markers.get("gradle"))
     entries += _rust_permissions(project_path, present=markers.get("rust"))
     entries += _go_permissions(project_path, present=markers.get("go"))
@@ -42,12 +49,35 @@ def _valid_markers(markers: object) -> bool:
     return isinstance(markers, dict) and set(markers) == keys and all(type(v) is bool for v in markers.values())
 
 
-def preview_project_markers(projects: list[Path]) -> dict[Path, dict[str, bool]]:
+def _preview_scripts(groups: object) -> list[list[str]] | None:
+    """An empty list means no manifests. An empty group still enables install commands."""
+    if type(groups) is not list or len(groups) > 4096:
+        return None
+    names = size = 0
+    for group in groups:
+        if type(group) is not list or names + len(group) > 4096:
+            return None
+        names += len(group)
+        if any(type(name) is not str for name in group) or len(set(group)) != len(group):
+            return None
+        try:
+            size += sum(len(name.encode("utf-8")) for name in group)
+        except UnicodeEncodeError:
+            return None
+        if size > 256 * 1024:
+            return None
+    return groups
+
+
+def preview_project_markers(projects: list[Path]) -> dict[Path, PermissionPreview]:
     """Accept a complete ordered snapshot only for bounded setup previews."""
     if not 2 <= len(projects) <= 32 or len(set(projects)) != len(projects):
         return {}
-    result = NativeProbe.request("--completion-probe", "doctor-permission-markers",
-                                 {"projects": [str(path) for path in projects]})
+    payload = {"projects": [str(path) for path in projects]}
+    include_scripts = locale.getpreferredencoding(False).lower() == "utf-8"
+    if include_scripts:
+        payload["node_scripts"] = True
+    result = NativeProbe.request("--completion-probe", "doctor-permission-markers", payload)
     if not isinstance(result, dict) or set(result) != {"rows"}:
         return {}
     rows = result["rows"]
@@ -55,10 +85,11 @@ def preview_project_markers(projects: list[Path]) -> dict[Path, dict[str, bool]]
         return {}
     previews = {}
     for path, row in zip(projects, rows):
-        if (not isinstance(row, dict) or set(row) != {"project", "markers"}
+        if (not isinstance(row, dict) or set(row) not in ({"project", "markers"}, {"project", "markers", "scripts"})
                 or row["project"] != str(path) or not _valid_markers(row["markers"])):
             return {}
-        previews[path] = row["markers"]
+        scripts = _preview_scripts(row.get("scripts")) if include_scripts else None
+        previews[path] = PermissionPreview(row["markers"], scripts)
     return previews
 
 
@@ -80,7 +111,10 @@ def _swift_permissions(project_path: Path, *, present: bool | None = None) -> li
 
 # ── Node.js / Bun / npm ────────────────────────────────────────────────────
 
-def _node_permissions(project_path: Path, *, native_scan: bool = False) -> list[str]:
+def _node_permissions(project_path: Path, *, native_scan: bool = False,
+                      preview: list[list[str]] | None = None) -> list[str]:
+    if preview is not None:
+        return _dedupe([entry for group in preview for entry in _entries_for_scripts(group)])
     if native_scan and locale.getpreferredencoding(False).lower() == "utf-8":
         native = NativeProbe.request("--completion-probe", "doctor-node-manifests", {"project": str(project_path)})
         if native is not None and set(native) == {"scripts"}:

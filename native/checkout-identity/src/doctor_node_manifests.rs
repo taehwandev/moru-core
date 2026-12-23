@@ -25,8 +25,35 @@ const EXCLUDED_NAMES: [&str; 5] = ["node_modules", ".git", "dist", ".next", "bui
 impl DoctorNodeManifests {
     pub(super) fn inspect(payload: &Value) -> Option<Value> {
         let project = super::doctor_project::DoctorProject::project(payload)?;
+        let mut reply = json!({});
+        reply["scripts"] = Self::script_groups(project, fs::read_dir(project).ok()?)?;
+        Some(reply)
+    }
+
+    pub(super) fn preview_scripts(project: &Path, entries: Vec<fs::DirEntry>) -> Option<Value> {
+        let groups = Self::script_groups(project, entries.into_iter().map(Ok))?;
+        let rows = groups.as_array()?;
+        let mut remaining_names = MAX_ENTRIES;
+        let mut remaining_bytes = MAX_MANIFEST;
+        if rows.len() > MAX_ENTRIES {
+            return None;
+        }
+        for group in rows {
+            let names = group.as_array()?;
+            remaining_names = remaining_names.checked_sub(names.len())?;
+            for name in names {
+                remaining_bytes = remaining_bytes.checked_sub(name.as_str()?.len() as u64)?;
+            }
+        }
+        Some(groups)
+    }
+
+    fn script_groups(
+        project: &Path,
+        entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+    ) -> Option<Value> {
         let mut groups = Vec::new();
-        Self::scan(project, fs::read_dir(project).ok()?, |scripts| {
+        Self::scan(project, entries, |scripts| {
             let names = match scripts {
                 Some(Source::Object(map)) => map
                     .iter()
@@ -38,9 +65,7 @@ impl DoctorNodeManifests {
             groups.push(Value::Array(names));
             Some(())
         })?;
-        let mut reply = json!({});
-        reply["scripts"] = Value::Array(groups);
-        Some(reply)
+        Some(Value::Array(groups))
     }
 
     pub(super) fn unique_scripts(
