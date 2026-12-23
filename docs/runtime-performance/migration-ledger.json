@@ -216,9 +216,9 @@
       "id": "scripts/agent-os-watchdog.py",
       "inventory_id": 9,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "agent-os-watchdog",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Watchdog retention uses Rust to select records from bounded field projections and signal unchanged histories. Python retains scheduling, recovery, locking, writes and fallback. Verify native retention and installed parity.",
       "verification": {}
     },
     {
@@ -417,7 +417,7 @@
       "kind": "primary",
       "status": "planned",
       "entry_aliases": "operator-review",
-      "remaining": "Port the owned review CLI and supporting flow, including the observed ACP trace-export CLI ingress in agent_behavior_trace.py. Its existing Rust event normalizer does not migrate Python record IO, validation or subprocess/CLI behavior; preserve outputs, failures and effect boundaries.",
+      "remaining": "Port the operator review CLI and permission decisions. The supporting offline trace exporter already uses Rust for bounded journal reads, validation and normalization. Verify native error and output parity and retain Python fallback for ambiguous failures and custom executables.",
       "verification": {},
       "supporting_entrypoints": ["scripts/agent_behavior_trace.py"]
     },
@@ -1059,7 +1059,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust reads bounded completed background status receipts and returns successful wait replies with denial notices. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
+      "remaining": "Rust reads bounded completed background status receipts and returns successful wait replies with denial notices and bounded worker open instructions. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
       "verification": {}
     },
     {

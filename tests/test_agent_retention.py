@@ -111,6 +111,59 @@ class RetentionPreviewTests(unittest.TestCase):
                          [call.args[1] for call in request.call_args_list])
         self.assertEqual({"runs": 2, "tasks": 1, "events": 2}, result)
 
+    def test_apply_projects_large_records_and_writes_only_original_kept_rows(self) -> None:
+        held = self.rows[0]["runs"][0]
+        held["owner"]["notes"] = "x" * (1024 * 1024)
+        task = self.rows[1]["tasks"][1]
+        task["command"] = "private"
+        event = self.rows[2]["events"][0]
+        self.rows[2]["events"] = [event, None]
+        replies = [{"unchanged": 3}, {"keep": [1]}, {"keep": [0]}]
+        with patch("agent_retention.read_json_object", side_effect=self.rows), \
+             patch("agent_retention.project_state_lock"), patch("agent_retention.state_lock"), \
+             patch("agent_retention.atomic_write_json") as write, \
+             patch("agent_retention._plan_prune_reference", side_effect=AssertionError("fallback")), \
+             patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", side_effect=replies) as request:
+            result = prune_runtime_state(self.project, apply=True, max_records=1, protected_runs=["held"])
+        self.assertEqual({"runs": 0, "tasks": 1, "events": 1}, result)
+        runs, tasks, events = [call.args[2] for call in request.call_args_list]
+        self.assertTrue(all(payload["compact"] is True for payload in (runs, tasks, events)))
+        self.assertLess(len(json.dumps(runs)), 1024)
+        self.assertNotIn("owner", runs["records"][0])
+        self.assertEqual(["held"], runs["held"])
+        self.assertEqual({"state": "running"}, tasks["records"][1])
+        self.assertEqual([{"created_at": event["created_at"]}, None], events["records"])
+        self.assertEqual(2, write.call_count)
+        self.assertIs(task, write.call_args_list[0].args[1]["tasks"][0])
+        self.assertIs(event, write.call_args_list[1].args[1]["events"][0])
+        self.assertEqual("private", event["details"])
+
+    def test_apply_unchanged_requires_exact_integer_count_and_eligible_shape(self) -> None:
+        cutoff = datetime.now(timezone.utc)
+        old = {"created_at": "2000-01-01T00:00:00+00:00"}
+        for records, reply in (
+            ([old], {"unchanged": True}), ([old], {"unchanged": 1.0}), ([old], {"unchanged": 0}),
+            ([old], {"unchanged": 2}), ([old], {"unchanged": 1, "keep": [0]}), ([old], None),
+            ([old], ["unchanged"]), ([None], {"unchanged": 1}), ([old, old], {"unchanged": 2}),
+        ):
+            with self.subTest(reply=reply, records=records), \
+                    patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply), \
+                    patch("agent_retention._plan_prune_reference", wraps=_plan_prune_reference) as fallback:
+                result = _plan_prune({"events": records}, "events", cutoff, 1, set(), frozenset(), frozenset())
+                self.assertEqual((len(records), []), result)
+                fallback.assert_called_once()
+
+    def test_apply_unsupported_fields_and_oversized_rows_stay_in_python(self) -> None:
+        for records in ([{"created_at": {"value": "not a timestamp"}}], [None] * 16_385):
+            args = (datetime.now(timezone.utc) - timedelta(days=1), 1, set(), frozenset(), frozenset())
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request") as request:
+                self.assertEqual(_plan_prune_reference(records, "events", *args),
+                                 _plan_prune({"events": records}, "events", *args))
+                request.assert_not_called()
+
 
 class AgentRetentionTests(unittest.TestCase):
     def test_prunes_old_terminal_records_and_keeps_active_records(self) -> None:

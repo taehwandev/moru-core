@@ -77,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 71 of 83 units. Seventy
-are partial and one needs revalidation. Another 11 are planned and one has an
+The ledger records native implementation coverage for 72 of 83 units. Seventy-one
+are partial and one needs revalidation. Another 10 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -176,7 +176,7 @@ and compatibility remain Python; these helpers add no inventory unit.
 | 6 | `scripts/agent-mailbox.py` | agent-mailbox | Partial native empty-inbox status; Python packets/send/receive retained | Exact counts/output, repository and scan limits; read-only state parity and portable execution |
 | 7 | `scripts/agent-os-maintenance.py` | agent-os-maintenance | Native checkout enumeration, retention, settlement, run/task recovery and retry-budget decisions | Python owns search roots, CLI, scoped claim admission, locked writes and reporting |
 | 8 | `scripts/agent-os-status.py` | agent-os-status | Partial native prepared basic/validated snapshots; Python initialization/trends/fallback | Exact API/metadata/lock parity; warm native status gains about 65-67% |
-| 9 | `scripts/agent-os-watchdog.py` | agent-os-watchdog | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
+| 9 | `scripts/agent-os-watchdog.py` | agent-os-watchdog | Partial native | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 10 | `scripts/agent-preflight.py` | agent-preflight | Python candidate | Admission, state/evidence freshness and completion safety |
 | 11 | `scripts/agent_doctor.py` | doctor | Python candidate | Owned operator work; preserve effect boundaries during native conversion |
 | 12 | `scripts/agent_execution_capsule.py` | execution-capsule | Python candidate | Admission, state/evidence freshness and completion safety |

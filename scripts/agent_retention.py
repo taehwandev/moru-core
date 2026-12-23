@@ -26,12 +26,12 @@ from support.native_probe_transport import NativeProbe
 # settled, which is what the run-evidence policy also calls finished.
 TERMINAL_STATES = {"completed", "failed", "cancelled"}
 RUN_TERMINAL_STATES = frozenset(SETTLED_RUN_STATES)
-_PREVIEW_FIELDS = {
+_RETENTION_FIELDS = {
     "runs": ("run_id", "state", "updated_at", "queued_at"),
     "tasks": ("state", "updated_at", "queued_at"),
     "events": ("created_at",),
 }
-_MAX_PREVIEW_RECORDS = 16_384
+_MAX_NATIVE_RECORDS = 16_384
 
 
 def prune_runtime_state(
@@ -84,24 +84,35 @@ def prune_runtime_state(
         }
 
 
+def _retention_rows(records: list, key: str) -> list | None:
+    """Preserve index positions while keeping unrelated fields in the locked source."""
+    fields = _RETENTION_FIELDS.get(key)
+    if not fields or len(records) > _MAX_NATIVE_RECORDS:
+        return None
+    rows = []
+    for row in records:
+        if not isinstance(row, dict):
+            rows.append(None)
+            continue
+        fields_only = {field: row[field] for field in fields if field in row}
+        if any(value is not None and type(value) is not str for value in fields_only.values()):
+            return None
+        rows.append(fields_only)
+    return rows
+
+
 def _preview_counts(
     histories: dict[str, list], cutoff: datetime, limit: int,
     settled: frozenset[str], held: frozenset[str],
 ) -> dict[str, int] | None:
     """Count all histories in one request without sending unrelated record data."""
-    if sum(map(len, histories.values())) > _MAX_PREVIEW_RECORDS:
+    if sum(map(len, histories.values())) > _MAX_NATIVE_RECORDS:
         return None
     payload = {}
-    for key, fields in _PREVIEW_FIELDS.items():
-        rows = []
-        for row in histories[key]:
-            if not isinstance(row, dict):
-                rows.append(None)
-                continue
-            fields_only = {field: row[field] for field in fields if field in row}
-            if any(value is not None and type(value) is not str for value in fields_only.values()):
-                return None
-            rows.append(fields_only)
+    for key in _RETENTION_FIELDS:
+        rows = _retention_rows(histories[key], key)
+        if rows is None:
+            return None
         payload[key] = rows
     counts = NativeProbe.request("--completion-probe", "maintenance-retention-counts", {
         **payload, "cutoff": cutoff.isoformat(), "limit": limit,
@@ -147,12 +158,19 @@ def _plan_prune(
     records = payload.get(key)
     if not isinstance(records, list):
         return 0, []
-    if records and NativeProbe.available():
+    rows = _retention_rows(records, key) if records and NativeProbe.available() else None
+    if rows is not None:
         result = NativeProbe.request("--completion-probe", "maintenance-retention", {
-            "records": records, "key": key, "cutoff": cutoff.isoformat(), "limit": max_records,
+            "records": rows, "key": key, "cutoff": cutoff.isoformat(), "limit": max_records,
             "terminal": sorted(terminal_states), "settled": sorted(assume_settled), "held": sorted(held),
+            "compact": True,
         })
-        if result is not None and set(result) == {"keep"}:
+        if type(result) is dict and set(result) == {"unchanged"}:
+            count = result["unchanged"]
+            if (type(count) is int and count == len(records) and None not in rows
+                    and (key != "events" or count <= max_records)):
+                return 0, records.copy()
+        if type(result) is dict and set(result) == {"keep"}:
             indexes = result["keep"]
             if (type(indexes) is list
                     and all(type(index) is int and 0 <= index < len(records) for index in indexes)

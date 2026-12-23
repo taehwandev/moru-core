@@ -151,6 +151,13 @@ impl MaintenanceRetention {
             |i| active.push(i),
             |i| terminal.push(i),
         )?;
+        // Only a complete scan can exclude expired, malformed and over-limit rows.
+        if request.get("compact").and_then(Value::as_bool) == Some(true)
+            && terminal.len() <= limit
+            && active.len() + terminal.len() == records.len()
+        {
+            return Some(json!({"unchanged": records.len()}));
+        }
         active.extend(terminal.iter().skip(terminal.len().saturating_sub(limit)));
         active.sort_unstable();
         Some(json!({"keep": active}))
@@ -282,5 +289,47 @@ impl MaintenanceRetention {
             return None;
         }
         OverheadStamp::parse(stamp)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_requires_every_row_to_survive_the_scan_and_limit() {
+        let recent = json!({"state": "completed", "updated_at": "2026-01-02T00:00:00+00:00"});
+        let mut input = json!({
+            "key": "runs", "cutoff": "2026-01-01T00:00:00+00:00", "limit": 1,
+            "terminal": ["completed"], "settled": [], "held": ["held"],
+            "records": [{"state": "running"}, recent,
+                {"run_id": "held", "state": "completed", "updated_at": "2001-01-01T00:00:00+00:00"}]
+        });
+        assert_eq!(
+            MaintenanceRetention::plan(&input),
+            Some(json!({"keep": [0, 1, 2]}))
+        );
+        input["compact"] = json!(true);
+        assert_eq!(
+            MaintenanceRetention::plan(&input),
+            Some(json!({"unchanged": 3}))
+        );
+        input["held"] = json!([]);
+        assert_eq!(
+            MaintenanceRetention::plan(&input),
+            Some(json!({"keep": [0, 1]}))
+        );
+        input["records"] = json!([recent, recent]);
+        assert_eq!(
+            MaintenanceRetention::plan(&input),
+            Some(json!({"keep": [1]}))
+        );
+        input["records"] = json!([recent, null]);
+        assert_eq!(
+            MaintenanceRetention::plan(&input),
+            Some(json!({"keep": [0]}))
+        );
+        input["records"][0]["updated_at"] = json!("bad");
+        assert_eq!(MaintenanceRetention::plan(&input), None);
     }
 }
