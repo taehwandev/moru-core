@@ -93,11 +93,57 @@ class BuildGuardTests(unittest.TestCase):
             wrapped = self.answer(command, "grok")["permissionDecisionReason"].splitlines()[1]
             self.assertEqual(expected, publication_hold(wrapped))
 
+    @patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path])
+    def test_checkout_verdicts_with_destructive_approval(self):
+        from test_claude_pretool_gate import (
+            STATE_HOME_ENV, _decide, _opt_in_project, _require_linked_worktree, _write_preflight,
+        )
+
+        for linked in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                STATE_HOME_ENV: tmp, "MORU_PRETOOL_RUNTIME": "claude", "MORU_SHELL_RUN_DIR": "",
+            }):
+                project = _opt_in_project(Path(tmp))
+                (project / ".gitignore").write_text(".moru/\n")
+                _write_preflight(project, "fixture")
+                _require_linked_worktree(project, linked=linked)
+                evidence = next(project.glob(".moru/runs/*/preflight.json"))
+                record = json.loads(evidence.read_text())
+                record["route"]["request_classification"] = {"intent_envelope": {
+                    "authority": "envelope", "effective_effect": "destructive",
+                    "schema_valid": True, "failures": [],
+                }}
+                evidence.write_text(json.dumps(record))
+
+                def verdict(command):
+                    _, out = _decide({"tool_name": "Bash", "cwd": str(project),
+                                      "session_id": "fixture", "tool_input": {"command": command}})
+                    return json.loads(out or "{}").get("hookSpecificOutput", {})
+
+                commands = [INCIDENT]
+                if linked:
+                    commands.append("git push --force origin main; swift build")
+                for command in commands:
+                    with self.subTest(linked=linked, command=command):
+                        result = verdict(command)
+                        self.assertEqual("deny", result.get("permissionDecision"))
+                        self.assertIn("agent_shell_run.py", result["permissionDecisionReason"])
+                routine = "git branch topic"
+                self.assertEqual("allow", verdict(routine)["permissionDecision"])
+                # Force only the classifier overlap, keeping the real Git approval path.
+                with patch("agent_build_guard.shell_kind", return_value="build"), self.subTest(linked=linked):
+                    self.assertEqual("deny", verdict(routine)["permissionDecision"])
+
     def test_permissions(self):
-        for decision in ("deny", "ask"):
+        denial = {"permissionDecision": "deny", "permissionDecisionReason": "original"}
+        self.assertEqual("original", self.answer("swift build", decision=denial)["permissionDecisionReason"])
+        for decision in ("allow", "ask"):
             actual = self.answer("swift build", decision={"permissionDecision": decision})
-            self.assertEqual(decision, actual["permissionDecision"])
+            self.assertEqual("deny", actual["permissionDecision"])
             self.assertNotIn("updatedInput", actual)
+        for command in ("node --version", self.retry("swift build")):
+            actual = self.answer(command, decision={"permissionDecision": "allow"})
+            self.assertEqual("allow", actual["permissionDecision"])
         fallback = self.answer("swift build", "grok")
         self.assertEqual("deny", fallback["permissionDecision"])
         self.assertEqual("swift build", shlex.split(fallback["permissionDecisionReason"].splitlines()[1])[-1])

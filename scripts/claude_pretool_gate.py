@@ -468,7 +468,7 @@ def _emit(decision: "dict | None") -> int:
     output: dict = {}
     notes = " ".join(_PENDING_NOTES)
     _PENDING_NOTES.clear()
-    if decision is None and _PENDING_BUILD:
+    if _PENDING_BUILD and (decision or {}).get("permissionDecision") != "deny":
         decision = _PENDING_BUILD.copy()
     _PENDING_BUILD.clear()
     if decision is not None:
@@ -3168,7 +3168,7 @@ def decide(payload: dict) -> int:
             try:
                 from agent_build_guard import replacement
 
-                # All permission checks see the original. Only a deferral gets a build denial.
+                # All permission checks see the original. Only an existing denial takes precedence.
                 _PENDING_BUILD.update(replacement(payload, bash_command(payload), runtime_name()) or {})
             except Exception as error:
                 _gate_internal_error(error, "build guard unavailable, continuing other checks")
