@@ -44,6 +44,25 @@ impl StopState {
         Some(())
     }
 
+    // Publication and retirement are session-wide across Git checkouts.
+    // Do not infer that peers are idle from the current registry.
+    pub(crate) fn standalone_checkout(root: &Path) -> Option<()> {
+        let git = root.join(".git");
+        if State::absent_dir(&git)?
+            || [
+                "GIT_DIR",
+                "GIT_COMMON_DIR",
+                "GIT_WORK_TREE",
+                "MORU_WORKER_EVIDENCE",
+            ]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
+        {
+            return None;
+        }
+        State::empty(&git.join("worktrees"))
+    }
+
     pub(crate) fn quiet(project: &Path, state: &Path, runtime: &str, session: &str) -> Option<()> {
         let local = project.join(".moru");
         // Prove the nearest Git root is also Claude's opt-in root.
@@ -92,22 +111,7 @@ impl StopState {
             // Python creates these locks on first lookup; never skip that effect.
             let _project_lock = State::lock(&local.join(".state.lock.lock"))?;
             let _registry_lock = State::lock(&local.join(".run-registry.json.lock"))?;
-            // Publication and retirement are session-wide across Git checkouts.
-            // Do not infer that peers are quiet from the current registry.
-            let git = root.join(".git");
-            if State::absent_dir(&git)?
-                || [
-                    "GIT_DIR",
-                    "GIT_COMMON_DIR",
-                    "GIT_WORK_TREE",
-                    "MORU_WORKER_EVIDENCE",
-                ]
-                .iter()
-                .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
-            {
-                return None;
-            }
-            State::empty(&git.join("worktrees"))?;
+            Self::standalone_checkout(&root)?;
             Self::candidate(&root, Some(session))?;
             if runtime == "claude" && !legacy_quiet(&root, session)? {
                 return None;

@@ -50,21 +50,21 @@ impl StopProcess {
             return None;
         }
         let project = cwd.ancestors().find(|p| p.join(".git").exists())?;
+        let (runtime, gate) = if args[0] == "claude-stop-gate" {
+            ("claude", "MORU_CLAUDE_STOP_GATE")
+        } else {
+            ("codex", "MORU_CODEX_STOP_GATE")
+        };
+        let disabled = env::var(gate).is_ok_and(|s| crate::statusline::Renderer::strip(&s) == "0");
+        if !disabled {
+            // Reject only. Each root is checked again under both locks before admission.
+            StopState::standalone_checkout(project)?;
+        }
         StopState::candidate(project, None)?;
         CallbackGuard::root(launcher, "git")?;
-        let runtime = if args[0] == "claude-stop-gate" {
-            "claude"
-        } else {
-            "codex"
-        };
         Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let mut mailbox = Mailboxes::quiet(project, runtime)?;
-        let gate = if runtime == "claude" {
-            "MORU_CLAUDE_STOP_GATE"
-        } else {
-            "MORU_CODEX_STOP_GATE"
-        };
-        if env::var(gate).is_ok_and(|s| crate::statusline::Renderer::strip(&s) == "0") {
+        if disabled {
             return Some(());
         }
         if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {

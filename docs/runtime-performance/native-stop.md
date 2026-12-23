@@ -38,8 +38,12 @@ unknown states therefore keep Python's current authority and effects.
 
 Terminal status alone cannot prove that a session has finished delivery.
 Linked checkouts, repositories with registered worktrees, worker evidence and
-Git directory overrides defer to Python for cross-checkout inspection. Under
-the registry lock, the standalone Rust path checks up to 64 completed claims
+Git directory overrides defer to Python for cross-checkout inspection. With
+the Stop gate enabled, Rust checks the current checkout before scanning sources
+or resolving mailbox identity through Git. This check can only select replay.
+Rust checks every project again under both locks before allowing a silent Stop.
+A disabled gate skips the preliminary checkout check and retains the quota
+and mailbox checks. Under the registry lock, the standalone Rust path checks up to 64 completed claims
 and 1 MiB of preflights. It declines same-session records, unknown evidence
 layouts and ambiguous files. Python observes publication and issues the
 one-time cleanup notice. Stop never deletes a checkout.

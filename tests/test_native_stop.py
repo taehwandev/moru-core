@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import tempfile
@@ -111,6 +112,34 @@ class NativeStopTests(unittest.TestCase):
             record["packet"]["message_id"] = message
             (directory / (message + ".json")).write_text(json.dumps(dict(record, status="completed")))
         self.fallback()
+
+    def test_checkout_rejection_skips_git_and_rechecks_after_mailbox_lookup(self):
+        wrapper = self.base / "observed-bin"
+        wrapper.mkdir()
+        git = wrapper / "git"
+        peers = self.project / ".git/worktrees"
+        peers.mkdir()
+        peer = peers / "synthetic"
+        # The first Git call simulates a peer appearing during mailbox identity lookup.
+        git.write_text(
+            "#!/bin/sh\n"
+            f"echo git >> {shlex.quote(str(peer))}\n"
+            f"exec {shlex.quote(shutil.which('git'))} \"$@\"\n"
+        )
+        git.chmod(0o700)
+        for runtime in ("claude", "codex"):
+            with self.subTest(runtime=runtime):
+                peer.unlink(missing_ok=True)
+                # Initial check passes, but the locked check must now replay.
+                self.assertEqual(127, self.hook(runtime, PATH=str(wrapper)).returncode)
+                calls = peer.read_text()
+                self.assertTrue(calls)
+                self.assertEqual(127, self.hook(runtime, PATH=str(wrapper)).returncode)
+                self.assertEqual(calls, peer.read_text())
+                disabled = {"MORU_" + runtime.upper() + "_STOP_GATE": " 0 "}
+                self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(wrapper), **disabled)))
+                self.assertGreater(len(peer.read_text()), len(calls))
+                self.parity(runtime, **disabled)
 
     def test_registered_worktrees_prevent_silencing_delivery(self):
         from test_finished_worktree_integration import FinishedWorktreeIntegrationGateTests
