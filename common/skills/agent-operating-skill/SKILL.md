@@ -51,6 +51,7 @@ for foreground verification. Keep original arguments and read output.log in the 
 Use --heavy for custom scripts and shell pipelines too. Direct commands bypass admission.
 The per-user FIFO defaults to one slot per six physical cores and 12 GiB (minimum one).
 Set MORU_BUILD_SLOTS consistently across agents to override. Waiting excludes command timeout.
+After an hour a job keeps running but frees its slot, so a hung build cannot block others.
 For multi-minute jobs run from project root
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
 (Core: this checkout). Immediately share

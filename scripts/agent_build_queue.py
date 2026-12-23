@@ -5,12 +5,39 @@ callers/tests: agent_shell_run, test_agent_build_queue; verification: concurrent
 import fcntl
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+
+# A job that never ends must not hold everyone else back: after this long it keeps running but frees its slot.
+LEASE_SECONDS = 3600
+
+
+def heavy_shell(args):
+    """A build script by name (`sh macos/scripts/build.sh test`), or any heavy command of a `-c` string."""
+    for index, arg in enumerate(args):
+        if not arg.startswith("-"):
+            return bool(re.match(r"(build|test|package)s?\b", Path(arg).name))
+        if not arg.startswith("--") and "c" in arg:
+            text = (args[index + 1:] or [""])[0].replace("\n", ";")
+            parts = [[]]
+            try:
+                lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+                lexer.whitespace_split = True
+                for word in lexer:
+                    if set(word) <= set(";&|()"):
+                        parts.append([])
+                    else:
+                        parts[-1].append(word)
+            except ValueError:
+                return False
+            return any(heavy(["env", *part]) for part in parts if part)
+    return False
 
 
 def heavy(command):
@@ -21,13 +48,17 @@ def heavy(command):
     if tool == "env":
         return heavy(next((args[i:] for i, arg in enumerate(args)
                            if "=" not in arg and not arg.startswith("-")), []))
+    if tool in {"sh", "bash", "zsh"}:
+        return heavy_shell(args)
     if tool in {"swift-build", "swift-test", "xcodebuild", "pytest", "jest", "vitest", "make", "ninja"}:
         return True
     if tool in {"gradle", "gradlew"}:
         return any(re.search(r"build|assemble|bundle|check|test|compile", a, re.I)
                    for a in args if not a.startswith("-"))
     if tool in {"python", "python3"}:
-        return args[:2] in (["-m", "pytest"], ["-m", "unittest"])
+        script = next((a for a in args if not a.startswith("-")), "")
+        return (args[:2] in (["-m", "pytest"], ["-m", "unittest"])
+                or bool(re.match(r"(build|package)-.*\.py$", Path(script).name)))
     if tool in {"npm", "pnpm", "yarn", "bun", "npx", "next", "node", "swift", "cargo", "go"}:
         return any(a.split(":")[0] in {"build", "test", "check", "clippy", "vitest", "jest"} for a in args)
     return False
@@ -64,6 +95,12 @@ def live_tickets(root):
     return live
 
 
+def overdue(ticket):
+    """An admitted ticket has a byte in it, written on admission, so its mtime is the start of the job."""
+    status = ticket.stat()
+    return status.st_size > 0 and time.time() - status.st_mtime > LEASE_SECONDS
+
+
 @contextmanager
 def admission(waiting):
     root = Path.home() / ".moru/build-queue"
@@ -84,8 +121,10 @@ def admission(waiting):
                     ticket = path.open("xb")
                     fcntl.flock(ticket, fcntl.LOCK_EX)
                     live.append(path)
-                position = live.index(path)
+                position = sum(not overdue(other) for other in live[:live.index(path)])
                 if position < limit:
+                    ticket.write(b"1")
+                    ticket.flush()
                     inherited = path.name
                     break
             if not waiting(position + 1, limit):

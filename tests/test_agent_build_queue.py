@@ -9,7 +9,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from agent_build_queue import heavy
+from agent_build_queue import LEASE_SECONDS, heavy
 
 RUN = [sys.executable, str(SCRIPTS / "agent_shell_run.py"), "run", "--heavy", "--name", "test"]
 
@@ -35,6 +35,16 @@ class QueueTests(unittest.TestCase):
         for command in ("swift test", "swift build", "npm run build", "next build",
                         "./gradlew :app:testDebug", "cargo test"):
             self.assertTrue(heavy(command.split()))
+        # What agents actually start: a repository's own build script, a release build, and pipelines.
+        for command in ("sh macos/scripts/build.sh test -j 2 --filter HostJournal",
+                        "env CARGO_BUILD_JOBS=2 sh macos/scripts/build.sh test",
+                        "python3 macos/scripts/package-release.py --version 26.52.9"):
+            self.assertTrue(heavy(command.split()), command)
+        self.assertTrue(heavy(["zsh", "-lc", "cd macos && MORU_CLI_BIN=none swift test --filter A | tail -3"]))
+        self.assertFalse(heavy(["zsh", "-c", "echo swift test; git status"]))
+        self.assertFalse(heavy(["sh", "-c", "echo 'unclosed"]))
+        self.assertFalse(heavy(["sh", "scripts/status.sh", "test"]))
+        self.assertFalse(heavy(["python3", "scripts/report.py", "build"]))
         self.assertFalse(heavy(["echo", "build"]))
         self.assertFalse(heavy(["swift", "--version"]))
 
@@ -59,6 +69,23 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(17, second.wait(timeout=30))
         self.assertEqual("ok\n", (folder / "output.log").read_text())
         self.assertEqual(0, third.wait(timeout=30))
+
+    def test_a_job_past_its_lease_keeps_running_but_frees_its_slot(self):
+        first, folder = self.start("stuck", [sys.executable, "-c", "import time; time.sleep(15)"])
+        status = folder / "status.json"
+        deadline = time.monotonic() + 10
+        while json.loads(status.read_text())["state"] != "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        second, _ = self.start("next", ["/usr/bin/true"])
+        self.assertIn("queue #1", second.stderr.readline())
+        ticket = min((self.home / ".moru/build-queue").glob("*.ticket"))
+        started = time.time() - LEASE_SECONDS
+        os.utime(ticket, (started + 30, started + 30))
+        time.sleep(0.6)
+        self.assertIsNone(second.poll(), "a job inside its lease keeps its slot")
+        os.utime(ticket, (started - 1, started - 1))
+        self.assertEqual(0, second.wait(timeout=10))
+        self.assertIsNone(first.poll(), "the stuck job itself is not stopped")
 
     def test_nested(self):
         outer, _ = self.start("nested", [*RUN, "--", sys.executable, "-c", "exit(23)"], "--timeout", "10")
