@@ -55,9 +55,7 @@ fn clip(text: &str) -> String {
     clipped
 }
 
-pub(super) fn observe(payload: &Value) -> Option<Value> {
-    let project = Path::new(payload.get("project")?.as_str()?);
-    let tail = payload.get("tail")?.as_str()?;
+fn read_tail(project: &Path, tail: &str) -> Option<Map<String, Value>> {
     let mut bytes = tail.bytes();
     let first = bytes.next()?;
     if !project.is_absolute()
@@ -71,8 +69,97 @@ pub(super) fn observe(payload: &Value) -> Option<Value> {
         .join(".moru/hq/runs")
         .join(tail)
         .join("permission.json");
-    Some(json!({
-        "permission": permission(&path)?,
-        "summary": clip(payload.get("summary")?.as_str()?),
-    }))
+    permission(&path)
+}
+
+pub(super) fn observe(payload: &Value) -> Option<Value> {
+    let project = Path::new(payload.get("project")?.as_str()?);
+    let Some(batch) = payload.get("rows") else {
+        return Some(json!({
+            "permission": read_tail(project, payload.get("tail")?.as_str()?)?,
+            "summary": clip(payload.get("summary")?.as_str()?),
+        }));
+    };
+    let rows = batch.as_array()?;
+    let poll = payload.get("poll")?.as_str()?;
+    let metrics = payload.get("metrics")?.as_bool()?;
+    if !(2..=32).contains(&rows.len())
+        || poll.len() != 32
+        || !poll.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut output = Vec::with_capacity(rows.len());
+    let mut remaining = 1024 * 1024usize - 256;
+    for row in rows {
+        let tail = row.get("tail")?.as_str()?;
+        if !seen.insert(tail) {
+            return None;
+        }
+        let permission = read_tail(project, tail)?;
+        let mut item = json!({"tail": tail, "summary": clip(row.get("summary")?.as_str()?)});
+        if metrics {
+            item["permission"] = Value::Object(permission);
+            remaining = remaining.checked_sub(serde_json::to_vec(&item).ok()?.len() + 1)?;
+        } else {
+            // Ordinary polling needs no permission inputs or private commands.
+            item["waiting"] =
+                Value::Bool(permission.get("state").and_then(Value::as_str) == Some("waiting"));
+        }
+        output.push(item);
+    }
+    Some(json!({"poll": poll, "rows": output}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_batch_keeps_order_and_refreshes_without_exposing_inputs() {
+        let root = std::env::temp_dir().join(format!("lead-wait-batch-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let run = root.join(".moru/hq/runs/a");
+        fs::create_dir_all(&run).unwrap();
+        let path = run.join("permission.json");
+        let permission = json!({"state":"waiting","input":"private"});
+        fs::write(&path, permission.to_string()).unwrap();
+        let mut request = json!({
+            "project": root, "poll": "a".repeat(32), "metrics": false,
+            "rows": [{"tail":"b", "summary":" b\n c "}, {"tail":"a", "summary":"한".repeat(401)}],
+        });
+        let result = observe(&request).unwrap();
+        assert_eq!(result["poll"], request["poll"]);
+        assert_eq!(
+            result["rows"][0],
+            json!({"tail":"b","summary":"b c","waiting":false})
+        );
+        assert_eq!(result["rows"][1]["waiting"], true);
+        assert_eq!(result["rows"][1]["summary"], "한".repeat(399) + "…");
+        assert!(!result.to_string().contains("private"));
+        request["metrics"] = json!(true);
+        assert_eq!(
+            observe(&request).unwrap()["rows"][1]["permission"],
+            permission
+        );
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            observe(&request).unwrap()["rows"][1]["permission"],
+            json!({})
+        );
+        request["rows"][0]["tail"] = json!("a");
+        assert!(observe(&request).is_none());
+        request["rows"][0]["tail"] = json!("../b");
+        assert!(observe(&request).is_none());
+        for count in [1, 32, 33] {
+            request["rows"] = Value::Array(
+                (0..count)
+                    .map(|i| json!({"tail":i.to_string(),"summary":""}))
+                    .collect(),
+            );
+            assert_eq!(observe(&request).is_some(), count == 32);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

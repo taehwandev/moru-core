@@ -1271,6 +1271,61 @@ class SubRunTests(unittest.TestCase):
         with patch.object(NativeProbe, "request", return_value={"permission": []}):
             self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
 
+    def test_wait_batches_ten_runs_once_per_poll_and_refreshes_permission_metrics(self):
+        import agent_lead_handoff as handoff
+        parts = {f"run-{i}": ([f"run-{i}"], {"state": "running", "summary": f" run\n{i}"}) for i in range(10)}
+        parts["pending"] = ([], None)
+        parts["accepted"] = (["accepted"], None)
+        polls = []
+
+        def observe(protocol, operation, request):
+            self.assertEqual((protocol, operation), ("--completion-probe", "hq-lead-wait-observe"))
+            self.assertEqual([r["tail"] for r in request["rows"]], list(parts)[:10])
+            self.assertNotIn(request["poll"], polls)
+            polls.append(request["poll"])
+            rows = []
+            for index, row in enumerate(request["rows"]):
+                waiting = index == 3 and len(polls) < 3
+                permission = {"state": "waiting", "input": "private"} if waiting else {}
+                detail = {"permission": permission} if request["metrics"] else {"waiting": waiting}
+                rows.append({"tail": row["tail"], "summary": f"run {index}", **detail})
+            return {"poll": request["poll"], "rows": rows}
+
+        with patch.object(sub, "_sub_runs_for", return_value=parts), patch.object(sub, "handoffs", return_value=[]), \
+                patch.object(NativeProbe, "request", side_effect=observe), patch.object(sub, "_read", return_value=None) as read:
+            snapshot = handoff.snapshot(self.project, "leadreq-h")
+            self.assertEqual(snapshot["runs"][3]["waitingFor"], "CEO")
+            self.assertEqual(snapshot["runs"][-2:], [{"reqId": "pending", "state": "pending"},
+                                                     {"runId": "accepted", "state": "accepted"}])
+            before, live, _ = handoff._observe(self.project, "leadreq-h", poll_metrics=True)
+            after, changed, _ = handoff._observe(self.project, "leadreq-h", poll_metrics=True)
+            self.assertEqual(len(polls), 3)
+            self.assertEqual(live["run-3"][2]["input"], "private")
+            self.assertEqual(changed["run-3"][2], {})
+            self.assertNotIn("private", json.dumps(before))
+            self.assertNotIn("waitingFor", after["runs"][3])
+            read.assert_called_once_with(self.hq / "runs/run-3/verdict.json")
+
+    def test_wait_rejects_stale_or_malformed_batch_without_individual_probes(self):
+        import agent_lead_handoff as handoff
+        parts = {name: ([name], {"state": "running", "summary": name}) for name in ("a", "b")}
+        rows = [{"tail": name, "summary": name, "waiting": False} for name in parts]
+        for bad in (None, {}, {"permission": {}, "summary": "old"}, {"rows": rows, "poll": "stale"},
+                    {"rows": rows[:1]}, {"rows": rows[::-1]}, {"rows": [rows[0], rows[0]]},
+                    {"rows": [rows[0], {**rows[1], "summary": "wrong"}]},
+                    {"rows": [rows[0], {**rows[1], "waiting": 1}]}):
+            def decline(protocol, operation, request):
+                return None if bad is None else {"poll": request["poll"], **bad}
+
+            with self.subTest(bad=bad), patch.object(sub, "_sub_runs_for", return_value=parts), \
+                    patch.object(sub, "handoffs", return_value=[]), patch.object(NativeProbe, "request", side_effect=decline) as probe, \
+                    patch.object(sub, "_read", return_value={"state": "waiting"}) as read:
+                result = handoff.snapshot(self.project, "leadreq-h")
+                self.assertEqual([row["waitingFor"] for row in result["runs"]], ["CEO", "CEO"])
+                self.assertEqual([call.args[0] for call in read.call_args_list],
+                                 [self.hq / "runs" / name / "permission.json" for name in parts])
+                self.assertEqual(1, probe.call_count)
+
     def test_handoffs_uses_native_read_and_falls_back_on_invalid_shape(self):
         inbox = self.inbox_item()
         (inbox / ".leadreq-h.hand-WIN-2.json").write_text(json.dumps({"sessionId": "WIN-2", "handedAt": "2026-12-03T01:00:00Z"}))

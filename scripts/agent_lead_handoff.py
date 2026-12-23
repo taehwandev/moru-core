@@ -125,11 +125,47 @@ def _observe_permission(project: Path, folder: Path, summary: Any) -> tuple[dict
     return sub._read(folder / "permission.json") or {}, _clip(summary)
 
 
+def _permission_batch(project: Path, rows: list[dict], metrics: bool) -> dict[str, tuple[dict, str]]:
+    """One fresh native observation per poll. An empty result selects direct Python reads for every row."""
+    if (not 2 <= len(rows) <= 32 or len({row["tail"] for row in rows}) != len(rows)
+            or sum(len(row["summary"]) for row in rows) > 1024 * 1024):
+        return {}
+    poll = os.urandom(16).hex()
+    response = NativeProbe.request("--completion-probe", "hq-lead-wait-observe", {
+        "project": str(project), "poll": poll, "metrics": metrics, "rows": rows,
+    })
+    if type(response) is not dict or set(response) != {"poll", "rows"} or response["poll"] != poll:
+        return {}
+    observed = response["rows"]
+    if type(observed) is not list or len(observed) != len(rows):
+        return {}
+    result = {}
+    keys = {"tail", "summary", "permission" if metrics else "waiting"}
+    for source, item in zip(rows, observed):
+        if (type(item) is not dict or set(item) != keys or item["tail"] != source["tail"]
+                or item["summary"] != _clip(source["summary"])):
+            return {}
+        if metrics:
+            permission = item["permission"]
+            if type(permission) is not dict:
+                return {}
+        else:
+            if type(item["waiting"]) is not bool:
+                return {}
+            permission = {"state": "waiting"} if item["waiting"] else {}
+        result[source["tail"]] = permission, item["summary"]
+    return result
+
+
 def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tuple[dict, dict, list[tuple[dict, dict]]]:
     runs = []
     live = {}
     finished_runs = []
-    for run_id, (chain, status) in sub._sub_runs_for(project, item_id).items():
+    parts = sub._sub_runs_for(project, item_id)
+    rows = [{"tail": chain[-1], "summary": str(status.get("summary") or "")}
+            for chain, status in parts.values() if chain and status]
+    batch = _permission_batch(project, rows, poll_metrics)
+    for run_id, (chain, status) in parts.items():
         if not chain:
             runs.append({"reqId": run_id, "state": "pending"})
             continue
@@ -140,7 +176,12 @@ def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tupl
             runs.append({**identity, "state": "accepted"})
             continue
         folder = sub._hq(project) / "runs" / chain[-1]
-        permission, summary = _observe_permission(project, folder, status.get("summary"))
+        if len(rows) == 1:
+            permission, summary = _observe_permission(project, folder, status.get("summary"))
+        elif batch:
+            permission, summary = batch[chain[-1]]
+        else:
+            permission, summary = sub._read(folder / "permission.json") or {}, _clip(status.get("summary"))
         asking = permission.get("state") == "waiting"
         row = {**identity, "state": status.get("state"), "summary": summary}
         if status.get("closeout"):
