@@ -1,4 +1,4 @@
-"""Owner: local build admission; allowed imports: stdlib; forbidden imports: HQ and workflow;
+"""Owner: local build admission; allowed imports: stdlib and disk headroom; forbidden imports: HQ and workflow;
 callers/tests: agent_shell_run, test_agent_build_queue; verification: concurrent CLI runs.
 """
 
@@ -12,6 +12,8 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+from agent_disk_headroom import disk_headroom
 
 
 # A job that never ends must not hold everyone else back: after this long it keeps running but frees its slot.
@@ -104,6 +106,7 @@ def lane(command, requested):
             if "=" not in arg and not arg.startswith("-"):
                 return lane(args[i:], requested)
     if (tool in {"diff", "cmp"} or args == ["--version"]
+            or (tool in {"make", "ninja", "xcodebuild"} and args == ["clean"])
             or (args == ["-v"] and tool in {"node", "npm", "tsc", "pnpm", "yarn"})
             or (args == ["-V"] and tool.startswith("python"))
             or (tool == "node" and args[:1] in (["--check"], ["-c"]))
@@ -207,12 +210,19 @@ def admission(waiting, check=False):
                     fcntl.flock(ticket, fcntl.LOCK_EX)
                     live.append(path)
                 position = sum(not overdue(other) for other in live[:live.index(path)])
-                if position < limit and not memory_low():
+                disk = None if check else disk_headroom(".")
+                if disk and disk["status"] in {"disk_low", "disk_emergency"}:
+                    reason = "disk_low"
+                elif position >= limit:
+                    reason = "queue"
+                elif memory_low():
+                    reason = "memory_low"
+                else:
                     ticket.write(b"1")
                     ticket.flush()
                     inherited = path.name
                     break
-            if not waiting(position + 1, limit):
+            if not waiting(position + 1, limit, reason, disk):
                 yield None
                 return
             time.sleep(0.25)

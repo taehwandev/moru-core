@@ -89,22 +89,35 @@ def execute(args, path, log):
         workload or kind or getattr(args, "heavy", False)) else 0
     if kind:
         heartbeat = 0
+        last_reason = None
 
-        def waiting(position, limit):
-            nonlocal heartbeat
-            if time.monotonic() >= heartbeat:
-                reason = f"queue #{position - limit}" if position > limit else "low memory"
-                phase = f"Waiting for {kind} slot ({reason})"
-                update(path, phase=phase)
+        def waiting(position, limit, reason, disk):
+            nonlocal heartbeat, last_reason
+            state = (reason, disk["status"] if disk else None)
+            if state != last_reason or time.monotonic() >= heartbeat:
+                detail = {
+                    "queue": f"queue #{position - limit}",
+                    "memory_low": "low memory",
+                    "disk_low": "disk_low",
+                }[reason]
+                if reason == "disk_low":
+                    detail += f", {disk['freeBytes']} bytes free"
+                    if disk["status"] == "disk_emergency":
+                        detail += ", disk_emergency"
+                phase = f"Waiting for {kind} slot ({detail})"
+                update(path, phase=phase, waitReason=reason, diskHeadroom=disk)
+                if reason == "disk_low" and state != last_reason:
+                    print(phase, file=log, flush=True)
                 print(phase, file=sys.stderr, flush=True)
                 heartbeat = time.monotonic() + HEARTBEAT_SECONDS
+                last_reason = state
             return not _stop_requested(control_path)
 
         with admission(waiting, check=kind == "check") as token:
             if token is None or _stop_requested(control_path):
                 return "stopped", 130
             env["MORU_CHECK_TICKET" if kind == "check" else "MORU_BUILD_TICKET"] = token
-            update(path, phase="Running build or tests")
+            update(path, phase="Running build or tests", waitReason=None, diskHeadroom=None)
             return _launch(args, path, log, env)
     return _launch(args, path, log, env)
 

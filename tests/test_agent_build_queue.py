@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -13,6 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 from agent_build_queue import LEASE_SECONDS, heavy
 import agent_build_queue as queue
 import agent_build_memory as memory
+from agent_disk_headroom import GB, disk_headroom
 import agent_shell_run as runner
 
 RUN = [sys.executable, str(SCRIPTS / "agent_shell_run.py"), "run", "--heavy", "--name", "test"]
@@ -29,7 +31,8 @@ class QueueTests(unittest.TestCase):
         project.mkdir()
         (project / "build.sh").write_text('exec "$@"\n')
         child = subprocess.Popen([*RUN, *flags, "--", *command], cwd=project,
-                                 env=dict(os.environ, HOME=str(self.home), MORU_BUILD_SLOTS="1"),
+                                 env=dict(os.environ, HOME=str(self.home), MORU_BUILD_SLOTS="1",
+                                          MORU_DISK_BUILD_HOLD_FREE_GB="0", MORU_DISK_EMERGENCY_FREE_GB="0"),
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(child.communicate, timeout=20)
         receipt = child.stdout.readline()
@@ -158,6 +161,7 @@ class QueueTests(unittest.TestCase):
     def test_pressure_recovery_and_missing_measurement(self):
         with patch.dict(os.environ, HOME=str(self.home)), patch.object(sys, "platform", "darwin"), \
                 patch.object(subprocess, "check_output", return_value=b"12 25769803776"), \
+                patch.object(queue, "disk_headroom", return_value={"status": "ok"}), \
                 patch.object(subprocess, "run") as query:
             self.assertEqual(6, queue.capacity(True))
             for check in (True, False):
@@ -170,6 +174,61 @@ class QueueTests(unittest.TestCase):
             query.side_effect = OSError
             with queue.admission(lambda *_: False, True) as token:
                 self.assertTrue(token)
+
+    def test_disk_threshold_boundaries_and_overrides(self):
+        configs = (
+            ({}, (25, 15, 8)),
+            ({"MORU_DISK_WARN_FREE_GB": "40", "MORU_DISK_BUILD_HOLD_FREE_GB": "20",
+              "MORU_DISK_EMERGENCY_FREE_GB": "10"}, (40, 20, 10)),
+            ({"MORU_DISK_WARN_FREE_GB": "-1", "MORU_DISK_BUILD_HOLD_FREE_GB": "bad"}, (25, 15, 8)),
+        )
+        tiers = ("ok", "disk_warning", "disk_low", "disk_emergency")
+        for env, thresholds in configs:
+            with patch.dict(os.environ, env, clear=True):
+                for index, threshold in enumerate(thresholds):
+                    for free, tier in ((threshold * GB, tiers[index]), (threshold * GB - 1, tiers[index + 1])):
+                        with self.subTest(env=env, free=free):
+                            stats = SimpleNamespace(f_bavail=free, f_bfree=100 * GB, f_frsize=1)
+                            status = disk_headroom(self.home, statvfs=lambda _: stats)
+                            self.assertEqual(tier, status["status"])
+                            self.assertEqual(free, status["freeBytes"])
+                            self.assertEqual(tier != "ok", status["cleanupRecommended"])
+        with patch("agent_disk_headroom.os.statvfs", side_effect=OSError):
+            self.assertEqual("unknown", disk_headroom(self.home)["status"])
+
+    def test_disk_holds_heavy_build_until_recovery(self):
+        args = SimpleNamespace(project=self.home, name="probe", heavy=True, command=["make", "build"])
+        samples = [SimpleNamespace(f_bavail=free, f_frsize=GB) for free in (7, 14, 15)]
+        with patch.dict(os.environ, {"HOME": str(self.home), "MORU_BUILD_SLOTS": "1"}, clear=True), \
+                patch("agent_disk_headroom.os.statvfs", side_effect=samples) as statvfs, \
+                patch.object(queue, "memory_low", return_value=False), \
+                patch.object(runner, "_launch", return_value=("done", 0)) as launch, \
+                patch.object(runner, "update", wraps=runner.update) as update:
+            self.assertEqual(0, runner.run(args))
+            self.assertEqual(3, statvfs.call_count)
+            launch.assert_called_once()
+        waits = [call.kwargs for call in update.call_args_list if call.kwargs.get("waitReason")]
+        self.assertEqual(["disk_low", "disk_low"], [wait["waitReason"] for wait in waits])
+        self.assertEqual(["disk_emergency", "disk_low"], [wait["diskHeadroom"]["status"] for wait in waits])
+        log = next(self.home.glob(".moru/shell-runs/*/output.log")).read_text()
+        self.assertIn("disk_emergency", log)
+        self.assertIn("disk_low", log)
+
+    def test_disk_does_not_hold_recovery_or_lightweight_commands(self):
+        commands = [["make", "clean"], ["git", "status"], ["git", "clean", "-n"],
+                    ["python3", "-m", "unittest", "test_example"], ["lightweight-check"]]
+        for free in (7, 14):
+            stats = SimpleNamespace(f_bavail=free, f_frsize=GB)
+            with self.subTest(free=free), \
+                    patch.dict(os.environ, {"HOME": str(self.home)}, clear=True), \
+                    patch("agent_disk_headroom.os.statvfs", return_value=stats) as statvfs, \
+                    patch.object(queue, "memory_low", return_value=False), \
+                    patch.object(runner, "_launch", return_value=("done", 0)) as launch:
+                for command in commands:
+                    args = SimpleNamespace(project=self.home, name="probe", heavy=True, command=command)
+                    self.assertEqual(0, runner.run(args), command)
+                self.assertEqual(len(commands), launch.call_count)
+                statvfs.assert_not_called()
 
     def test_concurrent_check_limit(self):
         from concurrent.futures import ThreadPoolExecutor

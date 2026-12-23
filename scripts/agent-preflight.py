@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule import create_preflight_snapshot
+from agent_disk_headroom import disk_headroom
 from agent_hq_report import hq_run_id_from_env
 from agent_execution_capsule_state import atomic_write_json
 from support.stage_timing import stage
@@ -576,6 +577,11 @@ def _hq_binding() -> dict[str, str]:
     return {"hq_run_id": hq_run_id} if hq_run_id else {}
 
 
+def _warn_disk_headroom(disk: dict) -> None:
+    if disk["cleanupRecommended"]:
+        print(f"WARN: {disk['status']}, {disk['freeBytes']} bytes free; cleanup recommended", file=sys.stderr)
+
+
 def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     project = args.project.resolve()
     rules = args.rules.resolve()
@@ -614,6 +620,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
         "rules": str(rules),
         "request_intake": request_intake(args),
         "execution_mode": {"read_only": read_only},
+        "disk_headroom": disk_headroom(project),
         "route": route_payload,
         "route_parse_error": route_parse_error,
         "route_command": route_command_record(route_result_payload, route_payload),
@@ -689,6 +696,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
         print(backlog_line)
     for warning in hook_warnings:
         print(f"WARN: {warning}", file=sys.stderr)
+    _warn_disk_headroom(preflight["disk_headroom"])
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
     return _preflight_result_with_label(failures, route_payload)

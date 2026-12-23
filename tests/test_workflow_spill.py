@@ -82,8 +82,7 @@ class PreflightLabelTests(unittest.TestCase):
                 "create_preflight_snapshot": {},
                 "_attach_project_route_docs": None,
                 "reset_and_record_preflight_gate": None,
-                "skill_backlog_summary": {},
-                "format_skill_backlog": None,
+                "skill_backlog_notice": None,
             }
             for name, value in overrides.items():
                 if name == "reset_and_record_preflight_gate" and ledger_failure:
@@ -103,6 +102,17 @@ class PreflightLabelTests(unittest.TestCase):
                 result, writer = self.call(command, [])
                 self.assertEqual(0, result)
                 writer.assert_called_once_with(*SPILL_ROUTE_LABELS[command])
+
+    def test_disk_status_is_reported_without_blocking_read_or_cleanup(self):
+        for status, free in (("disk_low", 14), ("disk_emergency", 7)):
+            disk = {"status": status, "freeBytes": free * 10**9, "cleanupRecommended": True}
+            for command in ("review", "cleanup"):
+                with self.subTest(status=status, command=command), \
+                        patch.object(preflight, "disk_headroom", return_value=disk), \
+                        patch.object(preflight, "write_json", wraps=preflight.write_json) as write:
+                    result, _ = self.call(command, [])
+                    self.assertEqual(0, result)
+                    self.assertEqual(disk, write.call_args.args[1]["disk_headroom"])
 
     def test_failed_preflight_preserves_previous_label(self):
         result, writer = self.call("bugfix", ["blocked preflight"])
