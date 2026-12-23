@@ -203,7 +203,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     wait_seconds: float = 10.0, poll: float = 0.2, isolation: str = "worktree",
                     inbox_id: str | None = None, terminal: bool = False,
                     target: Path | str | None = None, requested_effect: str | None = None,
-                    approved_effect: str | None = None, command: str | None = None,
+                    approved_effect: str | None = None, command: str | None = None, approved_path: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None, effort: str | None = None,
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
                     emit: Any = None) -> dict[str, Any]:
@@ -229,6 +229,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if requested_effect == "read" or approved_effect == "read" or command in ("review", "triage"):
         isolation = "readonly"
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
+    from agent_cleanup_path import validate_path
+    validate_path(approved_path, app_eff, command or "cleanup", isolation)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context, measure
@@ -254,6 +256,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "targetRepo": target_repo,
                 "requestedEffect": req_eff,
                 "approvedEffect": app_eff,
+                "approvedPath": approved_path,
                 "moruCommand": _id_or_none(command),
                 "model": model, "effort": effort,
                 "allowRawAgents": True if allow_raw_agents else None}
@@ -1558,6 +1561,7 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start.add_argument("--target", type=Path, help="execution target repo path when distinct from --project")
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
+    start.add_argument("--approved-path", help="one exact absolute directory for destructive cleanup")
     start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
     start.add_argument("--effort", choices=EFFORTS)
     start.add_argument("--model", help="model id for the sub run (Moru Control accepts only its listed models "
@@ -1589,6 +1593,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pref.add_argument("--session-id")
     pref.add_argument("--requested-effect", choices=EFFECTS)
     pref.add_argument("--approved-effect", choices=EFFECTS)
+    pref.add_argument("--approved-path")
     pref.add_argument("--command", dest="moru_command")
     pref.add_argument("--allow-raw-agents", action="store_true",
                       help="bind an owner-approved per-request raw-agent CLI grant to this sub run's evidence")
@@ -1723,9 +1728,9 @@ def main(argv: list[str] | None = None) -> int:
             result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=budget,
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
-                                          approved_effect=args.approved_effect, command=args.moru_command,
-                                          allow_raw_agents=args.allow_raw_agents, model=args.model, effort=args.effort,
-                                          madang_ticket=args.madang_ticket, usage_budget=args.budget)
+                                          approved_effect=args.approved_effect, approved_path=args.approved_path,
+                                          command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
+                                          model=args.model, effort=args.effort, madang_ticket=args.madang_ticket, usage_budget=args.budget)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
                                        pending_status=True))
@@ -1733,9 +1738,9 @@ def main(argv: list[str] | None = None) -> int:
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             import agent_sub_run_preflight as preflight
             result = preflight.prepare_sub_run_preflight(
-                requesting_project=project, target_repo=args.target, work_dir=args.work_dir,
-                rules=args.rules, runtime=args.runtime, prompt=brief, isolation=args.isolation,
-                req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
+                requesting_project=project, target_repo=args.target, work_dir=args.work_dir, rules=args.rules,
+                runtime=args.runtime, prompt=brief, isolation=args.isolation, req_id=args.req_id,
+                hq_run_id=args.hq_run_id, session_id=args.session_id, approved_path=args.approved_path,
                 requested_effect=args.requested_effect, approved_effect=args.approved_effect,
                 command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
             )
