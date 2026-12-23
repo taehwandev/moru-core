@@ -69,7 +69,7 @@ fn collect(
     depth: usize,
     candidates: &mut Candidates,
 ) -> Option<()> {
-    if let Some(root) = Fs::root_from_resolved(cwd)? {
+    if let Some((root, files, markers)) = Fs::root_from_resolved(cwd)? {
         if !Candidates::has_slug(request)
             || Candidates::matches(
                 root.file_name().and_then(|s| s.to_str()).unwrap_or(""),
@@ -77,7 +77,6 @@ fn collect(
                 false,
             )?
         {
-            let (files, markers) = Fs::facts(&root)?;
             candidates.add(
                 root,
                 files,

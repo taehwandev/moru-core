@@ -53,7 +53,7 @@ impl WorkspaceGroups {
                 if !Fs::exists(&path)? {
                     continue;
                 }
-                let Some(root) = Fs::root(&path)? else {
+                let Some((root, files, markers)) = Fs::root(&path)? else {
                     continue;
                 };
                 let mut aliases = Vec::new();
@@ -90,7 +90,6 @@ impl WorkspaceGroups {
                         combined.push(alias);
                     }
                 }
-                let (files, markers) = Fs::facts(&root)?;
                 candidates.add(
                     root,
                     files,

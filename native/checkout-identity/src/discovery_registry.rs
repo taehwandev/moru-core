@@ -93,7 +93,7 @@ impl Registry {
             if !Fs::exists(&path)? {
                 continue;
             }
-            let Some(root) = Fs::root(&path)? else {
+            let Some((root, files, markers)) = Fs::root(&path)? else {
                 continue;
             };
             let aliases: Vec<String> = match map.get("aliases") {
@@ -125,7 +125,6 @@ impl Registry {
                     false,
                 )?
             {
-                let (files, markers) = Fs::facts(&root)?;
                 candidates.add(
                     root,
                     files,

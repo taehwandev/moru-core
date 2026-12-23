@@ -43,6 +43,8 @@ const SKIP: &[&str] = &[
     "DerivedData",
 ];
 
+type ProjectRecord = (PathBuf, Vec<String>, Vec<String>);
+
 pub(crate) struct DiscoveryFs;
 
 impl DiscoveryFs {
@@ -156,17 +158,17 @@ impl DiscoveryFs {
         Some((probe(INSTRUCTIONS)?, probe(MARKERS)?))
     }
 
-    pub(crate) fn root(start: &Path) -> Option<Option<PathBuf>> {
+    pub(crate) fn root(start: &Path) -> Option<Option<ProjectRecord>> {
         let path = Self::resolve(start)?;
         Self::root_from_resolved(&path)
     }
 
-    pub(crate) fn root_from_resolved(path: &Path) -> Option<Option<PathBuf>> {
+    pub(crate) fn root_from_resolved(path: &Path) -> Option<Option<ProjectRecord>> {
         let start = if path.is_file() { path.parent()? } else { path };
         for candidate in start.ancestors() {
             let (files, markers) = Self::facts(candidate)?;
             if !files.is_empty() || !markers.is_empty() {
-                return Some(Some(candidate.to_owned()));
+                return Some(Some((candidate.to_owned(), files, markers)));
             }
         }
         Some(None)
@@ -195,10 +197,7 @@ impl DiscoveryFs {
         Some(names.into_iter().map(|(_, name)| path.join(name)).collect())
     }
 
-    pub(crate) fn scan(
-        root: &Path,
-        depth: usize,
-    ) -> Option<Vec<(PathBuf, Vec<String>, Vec<String>)>> {
+    pub(crate) fn scan(root: &Path, depth: usize) -> Option<Vec<ProjectRecord>> {
         let mut queue = VecDeque::from([(Self::resolve(root)?, 0)]);
         let mut records = Vec::new();
         for _ in 0..1500 {
@@ -224,6 +223,34 @@ impl DiscoveryFs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_root_returns_ordered_facts_and_refreshes_on_next_lookup() {
+        let base = env::temp_dir().join(format!("moru-discovery-root-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let project = base.join("app");
+        let nested = project.join("src");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(base.join("CODEX.md"), "").unwrap();
+        for name in ["CLAUDE.md", "AGENTS.md", "Cargo.toml", "package.json"] {
+            fs::write(project.join(name), "").unwrap();
+        }
+        let file = nested.join("main.rs");
+        fs::write(&file, "").unwrap();
+        let (root, files, markers) = DiscoveryFs::root(&file).unwrap().unwrap();
+        assert_eq!(root, DiscoveryFs::resolve(&project).unwrap());
+        assert_eq!(files, ["AGENTS.md", "CLAUDE.md"]);
+        assert_eq!(markers, ["package.json", "Cargo.toml"]);
+
+        fs::write(nested.join("go.mod"), "").unwrap();
+        let missing = root.join("src/missing");
+        assert_eq!(
+            DiscoveryFs::root_from_resolved(&missing),
+            Some(Some((root.join("src"), vec![], vec!["go.mod".into()])))
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn case_contract_is_conservative() {
         assert_eq!(DiscoveryFs::lower("AbC 한글 ß"), Some("abc 한글 ß".into()));
