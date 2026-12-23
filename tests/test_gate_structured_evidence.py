@@ -52,6 +52,20 @@ def _load_agent_hook():
 
 
 class StructuredTestsGateTests(unittest.TestCase):
+    def test_inline_example_survives_skips_and_file_option_redirects(self):
+        hook = _load_agent_hook()
+        for reused in (False, True):
+            lines = hook._structured_gate_field_lines(["tests"], reused=reused)
+            raw = next(line.split("'", 2)[1] for line in lines if "example: gate-batch" in line)
+            fields = _normalize_gate_record_fields("tests", json.loads(raw)["fields"])
+            evidence, errors = synthesize_gate_evidence("tests", "", fields)
+            self.assertFalse(errors)
+            self.assertFalse(validate_gate_evidence({"tests": evidence}, ["tests"], gate_fields={"tests": fields}))
+        for prefix in (' {"', "[ {"):
+            with self.assertRaisesRegex(argparse.ArgumentTypeError, "--gate-record"):
+                hook._gate_file(prefix + "x" * 500)
+        self.assertEqual(ROOT.resolve(), hook._gate_file(str(ROOT)))
+
     def test_structured_counts_with_some_skipped_pass(self) -> None:
         fields = {
             "check": "swift test",

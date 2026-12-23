@@ -965,6 +965,12 @@ def _plain_gate_record_lines(gates: list[str]) -> list[str]:
     ]
 
 
+_TEST_EXAMPLE = (
+    """Observed counts only (including skips), example: gate-batch --gate-record '{"gate":"tests","status":"SUCCESS","fields":"""
+    """{"check":"swift test","executed":10,"passed":8,"failed":0,"skipped":2,"exit_code":0}}' (--gate-json FILE only)"""
+)
+
+
 def _structured_gate_field_lines(
     gates: list[str], route: dict | None = None, *, reused: bool = False
 ) -> list[str]:
@@ -991,7 +997,8 @@ def _structured_gate_field_lines(
             summary += f"; {contract} requires learning_decision"
             if contract != "compact_v1":
                 summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
-        return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"]
+        return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
+            [_TEST_EXAMPLE] if "tests" in gates else [])
     lines = [
         "Gates requiring named fields (--field name=value). "
         'gate-batch --gate-record shape: [{"gate":"<active gate>",'
@@ -1008,6 +1015,7 @@ def _structured_gate_field_lines(
     for gate, fields in required:
         lines.append(f"  {gate}: {_rendered_fields(gate, fields)}")
         if gate == "tests":
+            lines.append(_TEST_EXAMPLE)
             lines.append(
                 "    structured counts (optional alternative to or alongside result): "
                 "executed, passed, failed, skipped, exit_code (passed>0, failed=0, exit_code=0 "
@@ -2341,6 +2349,13 @@ def _add_skill_feedback_arguments(parser: argparse.ArgumentParser) -> None:
     feedback.add_argument("--maintenance-test-selector", default="")
 
 
+def _gate_file(value: str) -> Path:
+    raw = value.lstrip()
+    if raw.startswith(("{", "[")) and raw[1:].lstrip().startswith(('"', "{", "]", "}")):
+        raise argparse.ArgumentTypeError("use --gate-record for inline JSON or --gate-json FILE")
+    return existing_path(value)
+
+
 def _add_gate_arguments(parser: argparse.ArgumentParser) -> None:
     gate = parser.add_argument_group("gate evidence hook")
     gate.add_argument("--test-directory", default="tests", help="verify: project-local unittest discovery directory")
@@ -2372,7 +2387,7 @@ def _add_gate_arguments(parser: argparse.ArgumentParser) -> None:
     )
     gate.add_argument(
         "--gate-json", "--gates-json",
-        type=existing_path,
+        type=_gate_file,
         help="JSON file containing a gate evidence object or array of objects",
     )
 
