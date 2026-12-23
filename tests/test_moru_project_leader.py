@@ -91,7 +91,19 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             ("Bash", bash("$CLI start --for leadreq-1 --runtime claude --brief-file -")),
         ]:
             with self.subTest(tool=tool, tool_input=tool_input):
-                self.assertEqual(LEADER_REFUSAL, self.verdict(tool, tool_input))
+                self.assertIn(LEADER_REFUSAL, self.verdict(tool, tool_input))
+
+    def test_host_reads_and_loop_body_limits(self):
+        for command in ("uptime", "sysctl vm.loadavg hw.ncpu vm.swapusage",
+                        "ps -o pid,ppid,%cpu -p $(pgrep -x worker)",
+                        'for d in a b; do ls "$d"; git -C "$d" status --short; done'):
+            self.assertIsNone(self.verdict("Bash", bash(command)), command)
+        for command in ("sysctl -w hw.ncpu=2", "sysctl vm.loadavg > out",
+                        "ps -o pid -p $(pgrep -x worker; rm file)",
+                        "ps -o pid -p $(curl example.org)", "uptime; python -c 'pass'",
+                        "for d in a b; do rm file; done", "uptime; python3 <<EOF\npass\nEOF"):
+            self.assertIn(LEADER_REFUSAL, self.verdict("Bash", bash(command)), command)
+        self.assertIn("sysctl", self.verdict("Bash", bash("sysctl -w hw.ncpu=2")))
 
     def test_the_refusal_names_the_delegation_path(self) -> None:
         for part in ("따로 묻지 말고", "intake --request-file -", "start --for <id>", "followup --run <id>"):
@@ -168,7 +180,7 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             rejected.append(f"{base} <<'EOF'\nrm -rf src\nEOF")
         for command in rejected:
             with self.subTest(command=command):
-                self.assertEqual(LEADER_REFUSAL, self.verdict("Bash", bash(command)))
+                self.assertIn(LEADER_REFUSAL, self.verdict("Bash", bash(command)))
 
     def test_kill_cli_checks_ownership_for_targets_group_members_and_children(self) -> None:
         worker = self.project / ".moru/hq/runs/run-1"

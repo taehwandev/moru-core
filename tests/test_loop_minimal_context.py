@@ -106,7 +106,7 @@ class LoopMinimalContextTests(unittest.TestCase):
         full_fields = "\n".join(hook._structured_gate_field_lines(gates, {"retrospective_contract": "compact_v1"}, reused=False))
         reused_fields = "\n".join(hook._structured_gate_field_lines(gates, {"retrospective_contract": "compact_v1"}, reused=True))
         self.assertIn("Gate fields (reused", reused_fields)
-        self.assertIn("tests(check, result)", reused_fields)
+        self.assertIn("tests: check, result", reused_fields)
         self.assertLess(len(reused_fields) * 4, len(full_fields))
 
         full_closeout = "\n".join(hook._closeout_gate_lines(gates, reused=False))

@@ -28,7 +28,7 @@ ISOLATIONS = ("worktree", "readonly", "shared")
 DEFAULT_START_TIMEOUT_SECONDS = 180
 _START_TIMEOUT_ENV = "MORU_SUB_RUN_START_TIMEOUT_SECONDS"
 _MAX_START_TIMEOUT_SECONDS = 600
-READONLY_ROUTES = frozenset({"review", "triage"})
+READONLY_ROUTES = frozenset({"review", "triage", "analysis"})
 RUNTIME_MAP = {"claude": "claude", "codex": "codex", "agy": "antigravity", "antigravity": "antigravity", "grok": "grok"}
 RUNTIME_SESSION_ENV = {
     "claude": "CLAUDE_CODE_SESSION_ID",

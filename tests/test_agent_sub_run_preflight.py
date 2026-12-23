@@ -151,6 +151,12 @@ class SubRunTargetRequestTests(unittest.TestCase):
 
 
 class SubRunRouteDefaultTests(unittest.TestCase):
+    def test_readonly_analysis_keeps_read_ceiling(self):
+        self.assertEqual(("analysis", "read", "read"),
+                         preflight._resolve_effects("readonly", None, None, "analysis"))
+        with self.assertRaisesRegex(ValueError, "cannot approve"):
+            preflight._resolve_effects("readonly", None, "local_write", "analysis")
+
     def test_an_approved_deletion_starts_the_cleanup_route_and_other_writes_stay_feature(self):
         self.assertEqual(("cleanup", "destructive", "destructive"),
                          preflight._resolve_effects("worktree", "destructive", "destructive", None))
