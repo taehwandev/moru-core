@@ -14,7 +14,7 @@ from agent_delivery_retention import DeliveryRetention
 
 
 class RetentionTests(fixtures.FinishBase):
-    def test_patch_equivalence_releases_push_retention_without_settling_receipt(self):
+    def test_only_published_ancestry_releases_push_retention_without_settling_receipt(self):
         git = fixtures.git
         integration = git(self.project, 'symbolic-ref', '--short', 'HEAD')
         if integration != 'main':
@@ -34,6 +34,12 @@ class RetentionTests(fixtures.FinishBase):
         self.assertTrue(git(self.project, 'cherry', 'main', 'HEAD').startswith('- '))
         receipt = self.evidence.with_name('pending-publication.json')
         before = receipt.read_bytes()
+        self.assertIn('publication.push', checkout_removal_hazard(self.project))
+        # Model a fetched default in this isolated fixture. A cherry-pick is
+        # not evidence that the requested commit was pushed.
+        git(self.project, 'update-ref', 'refs/remotes/origin/main', 'main')
+        self.assertIn('publication.push', checkout_removal_hazard(self.project))
+        git(self.project, 'update-ref', 'refs/remotes/origin/main', tip)
         self.assertEqual('', checkout_removal_hazard(self.project))
         self.assertEqual(before, receipt.read_bytes())
 

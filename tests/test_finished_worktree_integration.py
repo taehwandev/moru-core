@@ -367,13 +367,20 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
         )
         assert evidence is not None
         (self.worktree / "source").write_text("reviewed change")
-        transition_run(self.worktree, evidence, "completed")
         payload = json.loads(evidence.read_text())
+        payload["route"]["lifecycle_version"] = 2
         payload["route"]["request_classification"] = {"intent_envelope": {
             "authority": "envelope", "schema_valid": True, "failures": [],
             "effective_effect": "git_write",
         }}
         evidence.write_text(json.dumps(payload))
+        # The fixture replaces the route after preflight. Bind the checkpoint to
+        # the final bytes so checkout retention can verify delivery settlement.
+        from agent_continuation_checkpoint import write_continuation_checkpoint
+        write_continuation_checkpoint(project=self.worktree, rules=self.worktree,
+                                      run_id=evidence.parent.name, kind="lifecycle", phase="done", binding_path=evidence,
+                                      work={"objective": "task workflow", "remaining_work": []})
+        transition_run(self.worktree, evidence, "completed")
         assert PublicationAdmission.record_finish(self.worktree, evidence)
         self.git(self.worktree, "add", "-A")
         self.git(self.worktree, "commit", "-qm", "slice work")
@@ -499,8 +506,33 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
                 refused = bool(out) and "run the workflow start hook" in self.reason(out)
                 self.assertEqual(not admitted, refused, out)
 
+    def test_ordinary_local_integration_notifies_only_the_finishing_session_once(self):
+        from agent_pending_publication import pending_session_reason
+        branch = "tester/refactor/slice"
+        self.git(self.worktree, "branch", "-m", branch)
+        sha = self.finish_the_slice()
+        identity = {"runtime": "claude", "session_id": self.SESSION}
+        self.assertFalse(pending_session_reason(self.main, identity))
+        self.git(self.main, "merge", "--ff-only", sha)
+        self.assertFalse(pending_session_reason(self.main, dict(identity, session_id="other")))
+        self.git(self.main, "worktree", "lock", str(self.worktree))
+        self.assertFalse(pending_session_reason(self.main, identity))
+        self.git(self.main, "worktree", "unlock", str(self.worktree))
+        extra = self.worktree / "unfinished"
+        extra.touch()
+        self.assertFalse(pending_session_reason(self.main, identity))
+        extra.unlink()
+        notice = pending_session_reason(self.main, identity)
+        self.assertIn(branch, notice)
+        self.assertIn(sha, notice)
+        self.assertIn("--local-only", notice)
+        self.assertFalse(pending_session_reason(self.main, identity))
+        self.assertTrue(self.worktree.exists())
+
     def test_finish_names_the_main_checkout_and_the_commit(self) -> None:
         line = agent_hook._fast_forward_line(self.worktree)
+        self.assertLess(line.index("--integrate-local"), line.index("merge --ff-only"))
+        self.assertIn("--local-only", line)
         self.assertIn(f"git -C {self.main} merge --ff-only <the commit sha>", line)
         sha = self.finish_the_slice()
         line = agent_hook._fast_forward_line(self.worktree)

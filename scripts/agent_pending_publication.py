@@ -496,6 +496,10 @@ def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
                 reminder = _retirement_notice(project, evidence)
             if reminder:
                 reasons.append(reminder)
+        elif not reasons and not _path(evidence).exists() and (project / ".git").is_file():
+            from agent_published_checkout import local_checkout_notice
+            if reminder := local_checkout_notice(project, evidence):
+                reasons.append(reminder)
     return "\n".join(reasons)
 
 

@@ -1,10 +1,11 @@
-"""Owner: same-run default push retirement. Allowed imports: checkout safety,
+"""Owner: same-run local and default push retirement. Allowed imports: checkout safety,
 archive and read-only Git helpers. Forbidden: remote writes and named discard.
 Callers/tests: agent_pending_publication, test_agent_pending_publication.
 Verification: linked checkout and bare remote, including foreign target refusals.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -61,6 +62,43 @@ def primary_checkout(project):
         if path.name == ".git" and path.is_dir() and not path.is_symlink():
             return path.parent
     return None
+
+
+def local_checkout_notice(project, evidence):
+    """Notice a normal finish → commit → integration without creating delivery debt."""
+    from agent_execution_capsule_state import atomic_write_json
+    from agent_publication_admission import PublicationAdmission
+    from agent_repository_checkouts import checkout_removal_hazard
+
+    marker = evidence.with_name("retirement-notified.json")
+    if marker.exists():
+        return ""
+    try:
+        receipt = json.loads(evidence.with_name("publication.json").read_text(encoding="utf-8"))
+        source = receipt["local_checkout"]
+        branch, base = source["branch"], source["base"]
+        if (receipt["effect"] != "git_write" or not isinstance(branch, str)
+                or not re.fullmatch(r"[A-Za-z0-9-]+/[a-z]+/[\w./-]+", branch)
+                or not isinstance(base, str) or not _OID.fullmatch(base)):
+            return ""
+        root = primary_checkout(project)
+        tip = _read_git(project, "rev-parse", "--verify", "HEAD")
+        if (not root or not tip or tip == base
+                or _read_git(project, "rev-list", "--parents", "-1", "HEAD") != f"{tip} {base}"
+                or _read_git(root, "symbolic-ref", "--quiet", "HEAD") not in {
+                    "refs/heads/main", "refs/heads/master", "refs/heads/trunk"}
+                or not is_ancestor(root, tip, "HEAD")
+                or inspect_checkout(root, project, branch, _read_git) != "attached"
+                or checkout_removal_hazard(project)
+                or not PublicationAdmission.allows(project, evidence, "git_write")):
+            return ""
+        atomic_write_json(marker, {"branch": branch, "tip": tip})
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return (f"Integrated checkout {project} ({branch}, {tip}) remains. From the primary checkout "
+            "apply Branch Cleanup to this settled local delivery with agent_retire_delivery.py "
+            "--local-only. Verify both entries are gone or report the preservation reason. "
+            "Honor keep requests. Never force removal or push for cleanup.")
 
 
 def retirement_debt(project, record):

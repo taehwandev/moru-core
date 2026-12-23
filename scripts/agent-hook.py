@@ -1333,18 +1333,20 @@ def _fast_forward_line(project: Path) -> str:
     committed = head and head != main_head and not git("status", "--porcelain")
     commit = head if committed else "<the commit sha>"
     return (
-        f"Bringing this worktree's commit into the main checkout is admitted by this "
+        "For authorized local-only integration of this settled task with no remaining "
+        "delivery checkpoints or keep request, default to one-step integration and retirement: "
+        "from the primary checkout use python3 <MORU_ROOT>/scripts/agent_retire_delivery.py "
+        "<branch> <full-tip> --integrate-local under Branch Cleanup rules. "
+        "Verify both entries are gone before opening a replacement. "
+        f"If separate integration is needed, bringing this worktree's commit into the main checkout is admitted by this "
         f"finish while the worktree stays clean and unchanged: "
         f"`git -C {main} merge --ff-only {commit}`. Name the commit, never `HEAD`: "
         "in that command HEAD is main's own HEAD. Do not open a commit route for it."
         " If delivery checkpoints remain, merge and settle them before separate cleanup. "
-        "For authorized immediate local integration and cleanup of a settled task, use "
-        "python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-tip> "
-        "--integrate-local from the primary checkout instead of a separate merge. "
         "Otherwise after authorized integration and settlement, unless asked to keep it, "
         "run python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-tip> "
-        "from the primary checkout. Use --local-only only for explicitly requested immediate local "
-        "cleanup and --delete-remote only with explicit remote deletion authority."
+        "from the primary checkout. Use --local-only for settled local-only delivery. "
+        "Preserve and report blocked pairs. Never push for cleanup or delete a remote without explicit authority."
     )
 
 

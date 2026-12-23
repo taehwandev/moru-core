@@ -20,6 +20,15 @@ from agent_publication_review_union import review_scope_for_receipt
 from agent_review_scope_inputs import reviewed_local_unit_matches
 
 
+def _local_checkout_fields(project: Path, effect: str) -> dict:
+    if effect != 'git_write' or not (project / '.git').is_file():
+        return {}
+    from agent_checkout_judgment import _read_git
+    branch = _read_git(project, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    base = _read_git(project, 'rev-parse', '--verify', 'HEAD')
+    return {'local_checkout': {'branch': branch, 'base': base}} if branch and base else {}
+
+
 class PublicationAdmission:
     # Publication covers the whole source tree, unlike a bounded local tests gate.
     _MAX_FILES = 20_000
@@ -81,6 +90,7 @@ class PublicationAdmission:
                 'rules': str(rules),
                 'project_content': PublicationAdmission._capture(project.resolve()),
                 'rules_content': PublicationAdmission._capture(rules),
+                **_local_checkout_fields(project, effect),
             }
             scope = review_scope_for_receipt(project.resolve(), evidence, receipt['evidence_sha256'])
             if scope:
@@ -89,11 +99,9 @@ class PublicationAdmission:
                 receipt['scoped_tree_hashes'] = compute_scoped_tree_hashes(project.resolve(), scope.get('paths') or [])
             atomic_write_json(evidence.with_name('publication.json'), receipt)
             return True
-        except ValueError as error:
-            if failure_reason is not None:
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError) as error:
+            if isinstance(error, ValueError) and failure_reason is not None:
                 failure_reason.append(str(error))
-            return False
-        except (OSError, RuntimeError, KeyError, TypeError):
             return False
 
     @staticmethod

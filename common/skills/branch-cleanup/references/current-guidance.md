@@ -62,9 +62,10 @@ anything Git refuses, anything needed by active or unfinished work, and any
 ignored evidence needed for handoff or recovery. A request to keep a checkout
 takes precedence. Repository-wide cleanup remains scoped to the user's request.
 
-For a task explicitly requesting immediate cleanup after local integration,
-use the named local integration branch (for example `main` or `develop`) for
-that task alone. Verify the reviewed tip is its ancestor, the checkout is
+When the authorized delivery ends at local integration, retire that task's own
+pair by default without a separate cleanup request. Use the named local
+integration branch (for example `main` or `develop`) for that task alone.
+Verify the reviewed tip is its ancestor, the checkout is
 clean, and all runs have settled. Record both tips and preserve recovery
 evidence before normal removal. Check both the worktree list and local refs
 after each delivery, before opening its replacement. Never push just to clean up.
@@ -80,7 +81,7 @@ fast-forward integration with immediate local cleanup and no outstanding
 delivery checkpoints, run the command with
 `--integrate-local` before merging. It verifies the reviewed tip on the
 integration branch and retires the local pair in one invocation. Use `--local-only`
-for the explicit immediate local exception. Only after showing the classification
+after a separate, settled local-only integration. Only after showing the classification
 and obtaining explicit remote deletion authority, use `--delete-remote` to
 include the matching origin branch. On refusal, inspect and report retained
 items. Do not retry a transfer or force removal.
@@ -194,9 +195,9 @@ unchanged; after interruption, refresh preconditions once.
 1. `git fetch --prune`; classify each worktree as clean, dirty, or gone-directory.
 2. `git worktree prune -v` to drop registrations whose directory is gone.
 3. Remove clean worktrees whose branch passed all gates with
-   `git worktree remove <path>` before deleting the branch (keep unpushed
-   finished task worktrees until push unless the immediate local cleanup
-   exception above applies). Use a generous timeout for large build
+   `git worktree remove <path>` before deleting the branch (keep worktrees
+   whose requested push or other delivery is still pending).
+   Use a generous timeout for large build
    dirs. After an interruption, re-confirm merge state before retrying normal removal.
 4. Re-fetch only if slow worktree removal occurred after classification.
 5. Remote deletion (explicit request only): show the classification table, then
@@ -212,7 +213,7 @@ locally, or re-push the recorded SHA remotely).
 
 - Do not commit or push content changes from a cleanup task.
 - Do not delete unowned branches. Use the remote integration branch unless
-  the task explicitly requests immediate local cleanup as described above.
+  retiring the same task after settled local-only integration as described above.
 - Do not replace an authoritative non-merged PR result with content heuristics.
 - Use plain `git worktree remove` for merged-checkout cleanup.
 
