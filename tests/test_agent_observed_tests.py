@@ -184,6 +184,25 @@ class AgentObservedTestsCase(unittest.TestCase):
         non_git.mkdir()
         self.assertEqual(worktree_fingerprint(non_git), "")
 
+    def test_claude_observation_preserves_large_failures_and_unicode_exit_codes(self):
+        base = {"tool_name": "Bash", "tool_input": {"command": "pytest tests/"}}
+        failure = {"hook_event_name": "PostToolUseFailure"}
+        for extra, expected in [
+            ({"tool_response": {"exit_code": 2**63}}, 2**63),
+            ({"tool_response": {"exit_code": 2**80}}, 2**80),
+            ({**failure, "error": "Exit\u00a0Code\u2003２٣"}, 23),
+            ({**failure, "error": "EXİT code １２"}, 12),
+            ({**failure, "error": "exit code ０ exit code 7"}, 1),
+            ({**failure, "error": f"exit code {2**80}"}, 2**80),
+            ({**failure, "error": "exit code 3", "tool_response": {"exit_code": -9}}, -9),
+            ({"tool_response": {"interrupted": True, "exit_code": 0}}, 130),
+        ]:
+            with self.subTest(expected=expected):
+                record_claude_post_tool({**base, **extra}, root=self.project, evidence=self.evidence)
+                rows = json.loads(observed_tests_path(self.evidence).read_text())["entries"]
+                self.assertEqual(rows[-1]["exit_code"], expected)
+                self.assertTrue(validate_observed_test_execution(self.evidence, self.project, "pytest passed"))
+
     def test_claude_real_bash_payloads_handle_interrupt_background_and_error(self) -> None:
         # Interrupted PostToolUse -> exit 130
         record_claude_post_tool(

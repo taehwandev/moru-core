@@ -1,7 +1,10 @@
-//! owner: ObservedTestPolicy; allowed imports: serde_json and Rust stdlib;
+//! owner: ObservedTestPolicy; allowed imports: serde_json, Rust stdlib and exit classification;
 //! forbidden imports: subprocess execution, network, project source mutation;
 //! callers/tests: agent_observed_tests (record_claude_post_tool, enforce_observed_test_execution), test_agent_observed_tests;
 //! verification: full POSIX shell tokenization, runner classification, Claude exit-code extraction, and observed-tests enforcement.
+
+#[path = "observed_test_exit.rs"]
+mod exit;
 
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -31,7 +34,7 @@ impl ObservedTestPolicy {
         let cmd = root.get("tool_input").and_then(Value::as_object)
             .and_then(|ti| ti.get("command")).and_then(Value::as_str)?.trim();
         if cmd.is_empty() { return Some(json!({ "record": false })); }
-        let exit_code = Self::claude_exit_code(root);
+        let exit_code = exit::claude_exit_code(root)?;
         let is_test = Self::is_test_command(cmd);
         let truncated: String = cmd.chars().take(500).collect();
         Some(json!({
@@ -129,50 +132,6 @@ impl ObservedTestPolicy {
         let text = evidence.to_lowercase();
         if text.contains("not applicable") { return true; }
         SKIP_PHRASES.iter().any(|p| text.contains(p)) && EXPLAINED_SKIP.iter().any(|p| text.contains(p))
-    }
-
-    fn claude_exit_code(root: &serde_json::Map<String, Value>) -> i64 {
-        if root.get("tool_input").and_then(Value::as_object).and_then(|ti| ti.get("run_in_background")) == Some(&Value::Bool(true)) { return 1; }
-        if root.get("is_interrupt") == Some(&Value::Bool(true)) { return 130; }
-        let resp = root.get("tool_response").and_then(Value::as_object);
-        if root.get("hook_event_name").and_then(Value::as_str) == Some("PostToolUseFailure") {
-            if let Some(code) = resp.and_then(|r| r.get("exit_code")).and_then(Value::as_i64).filter(|&c| c != 0) { return code; }
-            if let Some(err) = root.get("error").and_then(Value::as_str) {
-                if let Some(code) = Self::extract_exit_code(err).filter(|&c| c != 0) { return code; }
-            }
-            return 1;
-        }
-        if let Some(r) = resp {
-            if r.get("interrupted") == Some(&Value::Bool(true)) { return 130; }
-            if r.get("is_error") == Some(&Value::Bool(true)) { return 1; }
-            if let Some(code) = r.get("exit_code").and_then(Value::as_i64) { return code; }
-        }
-        0
-    }
-
-    fn extract_exit_code(err: &str) -> Option<i64> {
-        let low = err.to_ascii_lowercase();
-        let bytes = low.as_bytes();
-        let mut i = 0;
-        while i + 4 <= bytes.len() {
-            if &bytes[i..i + 4] == b"exit" {
-                let mut j = i + 4;
-                let s1 = j;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
-                if j > s1 && j + 4 <= bytes.len() && &bytes[j..j + 4] == b"code" {
-                    let mut k = j + 4;
-                    let s2 = k;
-                    while k < bytes.len() && bytes[k].is_ascii_whitespace() { k += 1; }
-                    if k > s2 {
-                        let d_start = k;
-                        while k < bytes.len() && bytes[k].is_ascii_digit() { k += 1; }
-                        if k > d_start { return low[d_start..k].parse::<i64>().ok(); }
-                    }
-                }
-            }
-            i += 1;
-        }
-        None
     }
 
     fn is_test_command(command: &str) -> bool {
