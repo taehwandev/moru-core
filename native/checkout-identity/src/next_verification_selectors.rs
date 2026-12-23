@@ -35,6 +35,30 @@ impl VerificationSelectors {
         }
     }
 
+    // Python limits the dotted selector in characters. A legal name can
+    // still be too wide for a module, package initializer or extension path.
+    pub(crate) fn named_selector_shape(
+        directory: &Path,
+        name: &str,
+        max_suffix: usize,
+    ) -> Option<bool> {
+        if name.chars().nth(MAX_SELECTOR_LENGTH).is_some() {
+            return Some(false);
+        }
+        if directory.as_os_str().len() + 1 + name.len() + "/__init__".len() + max_suffix >= 1024 {
+            return None;
+        }
+        for part in name.split('.') {
+            if part.len() > 240 || part.len() + max_suffix > 255 {
+                return None;
+            }
+            if !Self::supported_identifier(part)? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     pub(crate) fn supported_identifier(part: &str) -> Option<bool> {
         if part.is_empty() {
             return Some(false);

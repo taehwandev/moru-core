@@ -20,14 +20,11 @@ pub(crate) fn validate(payload: &Value) -> Option<Value> {
     {
         return None;
     }
+    let max_suffix = source.iter().chain(&others).map(|s| s.len()).max()?;
     let mut checked = HashSet::new();
     for name in names {
         let name = name.as_str()?;
-        if name.len() > 240
-            || !name
-                .split('.')
-                .all(|part| VerificationSelectors::supported_identifier(part) == Some(true))
-        {
+        if !VerificationSelectors::named_selector_shape(directory, name, max_suffix)? {
             return None;
         }
         let module = name.split('.').next()?;
@@ -103,6 +100,16 @@ fn named_unicode_selectors_still_require_one_plain_source() {
             "source_suffixes": [".py"], "other_suffixes": [".pyc"]
         }))
     };
+    let long = format!(
+        "test_검증.{}.{}.{}.{}",
+        "한".repeat(58),
+        "한".repeat(57),
+        "한".repeat(57),
+        "한".repeat(57)
+    );
+    assert_eq!(long.chars().count(), 240);
+    assert_eq!(check(&long), Some(json!({"valid":true})));
+    assert!(check(&format!("{long}가")).is_none());
     let name = "test_검증.사례.test_한글2";
     assert_eq!(check(name), Some(json!({"valid":true})));
     assert_eq!(check("test_검증.é"), Some(json!({"valid":true})));

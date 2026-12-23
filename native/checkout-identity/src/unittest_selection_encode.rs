@@ -30,31 +30,23 @@ pub(super) fn encode(payload: &Value) -> Option<Value> {
         return Some(json!({"error": "select 1 to 64 named tests"}));
     }
     let root = fs::canonicalize(directory).ok()?;
+    let max_suffix = source_suffixes
+        .iter()
+        .chain(&other_suffixes)
+        .map(|s| s.len())
+        .max()?;
+    // Validate and resolve each name before inspecting the next, as Python
+    // reports the first failure in input order. Share only prefix metadata.
+    let mut checked = HashMap::new();
     let mut names = Vec::with_capacity(names_arr.len());
     for item in names_arr {
         let Some(name) = item.as_str() else {
             return Some(json!({"error": "test selectors must be dotted Python identifiers"}));
         };
-        // Python caps characters, not UTF-8 bytes. Leave unusually wide
-        // names to its filesystem checks rather than rejecting them here.
-        if name.len() > 240 && !name.is_ascii() {
-            return None;
-        }
-        if name.len() > 240 {
+        if !VerificationSelectors::named_selector_shape(directory, name, max_suffix)? {
             return Some(json!({"error": "test selectors must be dotted Python identifiers"}));
         }
-        for part in name.split('.') {
-            if !VerificationSelectors::supported_identifier(part)? {
-                return Some(json!({"error": "test selectors must be dotted Python identifiers"}));
-            }
-        }
         names.push(name);
-    }
-
-    // Only share decisions within this directory and suffix snapshot. Borrow
-    // dotted prefixes so repeated long directory names are not duplicated.
-    let mut checked = HashMap::new();
-    for &name in &names {
         let mut start = 0;
         let mut found = false;
         let mut candidate = directory.to_path_buf();
@@ -196,6 +188,30 @@ mod tests {
             json!({"encoded": "@selectors:[\"ns.test_case\"]"})
         );
         assert!(req(json!(["ns.test_case.A.one", "ns.test_case.A.two"]))["encoded"].is_string());
+        let long = format!(
+            "ns.test_case.{}.{}.{}.{}",
+            "한".repeat(56),
+            "한".repeat(56),
+            "한".repeat(56),
+            "한".repeat(56)
+        );
+        assert_eq!(long.chars().count(), 240);
+        let encoded = req(json!([long, "ns.test_case", long]));
+        let text = encoded["encoded"].as_str().unwrap();
+        assert!(text.is_ascii());
+        assert_eq!(
+            serde_json::from_str::<Value>(text.strip_prefix(PREFIX).unwrap()).unwrap(),
+            json!([long, "ns.test_case"])
+        );
+        let too_long = format!("{long}가");
+        assert_eq!(
+            req(json!([too_long]))["error"],
+            "test selectors must be dotted Python identifiers"
+        );
+        assert_eq!(
+            req(json!(["missing", too_long]))["error"],
+            "test selector must resolve inside the selected test directory"
+        );
         let name = "ns.test_case.사례.test_한글";
         assert_eq!(
             req(json!([name, "ns.test_case", name]))["encoded"],
