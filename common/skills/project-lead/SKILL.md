@@ -252,6 +252,19 @@ its sub run sessions stay open until they have been idle for an extended period.
   ```text
   $CLI inbox-done --id <REQUEST_ID> --record-only --summary "<what changed and how it was verified>"
   ```
+  - When reporting screenshots or checks, append `--proof-file - <<'JSON'`
+    to that command, then supply one JSON object and end with `JSON` on its own line.
+    Keep the summary in `--summary`. Outside the restricted leader session,
+    `--proof-file <file>` also accepts a UTF-8 file.
+    ```json
+    {"version":1,"pairs":[{"label":"Home","before":null,"after":".moru/home.png"}],"checks":[{"name":"Phone","result":"skipped","detail":"No device"}],"recommendation":"Check on device"}
+    ```
+    Use up to 6 pairs and 12 checks, with at most 300 characters per string.
+    Use regular PNG, JPG, JPEG or WebP files under the project's `.moru` or
+    this request's sub-run checkout (absolute or project-relative, no links or
+    `..`). Use `null` for a missing before image. Never claim `passed` without
+    verification. Use `failed` or `skipped` as appropriate. Omit optional
+    `detail` and `recommendation` when unnecessary. HQ computes `status`.
   - Use `--record-only` for every lead close, including direct answers and
     failures. This writes the request result and checkout status in the receipt.
     Checkouts marked `pending retirement` remain on disk for HQ to recheck

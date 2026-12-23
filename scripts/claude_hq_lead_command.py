@@ -265,6 +265,18 @@ def hq_lead_effect(command: str, *, cwd: Path | None = None) -> tuple[str, Path]
     if action in _CONTROL_ACTIONS:
         kind = _control_effect(action, args, fed=fed)
     else:
+        if fed and action == "inbox-done":
+            # Only literal stdin proof. Keep the receipt grammar and record-only check intact.
+            if "--proof-file=-" in args:
+                args.remove("--proof-file=-")
+            elif "--proof-file" in args:
+                index = args.index("--proof-file")
+                if args[index + 1:index + 2] != ["-"]:
+                    return None
+                del args[index:index + 2]
+            else:
+                return None
+            fed = False
         kind = None if fed else _effect(action, args)
     if kind and (root := _leader_root(project, cwd)) is not None:
         return kind, root

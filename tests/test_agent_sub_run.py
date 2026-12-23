@@ -1052,6 +1052,71 @@ class SubRunTests(unittest.TestCase):
         self.assertIn("answer", error.getvalue())
         self.assertFalse((inbox / "leadreq-h.done.json").exists())
 
+    def test_proof_file_binds_worktree_and_ignores_status(self):
+        inbox = self.inbox_item()
+        work = self.project / ".moru/worktrees/hq-subreq-a"
+        work.mkdir(parents=True)
+        (work / "new.webp").touch()
+        (self.project / ".moru/old.jpg").touch()
+        self.write_json("sub-requests/subreq-a.processed.json",
+                        {"runId": "hqrun-a", "inboxId": "leadreq-h", "workDir": str(work)})
+        self.write_json("runs/hqrun-a/status.json", {"runId": "hqrun-a", "state": "done", "closeout": "finished"})
+        pair = {"label": "Home", "before": ".moru/old.jpg", "after": str(work / "new.webp")}
+        proof = {"version": 1, "pairs": [pair] * 6, "recommendation": "가" * 300,
+                 "checks": [{"name": "UI", "result": r, "detail": "device"}
+                            for r in ("passed", "failed", "skipped")] * 4}
+        source = self.project / "proof.json"
+        source.write_text(json.dumps(dict(proof, status="passed")))
+        with redirect_stderr(io.StringIO()) as error, redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "inbox-done", "--id", "leadreq-h",
+                                          "--record-only", "--summary", "verified", "--proof-file", str(source)]))
+        self.assertIn("status ignored", error.getvalue())
+        self.assertEqual(proof, json.loads((inbox / "leadreq-h.done.json").read_text())["proof"])
+
+    def test_invalid_proof_keeps_request_open(self):
+        inbox = self.inbox_item()
+        args = ["--project", str(self.project), "inbox-done", "--id", "leadreq-h", "--state", "failed",
+                "--record-only", "--proof-file", "-"]
+        root = self.project / ".moru"
+        (root / "ok.jpeg").touch()
+        (root / "dir.png").mkdir()
+        (root / "linked.png").symlink_to(root / "ok.jpeg")
+        (root / "alias").symlink_to(root)
+        os.link(root / "ok.jpeg", root / "hard.jpeg")
+        (root / "ok.png").touch()
+        (self.project / "outside.png").touch()
+        (root / "worktrees/other").mkdir(parents=True)
+        (root / "worktrees/other/x.png").touch()
+        pair = {"label": "Home", "before": None, "after": ".moru/ok.png"}
+        valid = {"version": 1, "pairs": [pair], "checks": []}
+        cases = [
+            ("{", "JSON"), ([], "version"), (dict(valid, version=True), "version"),
+            (dict(valid, pairs=None), "pairs"), (dict(valid, checks={}), "checks"),
+            (dict(valid, pairs=[pair] * 7), "6"), (dict(valid, checks=[{}] * 13), "12"),
+            (dict(valid, recommendation="x" * 301), "recommendation"), (dict(valid, extra=1), "unexpected"),
+            (dict(valid, pairs=[{"label": "x"}]), "before"), (dict(valid, pairs=[None]), "object"),
+            (dict(valid, pairs=[dict(pair, before=".moru/missing.png")]), "before"),
+            (dict(valid, checks=[{"name": "x", "result": "ok"}]), "result"),
+            (dict(valid, checks=[{"name": "x", "result": "failed", "detail": 0}]), "detail"),
+        ]
+        for path, reason in [(None, "after"), ("outside.png", "under"), (".moru/../outside.png", ".."),
+                             (".moru/a.gif", ".webp"), (".moru/dir.png", "regular"), (".moru/no.png", "regular"),
+                             (".moru/linked.png", "symbolic"), (".moru/alias/ok.png", "symbolic"),
+                             (".moru/hard.jpeg", "hard links"), (".moru/worktrees/other/x.png", "worktree")]:
+            cases.append((dict(valid, pairs=[dict(pair, after=path)]), reason))
+        for data, reason in cases:
+            with self.subTest(data=data), patch("sys.stdin", io.StringIO(data if isinstance(data, str)
+                                                                         else json.dumps(data))), redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(1, sub.main(args))
+                self.assertIn(reason, error.getvalue())
+                self.assertFalse((inbox / "leadreq-h.done.json").exists())
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(1, sub.main(args + ["--summary-file", "-"]))
+            self.assertIn("--summary", error.getvalue())
+        with patch("sys.stdin", io.StringIO(json.dumps(valid))), redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(args))
+        self.assertEqual(valid, json.loads((inbox / "leadreq-h.done.json").read_text())["proof"])
+
     def test_cli_preserves_original_receipt_on_repeated_close(self):
         inbox = self.inbox_item()
         args = ["--project", str(self.project), "inbox-done", "--id", "leadreq-h"]
@@ -1059,6 +1124,7 @@ class SubRunTests(unittest.TestCase):
             self.assertEqual(0, sub.main(args + ["--direct", "original answer"]))
         receipt = inbox / "leadreq-h.done.json"
         original = receipt.read_bytes()
+        self.assertNotIn("proof", json.loads(original))
         with redirect_stderr(io.StringIO()) as error:
             self.assertEqual(1, sub.main(args + ["--state", "failed", "--summary", "replacement"]))
         self.assertIn("already closed", error.getvalue())

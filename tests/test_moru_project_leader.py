@@ -147,6 +147,7 @@ class ProjectLeaderRuleTests(unittest.TestCase):
         cli = SUB_RUN.format(project=self.project)
         bases = (
             f"{cli} intake --request-file -",
+            f"{cli} inbox-done --id leadreq-1 --record-only --summary done --proof-file -",
             f"{cli} inbox-done leadreq-1 --summary-file -",
             f"{cli} inbox-done leadreq-1 --summary-file=-",
             f"{cli} report --for leadreq-1 --session s1 --summary-file -",

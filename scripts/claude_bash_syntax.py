@@ -627,6 +627,8 @@ def _is_passive_heredoc_header(header: str) -> bool:
         return is_trusted_moru_script(Path(cmd[1]).expanduser(), "agent_sub_run.py") and any(
             cmd[i] in {"--brief-file=-", "--request-file=-", "--summary-file=-"}
             or cmd[i:i + 2] in (["--brief-file", "-"], ["--request-file", "-"], ["--summary-file", "-"])
+            or ("inbox-done" in cmd and "--record-only" in cmd
+                and (cmd[i] == "--proof-file=-" or cmd[i:i + 2] == ["--proof-file", "-"]))
             for i in range(2, len(cmd))
         )
     if prog == "moru-hook" or (prog.startswith("python") and len(cmd) >= 3 and Path(cmd[1]).name == "agent-hook.py"):

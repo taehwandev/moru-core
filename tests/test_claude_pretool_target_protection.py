@@ -401,7 +401,21 @@ class TargetProtectionTests(unittest.TestCase):
         self.assertIn("--keep-checkout", invalid.stderr)
         self.assertFalse(receipt.exists())
 
-        result = json.loads(invoke(close, 0))
+        proof = {"version": 1, "pairs": [], "checks": [{"name": "Phone", "result": "skipped"}]}
+        feed = "printf '%s' '" + json.dumps(proof) + "' | "
+        command = feed + close + " --proof-file -"
+        self.assertEqual("allow", verdict(command))
+        self.assertEqual("allow", verdict(close + " --proof-file - <<'JSON'\n" + json.dumps(proof) + "\nJSON"))
+        for denied in (command.replace("--record-only", ""), command + " --keep-checkout x",
+                       feed + close, feed + close + " --proof-file /tmp/x", "cat file | " + close + " --proof-file -",
+                       command + " && touch x", command + " --proof-file -"):
+            self.assertIsNone(gate.hq_lead_effect(denied), denied)
+            self.assertIn(verdict(denied), {"deny", "defer"}, denied)
+        proc = subprocess.run(shlex.split(close + " --proof-file -"), input=json.dumps(proof), cwd=ticket,
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual(proof, json.loads(receipt.read_bytes())["proof"])
+        result = json.loads(proc.stdout)
         original = receipt.read_bytes()
         self.assertEqual("done", result["state"])
         self.assertEqual("verified; complete", json.loads(original)["summary"])

@@ -1350,7 +1350,7 @@ def _closeout_checkouts(project: Path, runs: list[str], reasons: dict[str, str])
 def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
                     accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
-                    record_only: bool = False) -> dict[str, Any]:
+                    record_only: bool = False, proof_file: str | None = None) -> dict[str, Any]:
     """Close one lead inbox request with its outcome for Moru Control to relay.
 
     A lead directs; it does not do the work itself. A request closes as done only when its work went to a sub run (see
@@ -1424,6 +1424,18 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if len(summary) > MAX_SUMMARY_CHARS:
         summary = summary[:MAX_SUMMARY_CHARS - 1] + "\u2026"
     record: dict[str, Any] = {"schema": 1, "id": item_id, "state": state, "summary": summary, "doneAt": _now()}
+    if proof_file is not None:
+        from agent_inbox_proof import read_proof
+        linked = {run for chain, _ in runs.values() for run in chain}
+        workdirs = set()
+        for path in _processed_requests(_hq(project) / "sub-requests"):
+            receipt = _read(path) or {}
+            if receipt.get("inboxId") == item_id and receipt.get("runId") in linked and receipt.get("workDir"):
+                work = Path(receipt["workDir"])
+                target = Path(receipt.get("targetRepo") or project)
+                if work.is_absolute() and work.parent == target / ".moru" / "worktrees":
+                    workdirs.add(work)
+        record["proof"] = read_proof(proof_file, project, workdirs)
     if runs or sessions or projects:
         delegation_record: dict[str, Any] = {"runs": list(runs), "sessions": sessions}
         if projects:
@@ -1652,6 +1664,7 @@ def _build_parser() -> argparse.ArgumentParser:
     summary = done.add_mutually_exclusive_group()
     summary.add_argument("--summary", help="what was done (up to 4000 characters)")
     summary.add_argument("--summary-file", help="summary file, or - for stdin")
+    done.add_argument("--proof-file", help="version 1 proof JSON file, or - for stdin")
     done.add_argument("--state", choices=DONE_STATES, default="done")
     done.add_argument("--handed-to", action="append", default=[], metavar="SESSION_ID",
                       help="another session with a recorded handoff for this request (repeatable)")
@@ -1798,13 +1811,15 @@ def main(argv: list[str] | None = None) -> int:
             elif not args.full:
                 result = inbox_rows(result)
         else:
+            if args.summary_file == args.proof_file == "-":
+                raise ValueError("use --summary when --proof-file reads stdin")
             if args.summary_file:
                 text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
             else:
                 text = args.summary or ""
             result = mark_inbox_done(project, args.id, summary=text, state=args.state,
                                      handed_to=tuple(args.handed_to), direct=args.direct,
-                                     accept_unfinished=args.accept_unfinished,
+                                     accept_unfinished=args.accept_unfinished, proof_file=args.proof_file,
                                      keep_checkouts=tuple(args.keep_checkout), record_only=args.record_only)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
