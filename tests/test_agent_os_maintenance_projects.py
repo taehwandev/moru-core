@@ -151,6 +151,40 @@ class MaintenanceProjectTests(unittest.TestCase):
             checkouts,
         )
 
+    def test_repeated_roots_keep_explicit_linked_checkout_children(self) -> None:
+        parent = ProjectFixture(self.base / "parent").root
+        alias = self.base / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+        linked = ProjectFixture(parent / ".moru/worktrees/first").root
+        nested = ProjectFixture(linked / ".moru/worktrees/second").root
+        found = ProjectFixture(parent / "child").root
+        self._register(parent, alias, parent, linked)
+        before = _snapshot(self.base)
+        observed = managed_projects(self.moru_root, projects_registry=self.registry_file,
+                                    search_roots=[parent, parent, alias])
+        self.assertEqual([self.moru_root, parent, linked, nested, found], observed)
+        self.assertEqual(before, _snapshot(self.base))
+
+    def test_native_duplicate_scans_do_not_exhaust_the_entry_budget(self) -> None:
+        native_home = self.base / "native"
+        native_home.mkdir()
+        prepare(native_home)
+        parent = ProjectFixture(self.base / "parent").root
+        linked = ProjectFixture(parent / ".moru/worktrees/first").root
+        nested = ProjectFixture(linked / ".moru/worktrees/second").root
+        for index in range(64):
+            (parent / f"plain-{index}").mkdir()
+        self._register(parent, linked)
+        before = _snapshot(self.base)
+        with patch.dict(os.environ, environment(native_home), clear=True), patch.object(
+            agent_os_maintenance, "_managed_projects_reference",
+            side_effect=AssertionError("duplicate scans exhausted the native budget"),
+        ):
+            observed = managed_projects(self.moru_root, projects_registry=self.registry_file,
+                                        search_roots=[parent] * 64)
+        self.assertEqual([self.moru_root, parent, linked, nested], observed)
+        self.assertEqual(before, _snapshot(self.base))
+
     def test_native_targets_preserve_root_admission_order_and_deduplication(self) -> None:
         native_home = self.base / "native"
         native_home.mkdir()
