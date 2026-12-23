@@ -470,11 +470,9 @@ def _emit(decision: "dict | None") -> int:
     _PENDING_NOTES.clear()
     if decision is None and _PENDING_BUILD:
         decision = _PENDING_BUILD.copy()
-    elif decision and decision.get("permissionDecision") == "ask" and "updatedInput" in _PENDING_BUILD:
-        decision = {**decision, "updatedInput": _PENDING_BUILD["updatedInput"]}
     _PENDING_BUILD.clear()
     if decision is not None:
-        if notes and decision.get("permissionDecisionReason"):
+        if notes and decision.get("permissionDecisionReason") and "\n" not in decision["permissionDecisionReason"]:
             decision = {**decision, "permissionDecisionReason":
                         f"{decision['permissionDecisionReason']} {notes}"}
             notes = ""
@@ -3170,7 +3168,7 @@ def decide(payload: dict) -> int:
             try:
                 from agent_build_guard import replacement
 
-                # All permission checks see the original. Only a deferral can be rewritten.
+                # All permission checks see the original. Only a deferral gets a build denial.
                 _PENDING_BUILD.update(replacement(payload, bash_command(payload), runtime_name()) or {})
             except Exception as error:
                 _gate_internal_error(error, "build guard unavailable, continuing other checks")

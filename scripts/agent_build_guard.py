@@ -100,16 +100,22 @@ def shell_kind(text, depth=0):
 
 
 def replacement(payload, text, runtime):
-    if os.getenv("MORU_SHELL_RUN_DIR") or not shell_kind(text):
+    # A hook rewrite can grant permission or change which allowlist matches.
+    # Require a separate tool call even when the runtime appears unattended.
+    kind = None if os.getenv("MORU_SHELL_RUN_DIR") else shell_kind(text)
+    if not kind:
         return None
     original = payload["tool_input"]
     shell = os.environ.get("SHELL", "")
     if shell not in {"/bin/sh", "/bin/bash", "/bin/zsh"}:
         shell = "/bin/sh"
-    command = shlex.join(["python3", str(_HELPER), "run", "--passthrough", "--name", "check",
+    if kind == "single":
+        action = ["run", "--passthrough"]
+        hint = "Submit separately for approval (no queue):"
+    else:
+        action = ["start"]
+        hint = ("Submit once for approval in the background. Check status.json and output.log "
+                "in the printed directory before retrying:")
+    command = shlex.join(["python3", str(_HELPER), *action, "--name", "check",
                           "--", shell, "-c", original["command"]])
-    if runtime == "codex":
-        return {"permissionDecision": "allow", "updatedInput": {"command": command}}
-    if runtime in {"claude", "antigravity"}:
-        return {"updatedInput": {**original, "command": command}}
-    return {"permissionDecision": "deny", "permissionDecisionReason": "Run through Moru:\n" + command}
+    return {"permissionDecision": "deny", "permissionDecisionReason": hint + "\n" + command}

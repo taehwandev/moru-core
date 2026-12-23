@@ -45,6 +45,10 @@ def heavy(command):
         return False
     tool = Path(command[0]).name
     args = command[1:]
+    if tool.lower() in {"unity", "unity.exe"}:
+        return any(arg.lower() == "-batchmode" for arg in args)
+    if tool.lower() in {"il2cpp", "il2cpp.exe"}:
+        return args not in ([], ["--help"], ["--version"])
     if tool == "env":
         return heavy(next((args[i:] for i, arg in enumerate(args)
                            if "=" not in arg and not arg.startswith("-")), []))

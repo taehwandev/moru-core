@@ -30,20 +30,45 @@ class BuildGuardTests(unittest.TestCase):
                 self.assertEqual(command, original.call_args.args[0]["tool_input"]["command"])
             return json.loads(out.getvalue() or "{}").get("hookSpecificOutput", {})
 
+    def retry(self, command, runtime="claude"):
+        answer = self.answer(command, runtime)
+        self.assertEqual("deny", answer.get("permissionDecision"))
+        self.assertNotIn("updatedInput", answer)
+        return answer["permissionDecisionReason"].split("\n", 1)[1]
+
     def test_runtime(self):
-        for runtime in ("claude", "codex"):
-            answer = self.answer(INCIDENT, runtime)
-            self.assertEqual("allow" if runtime == "codex" else None, answer.get("permissionDecision"))
-            updated = answer["updatedInput"]
-            if runtime == "claude":
-                self.assertEqual(9000, updated["timeout"])
-            self.assertEqual(INCIDENT, shlex.split(updated["command"])[-1])
-            self.assertFalse(self.answer(updated["command"], runtime))
+        command = "node --test a.ts; echo requires-approval"
+        for runtime in ("codex", "claude"):
+            with self.subTest(runtime=runtime):
+                retry = self.retry(command, runtime)
+                self.assertEqual(command, shlex.split(retry)[-1])
+                self.assertFalse(self.answer(retry, runtime))
+
+    def test_agy_no_overwrite(self):
         with patch.object(agy, "record_process_session"), patch.dict(os.environ, MORU_SHELL_RUN_DIR=""):
             result = agy.pre_tool({"toolCall": {"name": "run_command", "args": {"CommandLine": INCIDENT}},
                                    "workspacePaths": [tempfile.gettempdir()]})
-        self.assertEqual("allow", result["decision"])
-        self.assertEqual(INCIDENT, shlex.split(result["overwrite"]["CommandLine"])[-1])
+        self.assertEqual("deny", result["decision"])
+        self.assertNotIn("overwrite", result)
+
+    def test_queue_outlives_tool_timeout(self):
+        answer = self.answer(INCIDENT, "grok")
+        reason = answer["permissionDecisionReason"]
+        self.assertIn("status.json", reason)
+        self.assertIn("output.log", reason)
+        self.assertEqual("start", shlex.split(self.retry(INCIDENT))[2])
+        self.assertEqual("run", shlex.split(self.retry("node --test a.ts"))[2])
+
+    def test_unity(self):
+        from agent_build_guard import shell_kind
+        from agent_build_queue import lane
+        for cmd in ("'/Unity Hub/Unity.app/Contents/MacOS/Unity' -batchmode -quit -projectPath .",
+                    "Unity -batchMode -buildTarget Android -executeMethod Build.Android",
+                    "il2cpp --convert-to-cpp --platform=Android"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual("build", lane(shlex.split(cmd), False))
+                self.assertEqual("build", shell_kind(cmd))
+        self.assertIsNone(shell_kind("Unity -projectPath ."))
 
     def test_limits(self):
         from agent_build_guard import shell_kind
@@ -72,7 +97,7 @@ class BuildGuardTests(unittest.TestCase):
         for decision in ("deny", "ask"):
             actual = self.answer("swift build", decision={"permissionDecision": decision})
             self.assertEqual(decision, actual["permissionDecision"])
-            self.assertEqual(decision == "ask", "updatedInput" in actual)
+            self.assertNotIn("updatedInput", actual)
         fallback = self.answer("swift build", "grok")
         self.assertEqual("deny", fallback["permissionDecision"])
         self.assertEqual("swift build", shlex.split(fallback["permissionDecisionReason"].splitlines()[1])[-1])
@@ -84,7 +109,7 @@ class BuildGuardTests(unittest.TestCase):
     def test_incident_waits_before_launch(self):
         import agent_shell_run as runner
         from argparse import Namespace
-        command = shlex.split(self.answer(INCIDENT)["updatedInput"]["command"])
+        command = shlex.split(self.retry(INCIDENT))
         args = Namespace(command=command[command.index("--") + 1:])
         with tempfile.TemporaryDirectory() as home, patch.object(runner, "admission") as queue, \
                 patch.object(runner, "_launch") as launch, patch.object(runner.memory, "limit_bytes") as limit:
@@ -121,14 +146,14 @@ class BuildGuardTests(unittest.TestCase):
             self.assertIsNone(replacement({}, INCIDENT, "claude"))
         text = "python3 scripts/agent_shell_run.py run --name check -- swift build"
         self.assertFalse(self.answer(text))
-        self.assertIn("updatedInput", self.answer(text + "; next build"))
+        self.retry(text + "; next build")
 
     def test_single_foreground(self):
         with tempfile.TemporaryDirectory() as home:
             Path(home, "src").mkdir()
             Path(home, "src/a.js").write_text("console.log('passed-fixture')")
             command = "cd src && node --test a.js > log 2>&1 && echo ok; echo err >&2; exit 7"
-            wrapped = self.answer(command)["updatedInput"]["command"]
+            wrapped = self.retry(command)
             result = subprocess.run(shlex.split(wrapped), cwd=home, env=dict(os.environ, HOME=home),
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual((7, "ok\n", "err\n"), (result.returncode, result.stdout, result.stderr))

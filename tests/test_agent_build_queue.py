@@ -135,6 +135,11 @@ class QueueTests(unittest.TestCase):
         self.assertEqual("ready", holder.stdout.readline().strip())
         second, folder = self.start("b", ["sh", "build.sh", "/bin/sh", "-c", "echo ok; exit 17"], "--timeout", "3")
         self.assertIn("queue #1", second.stderr.readline())
+        interrupted, _ = self.start("interrupted", ["sh", "build.sh", "/usr/bin/false"])
+        self.assertIn("queue #2", interrupted.stderr.readline())
+        interrupted.terminate()
+        interrupted.wait(timeout=5)
+        # A dead waiter must not consume a position even after abrupt termination.
         third, _ = self.start("c", ["sh", "build.sh", "/usr/bin/true"])
         self.assertIn("queue #2", third.stderr.readline())
         check, _ = self.start("check", [sys.executable, "-c", "exit(9)"])
