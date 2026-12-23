@@ -1,8 +1,10 @@
 //! Owner: negation, failing/zero-run, and ratio matchers for finish test-gate validation.
-//! Allowed imports: std only.
+//! Allowed imports: std and PythonText.
 //! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
 //! Callers/tests: finish_test_gate_validator and finish_test_gate_results; test_finish_test_gate_native_callers.
 //! Verification: focused Python adapter tests and rustfmt --check.
+
+use crate::python_text::PythonText;
 
 const COUNT_ADJ: &str = "captured|sampled|exact|unit|integration|regression|smoke|e2e|visual|automated|manual|passing|passed|verified|total|changed|exported";
 const COUNT_UNIT: &str = "tests|test|cases|case|specs|spec|scenarios|scenario|checks|check|assertions|assertion|suites|suite|examples|example|frames|frame|stills|still|screenshots|screenshot|shots|shot|captures|capture|renders|render|clips|clip|animations|animation|pages|page|screens|screen|routes|route|views|view|endpoints|endpoint|files|file|modules|module|targets|target|findings|finding(s)|finding";
@@ -16,7 +18,7 @@ impl NegationMatcher {
         ZERO_ERR
     }
     pub(super) fn is_word(c: char) -> bool {
-        c.is_alphanumeric() || c == '_'
+        PythonText::word(c)
     }
     pub(super) fn is_path_ch(c: char) -> bool {
         Self::is_word(c) || matches!(c, '.' | '/' | '-')
@@ -25,7 +27,7 @@ impl NegationMatcher {
         c.is_ascii_digit() || matches!(c, '.' | '-')
     }
     pub(super) fn skip_ws(c: &[char], mut i: usize) -> usize {
-        while i < c.len() && c[i].is_whitespace() {
+        while i < c.len() && PythonText::whitespace(c[i]) {
             i += 1;
         }
         i
@@ -138,13 +140,16 @@ impl NegationMatcher {
                 let aws = Self::skip_ws(c, de);
                 let unit_after = aws > de && Self::match_adj_unit(c, aws);
                 let mut bs = i;
-                while bs > 0 && c[bs - 1].is_whitespace() {
+                while bs > 0 && PythonText::whitespace(c[bs - 1]) {
                     bs -= 1;
                 }
                 let unit_before = bs < i
                     && COUNT_UNIT.split('|').any(|u| {
                         let ul = u.chars().count();
-                        bs >= ul && Self::match_word(c, bs - ul, u) == Some(bs)
+                        // Only the left boundary is required before the ratio.
+                        bs >= ul
+                            && (bs == ul || !Self::is_word(c[bs - ul - 1]))
+                            && Self::match_lit(c, bs - ul, u) == Some(bs)
                     });
                 if unit_after || (unit_before && aws > de && Self::match_pass_word(c, aws)) {
                     if num == den && den > 0 {
@@ -183,7 +188,7 @@ impl NegationMatcher {
             || (0..c.len()).any(|i| {
                 Self::match_word(c, i, "skipped").is_some()
                     && !(i >= 2
-                        && c[i - 1].is_whitespace()
+                        && PythonText::whitespace(c[i - 1])
                         && c[i - 2] == '0'
                         && (i == 2 || !Self::is_word(c[i - 3])))
             })
@@ -231,7 +236,7 @@ impl NegationMatcher {
             if matches!(c.get(k), Some('건' | '개')) {
                 k = Self::skip_ws(c, k + 1);
             }
-            if c.get(k) == Some(&'의') && Self::skip_ws(c, k + 1) > k + 1 {
+            if c.get(k) == Some(&'의') {
                 k = Self::skip_ws(c, k + 1);
             }
             return en || Self::match_any_pipe(c, k, KO_FAIL, false).is_some();
@@ -291,5 +296,36 @@ impl NegationMatcher {
                         !(a > ze && Self::match_any_pipe(c, a, ZERO_ERR, true).is_some())
                     })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NegationMatcher as M;
+
+    #[test]
+    fn python_failure_boundaries() {
+        let failing = |text: &str| M::has_failing_or_zero(&text.chars().collect::<Vec<_>>());
+        for line in [
+            "1건의실패",
+            "2개의 오류",
+            "1의결함",
+            "1\u{1c}failed",
+            "exit\u{1f}1",
+        ] {
+            assert!(failing(line), "{line}");
+        }
+        for line in ["0건의실패", "-1건의실패", "v1의오류", "exit 0"] {
+            assert!(!failing(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn ratio_unit_before_requires_only_a_left_word_boundary() {
+        let ratio = |text: &str| M::ratio_verdict(&text.chars().collect::<Vec<_>>());
+        assert_eq!(ratio("finding(s) 1/2 passed"), (false, true));
+        assert_eq!(ratio("finding(s)\u{1c}2/2 passed"), (true, false));
+        assert_eq!(ratio("xfinding(s) 1/2 passed"), (false, false));
+        assert_eq!(ratio("finding(s) 1/2 seconds"), (false, false));
     }
 }
