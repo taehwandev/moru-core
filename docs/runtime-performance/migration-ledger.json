@@ -965,9 +965,9 @@
       "id": "scripts/grok_hook_adapter.py",
       "inventory_id": 67,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "grok-hook; direct Python hook",
-      "remaining": "Port hook event translation and shared gate invocation and verdict mapping, preserving advisory and strict modes and the existing lifecycle boundary.",
+      "remaining": "Rust handles guarded observe-only Grok Stop events. Python retains normal turn checks, quota tracking, other events, fallback, and advisory and strict verdicts. Verify native replay and installed behavior.",
       "verification": {}
     },
     {
@@ -1084,9 +1084,9 @@
       "id": "scripts/agent_exhaustive_record.py",
       "inventory_id": 80,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Record per-item outcomes in the exhaustive manifest for finish verification.",
+      "remaining": "Rust selects bounded remaining manifest entries in source order. Python verifies the ordered prefix and retains explicit choices, state transitions, error handling and writes. Verify installed CLI parity.",
       "verification": {}
     },
     {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -173,6 +174,25 @@ class GuidanceQueueTests(HomeCase):
 
 
 class StopTests(HomeCase):
+    def test_auto_launcher_routes_only_exact_grok_stop_to_native(self):
+        from support.native_launcher_install import native_launcher_header
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp) / "moru-hook"
+            entry.write_text(native_launcher_header())
+            entry.chmod(0o755)
+            for name in ("moru-hook-native", "python3"):
+                stub = entry.with_name(name)
+                stub.write_text(f'#!/bin/sh\necho "{name} $2 $3"\n')
+                stub.chmod(0o755)
+            for args, backend in ((["stop"], "moru-hook-native"), (["stop-failure"], "python3"),
+                                  (["pre-tool"], "python3"), (["user-prompt-submit"], "python3"),
+                                  (["stop", "extra"], "python3"), ([], "python3")):
+                with self.subTest(args=args):
+                    done = subprocess.run([str(entry), "grok-hook", *args], env={"PATH": tmp},
+                                          text=True, capture_output=True, check=True, timeout=5)
+                    self.assertEqual(f"{backend} grok-hook {args[0] if args else ''}\n", done.stdout)
+
     def test_block_becomes_grok_block_on_a_genuine_turn_end(self):
         captured = []
 
@@ -188,11 +208,14 @@ class StopTests(HomeCase):
         self.assertEqual({"MORU_STOP_RUNTIME": "grok"}, env)
 
     def test_session_end_subagent_and_background_stops_are_not_gated(self):
-        with patch.object(adapter, "run_script", side_effect=AssertionError("must not gate")):
+        with patch.object(adapter, "run_script", side_effect=AssertionError("must not gate")), \
+                patch.object(adapter, "clear_rate_limit") as clear:
             self.assertEqual({}, adapter.stop(stop_payload("shutdown")))
             self.assertEqual({}, adapter.stop(stop_payload("channel_closed")))
             self.assertEqual({}, adapter.stop(stop_payload(subagentType="explore")))
+            clear.assert_not_called()
             self.assertEqual({}, adapter.stop(stop_payload(backgroundTasks=[{"id": "t", "type": "shell"}])))
+            clear.assert_called_once()
 
     def test_main_fails_open_per_event(self):
         for event, expected in (("pre-tool", {}), ("stop", {}), ("user-prompt-submit", {})):

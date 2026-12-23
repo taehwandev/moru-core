@@ -237,6 +237,38 @@ class NativeDocTranscriptTests(unittest.TestCase):
             self.assertIsNone(agy_delivery_stdout("a" * (128 * 1024 + 1)))
             self.assertIsNone(agy_delivery_stdout("\ud800"))
 
+    def test_grok_observe_only_stops_preserve_turn_and_quota_replay(self):
+        def invoke(raw, *args, **overrides):
+            return result(subprocess.run(
+                [str(self.entry), "grok-hook", *(args or ("stop",))], input=raw, cwd=self.project,
+                env={**self.env, **overrides}, capture_output=True, timeout=8,
+            ))
+
+        shutdown = b'{"hookEventName":"stop","hook_event_name":"Stop","reason":"shutdown"}'
+        boundary = shutdown.ljust(128 * 1024)
+        for raw in (shutdown, boundary, b'{"reason":"channel_closed"}', b'{"subagentType":"worker"}',
+                    b'{"reason":"end_turn","subagentType":"explore"}'):
+            self.assertEqual((0, b"{}\n", b""), invoke(raw))
+
+        python = self.empty / "python3"
+        python.write_text("#!/bin/sh\nexec /bin/cat\n")
+        python.chmod(0o755)
+        for raw in (
+            b'{}', b'{"reason":"end_turn"}', b'{"reason":"end_turn","backgroundTasks":[{}]}',
+            b'{"reason":"shutdown","reason":"end_turn"}', b'{"reason":"other"}',
+            b'{"subagentType":""}', b'{"subagentType":true}', b'{"subagent_type":"worker"}',
+            b'{"error":"rate_limit","reason":"shutdown"}', b'{"reason":"rate_limit"}',
+            shutdown.replace(b'"Stop"', b'"StopFailure"'), shutdown.replace(b'"stop"', b'"stop_failure"'),
+            shutdown[:-1], shutdown + b"\xff", boundary + b" ", shutdown[:-1] + b',"n":' + b"9" * 641 + b"}",
+        ):
+            with self.subTest(prefix=raw[:100], size=len(raw)):
+                self.assertEqual((0, raw, b""), invoke(raw))
+        for args in (("stop-failure",), ("pre-tool",), ("stop", "extra")):
+            self.assertEqual((0, shutdown, b""), invoke(shutdown, *args, MORU_LAUNCHER_BACKEND="rust"))
+        for env in ({"MORU_HOME": str(self.project)}, {"PYTHONIOENCODING": "latin-1"},
+                    {"MORU_LAUNCHER_BACKEND": "python"}):
+            self.assertEqual((0, shutdown, b""), invoke(shutdown, **env))
+
     def test_muse_known_reads_keep_approval_and_other_inputs_replay_exactly(self):
         def invoke(raw, **overrides):
             return result(subprocess.run(
