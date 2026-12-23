@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -98,7 +99,7 @@ def is_bg_run(run_id: str, environ: dict[str, str] | None = None) -> bool:
 def _spawn_runner(run_id: str, environ: dict[str, str] | None = None) -> None:
     env = dict(os.environ if environ is None else environ)
     env["MORU_LAB_WORKER_HOME"] = str(worker_home(env))
-    subprocess.Popen(
+    runner = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), run_id],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -106,6 +107,12 @@ def _spawn_runner(run_id: str, environ: dict[str, str] | None = None) -> None:
         start_new_session=True,
         env=env,
     )
+    # Keep the handle alive and reap this child without delaying CLI exit.
+    try:
+        threading.Thread(target=runner.wait, name="moru-bg-reaper", daemon=True).start()
+    except RuntimeError:
+        # The detached runner is already live. A failed launch report could start it twice.
+        pass
 
 
 def start(

@@ -10,7 +10,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -630,6 +632,43 @@ class LabWorkerTests(unittest.TestCase):
             self.assertEqual(before, (status.read_bytes(), final.read_bytes()))
             self.assertFalse(self.state.exists())
 
+    def test_background_runner_reaps_without_blocking_the_caller(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        threads = []
+
+        def wait():
+            threads.append(threading.current_thread())
+            started.set()
+            release.wait(5)
+            return 0
+
+        with patch.object(worker.bg_worker.subprocess, "Popen") as spawn:
+            spawn.return_value.wait.side_effect = wait
+            try:
+                worker.bg_worker._spawn_runner("bgw-abcdef012345", self.env)
+                self.assertTrue(started.wait(3))
+                self.assertIsNot(threads[0], threading.current_thread())
+                self.assertTrue(threads[0].daemon)
+                self.assertTrue(threads[0].is_alive())
+                self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            finally:
+                release.set()
+                for thread in threads:
+                    if thread is not threading.current_thread():
+                        thread.join(3)
+            self.assertFalse(threads[0].is_alive())
+            spawn.return_value.wait.assert_called_once_with()
+
+    def test_background_runner_reaper_failure_does_not_retry_or_fail_launch(self) -> None:
+        with patch.object(worker.bg_worker.subprocess, "Popen") as spawn, \
+                patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")) as start:
+            run = worker.bg_worker.start("claude", "inspect", environ=dict(os.environ))
+            self.assertTrue(run.startswith("bgw-"))
+            start.assert_called_once_with()
+            spawn.assert_called_once()
+            spawn.return_value.wait.assert_not_called()
+
     def test_background_worker_default_start_status_wait_send_resume_and_open(self) -> None:
         root = Path(self.tmp.name)
         work_dir = root / "work"
@@ -664,9 +703,11 @@ class LabWorkerTests(unittest.TestCase):
 
         # Default `start` (no --visible) runs in tracked background mode without calling moru-ade.
         out = io.StringIO()
-        with redirect_stdout(out):
+        with redirect_stdout(out), warnings.catch_warnings(record=True) as observed:
+            warnings.simplefilter("always", ResourceWarning)
             code = worker.main(["start", "--runtime", "claude", "--folder", str(work_dir), "--prompt-file", str(prompt1)],
                                environ=env)
+        self.assertFalse([w.message for w in observed if isinstance(w.source, subprocess.Popen)])
         self.assertEqual(code, 0)
         started = json.loads(out.getvalue())
         self.assertEqual(started["mode"], "background")
@@ -694,8 +735,10 @@ class LabWorkerTests(unittest.TestCase):
 
         # `send` to a finished background worker resumes the same conversationId.
         out = io.StringIO()
-        with redirect_stdout(out):
+        with redirect_stdout(out), warnings.catch_warnings(record=True) as observed:
+            warnings.simplefilter("always", ResourceWarning)
             code = worker.main(["send", "--run", run_id, "--prompt-file", str(prompt2)], environ=env)
+        self.assertFalse([w.message for w in observed if isinstance(w.source, subprocess.Popen)])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue()), {"runId": run_id, "sent": True, "mode": "background"})
 
