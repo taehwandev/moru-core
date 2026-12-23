@@ -447,6 +447,7 @@ _PENDING_CONTEXT: list[str] = []
 # What this call changed on the way to its verdict, appended to the verdict's
 # reason (or sent as context when there is none) so the change is not silent.
 _PENDING_NOTES: list[str] = []
+_PENDING_BUILD: dict = {}
 _EXCEPTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
@@ -467,6 +468,11 @@ def _emit(decision: "dict | None") -> int:
     output: dict = {}
     notes = " ".join(_PENDING_NOTES)
     _PENDING_NOTES.clear()
+    if decision is None and _PENDING_BUILD:
+        decision = _PENDING_BUILD.copy()
+    elif decision and decision.get("permissionDecision") == "ask" and "updatedInput" in _PENDING_BUILD:
+        decision = {**decision, "updatedInput": _PENDING_BUILD["updatedInput"]}
+    _PENDING_BUILD.clear()
     if decision is not None:
         if notes and decision.get("permissionDecisionReason"):
             decision = {**decision, "permissionDecisionReason":
@@ -3144,6 +3150,7 @@ def decide(payload: dict) -> int:
     """
     from claude_pretool_guard_layers import run_optional_advisory, run_optional_denial
 
+    _PENDING_BUILD.clear()
     _PENDING_WARNINGS.clear()
     _PENDING_CONTEXT.clear()
     _PENDING_NOTES.clear()
@@ -3160,6 +3167,13 @@ def decide(payload: dict) -> int:
                     return deny(DENIAL, code="broad_process_termination")
             except Exception as error:  # Preserve existing guards even on a broken install.
                 _gate_internal_error(error, "process guard unavailable, continuing other checks")
+            try:
+                from agent_build_guard import replacement
+
+                # All permission checks see the original. Only a deferral can be rewritten.
+                _PENDING_BUILD.update(replacement(payload, bash_command(payload), runtime_name()) or {})
+            except Exception as error:
+                _gate_internal_error(error, "build guard unavailable, continuing other checks")
         hidden = run_optional_denial(
             "hidden_worker",
             lambda: _hidden_worker_denial(payload),

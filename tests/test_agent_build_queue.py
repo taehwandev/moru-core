@@ -80,7 +80,8 @@ class QueueTests(unittest.TestCase):
     def test_default_and_disable(self):
         with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, {}, clear=True):
             with patch.object(subprocess, "check_output", return_value=str(24 << 30).encode()):
-                self.assertEqual(18 << 30, memory.limit_bytes())
+                self.assertEqual(9 << 30, memory.limit_bytes())
+                self.assertEqual(6 << 30, memory.limit_bytes(test=True))
             os.environ["MORU_BUILD_MEMORY_MIB"] = "0"
             self.assertEqual(0, memory.limit_bytes())
             with patch.object(memory.ctypes, "CDLL", side_effect=OSError):

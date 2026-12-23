@@ -378,6 +378,9 @@ def pre_tool(payload: dict) -> dict:
         decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
         return {"decision": decision, "reason": reason}
     verdict = {"decision": "allow"}
+    updated = specific.get("updatedInput")
+    if name == "run_command" and isinstance(updated, dict) and isinstance(updated.get("command"), str):
+        verdict["overwrite"] = {"CommandLine": updated["command"]}
     if reason:
         verdict["reason"] = reason
     return verdict

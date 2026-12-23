@@ -185,6 +185,9 @@ def _shell_run_wrapped_command(arguments: list[str]) -> "tuple[list[str] | None,
         if token == "--":
             wrapped = rest[index + 1:]
             return (wrapped, True) if wrapped else (None, False)
+        if token == "--passthrough":
+            index += 1
+            continue
         if token.startswith("-"):
             name, has_eq, value = token.partition("=")
             if name not in _SHELL_RUN_VALUED_OPTIONS:

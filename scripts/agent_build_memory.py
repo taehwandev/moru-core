@@ -2,7 +2,7 @@
 callers/tests: agent_shell_run, test_agent_build_queue; verification: isolated process groups.
 
 macOS checks each heavy group's footprint including compressed memory every 10s.
-MORU_BUILD_MEMORY_MIB overrides 75% of RAM per job (0 disables). Only measured
+MORU_BUILD_MEMORY_MIB overrides 37.5% for builds or 25% for tests (0 disables). Only measured
 excess triggers TERM then KILL and exit 137. See output.log and status.json for largest PID.
 """
 
@@ -26,7 +26,7 @@ class Usage(ctypes.Structure):
                 ("start", ctypes.c_uint64), ("exit", ctypes.c_uint64)]
 
 
-def limit_bytes():
+def limit_bytes(test=False):
     if sys.platform != "darwin":
         return 0
     try:
@@ -34,9 +34,8 @@ def limit_bytes():
         if override is not None:
             return max(0, int(override)) * MIB
         memory = subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3)
-        # Allow build peaks up to 18 GiB on a 24 GiB Mac, leaving 6 GiB
-        # for the OS with one active job. Concurrent jobs have separate limits.
-        return int(memory) * 3 // 4
+        # Two builds leave a quarter for macOS. Tests get the smaller budget.
+        return int(memory) // 4 if test else int(memory) * 3 // 8
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
 
