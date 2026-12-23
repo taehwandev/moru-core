@@ -95,7 +95,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                         exec python3 "$0" "$@"
                     fi
                     ;;
-                agy-hook)
+                agy-hook|muse-hook)
                     if [ "$#" -ne 2 ] || [ "${2-}" != pre-tool ]; then
                         exec python3 "$0" "$@"
                     fi

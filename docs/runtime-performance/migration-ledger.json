@@ -1030,9 +1030,9 @@
       "id": "scripts/muse_hook_adapter.py",
       "inventory_id": 74,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "muse-hook; direct Python CLI",
-      "remaining": "Port lifecycle event translation and shared-hook delivery while preserving Muse's callback and verdict behavior.",
+      "remaining": "Rust handles a guarded subset of Muse pre-tool reads with an empty verdict. Python retains unsupported tools, all gate calls and Stop handling. Verify native callback replay and installed behavior.",
       "verification": {}
     },
     {

@@ -121,6 +121,24 @@ class MuseIdentityTests(unittest.TestCase):
 
 
 class MuseLauncherHookTests(unittest.TestCase):
+    def test_auto_launcher_only_routes_exact_muse_pre_tool_to_native(self):
+        from support.native_launcher_install import native_launcher_header
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp) / "moru-hook"
+            entry.write_text(native_launcher_header())
+            entry.chmod(0o755)
+            for name in ("moru-hook-native", "python3"):
+                stub = entry.with_name(name)
+                stub.write_text(f'#!/bin/sh\necho "{name} $2 $3"\n')
+                stub.chmod(0o755)
+            for args, backend in ((["pre-tool"], "moru-hook-native"), (["stop"], "python3"),
+                                  (["pre-tool", "extra"], "python3"), ([], "python3")):
+                with self.subTest(args=args):
+                    done = subprocess.run([str(entry), "muse-hook", *args], env={"PATH": tmp},
+                                          text=True, capture_output=True, check=True, timeout=5)
+                    self.assertEqual(f"{backend} muse-hook {args[0] if args else ''}\n", done.stdout)
+
     def test_launcher_routes_pretool_and_keeps_muse_approval_for_reads(self):
         for tool, expected in (("read_file", None), ("write_file", "deny")):
             with self.subTest(tool=tool):
@@ -185,7 +203,8 @@ class MuseToolPolicyTests(unittest.TestCase):
         self.assertEqual(("deny", []), self.decide("shell", {"command": "ls"}, session=None))
 
     def test_read_only_and_session_tools_pass_and_a_tool_naming_a_file_is_gated(self):
-        for tool in ("read_file", "search", "web_fetch", "read_skill", "monitor", "subagent_wait", "add_memory",
+        for tool in ("read_file", "READ", "search", "Search_Files", "glob", "grep", "web_fetch",
+                     "read_skill", "monitor", "subagent_wait", "add_memory",
                      "create_goal", "cron_create", "subagent_spawn", "workflow", "mcp__github__get_issue"):
             with self.subTest(tool=tool):
                 self.assertEqual((None, []), self.decide(tool, {"query": "x"}))

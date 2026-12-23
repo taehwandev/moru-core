@@ -237,6 +237,40 @@ class NativeDocTranscriptTests(unittest.TestCase):
             self.assertIsNone(agy_delivery_stdout("a" * (128 * 1024 + 1)))
             self.assertIsNone(agy_delivery_stdout("\ud800"))
 
+    def test_muse_known_reads_keep_approval_and_other_inputs_replay_exactly(self):
+        def invoke(raw, **overrides):
+            return result(subprocess.run(
+                [str(self.entry), "muse-hook", "pre-tool"], input=raw, cwd=self.project,
+                env={**self.env, **overrides}, capture_output=True, timeout=8,
+            ))
+
+        def request(tool):
+            return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
+                               "tool_input": {"path": "README.md"}}).encode()
+
+        for name in ("read_file", "READ", "search", "Search_Files", "glob", "grep"):
+            with self.subTest(name=name):
+                self.assertEqual((0, b"{}\n", b""), invoke(request(name)))
+        read = request("read_file")
+        boundary = read.ljust(128 * 1024)
+        self.assertEqual((0, b"{}\n", b""), invoke(boundary))
+
+        python = self.empty / "python3"
+        python.write_text("#!/bin/sh\nexec /bin/cat\n")
+        python.chmod(0o755)
+        for raw in (
+            request("write_file"), request("bash_input"), request("code_exec"), request("workflow"),
+            request("artifact"), request("mcp__gh__get_issue"), request(" read"), request(None),
+            b'{"hook_event_name":"PreToolUse","tool_name":"read","tool_name":"write_file"}',
+            read.replace(b"PreToolUse", b"Stop"), read[:-1], read + b"\xff", boundary + b" ",
+            read[:-1] + b',"n":' + b"9" * 641 + b"}",
+        ):
+            with self.subTest(prefix=raw[:100], size=len(raw)):
+                self.assertEqual((0, raw, b""), invoke(raw))
+        for env in ({"MORU_HOME": str(self.project)}, {"PYTHONIOENCODING": "latin-1"},
+                    {"MORU_LAUNCHER_BACKEND": "python"}):
+            self.assertEqual((0, read, b""), invoke(read, **env))
+
     def test_native_agy_ingress_preserves_public_noop_output_and_exact_replay(self):
         def invoke(event, raw, path, *extra, **overrides):
             argv = [str(self.entry)]
