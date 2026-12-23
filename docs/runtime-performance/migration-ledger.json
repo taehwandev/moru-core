@@ -985,18 +985,18 @@
       "id": "scripts/agent_context_bundle.py",
       "inventory_id": 69,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "context-bundle; direct Python CLI",
-      "remaining": "Port read-only context bundle assembly and optional worker slicing, preserving selection and output.",
+      "remaining": "Rust assembles ordinary context bundles and optional worker slices. Python retains direct CLI parsing and unsupported selections. Verify portable and installed execution.",
       "verification": {}
     },
     {
       "id": "scripts/agent_finish_status.py",
       "inventory_id": 70,
       "kind": "ancillary",
-      "status": "planned",
-      "entry_aliases": "Direct Python CLI",
-      "remaining": "Port finish evidence selection and read-only output while preserving run binding and missing-evidence behavior.",
+      "status": "partial_native",
+      "entry_aliases": "agent-finish-status; direct Python CLI",
+      "remaining": "Rust renders bounded finish evidence for ordinary project and run selections. Python handles unsupported arguments, diagnostics and uncertain reads. Verify portable and installed execution.",
       "verification": {}
     },
     {
@@ -1075,9 +1075,9 @@
       "id": "scripts/agent_context_budget.py",
       "inventory_id": 79,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "context-budget; direct Python CLI",
-      "remaining": "Measure UTF-8 context bytes while preserving the source file.",
+      "remaining": "Rust measures UTF-8 files up to 1 MiB with universal newlines. Python retains direct CLI handling, unsupported inputs, usage budget parsing and context storage. Verify portable and installed execution.",
       "verification": {}
     },
     {
@@ -1120,6 +1120,7 @@
   "unmigrated_python_sources": [
     "scripts/adapter_gate_policy.py",
     "scripts/agent_aux_worktrees.py",
+    "scripts/agent_build_guard.py",
     "scripts/agent_build_memory.py",
     "scripts/agent_build_queue.py",
     "scripts/agent_checkout_archive.py",
@@ -1201,6 +1202,7 @@
     "scripts/agent_block_lessons.py",
     "scripts/agent_capability_policy.py",
     "scripts/agent_checkpoint_input.py",
+    "scripts/agent_cleanup_path.py",
     "scripts/agent_closeout_command.py",
     "scripts/agent_collaboration_plan_records.py",
     "scripts/agent_command_runtime.py",
