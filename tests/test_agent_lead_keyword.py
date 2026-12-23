@@ -126,6 +126,36 @@ class LeadGuidanceDeliveryTests(unittest.TestCase):
         self.assertNotIn("Open request:", first)
         self.assertEqual("", self._direct())
 
+    def test_unified_hook_retries_lead_guidance_after_failed_output(self) -> None:
+        import claude_prompt_hook
+
+        self._owner()
+
+        def route(_script, _args, raw, *_rest):
+            return lead.deliver_lead_guidance(self.project, workflow.hook_session_id(raw), lead.hook_prompt(raw))
+
+        def submit(prompt, output):
+            raw = json.dumps({"cwd": str(self.project), "session_id": "rt-1", "prompt": prompt})
+            with patch.object(sys, "stdin", io.StringIO(raw)), redirect_stdout(output):
+                self.assertEqual(0, claude_prompt_hook.main())
+            return output.getvalue()
+
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "leader-1"}), \
+                patch("agent_inprocess.run_hook_script_inprocess", side_effect=route), \
+                patch.object(claude_prompt_hook, "_mailbox_context", return_value=""):
+            for prompt, failure, marker in (
+                ("[moru:lead other] leadreq-1", "write", "Open request: leadreq-1"),
+                ("응 진행해야지 당연히", "flush", "Direct instruction to this leader"),
+            ):
+                broken = io.StringIO()
+                with patch.object(broken, failure, side_effect=OSError("closed")), self.assertRaises(OSError):
+                    submit(prompt, broken)
+                retry = submit(prompt, io.StringIO())
+                self.assertIn(marker, retry)
+                if failure == "flush":
+                    self.assertNotIn("Project Lead Playbook", retry)
+                self.assertEqual("", submit(prompt, io.StringIO()))
+
     def test_first_direct_instruction_after_hq_gets_only_the_scoped_note(self) -> None:
         self._owner()
         keyword = "[moru:lead other] leadreq-1"

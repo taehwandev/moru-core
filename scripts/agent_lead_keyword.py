@@ -6,7 +6,7 @@ A running HQ leader gets the same guidance for a direct prompt without the keywo
 Owner: parsing/formatting `[moru:lead <serviceId>] <leadreq id>` prompts and
 delivering condensed `common/skills/project-lead/SKILL.md` guidance once per
 runtime session (deduped by SHA-256 digest).
-Allowed imports: stdlib, support.global_state, moru_project_leader.
+Allowed imports: stdlib, support.global_state, moru_project_leader, agent_inprocess.prompt_receipt.
 Forbidden imports: workflow route builders, gate policy, lifecycle writers.
 Callers/tests: workflow.py, agy_hook_adapter.py, grok_hook_adapter.py,
 agent_mailbox_hook.py; tests/test_agent_lead_keyword.py.
@@ -21,9 +21,11 @@ import os
 import re
 import shlex
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Sequence
 
+from agent_inprocess import prompt_receipt
 from moru_project_leader import leader_project
 from support.global_state import global_state_dir, project_state_dir_target, user_store_write_error
 
@@ -319,7 +321,7 @@ def _leader_prompt_guidance(
     if not digest:
         guidance = render_guidance(project, _lead_service_id(project), moru_root=moru_root, skill_path=skill_path)
         digest = hashlib.sha256(guidance.encode()).hexdigest()
-    record_delivery(project, session_id, digest, direct_digest=direct_digest)
+    prompt_receipt(partial(record_delivery, direct_digest=direct_digest), project, session_id, digest)
     return "\n\n".join(part for part in (guidance, note) if part)
 
 
@@ -343,8 +345,8 @@ def deliver_lead_guidance(
     digest = hashlib.sha256(guidance.encode("utf-8")).hexdigest()
     if session_id and already_delivered(project_root, session_id, digest):
         return ""
-    record_delivery(project_root, session_id, digest)
     cmd = inbox_command(project_root, moru_root=moru_root)
     extra = f" (+{kw.extra_count} more)" if kw.extra_count > 0 else ""
+    prompt_receipt(record_delivery, project_root, session_id, digest)
     return (f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — read it with `{cmd} show --id {kw.leadreq_id}`; "
             f"`{cmd}` lists open requests one row each")
