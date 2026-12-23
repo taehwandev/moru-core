@@ -476,9 +476,9 @@
       "id": "scripts/workflow_dispatch.py",
       "inventory_id": 29,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "workflow-dispatch",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust selects bounded reasoning and mechanical dispatch contexts including explicit isolation. Python retains CLI, constraints, classification, worker admission and launch. Verify native dispatch and installed behavior.",
       "verification": {}
     },
     {
@@ -796,9 +796,9 @@
       "id": "scripts/page_verify/verify.py",
       "inventory_id": 56,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust handles bounded verification stages and CLI report templates. Python binds local text, checks the result, handles unsupported responses and owns observation and judge calls. Verify installed CLI parity.",
       "verification": {}
     },
     {
@@ -947,9 +947,9 @@
       "id": "scripts/agent_app_worker.py",
       "inventory_id": 65,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct available/start/stop CLI",
-      "remaining": "Port helper discovery, arguments, bounded app session start/stop and error handling. Verify with a synthetic app helper and complete platform and installed acceptance.",
+      "remaining": "Rust checks bounded app helper availability. Python retains fallback discovery, CLI, visible session start and stop, and errors. Verify with a synthetic app helper and complete platform and installed acceptance.",
       "verification": {}
     },
     {
@@ -1003,9 +1003,9 @@
       "id": "scripts/agent_lab_worker.py",
       "inventory_id": 71,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "worker; direct Python CLI",
-      "remaining": "Port start, wait, send and status through the existing app boundary, preserving session reuse, turn identity and timeouts.",
+      "remaining": "Rust selects bounded continuation tasks. Python checks reuse and numbering, handles fallback and owns session start, wait, send, status and timeout behavior. Verify installed app integration.",
       "verification": {}
     },
     {

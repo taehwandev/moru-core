@@ -743,29 +743,45 @@ class PageOutputBatchTests(unittest.TestCase):
             send.assert_called_once_with("--completion-probe", "page-verify-output", {
                 "mode": "cli_slots", "rows": [[False] * 4],
             })
-        for reason in ("missing", "observer failed: timeout"):
+        for reason, failed in (("missing", False), ("observer failed: timeout", True)):
             rows = [dict(passed, reason="ok"), dict(self.rows[0], reason=reason)]
-            with patch.object(verify.NativeProbe, "available", return_value=False):
-                table, summary, status = verify._cli_output(rows)
-            for text, failed in (("", bool(status)), (summary, not status), ("incomplete", bool(status))):
-                reply = {"table": table, "summary": text, "failed": failed}
-                with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
-                                  reply if op == "page-verify-output" else None):
-                    self.assertEqual(verify._cli_output(rows), (table, summary, status))
+            expected = verify._local_table(rows), verify._format_unverified_items(rows[1:]), int(failed)
+            slots = [dict(row, id="\0", reason="\0", claim="\0") for row in rows]
+            good = dict(indices=[1], failed=failed, table=verify._local_table(slots),
+                        summary=verify._format_unverified_items(slots[1:]))
+            for reply in (dict(good, summary=""), dict(good, failed=not failed), dict(good, indices=[0]),
+                          dict(good, table=good["table"].replace("fail", "pass")),
+                          dict(good, table=good["table"].rsplit("\n", 1)[0])):
+                with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                    self.assertEqual(verify._cli_output(rows), expected)
+                    send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                        "mode": "cli_slots", "rows": [[False] * 4, [True, True, False, failed]],
+                    })
 
     def test_cli_table_disclosure_and_exit_share_one_probe(self):
         with patch.object(verify.NativeProbe, "available", return_value=False):
             expected = (verify.render(self.rows), verify.reported_unverified_text(self.rows), 1)
-        success = {"table": expected[0], "summary": expected[1], "failed": True}
+        slots = [dict(self.rows[0], id="\0", reason="\0", claim="\0")]
+        success = {"table": verify._local_table(slots), "summary": verify._format_unverified_items(slots),
+                   "failed": True, "indices": [0]}
         for reply in (success, None, {**success, "failed": 0}, {**success, "table": ""}):
             with (self.subTest(reply=reply),
-                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
-                               reply if op == "page-verify-output" else None) as send):
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+                  patch.object(verify, "_local_table", wraps=verify._local_table) as local):
                 self.assertEqual(expected, verify._cli_output(self.rows))
-                if reply == success:
-                    send.assert_called_once_with("--completion-probe", "page-verify-output", {
-                        "mode": "cli", "rows": self.rows,
-                    })
+                send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                    "mode": "cli_slots", "rows": [[True, True, False, False]],
+                })
+                if reply is success:
+                    local.assert_not_called()
+
+    def test_cli_unsupported_reasons_and_empty_round_stay_local(self):
+        rows = [dict(self.rows[0], reason=None)]
+        with patch.object(verify.NativeProbe, "request") as send:
+            self.assertEqual(verify._cli_output(rows), (verify._local_table(rows),
+                                                       verify._format_unverified_items(rows), 1))
+            self.assertEqual(verify._cli_output([]), (verify._local_table([]), "", 0))
+            send.assert_not_called()
 
     def test_session_notice_uses_one_precedence_decision_or_falls_back(self):
         for basis, reason, slot in (("unverified", "missing", 2),

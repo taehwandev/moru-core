@@ -872,12 +872,8 @@ def _local_table(results: list[dict]) -> str:
 
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
     available = 0 < len(results) <= 4096 and NativeProbe.available()
-    compact = available and all(type(row.get("reason")) is str for row in results) and (
-        len(results) > 1024 or sum(len(value[:65537].encode("utf-8", "surrogatepass")) for row in results
-                                   for key in ("id", "claim", "reason")
-                                   if type(value := row.get(key)) is str) > 65536)
-    if compact:
-        # Keep long reports local even when only a few rows carry all the text.
+    if available and all(type(row.get("reason")) is str for row in results):
+        # Keep report literals local even for short rounds.
         signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
                     row.get("basis") == "unchecked", "observer failed:" in row["reason"]]
                    for row in results]
@@ -905,23 +901,13 @@ def _cli_output(results: list[dict]) -> tuple[str, str, int]:
                         return table, summary, int(plan["failed"])
                 summary = _format_unverified_items([results[i] for i in indices])
                 return _local_table(results), summary, int(plan["failed"])
-    elif available and len(results) <= 1024:
-        rows = [{k: row[k] for k in ("id", "claim", "verdict", "basis", "reason") if k in row}
-                for row in results]
-        reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "cli", "rows": rows})
-        if (type(reply) is dict and set(reply) == {"table", "summary", "failed"}
-                and type(reply["table"]) is str and reply["table"]
-                and type(reply["summary"]) is str and type(reply["failed"]) is bool):
-            unknown = [row for row in rows if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
-            failed = (len(unknown) == len(rows) or any(map(_blocks_feedback, rows))
-                      or any("observer failed:" in str(row.get("reason", "")) for row in unknown))
-            if reply["failed"] == failed and reply["summary"] == _format_unverified_items(unknown):
-                return reply["table"], reply["summary"], int(reply["failed"])
-    table = _local_table(results) if compact else render(results)
-    indices, all_unverified = _unverified_plan(results)
-    summary = _format_unverified_items([results[index] for index in indices])
-    failed = bool(blocking_failures(results) or observer_error_reason(results) or all_unverified)
-    return table, summary, int(failed)
+    # A declined plan must not re-export the rows through individual probes.
+    table = _local_table(results)
+    unknown = [row for row in results if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
+    failed = (any(map(_blocks_feedback, results))
+              or any("observer failed:" in str(row.get("reason") or "") for row in unknown)
+              or (bool(results) and len(unknown) == len(results)))
+    return table, _format_unverified_items(unknown), int(failed)
 
 
 def main(argv: list[str]) -> int:

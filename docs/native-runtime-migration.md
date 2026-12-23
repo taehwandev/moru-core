@@ -77,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 58 of 83 units. Fifty-seven
-are partial and one needs revalidation. Another 24 are planned and one has an
+The ledger records native implementation coverage for 62 of 83 units. Sixty-one
+are partial and one needs revalidation. Another 20 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -196,7 +196,7 @@ and compatibility remain Python; these helpers add no inventory unit.
 | 26 | `scripts/project-discover.py` | project-discover | Partial native traversal/facts/root lookup; Python compatibility retained | Same formats/ranking/bounds/symlinks; native-only supported CLI |
 | 27 | `scripts/setup-agent-hooks.py` | setup-agent-hooks | Python candidate | Owned operator work; preserve effect boundaries during native conversion |
 | 28 | `scripts/workflow.py` | workflow | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
-| 29 | `scripts/workflow_dispatch.py` | workflow-dispatch | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
+| 29 | `scripts/workflow_dispatch.py` | workflow-dispatch | Partial native | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 30 | `scripts/workflow_dispatch_launch.py` | workflow-dispatch-launch | Partial native admitted worker guardian | Existing spooler/result and authority flow; native lifetime/receipt execution; CLI/orchestration remain Python |
 | 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native shared doc transcript scans | Both adapter boundaries, PreInvocation read/render/evidence/marker flow and gate/Stop/verifier state |
 | 67 | `scripts/grok_hook_adapter.py` | grok-hook | Python retained | Translate Grok events and shared gate results, preserving enforced-by-default verdicts and the advisory opt-out (`adapter_gate_policy.py`). |
@@ -237,7 +237,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 53 | `scripts/third_party/wikimap/wikimap.py` | Direct CLI | Python retained | Upstream dependency; retain ownership/license boundary and optimize adapters separately |
 | 54 | `scripts/native-runtime-bundle.py` | Direct CLI | Python delivery tooling | Explicit local pack/install, host/source/hash checks; no compiler on consumer |
 | 55 | `scripts/page_verify/judge_service.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
-| 56 | `scripts/page_verify/verify.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
+| 56 | `scripts/page_verify/verify.py` | Direct CLI | Partial native | Owned tooling; native conversion required by full Goal |
 | 57 | `scripts/agent_behavior_eval.py` | `behavior-eval` and direct CLI | Partial native | Ordinary source-bound grading without Python startup; direct and exceptional compatibility and installed evidence remain |
 | 58 | `scripts/agent_behavior_trace.py` | Python argparse; source-bound private native export | Partial native | Fused bounded record IO, validation and normalization; direct library/alternate executable/raw profile and delivery closure remain |
 | 59 | `scripts/agent_pending_publication.py` | Direct CLI | Python retained | Pending-publication inspection/settlement, exact Git verification and effect boundaries |
@@ -246,11 +246,11 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 62 | `scripts/workflow_dispatch_guardian.py` | Private native guardian/gate; direct Python compatibility worker | Partial native | Gated exec, durable receipts, EOF/group cleanup and no replay; bootstrap/raw/direct/installed acceptance remain open |
 | 63 | `scripts/agent_review_packet.py` | Direct CLI | Partial native | Rust reads admitted descriptors, decodes and hashes captured Git blobs, packs the packet, and exclusively creates explicit ordinary outputs. Python owns disclosure, Git commands, source selection and compatibility |
 | 64 | `scripts/agent_hq_report.py` | `agent-hq-report` and direct `decision` CLI | Partial native | Rust assembles ordinary finish and decision reports from selected fields, trims decision options to fit, and encodes the result. Rust selects ordinary HQ run IDs and atomically replaces validated reports. The generated launcher runs ordinary decisions entirely in Rust. The direct Python entry also delegates to Rust. Python handles unsupported inputs. |
-| 65 | `scripts/agent_app_worker.py` | Direct available/start/stop CLI | Python retained | Discover the app helper and manage the requested visible worker session. |
+| 65 | `scripts/agent_app_worker.py` | Direct available/start/stop CLI | Partial native | Discover the app helper and manage the requested visible worker session. |
 | 66 | `scripts/agent_sub_run.py` | Direct start/status/stop/inbox/inbox-done CLI | Partial native | Write headless sub-run requests and read receipts, run state and the lead inbox. Moru Control owns process execution. |
 | 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Partial native | Compile the read-only context bundle with optional worker slicing. |
 | 70 | `scripts/agent_finish_status.py` | agent-finish-status; direct Python CLI | Partial native | Read and render project finish evidence for the selected run. |
-| 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Python retained | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
+| 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Partial native | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
 | 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
 
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |

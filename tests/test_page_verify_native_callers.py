@@ -491,7 +491,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
         missed = {"id": "missed", "verdict": "fail", "basis": "unverified", "reason": "missing"}
         passed = {"id": "passed", "verdict": "pass", "reason": "seen"}
         for rows, expected in (([], 0), ([missed], 1), ([missed, passed], 0)):
-            reply = {"indices": [0], "all_unverified": len(rows) == 1}
+            reply = {"indices": [0], "failed": len(rows) == 1}
             for response in (reply, None):
                 with (self.subTest(rows=rows, response=response),
                       tempfile.TemporaryDirectory() as tmp,
@@ -501,7 +501,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
                       patch.object(verify, "finalize", return_value=rows),
                       patch.object(verify.NativeProbe, "available", return_value=True),
                       patch.object(verify.NativeProbe, "request", side_effect=lambda _, operation, payload:
-                                   response if operation == "page-verify-unverified-plan" else None) as request,
+                                   response if operation == "page-verify-output" else None) as request,
                       redirect_stdout(StringIO())):
                     evidence = Path(tmp) / "evidence"
                     evidence.mkdir()
@@ -510,8 +510,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "--url", "offline", "--request", "fixture", "--out", tmp,
                     ]))
                     if rows:
-                        request.assert_any_call("--completion-probe", "page-verify-unverified-plan", {
-                            "rows": [[True, True]] + [[False, False]] * (len(rows) - 1),
+                        request.assert_called_once_with("--completion-probe", "page-verify-output", {
+                            "mode": "cli_slots", "rows": [[True, True, False, False]] + [[False] * 4] * (len(rows) - 1),
                         })
                     else:
                         request.assert_not_called()
