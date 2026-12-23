@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_docs import validated_required_doc_update_receipt
-from agent_gate_evidence import SCHEMA_VERSION, gate_evidence_path_for_preflight, read_gate_evidence_ledger
-from agent_route_state import preflight_evidence_sha256, required_docs_for_route, route_fingerprint
+from agent_gate_evidence import (SCHEMA_VERSION, gate_evidence_path_for_preflight,
+                                 ledger_matches_snapshot, read_gate_evidence_ledger)
+from agent_route_state import preflight_evidence_sha256, required_docs_for_route
 from support.native_probe_transport import NativeProbe
 
 
@@ -23,42 +24,61 @@ def documented_required_doc_updates(
     if not required_docs:
         return {}
     ledger = read_gate_evidence_ledger(gate_evidence_path_for_preflight(evidence_path))
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("entries"), list):
+        return {}
+    candidates = _latest_doc_candidates(ledger["entries"], required_docs)
+    if not candidates:
+        return {}
+    try:
+        digest = preflight_evidence_sha256(evidence_path)
+        if not ledger_matches_snapshot(ledger, evidence_path, route, preflight_sha=digest):
+            return {}
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    # Never serialize unrelated execution logs, snapshots or documentation prose.
+    compact = {key: ledger[key] for key in (
+        "schema_version", "preflight_evidence", "preflight_evidence_sha256", "route_fingerprint",
+    )}
+    compact["entries"] = [{"gate": "documentation", "status": "SUCCESS", "fields": fields}
+                          for fields in candidates.values()]
     try:
         native = NativeProbe.request(
             "--completion-probe",
             "finish-doc-required-updates",
             {
-                "ledger": ledger,
-                "required_docs": sorted(required_docs),
+                "ledger": compact,
+                "required_docs": sorted(candidates),
                 "expected_schema_version": SCHEMA_VERSION,
                 "expected_preflight_path": str(evidence_path.resolve()),
-                "expected_preflight_sha256": preflight_evidence_sha256(evidence_path),
-                "expected_route_fingerprint": route_fingerprint(route),
+                "expected_preflight_sha256": digest,
+                "expected_route_fingerprint": compact["route_fingerprint"],
             },
         )
     except (OSError, RuntimeError, ValueError):
         native = None
-    if native is not None and set(native) == {"updates"} and isinstance(native["updates"], dict):
-        if all(
-            isinstance(key, str)
-            and isinstance(val, dict)
-            and all(isinstance(k, str) and isinstance(v, str) for k, v in val.items())
-            for key, val in native["updates"].items()
-        ):
-            return native["updates"]
-    if not _ledger_matches_route(ledger, evidence_path, route):
-        return {}
-    updates: dict[str, dict[str, str]] = {}
-    for entry in ledger.get("entries", []):
-        if not isinstance(entry, dict):
+    # A stale probe must not authorize a different target, version or final byte sequence.
+    updates = native.get("updates") if type(native) is dict and set(native) == {"updates"} else None
+    if (type(updates) is dict and updates.keys() == candidates.keys()
+            and all(type(updates[path]) is dict and updates[path] == validated_required_doc_update_receipt(fields)
+                    for path, fields in candidates.items())):
+        return updates
+    return {path: receipt for path, fields in candidates.items()
+            if (receipt := validated_required_doc_update_receipt(fields)) is not None}
+
+
+def _latest_doc_candidates(entries, required_docs):
+    """Keep only the last decision per routed document, including revocations."""
+    candidates = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("gate") != "documentation":
             continue
-        if str(entry.get("gate") or "") != "documentation":
-            continue
-        fields = {str(key): str(value) for key, value in (entry.get("fields") or {}).items()}
-        target = fields.get("target", "").strip()
+        fields = entry.get("fields") or {}
+        if not isinstance(fields, dict):
+            return {}
+        target = str(fields.get("target", "")).strip()
         if target not in required_docs:
             continue
-        updates.pop(target, None)
+        candidates.pop(target, None)
         if entry.get("status") != "SUCCESS":
             continue
         # `unchanged` is accepted alongside `updated` because a concurrent
@@ -66,12 +86,15 @@ def documented_required_doc_updates(
         # not change the document, so `updated` would be a false claim; the
         # receipt still binds the bytes it re-read, and the writer computes
         # them either way.
-        if fields.get("decision", "").strip().lower() not in {"updated", "unchanged"}:
+        decision = str(fields.get("decision", "")).strip().lower()
+        if decision not in {"updated", "unchanged"}:
             continue
-        receipt = validated_required_doc_update_receipt(fields)
-        if receipt is not None:
-            updates[target] = receipt
-    return updates
+        receipt = {key: str(fields[key]) for key in (
+            "artifact_receipt_version", "baseline_sha256", "final_sha256", "final_size_bytes",
+        ) if key in fields}
+        if len(receipt) == 4:
+            candidates[target] = {"target": target, "decision": decision, **receipt}
+    return candidates
 
 
 def required_doc_target_failures(*, target: str, route: dict[str, Any]) -> list[str]:
@@ -115,16 +138,3 @@ def _contains_standalone_path(value: str, path: str) -> bool:
     path_character = r"[\w./\\-]"
     pattern = rf"(?<!{path_character}){re.escape(path)}(?!{path_character})"
     return re.search(pattern, value) is not None
-
-
-def _ledger_matches_route(ledger: dict[str, Any], evidence_path: Path, route: dict[str, Any]) -> bool:
-    try:
-        same_path = Path(str(ledger.get("preflight_evidence"))).expanduser().resolve() == evidence_path.resolve()
-    except (OSError, RuntimeError, ValueError):
-        same_path = False
-    return (
-        ledger.get("schema_version") == SCHEMA_VERSION
-        and same_path
-        and ledger.get("preflight_evidence_sha256") == preflight_evidence_sha256(evidence_path)
-        and ledger.get("route_fingerprint") == route_fingerprint(route)
-    )

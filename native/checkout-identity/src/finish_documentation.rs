@@ -1,9 +1,10 @@
 //! Owner: finish-time required-doc update receipt folding and target-embedding validation.
-//! Allowed imports: serde_json and std collections/fs/path.
+//! Allowed imports: PythonText, serde_json and std collections/fs/path.
 //! Forbidden imports: shells, providers, or lifecycle state writes.
 //! Callers/tests: agent_finish_documentation; test_finish_docs_context_native_callers.
 //! Verification: focused Python adapter tests and rustfmt --check.
 
+use crate::python_text::PythonText;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ impl FinishDocumentation {
             .iter()
             .map(Value::as_str)
             .collect::<Option<BTreeSet<_>>>()?;
-        let normalized = target.trim();
+        let normalized = target.trim_matches(PythonText::whitespace);
         if normalized.is_empty() || required.contains(normalized) {
             return Some(json!({"failures": []}));
         }
@@ -92,7 +93,10 @@ impl FinishDocumentation {
                 continue;
             }
             let fields = Self::string_fields(item.get("fields"))?;
-            let target = fields.get("target").map(|s| s.trim()).unwrap_or("");
+            let target = fields
+                .get("target")
+                .map(|s| s.trim_matches(PythonText::whitespace))
+                .unwrap_or("");
             if !required.contains(target) {
                 continue;
             }
@@ -102,7 +106,7 @@ impl FinishDocumentation {
             }
             let decision = fields
                 .get("decision")
-                .map(|s| s.trim().to_lowercase())
+                .map(|s| s.trim_matches(PythonText::whitespace).to_lowercase())
                 .unwrap_or_default();
             if decision != "updated" && decision != "unchanged" {
                 continue;
@@ -226,5 +230,43 @@ impl FinishDocumentation {
             search_from = start + value[start..].chars().next().map_or(1, char::len_utf8);
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_whitespace_keeps_the_latest_document_decision_authoritative() {
+        let path = std::env::current_exe().unwrap();
+        let mut payload = json!({
+            "required_docs": ["AGENTS.md"],
+            "expected_schema_version": 1, "expected_preflight_path": path,
+            "expected_preflight_sha256": "sha", "expected_route_fingerprint": "route",
+            "ledger": {
+                "schema_version": 1, "preflight_evidence": path,
+                "preflight_evidence_sha256": "sha", "route_fingerprint": "route",
+                "entries": [{"gate": "documentation", "status": "SUCCESS", "fields": {
+                    "target": "AGENTS.md", "decision": "unchanged\u{1f}",
+                    "artifact_receipt_version": "1", "baseline_sha256": "a".repeat(64),
+                    "final_sha256": "b".repeat(64), "final_size_bytes": "9"
+                }}]
+            }
+        });
+        let probe = |input: &Value| {
+            FinishDocumentation::probe("finish-doc-required-updates", input).unwrap()
+        };
+        assert_eq!(
+            probe(&payload)["updates"]["AGENTS.md"]["final_size_bytes"],
+            "9"
+        );
+        payload["ledger"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "gate": "documentation", "status": "FAIL", "fields": {"target": "\u{1c}AGENTS.md"}
+            }));
+        assert_eq!(probe(&payload), json!({"updates": {}}));
     }
 }
