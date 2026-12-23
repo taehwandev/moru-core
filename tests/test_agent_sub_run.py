@@ -85,6 +85,8 @@ class SubRunTests(unittest.TestCase):
              {"kind": "run", "key": "run-1"}, {"runId": "run-1", "state": "done"}),
             (["inbox", "--session", " lead-1 "], "hq-sub-run-inbox",
              {"session": "lead-1", "compact": True}, []),
+            (["inbox", "show", "--id", " a ", "--session", " lead-1 "], "hq-sub-run-inbox-show",
+             {"session": "lead-1", "itemId": "a"}, {"id": "a", "title": None, "request": "본문", "createdAt": None}),
         ]
         for args, operation, payload, value in cases:
             with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
@@ -135,15 +137,56 @@ class SubRunTests(unittest.TestCase):
               for key in ("accepted", "refused", "pending")],
             (["inbox", "--session", "lead"], sub.inbox_rows(sub.open_inbox(self.project, session="lead"))),
             (["inbox", "--full"], sub.open_inbox(self.project)),
+            (["inbox", "show", "--id", "other", "--session", "another-lead"],
+             sub.inbox_item(sub.open_inbox(self.project, session="another-lead"), "other")),
         ]
         with patch.dict(os.environ, environment(self.project, root), clear=True):
             for args, reference in fixtures:
                 with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
-                    with patch.object(sub, "open_inbox", side_effect=AssertionError("Python inbox ran")), \
+                    with patch.object(sub, "_open_inbox_rows", side_effect=AssertionError("Python inbox ran")), \
                          patch.object(sub, "run_status", side_effect=AssertionError("Python run status ran")), \
                          patch.object(sub, "request_status", side_effect=AssertionError("Python request status ran")):
                         self.assertEqual(0, sub.main(["--project", str(self.project), *args]))
                     self.assertEqual(json.dumps(reference, ensure_ascii=False) + "\n", output.getvalue())
+
+    def test_inbox_show_fallback_reads_only_target_and_assignment(self):
+        folder = self.hq / "lead-inbox"
+        item = {"id": "a", "title": "질문", "request": "본문", "createdAt": None}
+        sub._write_atomic(folder / "a.json", dict(item, source="direct"))
+        sub._write_atomic(folder / ".a.hq.json", {"sessionId": "lead"})
+        for index in range(5):
+            sub._write_atomic(folder / f"b{index}.json", {"id": f"b{index}", "request": "x" * 220000})
+        (folder / "bad.json").write_text("{")
+        args = ["--project", str(self.project), "inbox", "show", "--id", "a", "--session", "lead"]
+        for reply in (None, {"value": [item]}, {"value": dict(item, id="other")},
+                      {"value": dict(item, request=False)}, {"value": dict(item, extra="private")}, {"value": {"id": "a"}}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply), \
+                    patch.object(sub, "_read", wraps=sub._read) as reads, redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, sub.main(args))
+                self.assertEqual(item, json.loads(output.getvalue()))
+                self.assertEqual(["a.json", ".a.hq.json"], [call.args[0].name for call in reads.call_args_list])
+        with patch.object(NativeProbe, "request", return_value=None), redirect_stderr(io.StringIO()):
+            self.assertNotEqual(0, sub.main([*args[:-1], "another"]))
+            sub._write_atomic(folder / "a.done.json", {"id": "a.done"})
+            self.assertNotEqual(0, sub.main(args))
+            self.assertNotEqual(0, sub.main([*args[:5], "a.done"]))
+
+    def test_inbox_show_archive_returns_original_only_when_live_missing(self):
+        relative = "lead-inbox/a.json"
+        archived = f"archive/2026-11/{relative}"
+        item = {"id": "a", "request": "archived", "source": "direct"}
+        sub._write_atomic(self.hq / archived, item)
+        sub._write_atomic(self.hq / "archive/index.json",
+                          {"schema": 1, "entries": [{"source": relative, "path": archived}]})
+        args = ["--project", str(self.project), "inbox", "show", "--id", "a"]
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("archive probed")), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, sub.main(args))
+            self.assertEqual(item, json.loads(output.getvalue()))
+        sub._write_atomic(self.hq / relative, {"id": "a", "request": "live"})
+        with patch.object(NativeProbe, "request", return_value=None), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, sub.main(args))
+            self.assertEqual("live", json.loads(output.getvalue())["request"])
 
     def test_compact_inbox_compatibility_and_preview_limits(self):
         body = "한" * 159 + " \n🙂"

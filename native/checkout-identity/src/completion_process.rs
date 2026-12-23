@@ -746,6 +746,7 @@ impl CompletionProcess {
             Some(
                 operation @ ("hq-sub-run-status"
                 | "hq-sub-run-inbox"
+                | "hq-sub-run-inbox-show"
                 | "hq-sub-run-handoffs"
                 | "hq-sub-run-runs-for"),
             ) => {

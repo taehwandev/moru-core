@@ -239,6 +239,39 @@ fn sub_runs_for_falls_back_to_lead_session_and_declines_invalid_item_id() {
 }
 
 #[test]
+fn inbox_show_only_reads_one_open_request_for_its_session() {
+    let project = TempProject::new("show");
+    let op = "hq-sub-run-inbox-show";
+    let query = json!({"project": project.path(), "itemId": "a", "session": "lead"});
+    let body = "본문".repeat(200);
+    project.write_hq(
+        "lead-inbox/a.json",
+        &json!({"id":"a", "source":"direct", "request":body}),
+    );
+    project.write_hq("lead-inbox/.a.hq.json", &json!({"sessionId":"lead"}));
+    // Parsing even one unrelated, damaged file would decline the probe.
+    fs::write(project.path().join(".moru/hq/lead-inbox/b.json"), "{").unwrap();
+    let expected = json!({"value":{"id":"a","title":null,"request":body,"createdAt":null}});
+    assert_eq!(read(op, &query), Some(expected.clone()));
+    let mut other = query.clone();
+    other["session"] = json!("other");
+    assert_eq!(read(op, &other), None);
+    other["session"] = Value::Null;
+    assert_eq!(read(op, &other), Some(expected));
+    for invalid in ["../a", " a ", "missing"] {
+        other["itemId"] = json!(invalid);
+        assert_eq!(read(op, &other), None);
+    }
+    project.write_hq("lead-inbox/a.json", &json!({"id":" a "}));
+    assert_eq!(read(op, &query), None);
+    project.write_hq("lead-inbox/a.json", &json!({"id":"a"}));
+    project.write_hq("lead-inbox/a.done.json", &json!({"id":"a.done"}));
+    assert_eq!(read(op, &query), None);
+    other["itemId"] = json!("a.done");
+    assert_eq!(read(op, &other), None);
+}
+
+#[test]
 fn compact_inbox_filters_before_truncating_at_python_codepoints() {
     let project = TempProject::new("compact");
     let body = format!("{} \n🙂", "한".repeat(159));

@@ -201,23 +201,31 @@ fn summary(item: &Map<String, Value>) -> Map<String, Value> {
     row
 }
 
-fn inbox(hq: &Path, session: Option<&str>, compact: bool) -> Option<Value> {
+fn inbox(hq: &Path, session: Option<&str>, compact: bool, target: Option<&str>) -> Option<Value> {
     let folder = hq.join("lead-inbox");
     match fs::symlink_metadata(&folder) {
         Ok(meta) if meta.is_dir() => {}
+        _ if target.is_some() => return None,
         Ok(_) => return Some(json!([])),
         Err(error) if error.kind() == ErrorKind::NotFound => return Some(json!([])),
         Err(_) => return None,
     }
     let mut names = Vec::new();
-    for entry in fs::read_dir(&folder).ok()? {
-        let name = entry.ok()?.file_name();
-        let name = name.to_str()?;
-        if name.ends_with(".json") && !name.ends_with(".done.json") {
-            names.push(name.to_owned());
+    if let Some(key) = target {
+        if strict_id(key)?.ends_with(".done") {
+            return None;
         }
+        names.push(format!("{key}.json"));
+    } else {
+        for entry in fs::read_dir(&folder).ok()? {
+            let name = entry.ok()?.file_name();
+            let name = name.to_str()?;
+            if name.ends_with(".json") && !name.ends_with(".done.json") {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_unstable();
     }
-    names.sort_unstable();
     let mut items = Vec::new();
     for name in names {
         let stem = name.strip_suffix(".json")?;
@@ -229,6 +237,9 @@ fn inbox(hq: &Path, session: Option<&str>, compact: bool) -> Option<Value> {
         };
         if field_id(item.get("id"))? != Some(stem) {
             continue;
+        }
+        if target.is_some() && item.get("id")?.as_str()? != stem {
+            return None;
         }
         if let Some(session) = session {
             let assignment = record(&folder.join(format!(".{stem}.hq.json")))?;
@@ -243,7 +254,11 @@ fn inbox(hq: &Path, session: Option<&str>, compact: bool) -> Option<Value> {
             fields(&item, &["id", "title", "request", "createdAt"])
         }));
     }
-    Some(Value::Array(items))
+    if target.is_some() {
+        items.pop()
+    } else {
+        Some(Value::Array(items))
+    }
 }
 
 fn strict_id(text: &str) -> Option<&str> {
@@ -424,6 +439,16 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
             &hq,
             payload.get("session").and_then(Value::as_str),
             payload.get("compact") == Some(&Value::Bool(true)),
+            None,
+        )?,
+        "hq-sub-run-inbox-show" => inbox(
+            &hq,
+            match payload.get("session") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(strict_id(value.as_str()?)?),
+            },
+            false,
+            Some(payload.get("itemId")?.as_str()?),
         )?,
         "hq-sub-run-handoffs" => handoffs(&hq, payload.get("itemId")?.as_str()?)?,
         "hq-sub-run-runs-for" => sub_runs_for(&hq, payload.get("itemId")?.as_str()?)?,

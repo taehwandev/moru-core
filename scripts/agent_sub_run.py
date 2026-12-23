@@ -1163,11 +1163,16 @@ def intake(project: Path, request: str, *, title: str | None = None) -> dict[str
 def open_inbox(project: Path, *, session: str | None = None) -> list[dict[str, Any]]:
     """Open requests; with `session`, only those HQ handed to that session (or to nobody in particular), so two open
     sessions of one project never both work on the same request."""
+    return _open_inbox_rows(project, session)
+
+
+def _open_inbox_rows(project: Path, session: str | None, item_id: str | None = None) -> list[dict[str, Any]]:
     folder = _hq(project) / "lead-inbox"
     if not folder.is_dir() or folder.is_symlink():
         return []
     items = []
-    for path in sorted(folder.glob("*.json")):
+    paths = [folder / f"{item_id}.json"] if item_id is not None else sorted(folder.glob("*.json"))
+    for path in paths:
         if path.name.endswith(".done.json") or (folder / f"{path.stem}.done.json").exists():
             continue
         item = _read(path)
@@ -1209,16 +1214,15 @@ def inbox_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _inbox_action(project: Path, args: argparse.Namespace) -> Any:
     session = _id_or_none(args.session)
-    if args.view != "show" and not args.full:
+    if args.view == "show":
+        item_id = _id_or_none(args.item_id)
+        if not item_id:
+            raise ValueError("inbox show needs --id <REQUEST_ID>")
+        return _inbox_history_item(project, session, item_id)
+    if not args.full:
         return _compact_inbox(project, session)
     items = _native_read(project, "hq-sub-run-inbox", list, session=session)
-    if items is None:
-        items = open_inbox(project, session=session)
-    if args.view != "show":
-        return items
-    if not _id_or_none(args.item_id):
-        raise ValueError("inbox show needs --id <REQUEST_ID>")
-    return _inbox_history_item(project, items, args.item_id.strip())
+    return items if items is not None else open_inbox(project, session=session)
 
 
 def _compact_inbox(project: Path, session: str | None) -> list[dict[str, Any]]:
@@ -1765,12 +1769,17 @@ def _land_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
     return land_run(project, args.run_id, remove=not args.keep_worktree)
 
 
-def _inbox_history_item(project: Path, payload: Any, item_id: str) -> Any:
+def _inbox_history_item(project: Path, session: str | None, item_id: str) -> Any:
     relative = f"lead-inbox/{item_id}.json"
     archived = _history_path(project, relative)
     if archived != _hq(project) / relative and archived.is_file():
         return _read(archived)
-    return inbox_item(payload, item_id)
+    # A distinct operation keeps older probes from returning the entire inbox.
+    row = _native_read(project, "hq-sub-run-inbox-show", dict, session=session, itemId=item_id)
+    if (row is not None and row.get("id") == item_id and set(row) == {"id", "title", "request", "createdAt"}
+            and all(value is None or isinstance(value, str) for value in row.values())):
+        return row
+    return inbox_item(_open_inbox_rows(project, session, item_id), item_id)
 
 
 def main(argv: list[str] | None = None) -> int:
