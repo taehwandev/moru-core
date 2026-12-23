@@ -1,3 +1,5 @@
+import hashlib
+import json
 import subprocess
 import sys
 import tempfile
@@ -180,6 +182,46 @@ class RetirementTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text("proof")
         return path
+
+    def repair_receipt(self):
+        directory = self.work / ".moru/repair-verification"
+        directory.mkdir(parents=True)
+        core = dict(schema_version=1, checkpoint="tests", failure_signature="failure",
+                    preflight_evidence_sha256="a" * 64, route_fingerprint="route",
+                    target_scope="project", target_relative="script.py", target_sha256="b" * 64,
+                    verification_kind="py_compile", test_selector="", returncode=0, status="SUCCESS")
+        digest = hashlib.sha256(json.dumps(core, sort_keys=True, separators=(",", ":")).encode())
+        receipt_id = digest.hexdigest()[:24]
+        path = directory / f"{receipt_id}.json"
+        path.write_text(json.dumps(dict(core, receipt_id=receipt_id, created_at="2026-12-23T00:00:00Z")))
+        return path
+
+    def test_repair_verification_is_archived_with_merged_checkout(self):
+        path = self.repair_receipt()
+        original = path.read_bytes()
+        self.cleanup()
+        archive, = (self.repo / ".moru/cleanup-archives").iterdir()
+        self.assertEqual(original, (archive / "repair-verification" / path.name).read_bytes())
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+
+    def test_repair_directory_with_unverified_content_keeps_checkout(self):
+        path = self.repair_receipt()
+        other = path.parent / "notes"
+        other.write_text("private")
+        with self.assertRaisesRegex(ValueError, "ignored"):
+            self.cleanup()
+        self.assertEqual(other.read_text(), "private")
+        other.unlink()
+        other.symlink_to(path)
+        with self.assertRaisesRegex(ValueError, "ignored"):
+            self.cleanup()
+        other.unlink()
+        path.write_text(path.read_text().replace("SUCCESS", "FAIL"))
+        with self.assertRaisesRegex(ValueError, "ignored"):
+            self.cleanup()
+        self.assertTrue(path.is_file())
+        self.assertEqual(self.tip, self.git("rev-parse", self.branch))
 
     def test_unknown_ignored_metadata_is_preserved_with_run_records(self):
         receipt = self.run_receipt()

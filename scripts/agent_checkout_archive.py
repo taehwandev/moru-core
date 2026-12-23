@@ -5,6 +5,7 @@ lifecycle and Git mutation; callers/tests: HQ retirement and delivery cleanup;
 verification: real linked checkout removal and archive failure controls.
 """
 
+import hashlib
 import json
 import os
 import tempfile
@@ -46,6 +47,34 @@ def checkout_leftovers(work, git):
     return leftovers
 
 
+def _repair_receipts(directory):
+    """Recognize only intact default receipts from agent_repair_verification."""
+    fields = {
+        "schema_version", "checkpoint", "failure_signature", "preflight_evidence_sha256",
+        "route_fingerprint", "target_scope", "target_relative", "target_sha256",
+        "verification_kind", "test_selector", "returncode", "status",
+    }
+    if directory.is_symlink() or not directory.is_dir():
+        return False
+    try:
+        for path in directory.iterdir():
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+                return False
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.keys() != fields | {"receipt_id", "created_at"}:
+                return False
+            if data["schema_version"] != 1 or not isinstance(data.pop("created_at"), str):
+                return False
+            receipt_id = data.pop("receipt_id")
+            encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+            expected = hashlib.sha256(encoded).hexdigest()[:24]
+            if receipt_id != expected or path.name != f"{expected}.json":
+                return False
+    except (OSError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def _runtime_entries(work, git):
     metadata = work / ".moru"
     if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
@@ -57,8 +86,11 @@ def _runtime_entries(work, git):
         raise ValueError("tracked or unignored runtime metadata requires inspection")
     entries = [entry for entry in metadata.iterdir()
                if not (entry.name == ".gitignore" and tracked)]
-    if any(entry.name not in _RUNTIME_ENTRIES or entry.is_symlink() for entry in entries):
-        raise ValueError("ignored runtime metadata requires inspection")
+    for entry in entries:
+        if entry.name == "repair-verification" and _repair_receipts(entry):
+            continue
+        if entry.name not in _RUNTIME_ENTRIES or entry.is_symlink():
+            raise ValueError("ignored runtime metadata requires inspection")
     return entries
 
 
