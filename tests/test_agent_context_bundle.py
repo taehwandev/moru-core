@@ -63,6 +63,19 @@ class TestAgentContextBundle(unittest.TestCase):
                 bundle = ContextBundleCompiler.compile(root, worker_id="worker")
             self.assertEqual(["first", "second", "third"], [m["id"] for m in bundle["project_memory"]])
 
+    def test_missing_project_below_symlink_is_resolved_without_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "alias").symlink_to(".", target_is_directory=True)
+            path = root / "alias/missing/../새프로젝트"
+            with patch("scripts.agent_context_bundle._native_bundle", return_value=None) as probe:
+                bundle = ContextBundleCompiler.compile(path, worker_id="worker")
+            self.assertEqual(root / "새프로젝트", probe.call_args.args[0])
+            self.assertEqual(str(root / "새프로젝트"), bundle["project"])
+            self.assertIsNone(bundle["worker_slice"])
+            self.assertEqual([], bundle["project_memory"])
+            self.assertEqual([root / "alias"], list(root.iterdir()))
+
     def test_enforces_memory_item_and_char_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

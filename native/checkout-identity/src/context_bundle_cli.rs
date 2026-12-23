@@ -92,7 +92,12 @@ fn resolved_project(project: &str) -> Option<String> {
     if PythonInputFile::through_descriptor(&project) {
         return None;
     }
-    project.canonicalize().ok()?.to_str().map(str::to_owned)
+    // Path.resolve(strict=False) keeps the spelling of missing components.
+    let path = crate::discovery_fs::DiscoveryFs::resolve_allow_missing(&project)?;
+    if PythonInputFile::through_descriptor(&path) {
+        return None;
+    }
+    path.to_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -126,6 +131,31 @@ mod tests {
         assert_eq!(defaults["route"], "small-change");
         assert_eq!(defaults["query"], "");
         assert!(defaults["worker_id"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_resolution_preserves_missing_suffix_without_writes() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let root = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("moru-context-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        symlink(".", root.join("alias")).unwrap();
+        symlink("cycle", root.join("cycle")).unwrap();
+        symlink("/dev/fd", root.join("descriptor")).unwrap();
+        let project = root.join("alias/missing/../새프로젝트");
+        assert_eq!(
+            resolved_project(project.to_str().unwrap()).as_deref(),
+            root.join("새프로젝트").to_str()
+        );
+        assert!(!root.join("missing").exists());
+        assert!(!root.join("새프로젝트").exists());
+        assert!(resolved_project(root.join("cycle").to_str().unwrap()).is_none());
+        assert!(resolved_project(root.join("descriptor/99").to_str().unwrap()).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
