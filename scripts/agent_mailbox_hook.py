@@ -199,10 +199,12 @@ def _deliver(payload: dict, runtime: str) -> int:
     }
     sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+    from agent_inprocess import prompt_receipt
+
     if guidance_path is not None:
         from agent_execution_capsule_state import atomic_write_json
         try:
-            atomic_write_json(guidance_path, {"sha256": digest})
+            prompt_receipt(atomic_write_json, guidance_path, {"sha256": digest})
         except (OSError, ValueError, RuntimeError):
             pass  # Retry next prompt rather than claim delivery before output.
     primary_ids = [
@@ -210,9 +212,9 @@ def _deliver(payload: dict, runtime: str) -> int:
         if not any(p in sib_pkts for _, sib_pkts in sibling_deliveries)
     ]
     if primary_ids:
-        delivery.mark_delivered(primary_ids)
+        prompt_receipt(delivery.mark_delivered, primary_ids)
     for sib_delivery, sib_packets in sibling_deliveries:
-        sib_delivery.mark_delivered([str(p["message_id"]) for p in sib_packets])
+        prompt_receipt(sib_delivery.mark_delivered, [str(p["message_id"]) for p in sib_packets])
     return 0
 
 

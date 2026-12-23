@@ -571,8 +571,10 @@ def _print_advisory_once(route: dict[str, object], root: Path, payload_text: str
             f"(unchanged; digest {digest[:12]}). No lifecycle needed unless editing."
         )
     elif not session_id or not already_delivered(root, session_id, digest):
+        from agent_inprocess import prompt_receipt
+
         sys.stdout.write(text)
-        record_delivery(root, session_id, digest)
+        prompt_receipt(record_delivery, root, session_id, digest)
     elif os.environ.get("MORU_LEAD_GUIDANCE_BY_ADAPTER") == "1":
         # The adapters consume this marker to check for new project-entry guidance.
         print("Moru workflow route unchanged since this session already received it")

@@ -9,11 +9,34 @@ import os
 import sys
 import threading
 import traceback
+from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import Callable, Any
 
 
 _PROCESS_STATE_LOCK = threading.RLock()
+_PROMPT_RECEIPTS = ContextVar("moru_prompt_receipts", default=None)
+
+
+@contextlib.contextmanager
+def capture_prompt_receipts():
+    """Collect receipts while a unified prompt hook captures one producer's stdout."""
+    receipts = []
+    token = _PROMPT_RECEIPTS.set(receipts)
+    try:
+        yield receipts
+    finally:
+        _PROMPT_RECEIPTS.reset(token)
+
+
+def prompt_receipt(callback, *args):
+    """Standalone hooks already wrote to their output. Captured hooks have not."""
+    receipts = _PROMPT_RECEIPTS.get()
+    if receipts is None:
+        callback(*args)
+    else:
+        receipts.append(partial(callback, *args))
 
 
 def run_callable_as_command(

@@ -34,18 +34,30 @@ def main(argv: list[str] | None = None) -> int:
         payload = {}
     cwd = str(payload.get("cwd") or os.getcwd())
 
-    from agent_inprocess import run_hook_script_inprocess
+    from agent_inprocess import capture_prompt_receipts, run_hook_script_inprocess
 
-    advisory = run_hook_script_inprocess(
-        SCRIPTS / "workflow.py",
-        ["route", "triage", "--advisory", "--hook-stdin"],
-        raw,
-        Path(cwd) if cwd else None,
-        {"SPILL_AI_TOOL": "claude"},
-    ).strip()
-    parts = [part for part in (advisory, _mailbox_context(payload)) if part]
+    with capture_prompt_receipts() as route_receipts:
+        advisory = run_hook_script_inprocess(
+            SCRIPTS / "workflow.py",
+            ["route", "triage", "--advisory", "--hook-stdin"],
+            raw,
+            Path(cwd) if cwd else None,
+            {"SPILL_AI_TOOL": "claude"},
+        ).strip()
+    with capture_prompt_receipts() as mailbox_receipts:
+        mailbox = _mailbox_context(payload)
+    parts = [part for part in (advisory, mailbox) if part]
     if parts:
-        sys.stdout.write("\n\n".join(parts) + "\n")
+        output = "\n\n".join(parts) + "\n"
+        if sys.stdout.write(output) != len(output):
+            raise OSError("incomplete prompt output")
+        sys.stdout.flush()
+        for part, receipts in ((advisory, route_receipts), (mailbox, mailbox_receipts)):
+            if part:
+                for record in receipts:
+                    # One failed cache or lease write must not suppress the others.
+                    with contextlib.suppress(Exception):
+                        record()
     return 0
 
 
@@ -63,7 +75,8 @@ def _mailbox_context(payload: dict) -> str:
         with contextlib.redirect_stdout(captured):
             deliver(payload, "claude")
         output = captured.getvalue().strip()
-        return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output else ""
+        context = json.loads(output)["hookSpecificOutput"]["additionalContext"] if output else ""
+        return context if isinstance(context, str) else ""
     except Exception:  # noqa: BLE001 - mailbox must never break prompt delivery
         return ""
 

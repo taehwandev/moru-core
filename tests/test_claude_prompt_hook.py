@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -72,6 +73,81 @@ class OnePromptEntryTests(unittest.TestCase):
 
 
 class UnifiedDeliveryTests(unittest.TestCase):
+    def test_failed_outer_output_retries_advisory_guidance_and_claim_once(self):
+        import workflow
+        from agent_mailbox_reference import ReferenceMailboxStore
+
+        for failure in ("write", "short_write", "flush"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                (root / ".git").mkdir()
+                (root / ".moru").mkdir()
+                source = root / "guide.md"
+                source.write_text("## Live Session Continuity\n\nKeep checks.\n")
+                payload = json.dumps({"cwd": str(root), "session_id": "s1"})
+
+                def route(*args):
+                    captured = io.StringIO()
+                    with redirect_stdout(captured):
+                        workflow._print_advisory_once({"command": "triage"}, root, payload)
+                    return captured.getvalue()
+
+                def submit(output):
+                    with patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(output):
+                        self.assertEqual(0, claude_prompt_hook.main())
+                    return output.getvalue()
+
+                env = {"MORU_STATE_HOME": str(root / "state"), "MORU_LEAD_GUIDANCE_BY_ADAPTER": "0",
+                       "MORU_SESSION_ID": "", "MORU_PROJECTS_JSON": str(root / "projects.json")}
+                with patch.dict(os.environ, env), patch("agent_mailbox_hook._CONTINUITY_SOURCE", source), \
+                        patch("agent_inprocess.run_hook_script_inprocess", side_effect=route), \
+                        patch.object(workflow, "render_advisory_markdown", return_value="Route text\n"), \
+                        patch("workflow_followup_hint.followup_hint", return_value=""), \
+                        patch("agent_lead_keyword.deliver_lead_guidance", return_value=""):
+                    store = ReferenceMailboxStore(root)
+                    packet = store.enqueue(sender="codex", recipient="claude", kind="task",
+                                           body="Mailbox text", ttl_seconds=3600)
+                    broken = io.StringIO()
+                    error = {"return_value": 1} if failure == "short_write" else {"side_effect": OSError("closed")}
+                    with patch.object(broken, "flush" if failure == "flush" else "write", **error), \
+                            self.assertRaises(OSError):
+                        submit(broken)
+                    retry = submit(io.StringIO())
+                    self.assertTrue(retry.startswith("Route text\n\n"))
+                    self.assertIn("Keep checks.", retry)
+                    self.assertIn(packet["message_id"], retry)
+                    self.assertEqual("", submit(io.StringIO()))
+
+    def test_malformed_context_discards_only_mailbox_receipts(self):
+        from agent_inprocess import prompt_receipt
+
+        recorded = []
+
+        def deliver(payload, runtime):
+            prompt_receipt(recorded.append, "undelivered")
+            print(json.dumps({"hookSpecificOutput": {"additionalContext": ["invalid"]}}))
+
+        self.assertEqual("advisory\n", self._run(deliver))
+        self.assertEqual([], recorded)
+
+    def test_receipt_failure_does_not_interrupt_remaining_receipts(self):
+        from agent_inprocess import prompt_receipt
+
+        recorded = []
+
+        def unavailable():
+            raise OSError("cache unavailable")
+
+        def deliver(payload, runtime):
+            prompt_receipt(unavailable)
+            prompt_receipt(recorded.append, "delivered")
+            print(json.dumps({"hookSpecificOutput": {"additionalContext": "packet"}}))
+
+        self.assertEqual("advisory\n\npacket\n", self._run(deliver))
+        self.assertEqual(["delivered"], recorded)
+        prompt_receipt(recorded.append, "standalone")
+        self.assertEqual(["delivered", "standalone"], recorded)
+
     def _run(self, deliver) -> str:
         payload = json.dumps({"cwd": str(ROOT), "session_id": "s1", "prompt": "hello"})
         output = io.StringIO()
