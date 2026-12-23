@@ -242,6 +242,58 @@ class PacketProjectionTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 1)
             self.assertEqual(probe.call_args.args[2]["packet_changed_paths"], ["app.py"])
 
+    def test_failed_receipts_reuse_one_summary_after_all_observations(self):
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        raw = [{"id": "F1", "file": "app.py", "state": "fixed",
+                "verification": {"before_fail": {}, "after_pass": {}}},
+               {"id": "F2", "file": "app.py"},
+               {"id": "F3", "file": "gone.py", "state": "closed"}]
+        args = (".", raw, SNAPSHOTS.get)
+        options = {"changed_repo_paths": {"app.py"}}
+        with (patch.object(subject.NativeProbe, "available", return_value=False),
+              patch.object(subject.NativeProbe, "request", return_value=None)):
+            entries, summary = subject.collect_packet_findings(*args, **options)
+        self.assertEqual(summary["reopened_ids"], ["F1", "F3"])
+        self.assertEqual(summary["changed_paths"], ["app.py"])
+        self.assertEqual(entries[0]["reopen_reason"], "unobserved_verification")
+        self.assertEqual(entries[2]["reopen_reason"], "missing_source_binding")
+        reply = {"findings": entries, "summary": summary}
+        with (patch.object(subject.NativeProbe, "available", return_value=True),
+              patch.object(subject.NativeProbe, "request", side_effect=[reply]) as probe,
+              patch.object(subject, "_observe", wraps=subject._observe) as observe):
+            self.assertEqual(subject.collect_packet_findings(*args, **options), (entries, summary))
+        self.assertEqual([(call.args[2]["id"], call.kwargs.get("before", False))
+                          for call in observe.call_args_list], [("F1", False), ("F1", True), ("F3", False)])
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(probe.call_args.args[1], "review-findings-normalize")
+
+    def test_ambiguous_or_mixed_receipts_and_wrong_summary_require_observed_pass(self):
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        raw = [{"id": "F", "file": "app.py", "state": "fixed",
+                "verification": {"before_fail": {}, "after_pass": {}}}]
+        with patch.object(subject.NativeProbe, "available", return_value=False):
+            first = subject.normalize_findings(raw, source_snapshots=SNAPSHOTS)
+        summary = subject._local_summary(first, "registered_observations_and_caller_claims", set())
+        observed = {"decisions": [["reopened", "unobserved_verification"]], "summary": summary}
+        for after, candidate in (({"ok": True, "successful": True}, summary), ({"ok": 0}, summary),
+                                 ({}, summary), ({"ok": False}, dict(summary, reopened_ids=[])),
+                                 ({"ok": False}, None)):
+            reply = {"findings": first}
+            if candidate is not None:
+                reply["summary"] = candidate
+            with (self.subTest(after=after, candidate=candidate),
+                  patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", side_effect=[reply, observed]) as probe,
+                  patch.object(subject, "_observe", side_effect=[after, {"ok": False}]) as observe):
+                self.assertEqual(subject.collect_packet_findings(".", raw, SNAPSHOTS.get), (first, summary))
+                self.assertEqual(observe.call_count, 2)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual(probe.call_args.args[2]["mode"], "observed_packet")
+
     def test_premature_summary_cannot_skip_receipt_observation(self):
         from unittest.mock import patch
         import agent_review_findings as subject
@@ -252,10 +304,11 @@ class PacketProjectionTests(unittest.TestCase):
         summary = subject._local_summary(first, "registered_observations_and_caller_claims", set())
         reply = {"findings": first, "summary": summary}
         with (patch.object(subject.NativeProbe, "available", return_value=True),
-              patch.object(subject.NativeProbe, "request", side_effect=[reply, None, None, None, None]),
+              patch.object(subject.NativeProbe, "request", side_effect=[reply, None, None, None, None]) as probe,
               patch.object(subject, "_observe", return_value={"ok": True, "successful": True}) as observe):
             items, result = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
         self.assertEqual(observe.call_count, 1)
+        self.assertEqual(probe.call_args_list[1].args[2]["mode"], "observed_packet")
         self.assertEqual(items[0]["state"], "resolved")
         self.assertEqual(result["counts"]["resolved"], 1)
 

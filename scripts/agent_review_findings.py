@@ -491,6 +491,16 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
         if _matches_packet_summary(summary, first, changed_repo_paths):
             return first, summary
         return first, _project_packet_context(first, changed_repo_paths)
+    # A provisional summary can describe failures, never prove closure. Read
+    # every receipt first and recheck each affected decision against its facts.
+    if (summary is not None
+            and all(type(fact) is dict and fact.get("ok") is False
+                    for phases in observations.values() for fact in phases.values())
+            and all(entry["state"] == "reopened"
+                    and _resolution(entry, observations[entry["id"]]) == ("reopened", entry.get("reopen_reason"))
+                    for entry in first if entry["id"] in observations)
+            and _matches_packet_summary(summary, first, changed_repo_paths)):
+        return first, summary
     packet = _observed_packet(first, observations, changed_repo_paths)
     if packet is not None:
         return packet

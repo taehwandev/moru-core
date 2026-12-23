@@ -325,11 +325,9 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
         out.push(Value::Object(entry));
     }
     if let Some(paths) = packet_paths {
-        // With no observations a closure claim awaits the receipt pass.
-        if !out.iter().any(|row| row.get("reopen_reason").is_some()) {
-            let summary = packet_summary(&out, paths)?;
-            return Some(json!({"findings": out, "summary": summary}));
-        }
+        // Provisional only. The caller still checks every claimed closure against receipts.
+        let summary = packet_summary(&out, paths)?;
+        return Some(json!({"findings": out, "summary": summary}));
     }
     Some(json!({"findings": out}))
 }
@@ -407,8 +405,14 @@ mod tests {
         assert_eq!(result["summary"]["counts"]["open"], 2);
         payload["raw_findings"][0]["state"] = json!("fixed");
         let result = normalize_batch(&payload).unwrap();
-        assert!(result.get("summary").is_none());
         assert_eq!(result["findings"][0]["state"], "reopened");
+        assert_eq!(
+            result["findings"][0]["reopen_reason"],
+            "unobserved_verification"
+        );
+        assert_eq!(result["summary"]["reopened_ids"], json!(["one"]));
+        assert_eq!(result["summary"]["counts"]["resolved"], 0);
+        assert_eq!(result["summary"]["changed_paths"], json!(["a", "gone"]));
         payload["packet_changed_paths"] = json!(["unrelated"]);
         assert!(normalize_batch(&payload).is_none());
     }
