@@ -52,7 +52,7 @@ def _native_string_list(operation: str, payload: dict, key: str) -> list[str] | 
         result = NativeProbe.request("--completion-probe", operation, payload)
     except OSError:
         return None
-    if result is None or set(result) != {key}:
+    if not isinstance(result, dict) or set(result) != {key}:
         return None
     items = result[key]
     if (
@@ -80,7 +80,7 @@ def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
     if cap < 1 or cap > _NATIVE_MAX_ENTRIES or len(items) > _NATIVE_MAX_ENTRIES:
         return None
     entries: list[list[str]] = []
-    unexamined_ids: set[str] = set()
+    expected: list[str] = []
     for item_id, entry in items.items():
         if not isinstance(item_id, str) or len(item_id.encode("utf-8")) > _NATIVE_MAX_ITEM_ID_BYTES:
             return None
@@ -90,23 +90,14 @@ def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
                 if len(status.encode("utf-8")) > _NATIVE_MAX_STATUS_BYTES:
                     return None
                 entries.append([item_id, status])
-                if status == "unexamined":
-                    unexamined_ids.add(item_id)
+                if status == "unexamined" and len(expected) < cap:
+                    expected.append(item_id)
     batch = _native_string_list(
         "exhaustive-manifest-batch",
         {"entries": entries, "limit": cap},
         "batch",
     )
-    if batch is None:
-        return None
-    expected_len = min(cap, len(unexamined_ids))
-    if (
-        len(batch) != expected_len
-        or any(item not in unexamined_ids for item in batch)
-        or len(set(batch)) != len(batch)
-    ):
-        return None
-    return batch
+    return batch if batch == expected else None
 
 
 def enumerate_worktrees(project: Path) -> list[str]:
@@ -280,15 +271,23 @@ def next_batch(evidence: Path, limit: int | None = None) -> list[str]:
     if data is None:
         return []
     cap = max(1, int(limit or data.get("batch_size") or 4))
-    try:
-        native = _native_manifest_batch(data["items"], cap)
-    except UnicodeEncodeError:
-        native = None
-    if native is not None:
-        return native
+    return unexamined_batch(data["items"], cap)
+
+
+def unexamined_batch(items: dict, limit: int | None = None) -> list[str]:
+    """Select from an already loaded manifest. Without a limit, include every pending item."""
+    cap = len(items) if limit is None else limit
+    # Avoid launching a new process for --remaining within one default four-item batch.
+    if limit is not None or len(items) > 4:
+        try:
+            native = _native_manifest_batch(items, cap)
+        except UnicodeEncodeError:
+            native = None
+        if native is not None:
+            return native
     return [
         item_id
-        for item_id, entry in data["items"].items()
+        for item_id, entry in items.items()
         if isinstance(entry, dict) and entry.get("status") == "unexamined"
     ][:cap]
 

@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from agent_exhaustive_scope import VALID_STATUSES, load_manifest, record_item_status
+from agent_exhaustive_scope import VALID_STATUSES, load_manifest, record_item_status, unexamined_batch
 
 SCRIPT = Path(__file__).resolve()
 RESOLVED = tuple(status for status in VALID_STATUSES if status != "unexamined")
@@ -35,13 +35,13 @@ def record(evidence: Path, *, items: list[str], remaining: str | None, status: s
     if data is None:
         raise FileNotFoundError(f"no exhaustive manifest beside {evidence}")
     targets = list(items)
+    explicit = set(items)
     if remaining:
-        targets += [item for item, entry in data["items"].items()
-                    if isinstance(entry, dict) and entry.get("status") == "unexamined" and item not in targets]
+        targets.extend(item for item in unexamined_batch(data["items"]) if item not in explicit)
     if not targets:
         raise ValueError("name items with --item, or pass --remaining")
     for item in targets:
-        data = record_item_status(evidence, item, remaining if remaining and item not in items else status, reason)
+        data = record_item_status(evidence, item, status if item in explicit else remaining, reason)
     counts: dict[str, int] = {}
     for entry in data["items"].values():
         state = entry.get("status") if isinstance(entry, dict) else "unexamined"

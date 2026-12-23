@@ -165,7 +165,11 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
                 for decline in (
                     None,
                     {},
+                    ["batch"],
                     {"batch": []},
+                    {"batch": ["wt-3"]},
+                    {"batch": ["wt-5", "wt-3"]},
+                    {"batch": ["wt-3", "wt-6"]},
                     {"batch": ["wt-3", "wt-3"]},
                     {"batch": ["wt-3", "unknown"]},
                     {"batch": ["wt-3", "wt-2"]},
