@@ -17,7 +17,7 @@ struct Request {
 pub(super) fn select(payload: &Value) -> Option<Value> {
     let request: Request = serde_json::from_value(payload.clone()).ok()?;
     if request.rows.is_empty()
-        || request.rows.len() > 256
+        || request.rows.len() > 4096
         || request.base.is_empty()
         || request.limit <= 0
         || !bounded(&request.base)
@@ -25,10 +25,9 @@ pub(super) fn select(payload: &Value) -> Option<Value> {
     {
         return None;
     }
-    let mut ordered: Vec<_> = request.rows.iter().enumerate().collect();
-    ordered.sort_by(|(_, left), (_, right)| left.0.cmp(&right.0));
+    let mut best: Option<(&str, usize)> = None;
     let mut next = 2;
-    for (index, (title, count)) in ordered {
+    for (index, (title, count)) in request.rows.iter().enumerate() {
         let Some((prefix, suffix)) = title.strip_suffix(')').and_then(|t| t.rsplit_once('('))
         else {
             continue;
@@ -44,12 +43,20 @@ pub(super) fn select(payload: &Value) -> Option<Value> {
             continue;
         }
         if *count < request.limit {
-            return Some(json!({"task_index": index}));
+            // Original index breaks ties just like Python's stable title sort.
+            let candidate = (title.as_str(), index);
+            if best.is_none_or(|old| candidate < old) {
+                best = Some(candidate);
+            }
+            continue;
         }
         let following = suffix.parse::<u64>().ok()?.checked_add(1)?;
         next = next.max(following);
     }
-    Some(json!({"next_number": next}))
+    Some(match best {
+        Some((_, index)) => json!({"task_index": index}),
+        None => json!({"next_number": next}),
+    })
 }
 
 fn bounded(value: &str) -> bool {
@@ -70,6 +77,21 @@ mod tests {
             "base": "검토", "limit": 6
         });
         assert_eq!(select(&request), Some(json!({"task_index": 2})));
+    }
+
+    #[test]
+    fn keeps_first_equal_title_at_capacity_and_declines_overflow() {
+        let mut rows = vec![json!(["other", 0]); 4095];
+        rows.push(json!(["review (2)", 0]));
+        let mut request = json!({"rows": rows, "base": "review", "limit": 6});
+        assert_eq!(select(&request), Some(json!({"task_index": 4095})));
+        request["rows"][1] = json!(["review (2)", 1]);
+        assert_eq!(select(&request), Some(json!({"task_index": 1})));
+        request["rows"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(["review (10)", 0]));
+        assert_eq!(select(&request), None);
     }
 
     #[test]

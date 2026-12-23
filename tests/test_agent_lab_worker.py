@@ -239,9 +239,34 @@ class LabWorkerTests(unittest.TestCase):
             {"taskId": "task-10", "title": "검토 (10)", "sessionCount": 5},
         ])
         context = worker._context(self.env)
-        with patch.object(worker.NativeProbe, "request", return_value={"task_index": 2}):
-            self.assertEqual(worker.task_with_room(context), "task-10")
+        for reply in ({"task_index": 2}, {"task_index": 1}, {"task_index": True},
+                      {"next_number": 11}, {"next_number": 2}, ["unexpected"]):
+            with self.subTest(reply=reply), patch.object(worker.NativeProbe, "request", return_value=reply):
+                self.assertEqual(worker.task_with_room(context), "task-10")
         self.assertFalse(any("create" in call["args"] for call in self.calls()))
+
+    def test_native_continuation_checks_ties_and_row_limit(self) -> None:
+        tasks = [{"title": "other"}] * 4095 + [{"title": "검토 (2)"}]
+        with patch.object(worker.NativeProbe, "request", return_value={"task_index": 4095}) as probe:
+            self.assertEqual(worker._native_continuation(tasks, "검토", 6), (4095, 2))
+            tasks[1] = {"title": "검토 (2)"}
+            self.assertIsNone(worker._native_continuation(tasks, "검토", 6))
+            probe.return_value = {"task_index": 1}
+            self.assertEqual(worker._native_continuation(tasks, "검토", 6), (1, 2))
+            probe.reset_mock()
+            tasks.append({"title": "검토 (10)"})
+            self.assertIsNone(worker._native_continuation(tasks, "검토", 6))
+            probe.assert_not_called()
+            self.assertEqual(worker._python_continuation(tasks, "검토", 6)[0], 4096)
+
+    def test_native_continuation_requires_exact_next_number(self) -> None:
+        tasks = [{"title": "검토 (2)", "sessionCount": 6}, {"title": "검토 (10)", "sessionCount": 6}]
+        for number in (2, 10, 12, True, 11.0):
+            with self.subTest(number=number), patch.object(worker.NativeProbe, "request",
+                                                          return_value={"next_number": number}):
+                self.assertIsNone(worker._native_continuation(tasks, "검토", 6))
+        with patch.object(worker.NativeProbe, "request", return_value={"next_number": 11}):
+            self.assertEqual(worker._native_continuation(tasks, "검토", 6), (None, 11))
 
     def test_full_continuations_lead_to_the_next_number_only(self) -> None:
         self._full_of_user_panes()
