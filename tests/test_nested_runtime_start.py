@@ -62,6 +62,21 @@ class NestedRuntimeStartTests(unittest.TestCase):
                 with cli_runtime_session_scope("parent-session", "claude"):
                     self.assertEqual(runtime, runtime_session()["runtime"])
 
+    def test_explicit_child_needs_its_own_id_to_override_the_ancestor(self):
+        from agent_runtime_identity import detect_runtime
+
+        with patch.object(agent_run_owner, "runtime_ancestor", return_value=("claude", "pid-11-100")) as parent:
+            for tool, runtime, key in ((" AGY ", "antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+                                       ("codex", "codex", "CODEX_THREAD_ID"),
+                                       ("grok", "grok", "GROK_SESSION_ID")):
+                with self.subTest(tool=tool), patch.dict(os.environ, {"MORU_AI_TOOL": tool, key: " child "}):
+                    parent.reset_mock()
+                    self.assertEqual((runtime, "child"), detect_runtime())
+                    parent.assert_not_called()
+                    os.environ[key] = " "
+                    self.assertEqual(("claude", "parent-session"), detect_runtime())
+                    parent.assert_called_once_with()
+
     def test_agy_without_native_variables_uses_the_same_child_across_hooks(self):
         code, details = self.call("start")
         self.assertEqual(0, code, details)

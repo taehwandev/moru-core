@@ -143,6 +143,21 @@ class NativeLoopStatusTests(unittest.TestCase):
         self.assertEqual(127,self.invoke("status", CODEX_THREAD_ID="codex-session").returncode)
         self.assertEqual(2,self.invoke("status", backend="python",CODEX_THREAD_ID="codex-session").returncode)
 
+    def test_explicit_child_status_uses_its_own_session_with_inherited_ids(self):
+        child = self.binding(self.run_id, "child", runtime="antigravity")
+        parent = self.binding("b" * 32, "parent")
+        self.registry([child, parent])
+        for tool in (" AGY ", "antigravity"):
+            with self.subTest(tool=tool):
+                env = dict(MORU_AI_TOOL=tool, ANTIGRAVITY_CONVERSATION_ID=" child ",
+                           CODEX_THREAD_ID="parent", MUSE_SESSION_ID="")
+                reference = self.invoke("status", backend="python", **env)
+                native = self.invoke("status", **env)
+                self.assertEqual(0, reference.returncode, reference.stderr)
+                self.assertEqual((0, reference.stdout, b""), (native.returncode, native.stdout, native.stderr))
+                self.assertEqual(self.run_id, json.loads(native.stdout)["run_id"])
+                self.assertEqual(127, self.invoke("status", **dict(env, MUSE_SESSION_ID="other")).returncode)
+
     def test_shared_session_status_declines_ambiguity_and_honors_exact_process_owner(self):
         own = self.binding(self.run_id,"shared-session")
         peer = self.binding("b" * 32,"shared-session")

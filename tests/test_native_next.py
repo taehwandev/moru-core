@@ -62,6 +62,16 @@ class NativeNextTests(unittest.TestCase):
                  for p in (self.project / ".moru").rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
+    def test_explicit_child_next_does_not_select_an_inherited_active_run(self):
+        seed(self.project, "running")
+        env = dict(CODEX_THREAD_ID="synthetic-next", CLAUDE_CODE_SESSION_ID="child", MUSE_SESSION_ID="")
+        for tool, status in (("claude", "no_active_run"), ("codex", "active_run")):
+            with self.subTest(tool=tool):
+                baseline = self.call(backend="python", MORU_AI_TOOL=tool, **env)
+                self.assertEqual(status, json.loads(baseline.stdout)["status"])
+                native = self.call(PATH=str(self.git_only), MORU_AI_TOOL=tool, **env)
+                self.assertEqual(result(baseline), result(native))
+
     def test_registry_states_preserve_reference_session_advice(self):
         for state in ("running", "paused", "resuming", "claiming", "blocked", "interrupted", "reconcile_required", "unknown"):
             seed(self.project, state)
