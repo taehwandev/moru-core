@@ -75,6 +75,22 @@ class NativeStopTests(unittest.TestCase):
         warm(self.launcher, self.base, run.project, runtime)
         return run
 
+    def test_targeted_stop_checks_workspace_siblings(self):
+        from native_mailbox_support import reference
+        sibling = self.base / "sibling"
+        sibling.mkdir()
+        registry = self.base / "home/.moru/projects.json"
+        registry.write_text(json.dumps({"workspace_groups": [{"id": "team", "members": [
+            {"root": str(self.project)}, {"root": str(sibling)}]}]}))
+        for runtime in ("claude", "codex"):
+            packet = reference(self.base, sibling).enqueue(
+                sender="grok", recipient=runtime, kind="task", body="Targeted sibling",
+                ttl_seconds=3600, moru_session_id="synthetic-stop")
+            self.assertEqual(127, self.hook(runtime, MORU_SESSION_ID="synthetic-stop",
+                                           PATH=str(self.bin)).returncode)
+            done = self.hook(runtime, MORU_SESSION_ID="synthetic-stop")
+            self.assertIn(packet["message_id"].encode(), done.stdout)
+
     def test_no_work_and_terminal_history_are_native_for_both_runtimes(self):
         for runtime in ("claude", "codex"):
             self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(self.bin))))

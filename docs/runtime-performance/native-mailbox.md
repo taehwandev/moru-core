@@ -45,6 +45,13 @@ canonical runtime names. It accepts `--runtime NAME` and `--runtime=NAME` before
 or after `ack`. Any lease still requires Python, including orphan cleanup.
 The delivery command keeps its original argument order and runtime set.
 
+Prompt-bearing deliveries use Python so that request recording and leader
+guidance still run after the first turn. Delivery and session-targeted Stop
+also defer when a workspace group may contain sibling queues. The group
+registry defaults to `~/.moru/projects.json`, independently of the mailbox
+state directory. An explicit registry override retains Python lookup.
+Acknowledgement only checks the local and repository-shared queues.
+
 Conservative replay also covers unsupported argument forms, payload types, Unicode
 session identifiers, source drift and unsupported environment overrides. The
 bounded fast path accepts a nonempty printable ASCII session up to 128 bytes,

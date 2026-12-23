@@ -66,6 +66,9 @@ impl StopProcess {
         if env::var(gate).is_ok_and(|s| crate::statusline::Renderer::strip(&s) == "0") {
             return Some(());
         }
+        if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {
+            Mailboxes::no_workspace_groups()?;
+        }
         mailbox.tasks_empty()?;
         let state = env::var("MORU_STATE_HOME")
             .ok()

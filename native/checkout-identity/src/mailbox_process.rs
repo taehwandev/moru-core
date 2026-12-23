@@ -46,6 +46,18 @@ impl MailboxProcess {
             return None;
         }
         let payload: Value = serde_json::from_slice(raw).ok()?;
+        if action == "deliver" {
+            // New requests can update the session record or emit leader guidance
+            // even when the queues and continuity receipt look unchanged.
+            if payload.get("prompt").is_some()
+                || (runtime == "codex"
+                    && (payload.get("user_prompt").is_some()
+                        || payload.get("userPrompt").is_some()))
+            {
+                return None;
+            }
+            Mailboxes::no_workspace_groups()?;
+        }
         let session = crate::statusline::Renderer::strip(payload.get("session_id")?.as_str()?);
         if session.is_empty()
             || session.len() > 128

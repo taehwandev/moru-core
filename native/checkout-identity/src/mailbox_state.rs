@@ -15,6 +15,32 @@ pub(crate) struct Mailboxes {
 }
 
 impl Mailboxes {
+    // The Python bridge reads HOME, independently of MORU_STATE_HOME.
+    // A different registry or any configured group requires sibling lookup.
+    pub(crate) fn no_workspace_groups() -> Option<()> {
+        if env::var_os("MORU_PROJECTS_JSON").is_some_and(|v| !v.is_empty()) {
+            return None;
+        }
+        let home = PathBuf::from(env::var_os("HOME")?);
+        if !home.is_absolute() {
+            return None;
+        }
+        let registry = home.join(".moru/projects.json");
+        State::safe_path(&home, &registry)?;
+        match fs::symlink_metadata(&registry) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(()),
+            Ok(meta) if meta.is_file() => {}
+            _ => return None,
+        }
+        let data: Value = serde_json::from_str(&State::read(&registry, 256 * 1024)?).ok()?;
+        match data.get("workspace_groups") {
+            None | Some(Value::Null) => Some(()),
+            Some(Value::Object(groups)) if groups.is_empty() => Some(()),
+            Some(Value::Array(groups)) if groups.is_empty() => Some(()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn quiet(project: &Path, runtime: &str) -> Option<Self> {
         let state = env::var("MORU_STATE_HOME")
             .ok()

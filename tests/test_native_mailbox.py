@@ -78,6 +78,41 @@ class NativeMailboxTests(unittest.TestCase):
             self.fallback(args=["mailbox-hook", f"--runtime={runtime}", "ack"])
             self.assertFalse(orphan.exists())
 
+    def test_warm_delivery_still_records_new_prompts(self):
+        from claude_pretool_auto_start import current_request
+        for runtime in ("claude", "codex"):
+            payload = {"cwd": str(self.project), "session_id": "synthetic-mailbox",
+                       "prompt": f"Synthetic {runtime} request"}
+            self.assertEqual(127, self.run_hook(runtime=runtime, payload=payload,
+                                                PATH=str(self.bin)).returncode)
+            self.assertEqual(0, self.run_hook(runtime=runtime, payload=payload).returncode)
+            self.assertEqual(payload["prompt"], current_request(payload["session_id"]))
+        for key in ("user_prompt", "userPrompt"):
+            self.fallback(runtime="codex", payload={"cwd": str(self.project),
+                          "session_id": "synthetic-mailbox", key: "Synthetic request"})
+
+    def test_workspace_delivery_checks_sibling_even_with_empty_primary(self):
+        sibling = self.base / "sibling"
+        sibling.mkdir()
+        registry = self.base / "home/.moru/projects.json"
+        registry.write_text(json.dumps({"workspace_groups": {"team": {
+            "members": [{"root": str(p)} for p in (self.project, sibling)]}}}))
+        packet = reference(self.base, sibling).enqueue(
+            sender="codex", recipient="claude", kind="task", body="Sibling request", ttl_seconds=3600)
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        self.assertIn(packet["message_id"].encode(), self.run_hook().stdout)
+
+    def test_quiet_delivery_accepts_only_proven_group_free_registry(self):
+        registry = self.base / "home/.moru/projects.json"
+        for value in ({}, {"workspace_groups": []}, {"workspace_groups": {}}):
+            registry.write_text(json.dumps(value))
+            self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin))))
+        registry.write_text("{")
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        registry.unlink()
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin),
+                                            MORU_PROJECTS_JSON=str(self.base / "override")).returncode)
+
     def test_missing_changed_and_malformed_guidance_use_python(self):
         for runtime in ("claude", "codex"):
             identity = hashlib.sha256((runtime + ":synthetic-mailbox").encode()).hexdigest()
