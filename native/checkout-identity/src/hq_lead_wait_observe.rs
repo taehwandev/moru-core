@@ -83,7 +83,7 @@ pub(super) fn observe(payload: &Value) -> Option<Value> {
     let rows = batch.as_array()?;
     let poll = payload.get("poll")?.as_str()?;
     let metrics = payload.get("metrics")?.as_bool()?;
-    if !(2..=32).contains(&rows.len())
+    if !(1..=32).contains(&rows.len())
         || poll.len() != 32
         || !poll.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
@@ -152,13 +152,13 @@ mod tests {
         assert!(observe(&request).is_none());
         request["rows"][0]["tail"] = json!("../b");
         assert!(observe(&request).is_none());
-        for count in [1, 32, 33] {
+        for count in [0, 1, 32, 33] {
             request["rows"] = Value::Array(
                 (0..count)
                     .map(|i| json!({"tail":i.to_string(),"summary":""}))
                     .collect(),
             );
-            assert_eq!(observe(&request).is_some(), count == 32);
+            assert_eq!(observe(&request).is_some(), matches!(count, 1 | 32));
         }
         fs::remove_dir_all(root).unwrap();
     }

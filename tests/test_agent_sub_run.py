@@ -1327,22 +1327,74 @@ class SubRunTests(unittest.TestCase):
         run.mkdir(parents=True)
         (run / "status.json").write_text(json.dumps({"state": "running", "summary": " hi\n there "}))
         (run / "permission.json").write_text('{"state":"waiting"}')
-        expected = handoff.wait_for(self.project, "leadreq-h", timeout=0)
-        with patch.object(NativeProbe, "request", return_value={
-            "permission": {"state": "waiting"}, "summary": "hi there",
-        }) as probe, patch.object(sub, "_read", wraps=sub._read) as read:
+        with patch.object(NativeProbe, "request", return_value=None):
+            expected = handoff.wait_for(self.project, "leadreq-h", timeout=0)
+
+        def observe(protocol, operation, request):
+            if operation != "hq-lead-wait-observe":
+                return None
+            return {"poll": request["poll"], "rows": [{"tail": "hqrun-a", "summary": "hi there", "waiting": True}]}
+
+        with patch.object(NativeProbe, "request", side_effect=observe) as probe, \
+                patch.object(sub, "_read", wraps=sub._read) as read:
             self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
             self.assertFalse(any(call.args[0].name == "permission.json" for call in read.call_args_list))
         observe_calls = [call for call in probe.call_args_list if call.args[:2] == ("--completion-probe", "hq-lead-wait-observe")]
         self.assertEqual(1, len(observe_calls))
+        poll = observe_calls[0].args[2]["poll"]
+        self.assertRegex(poll, r"^[0-9a-f]{32}$")
         self.assertEqual(
             ("--completion-probe", "hq-lead-wait-observe", {
-                "project": str(self.project), "tail": "hqrun-a", "summary": " hi\n there ",
+                "project": str(self.project), "poll": poll, "metrics": False,
+                "rows": [{"tail": "hqrun-a", "summary": " hi\n there "}],
             }),
             observe_calls[0].args,
         )
         with patch.object(NativeProbe, "request", return_value={"permission": []}):
             self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
+
+    def test_single_wait_rejects_replayed_or_wrong_observations_without_retry(self):
+        import agent_lead_handoff as handoff
+        parts = {"root": (["root", "tail"], {"state": "running", "summary": "결과\n확인"})}
+        row = {"tail": "tail", "summary": "결과 확인", "waiting": False}
+        for bad in (None, {"permission": {}, "summary": "결과 확인"}, {"poll": "prior", "rows": [row]},
+                    {"rows": [dict(row, tail="root")]}, {"rows": [dict(row, summary="old")]}):
+            def observe(protocol, operation, request):
+                if bad is None or "permission" in bad:
+                    return bad
+                return {"poll": request["poll"], **bad}
+
+            with self.subTest(bad=bad), patch.object(sub, "_sub_runs_for", return_value=parts), \
+                    patch.object(sub, "handoffs", return_value=[]), patch.object(NativeProbe, "request", side_effect=observe) as probe, \
+                    patch.object(sub, "_read", return_value={"state": "waiting"}) as read:
+                state = handoff.snapshot(self.project, "leadreq-h")
+                self.assertEqual("CEO", state["runs"][0]["waitingFor"])
+                self.assertEqual("결과 확인", state["runs"][0]["summary"])
+                self.assertEqual(1, probe.call_count)
+                read.assert_called_once_with(self.hq / "runs/tail/permission.json")
+
+    def test_single_wait_metrics_rechecks_permission_after_stale_poll(self):
+        import agent_lead_handoff as handoff
+        parts = {"r": (["r"], {"state": "running", "summary": "ok"})}
+        polls = []
+        permission = {"state": "waiting", "input": "private"}
+
+        def observe(protocol, operation, request):
+            self.assertTrue(request["metrics"])
+            polls.append(request["poll"])
+            return {"poll": polls[0], "rows": [{"tail": "r", "summary": "ok", "permission": permission}]}
+
+        with patch.object(sub, "_sub_runs_for", return_value=parts), patch.object(sub, "handoffs", return_value=[]), \
+                patch.object(NativeProbe, "request", side_effect=observe), patch.object(sub, "_read", return_value=None) as read:
+            before, live, _ = handoff._observe(self.project, "leadreq-h", poll_metrics=True)
+            after, changed, _ = handoff._observe(self.project, "leadreq-h", poll_metrics=True)
+        self.assertEqual(2, len(polls))
+        self.assertNotEqual(*polls)
+        self.assertEqual(permission, live["r"][2])
+        self.assertEqual({}, changed["r"][2])
+        self.assertNotIn("private", json.dumps(before))
+        self.assertNotIn("waitingFor", after["runs"][0])
+        self.assertEqual(["verdict.json", "permission.json"], [call.args[0].name for call in read.call_args_list])
 
     def test_wait_batches_ten_runs_once_per_poll_and_refreshes_permission_metrics(self):
         import agent_lead_handoff as handoff

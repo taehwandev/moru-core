@@ -112,22 +112,9 @@ def _attach_files(finished_runs: list[tuple[dict, dict]]) -> None:
         row["files"] = _changed_files(status)
 
 
-def _observe_permission(project: Path, folder: Path, summary: Any) -> tuple[dict, str]:
-    response = NativeProbe.request("--completion-probe", "hq-lead-wait-observe", {
-        "project": str(project),
-        "tail": folder.name,
-        "summary": str(summary or ""),
-    })
-    if response is not None:
-        permission, clipped = response.get("permission"), response.get("summary")
-        if isinstance(permission, dict) and isinstance(clipped, str) and len(clipped) <= WAIT_SUMMARY_CHARS:
-            return permission, clipped
-    return sub._read(folder / "permission.json") or {}, _clip(summary)
-
-
 def _permission_batch(project: Path, rows: list[dict], metrics: bool) -> dict[str, tuple[dict, str]]:
     """One fresh native observation per poll. An empty result selects direct Python reads for every row."""
-    if (not 2 <= len(rows) <= 32 or len({row["tail"] for row in rows}) != len(rows)
+    if (not 1 <= len(rows) <= 32 or len({row["tail"] for row in rows}) != len(rows)
             or sum(len(row["summary"]) for row in rows) > 1024 * 1024):
         return {}
     poll = os.urandom(16).hex()
@@ -176,9 +163,7 @@ def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tupl
             runs.append({**identity, "state": "accepted"})
             continue
         folder = sub._hq(project) / "runs" / chain[-1]
-        if len(rows) == 1:
-            permission, summary = _observe_permission(project, folder, status.get("summary"))
-        elif batch:
+        if batch:
             permission, summary = batch[chain[-1]]
         else:
             permission, summary = sub._read(folder / "permission.json") or {}, _clip(status.get("summary"))
