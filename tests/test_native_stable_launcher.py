@@ -131,6 +131,29 @@ class NativeStableLauncherTests(unittest.TestCase):
             self.assertNotIn(b"private", actual.stdout)
             self.assertFalse((self.home / "unexpected").exists())
 
+    def test_worker_without_answer_matches_python_only_for_stable_absent_final(self):
+        empty = self.base / "empty"
+        empty.mkdir()
+        run = "bgw-012345abcdef"
+        folder = self.home / ".moru/lab-workers/bg" / run
+        folder.mkdir(parents=True)
+        finished = "2026-12-23T03:00:00Z"
+        row = {"schema": 1, "mode": "background", "runId": run, "runtime": "codex", "state": "done",
+               "summary": "Finished", "lastStep": "Finished", "updatedAt": finished, "finishedAt": finished,
+               "denials": [{"tool_name": "Write"}]}
+        status = folder / "status.json"
+        status.write_text(json.dumps(row))
+        before = status.stat().st_mtime_ns
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            for action in ("status", "wait", "open"):
+                args = ("worker", action, "--run", run)
+                expected = self.run_cli(*args, backend="python")
+                actual = self.run_cli(*args, path=empty)
+                self.assertEqual((0, b""), (expected.returncode, expected.stderr))
+                self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+        self.assertEqual([status], list(folder.iterdir()))
+        self.assertEqual(before, status.stat().st_mtime_ns)
+
     def test_worker_status_defers_uncertain_and_active_records_to_python(self):
         root = self.base / "workers"
         run = "bgw-012345abcdef"
@@ -156,6 +179,17 @@ class NativeStableLauncherTests(unittest.TestCase):
             deferred(*args)
             deferred("wait", "--run", run)
             deferred("open", "--run", run)
+            finished = "2026-12-23T03:00:00Z"
+            no_answer = {**row, "summary": "Finished", "lastStep": "Finished",
+                         "updatedAt": finished, "finishedAt": finished}
+            for changes in ({"state": "failed"}, {"summary": "other"}, {"lastStep": "running"},
+                            {"reply": None}, {"finishedAt": ""}, {"updatedAt": "changed"}):
+                status.write_text(json.dumps({**no_answer, **changes}))
+                deferred(*args)
+            status.write_text(json.dumps(no_answer))
+            final.symlink_to("missing")
+            deferred(*args)
+            final.unlink()
             for raw in (b"{", b'{"answer":null}', b"\xff", b'{"answer":"x"}'.ljust((1 << 20) + 1)):
                 final.write_bytes(raw)
                 deferred(*args)

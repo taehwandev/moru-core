@@ -641,6 +641,29 @@ class LabWorkerTests(unittest.TestCase):
             expected = (0, (answer or "요약") + notice, "") if state == "done" else (1, "", "moru-hook worker: 요약\n")
             self.assertEqual(expected, (code, out.getvalue(), err.getvalue()))
 
+    def test_background_worker_without_answer_uses_summary_but_never_invents_reply(self) -> None:
+        home = Path(self.tmp.name) / "workers"
+        run = "bgw-abcdef012345"
+        folder = home / "bg" / run
+        folder.mkdir(parents=True)
+        finished = "2026-12-23T03:00:00Z"
+        row = {"schema": 1, "mode": "background", "runId": run, "runtime": "claude", "state": "done",
+               "summary": "Finished", "lastStep": "Finished", "updatedAt": finished, "finishedAt": finished,
+               "denials": [{"tool_name": "Write"}]}
+        status = folder / "status.json"
+        status.write_text(json.dumps(row))
+        results = {}
+        for action in ("status", "wait", "open"):
+            with redirect_stdout(io.StringIO()) as out:
+                code = worker.main([action, "--run", run], environ={"MORU_LAB_WORKER_HOME": str(home)})
+            self.assertEqual(0, code)
+            results[action] = out.getvalue()
+        self.assertEqual(row, json.loads(results["status"]))
+        self.assertTrue(results["wait"].startswith("Finished\n\n[moru-hook worker]"))
+        self.assertIn("refused in the background for: Write.", results["wait"])
+        self.assertFalse(json.loads(results["open"])["openedInApp"])
+        self.assertEqual([status], list(folder.iterdir()))
+
     def test_completed_background_status_preserves_reply_position_and_unicode(self) -> None:
         home = Path(self.tmp.name) / "작업"
         run = "bgw-abcdef012345"

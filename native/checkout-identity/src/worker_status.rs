@@ -177,7 +177,26 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
     {
         return None;
     }
-    let result = parse(&read(&folder.join("final.json"))?)?;
+    let final_path = folder.join("final.json");
+    let absent = || matches!(fs::symlink_metadata(&final_path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    if absent() {
+        // The runner omits final.json for an empty answer. Never synthesize a reply
+        // or interpret an unreadable receipt or dangling symlink as that case.
+        let finished = row.get("finishedAt")?.as_str()?;
+        if row.get("state")?.as_str()? != "done"
+            || row.get("summary")?.as_str()? != "Finished"
+            || finished.trim().is_empty()
+            || row.get("updatedAt")?.as_str()? != finished
+            || row.get("lastStep")?.as_str()? != "Finished"
+            || row.contains_key("reply")
+            || read(&status)? != before
+            || !absent()
+        {
+            return None;
+        }
+        return Some(Value::Object(row));
+    }
+    let result = parse(&read(&final_path)?)?;
     let answer = result.get("answer")?.as_str()?;
     // A resumed turn replaces status before deleting or replacing the previous final.
     if read(&status)? != before {
@@ -192,7 +211,10 @@ fn wait_answer(row: &Value) -> Option<String> {
     if row.get("state")?.as_str()? != "done" {
         return None;
     }
-    let mut answer = row.get("reply")?.as_str()?;
+    let mut answer = match row.get("reply") {
+        Some(reply) => reply.as_str()?,
+        None => "",
+    };
     if answer.is_empty() {
         answer = match row.get("summary") {
             Some(value) if PythonJson::truthy(value) => value.as_str()?,
