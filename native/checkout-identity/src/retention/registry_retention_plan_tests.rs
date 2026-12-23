@@ -54,6 +54,27 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn locked_recheck_reclassifies_without_returning_deletion_identities() {
+    let f = Fixture::new();
+    let completed = f.run(1, br#"{"phase":"done"}"#, 1);
+    let resumed = f.run(2, br#"{"phase":"done"}"#, 2);
+    let held = f.run(3, br#"{"phase":"done"}"#, 3);
+    let mut payload = f.payload();
+    let initial = RegistryRead::retention_plan(&payload).unwrap();
+    assert_eq!(initial["identities"].as_array().unwrap().len(), 3);
+    payload["registry_states"] = json!({completed.clone():"completed", resumed:"running"});
+    payload["protected"] = json!([held]);
+    let request = json!({"recheck":payload});
+    let current = RegistryRead::inspect("retention-plan", &request).unwrap();
+    let mut full = RegistryRead::retention_plan(&payload).unwrap();
+    assert!(full.as_object_mut().unwrap().remove("identities").is_some());
+    assert_eq!(current, full);
+    assert_eq!(current["removable"], json!([completed]));
+    let mixed = json!({"recheck":payload, "preview":payload});
+    assert!(RegistryRead::retention_plan(&mixed).is_none());
+}
+
+#[test]
 fn preview_only_counts_protected_runs_and_both_byte_groups_without_identities() {
     let f = Fixture::new();
     let packet = br#"{"phase":"done"}"#;

@@ -236,18 +236,19 @@ def retention_summary(directory: Path, context: dict) -> dict[str, int] | None:
     return summary
 
 
-def retention_plan(directory: Path, context: dict) -> dict | None:
+def retention_plan(directory: Path, context: dict, *, recheck: bool = False) -> dict | None:
     """Project prepared, read-only planning data; opaque policy options stay local."""
     try:
-        result=NativeProbe.request("--registry-read-probe","retention-plan",{
-            "directory":str(directory),**context})
+        payload = {"directory": str(directory), **context}
+        result = NativeProbe.request("--registry-read-probe", "retention-plan",
+                                     {"recheck": payload} if recheck else payload)
     except (OSError,ValueError,RuntimeError):
         return None
     keys=("finished","unfinished","abandoned","orphaned","unclassified","kept","removable")
     if type(result) is not dict or set(result)!={"value"} or type(result["value"]) is not dict:
         return None
     value=result["value"]
-    if set(value)!={*keys,"identities"}:
+    if set(value) != (set(keys) if recheck else {*keys, "identities"}):
         return None
     for key in keys:
         names=value[key]
@@ -264,14 +265,24 @@ def retention_plan(directory: Path, context: dict) -> dict | None:
         return None
     prefix=finished[context["keep"]:]+value["abandoned"]
     tail=removable[len(prefix):]
+    tail_set = set(tail)
     if (value["kept"]!=finished[:context["keep"]] or removable[:len(prefix)]!=prefix
-            or tail!=[name for name in value["orphaned"] if name in set(tail)]):
+            or tail!=[name for name in value["orphaned"] if name in tail_set]):
         return None
     held=set(context["protected"])
     states=context["registry_states"] or {}
     if (set(removable)&held or any(states.get(name) in context["holding_states"] for name in removable)
             or context["registry_uncertain"] and any(value[key] for key in ("finished","abandoned","orphaned"))):
         return None
+    if recheck:
+        if context["registry_states"] is None:
+            if value["orphaned"]:
+                return None
+        elif (any(name in states for name in value["orphaned"])
+              or any(name not in states for name in prefix)):
+            return None
+        # Bare membership cannot authorize deletion or replace observed metadata.
+        return {"removable": frozenset(directory / name for name in removable)}
     rows=value["identities"]
     if type(rows) is not list or len(rows)!=len(removable):
         return None

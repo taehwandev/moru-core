@@ -91,6 +91,15 @@ impl RegistryRead {
     }
 
     pub(super) fn retention_plan(payload: &Value) -> Option<Value> {
+        if let Some(recheck) = payload.get("recheck") {
+            if payload.as_object()?.len() != 1 {
+                return None;
+            }
+            // Reclassify using the live registry and current files. Python still
+            // compares each original identity immediately before removal.
+            let plan = Self::retention_preview_plan(recheck)?;
+            return (plan["removable"].as_array()?.len() <= 256).then_some(plan);
+        }
         if let Some(preview) = payload.get("preview") {
             if payload.as_object()?.len() != 1 {
                 return None;

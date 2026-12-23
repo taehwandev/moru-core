@@ -241,6 +241,64 @@ class RunsPruneTests(unittest.TestCase):
         self.assertTrue(changed.exists())
         self.assertFalse(expired.exists())
 
+    def test_recheck_skips_intermediate_identity_but_checks_each_original_before_removal(self) -> None:
+        changed = self._run(1, "done")
+        unchanged = self._run(2, "done")
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            original = retention.plan(self.project, keep=0)["removable"]
+        self.assertEqual({changed, unchanged}, set(original.identities))
+        (changed / "preflight.json").write_text("changed after preview")
+        added = self._run(3, "done")
+        finished = [added.name, unchanged.name, changed.name]
+        live = dict(finished=finished, unfinished=[], abandoned=[], orphaned=[],
+                    unclassified=[], kept=[], removable=finished)
+        checked = []
+
+        def observe(frame, event, arg):
+            if event == "call" and frame.f_code is retention._identity.__code__:
+                checked.append(frame.f_locals["path"])
+
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"value": live}) as request, \
+                patch.object(retention, "read_registry_states", return_value=None) as read, \
+                patch.object(retention.shutil, "rmtree") as remove:
+            previous = sys.getprofile()
+            try:
+                sys.setprofile(observe)
+                retention.apply_plan(original)
+            finally:
+                sys.setprofile(previous)
+        remove.assert_called_once_with(unchanged, ignore_errors=True)
+        read.assert_called_once_with(self.project)
+        request.assert_called_once()
+        self.assertEqual({"recheck"}, set(request.call_args.args[2]))
+        self.assertEqual(list(original), checked)
+
+    def test_recheck_declines_held_running_uncertain_and_untrusted_rows(self) -> None:
+        path = self._run(1, "done")
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            original = retention.plan(self.project, keep=0)["removable"]
+        states = {path.name: "completed"}
+        live = dict(finished=[path.name], unfinished=[], abandoned=[], orphaned=[],
+                    unclassified=[], kept=[], removable=[path.name])
+        for registry, held, response in (
+            (states, {path.name}, live), ({path.name: "running"}, set(), live),
+            (None, set(), live), (states, {path.name}, dict(live, identities=[])),
+            (states, {path.name}, dict(live, removable=["../escape"])),
+            (states, {path.name}, None),
+        ):
+            (self.project / ".moru/run-registry.json").write_text("{}")
+            with self.subTest(registry=registry, held=held, response=response), \
+                    patch("agent_run_registry.retention_protected_run_ids", return_value=held), \
+                    patch.object(retention, "read_registry_states", return_value=registry) as read, \
+                    patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value={"value": response}) as request, \
+                    patch.object(retention.shutil, "rmtree") as remove:
+                self.assertEqual(0, retention.apply_plan(original))
+                read.assert_called_once_with(self.project)
+                self.assertEqual(sorted(held), request.call_args_list[0].args[2]["recheck"]["protected"])
+                remove.assert_not_called()
+
     def test_touched_and_replaced_directories_do_not_reuse_preview(self) -> None:
         touched = self._run(1, "done")
         replaced = self._run(2, "done")
