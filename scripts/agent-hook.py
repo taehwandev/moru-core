@@ -694,7 +694,9 @@ def _hook_summary_from_preflight(path: Path) -> list[str]:
     if "review" in required or "review hook" in gates:
         flags = required_review_evidence_flags(gates)
         lines.extend(_review_prerequisite_lines(gates))
-        if not guidance_reused:
+        if guidance_reused:
+            lines.append("Review: --review-outcome pass|findings " + " ".join(flags))
+        else:
             lines.append(review_shape_line(flags))
         lines.extend(_closeout_reuse_lines(guidance_reused))
     elif "review" in conditional and not guidance_reused:
@@ -721,11 +723,9 @@ def _reading_boundary_lines(has_unread: bool, guidance_reused: bool) -> list[str
     result: list[str] = []
     if has_unread or not guidance_reused:
         result.append(
-            "Reading boundary: reference docs are on demand, not a recursive reading queue; "
-            "reuse complete readings while unchanged and available in context; "
-            "missing history proof does not require another read. "
-            "Expand only for an unresolved in-scope question; bound output, recover truncated "
-            "ranges, locate uncertain paths with rg --files."
+            "Reading boundary: reuse full reads while unchanged and available; missing history proof does not require another read. "
+            "References: unresolved in-scope question only, not a recursive reading queue. "
+            "Bound output; recover truncation; rg --files for paths."
         )
     if not guidance_reused:
         result.append(
@@ -915,10 +915,9 @@ def _closeout_gate_lines(gates: list[str], *, reused: bool = False) -> list[str]
         if reused:
             lines.append("Retrospective: record `retrospective check` via `finish --retrospective-record`.")
         else:
-            lines.append("Retrospective: explicitly record the existing `retrospective check` (finish --retrospective-record accepts its fields after review) even on "
-                         "success. Compare agreed requirements/Q&A, ticket/plan, execution, checks and "
-                         "delivered result using current evidence; explain the first divergence and "
-                         "why later checks missed it, or why the chain held. Missing is not no gap.")
+            lines.append("Retrospective: explicitly record `retrospective check` after review even on success (finish --retrospective-record). "
+                         "Trace Q&A/requirements, plan, execution, checks and delivery. Explain first drift "
+                         "and missed checks or why the chain held. Missing is not no gap.")
     if closeout:
         when = "after the review hook passes" if "review hook" in gates else "before finish"
         handoff = (
@@ -986,7 +985,12 @@ def _structured_gate_field_lines(
     if not required:
         return []
     if reused:
-        summary = "; ".join(f"{gate}({', '.join(fields)})" for gate, fields in required)
+        summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
+        if "retrospective check" in gates:
+            contract = (route or {}).get("retrospective_contract") or "causal_v1"
+            summary += f"; {contract} requires learning_decision"
+            if contract != "compact_v1":
+                summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
         return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"]
     lines = [
         "Gates requiring named fields (--field name=value). "
@@ -1026,7 +1030,7 @@ def _structured_gate_field_lines(
             from agent_skill_catalog import skill_ids_from_doc_paths
             loaded_slugs = sorted(skill_ids_from_doc_paths(required_docs_for_route(route) or [])) if route else []
             loaded_note = (
-                f"loaded for this run: {', '.join(loaded_slugs)}"
+                f"(loaded for this run: {', '.join(loaded_slugs)})"
                 if loaded_slugs
                 else "such as agent_operating_skill"
             )
@@ -1037,7 +1041,7 @@ def _structured_gate_field_lines(
                     'causal_v1 and memory evidence; explicit memory claims are always verified.'
                 )
                 lines.append(
-                    f"    skills_checked: use canonical skill slugs ({loaded_note}), "
+                    f"    skills_checked: use canonical skill slugs {loaded_note}, "
                     "not file paths; include a skill actually loaded by this run."
                 )
                 continue
@@ -1061,7 +1065,7 @@ def _structured_gate_field_lines(
                 "required; applicability/source-path options: docs/project-memory.md."
             )
             lines.append(
-                f"    skills_checked: use canonical skill slugs ({loaded_note}), "
+                f"    skills_checked: use canonical skill slugs {loaded_note}, "
                 "not file paths; include a skill actually loaded by this run."
             )
             lines.append(

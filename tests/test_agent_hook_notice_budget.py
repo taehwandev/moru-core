@@ -36,6 +36,12 @@ class NoticeBudgetTests(unittest.TestCase):
                         'retrospective check: skills_checked', 'causal_v1 requires'):
             self.assertIn(dynamic, summary)
 
+    def test_fresh_reading_and_retrospective_notice_budget(self):
+        notices = [line for line in self._partial_summary([]).splitlines()
+                   if line.startswith(("Reading boundary:", "Retrospective:"))]
+        self.assertEqual(2, len(notices))
+        self.assertLess(sum(map(len, notices)), 530)
+
     def test_missing_common_proof_keeps_full_guidance(self):
         for reused in ([], self.COMMON[:1], self.COMMON[1:], [self.NEW_CARD]):
             with self.subTest(reused=reused):
