@@ -3152,6 +3152,14 @@ def decide(payload: dict) -> int:
         _AUTO_START["note"] = ""
     try:
         payload = _with_codex_exec_workdir(payload)
+        if payload.get("tool_name") in BASH_TOOLS and gate_enabled():
+            try:
+                from claude_process_guard import DENIAL, unsafe_termination
+
+                if unsafe_termination(bash_command(payload)):
+                    return deny(DENIAL, code="broad_process_termination")
+            except Exception as error:  # Preserve existing guards even on a broken install.
+                _gate_internal_error(error, "process guard unavailable, continuing other checks")
         hidden = run_optional_denial(
             "hidden_worker",
             lambda: _hidden_worker_denial(payload),
