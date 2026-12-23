@@ -59,7 +59,27 @@ def heavy(command):
         script = next((a for a in args if not a.startswith("-")), "")
         return (args[:2] in (["-m", "pytest"], ["-m", "unittest"])
                 or bool(re.match(r"(build|package)-.*\.py$", Path(script).name)))
-    if tool in {"npm", "pnpm", "yarn", "bun", "npx", "next", "node", "swift", "cargo", "go"}:
+    if tool in {"node", "tsx"}:
+        options = iter(args)
+        for arg in options:
+            if arg in {"--", "-e", "--eval", "-p", "--print"}:
+                return False
+            if arg in {"--import", "--loader", "--require", "-r", "--conditions", "--tsconfig"}:
+                next(options, None)
+            elif arg == "--test" or arg.startswith("--test-"):
+                return True
+            elif not arg.startswith("-"):
+                return Path(arg).name in {"tsc", "jest", "vitest"} or (
+                    Path(arg).name == "next" and next(options, None) == "build")
+        return False
+    if tool == "tsc":
+        return not any(a in {"--version", "-v", "--help", "-h", "--showConfig"} for a in args)
+    if tool in {"npm", "pnpm", "yarn", "bun", "npx"}:
+        if args[:1] in (["tsc"], ["tsx"]):
+            return heavy(args)
+        if args[:2] == ["run", "typecheck"] or args[:1] == ["typecheck"]:
+            return True
+    if tool in {"npm", "pnpm", "yarn", "bun", "npx", "next", "swift", "cargo", "go"}:
         return any(a.split(":")[0] in {"build", "test", "check", "clippy", "vitest", "jest"} for a in args)
     return False
 

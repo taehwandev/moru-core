@@ -19,6 +19,7 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
+import agent_build_memory as memory
 from agent_build_queue import admission, heavy
 from agent_state_lock import state_lock
 from agent_sub_run import _now, _read, _safe_dir, _write_atomic
@@ -45,8 +46,9 @@ def _terminate_group(child, pgid):
         return
     with suppress(ProcessLookupError):
         os.killpg(pgid, signal.SIGTERM)
-    with suppress(subprocess.TimeoutExpired):
-        child.wait(timeout=TERMINATE_GRACE_SECONDS)
+    # Pin the leader PID until escalation, even if the leader exits on TERM.
+    # Reaping it earlier would allow reuse by an unrelated group.
+    time.sleep(TERMINATE_GRACE_SECONDS)
     # A leader that exits on SIGTERM can leave descendants that ignored it.
     with suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
@@ -95,6 +97,8 @@ def execute(args, path, log):
 
 def _launch(args, path, log, env):
     control_path = path.with_name("control.json")
+    limit = memory.limit_bytes() if getattr(args, "heavy", False) or heavy(args.command) else 0
+    next_sample = time.monotonic() + memory.SAMPLE_SECONDS
     deadline = time.monotonic() + args.timeout if args.timeout else None
     try:
         child = subprocess.Popen(args.command, stdout=log, stderr=subprocess.STDOUT,
@@ -123,6 +127,20 @@ def _launch(args, path, log, env):
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
                     return "timed_out", 124
+                if limit and time.monotonic() >= next_sample:
+                    sample = memory.sample_group(child.pid)
+                    next_sample = time.monotonic() + memory.SAMPLE_SECONDS
+                    if sample and child.poll() is None:
+                        exceeded = sample["footprintBytes"] > limit
+                        reason = "memory limit exceeded" if exceeded else "memory"
+                        message = (f"{reason}: {sample['footprintBytes']} / {limit} bytes, "
+                                   f"largest PID {sample['largestPid']} ({sample['largestBytes']} bytes)")
+                        print(f"[moru] {message}", file=log, flush=True)
+                        update(path, memory={**sample, "limitBytes": limit},
+                               **({"failureReason": message} if exceeded else {}))
+                        if exceeded:
+                            print(message, file=sys.stderr, flush=True)
+                            return "failed", 137
                 if time.monotonic() >= next_heartbeat:
                     update(path)
                     next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
