@@ -7,6 +7,18 @@ import workflow_dispatch_verification as verification
 
 
 class NativeDispatchVerificationCallersTest(unittest.TestCase):
+    def test_unicode_selector_limits_and_optional_validation(self):
+        names = ["검증.방법2", "測試.テスト", "검증.방법2", "한" * 240]
+        declaration = {"required": False, "selectors": names}
+        expected = {"selectors": names, "test_directory": "tests"}
+        self.assertEqual((False, expected), verification._reference_spec(declaration))
+        for name in ("검증..방법", "검증.1회", "검증-실패", "한" * 241):
+            bad = {"required": False, "selectors": [name]}
+            with self.subTest(name=name):
+                self.assertEqual((True, {"invalid": True}), verification._reference_spec(bad))
+                self.assertIsNone(verification._bound_spec(
+                    bad, {"required": False, "spec": {**expected, "selectors": [name]}}))
+
     def test_completion_classification_probes_only_provenance_and_command(self):
         rows = [{"provenance": "caller_report", "cmd": "pytest", "log": "private output"}]
         packet = {"checks": rows, "summary": "private summary"}
