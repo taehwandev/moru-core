@@ -465,10 +465,13 @@ def run_status(project: Path, run_id: str) -> dict[str, Any]:
     return _run_summary(chain, status)
 
 
+_USAGE_FIELDS = ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState")
+
+
 def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
     result = {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
                                                "origin", "parentSessionId", "permissionBypass")}
-    result.update({key: status[key] for key in ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState") if key in status})
+    result.update({key: status[key] for key in _USAGE_FIELDS if key in status})
     if len(chain) > 1:
         result["firstRunId"] = chain[0]
     if status.get("state") == "permission_needed":
@@ -480,18 +483,41 @@ def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _restore_usage_fields(result: dict[str, Any], status: dict[str, Any]) -> None:
+    """Fill gaps left by older probes only for the same run and observed state."""
+    if status.get("runId") != result.get("runId") or status.get("state") != result.get("state"):
+        return
+    if (not any(key in status and key not in result for key in _USAGE_FIELDS)
+            and not (status.get("usagePause") and "waitingFor" not in result)):
+        return
+    first = result.pop("firstRunId", None)
+    waiting = result.pop("waitingFor", None)
+    result.update({key: status[key] for key in _USAGE_FIELDS if key in status})
+    if first is not None:
+        result["firstRunId"] = first
+    if waiting is None:
+        waiting = _run_summary([result["runId"]], status).get("waitingFor")
+    if waiting is not None:
+        result["waitingFor"] = waiting
+
+
 def mark_result_read(project: Path, result: dict[str, Any]) -> None:
     """Records that this session read a finished run's result, so Moru Control does not deliver the same report into
     the session again (a duplicate turn and its context). Best effort; only the run's requesting session counts."""
     session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
-    run_id = _id_or_none(result.get("runId"))
-    if not session or not run_id or result.get("state") not in TERMINAL_STATES or result.get("timedOut"):
+    run_id = result.get("runId")
+    if (not session or not isinstance(run_id, str) or _id_or_none(run_id) != run_id
+            or result.get("state") not in TERMINAL_STATES or result.get("timedOut")
+            or result.get("parentSessionId") != session or result.get("continuedBy")):
         return
     folder = _hq(project) / "runs" / run_id
     if folder.is_symlink() or not folder.is_dir():
         return
     status = _read(folder / "status.json") or {}
-    if status.get("parentSessionId") != session:
+    # A stale result must not acknowledge a replacement turn or a continued run.
+    if (status.get("parentSessionId") != session or status.get("runId") != run_id
+            or status.get("state") != result["state"] or status.get("continuedBy") not in (None, "")
+            or status.get("summary") != result.get("summary")):
         return
     try:
         _write_atomic(folder / "result-read.json",
@@ -1799,7 +1825,7 @@ def main(argv: list[str] | None = None) -> int:
                 run = _id_or_none(result.get("runId"))
                 if run:
                     status = _read(_history_path(project, f"runs/{run}/status.json")) or {}
-                    result.update({key: status[key] for key in ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState") if key in status})
+                    _restore_usage_fields(result, status)
                     retirement = status.get("checkoutRetirement")
                     if isinstance(retirement, dict):
                         result["checkoutRetirement"] = retirement

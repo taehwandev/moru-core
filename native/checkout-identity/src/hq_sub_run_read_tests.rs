@@ -42,6 +42,63 @@ impl Drop for TempProject {
 }
 
 #[test]
+fn usage_pause_preserves_field_order_and_permission_precedence() {
+    let project = TempProject::new("usage-pause");
+    project.write_hq("runs/first/status.json", &json!({"continuedBy":"tail"}));
+    project.write_hq("sub-requests/a.processed.json", &json!({"runId":"first"}));
+    let query = json!({"project":project.path(), "kind":"request", "key":"a"});
+    let automatic = "automatic continuation in the same session with a fresh usage budget";
+    for (state, pause, waiting) in [
+        ("paused", json!(true), Some(automatic)),
+        ("paused", json!("leader"), Some(automatic)),
+        ("paused", json!([]), None),
+        ("stopped", json!(true), None),
+        (
+            "stopped",
+            json!("leader"),
+            Some("the leader to decide whether to continue this session"),
+        ),
+        (
+            "permission_needed",
+            json!("leader"),
+            Some("the CEO's answer in the CEO Room; the run goes on by itself once answered"),
+        ),
+    ] {
+        project.write_hq(
+            "runs/tail/status.json",
+            &json!({
+                "runId":"tail", "state":state, "usagePause":pause, "budgetState":"exceeded",
+                "usageBudget":{"calls":23}, "contextUsage":{}, "budget":null,
+                "usageSummary":"요약", "usage":{"tokens":2},
+            }),
+        );
+        let reply = read("hq-sub-run-status", &query).unwrap();
+        let row = reply["value"].as_object().unwrap();
+        assert_eq!(row.get("waitingFor").and_then(Value::as_str), waiting);
+        assert_eq!(row.contains_key("waitingFor"), waiting.is_some());
+        assert!(!row.contains_key("usagePause"));
+        assert_eq!(row["usage"]["tokens"], 2);
+        assert_eq!(row["firstRunId"], "first");
+        assert_eq!(
+            row.keys()
+                .skip(9)
+                .take(7)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "usage",
+                "usageSummary",
+                "budget",
+                "contextUsage",
+                "usageBudget",
+                "budgetState",
+                "firstRunId"
+            ]
+        );
+    }
+}
+
+#[test]
 fn handoffs_returns_sorted_sessions_and_reports_only_non_empty_reports() {
     let project = TempProject::new("handoffs");
     project.write_hq(

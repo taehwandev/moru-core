@@ -100,14 +100,36 @@ fn run_status(hq: &Path, first: &str) -> Option<Value> {
                 "permissionBypass",
             ],
         );
+        for key in [
+            "usage",
+            "usageSummary",
+            "budget",
+            "contextUsage",
+            "usageBudget",
+            "budgetState",
+        ] {
+            if let Some(value) = status.get(key) {
+                output.insert(key.into(), value.clone());
+            }
+        }
         if chain.len() > 1 {
             output.insert("firstRunId".into(), json!(first));
         }
-        if status.get("state").and_then(Value::as_str) == Some("permission_needed") {
-            output.insert(
-                "waitingFor".into(),
-                json!("the CEO's answer in the CEO Room; the run goes on by itself once answered"),
-            );
+        let pause = status.get("usagePause");
+        let waiting = match status.get("state").and_then(Value::as_str) {
+            Some("permission_needed") => {
+                Some("the CEO's answer in the CEO Room; the run goes on by itself once answered")
+            }
+            Some("paused") if !is_falsy(pause) => {
+                Some("automatic continuation in the same session with a fresh usage budget")
+            }
+            _ if pause.and_then(Value::as_str) == Some("leader") => {
+                Some("the leader to decide whether to continue this session")
+            }
+            _ => None,
+        };
+        if let Some(reason) = waiting {
+            output.insert("waitingFor".into(), json!(reason));
         }
         return Some(Value::Object(output));
     }

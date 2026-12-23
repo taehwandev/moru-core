@@ -115,6 +115,10 @@ class SubRunTests(unittest.TestCase):
             write(f"runs/r{index}/status.json", {"runId": f"r{index}", "state": "permission_needed",
                                                 "continuedBy": f"r{index + 1}"})
         write("sub-requests/accepted.processed.json", {"runId": "r0"})
+        write("runs/first/status.json", {"runId": "first", "continuedBy": "paused"})
+        write("runs/paused/status.json", {"runId": "paused", "state": "paused", "usagePause": True,
+                                          "usageBudget": {"modelCalls": 12}, "usage": {"tokens": 3}})
+        write("runs/leader/status.json", {"runId": "leader", "state": "stopped", "usagePause": "leader"})
         write("sub-requests/accepted.failed.json", {"error": "ignored"})
         write("sub-requests/refused.failed.json", {"error": "한" * 400})
         for item in ("z", "a", "other", "closed"):
@@ -126,6 +130,7 @@ class SubRunTests(unittest.TestCase):
 
         fixtures = [
             (["status", "--run-id", "r0"], sub.run_status(self.project, "r0")),
+            *[(["status", "--run-id", key], sub.run_status(self.project, key)) for key in ("first", "leader")],
             *[(["status", "--req-id", key], sub.request_status(self.project, key))
               for key in ("accepted", "refused", "pending")],
             (["inbox", "--session", "lead"], sub.inbox_rows(sub.open_inbox(self.project, session="lead"))),
@@ -363,6 +368,23 @@ class SubRunTests(unittest.TestCase):
         self.assertIn("same session", sub._run_summary(["hqrun-4"], status)["waitingFor"])
         status.update(state="stopped", usagePause="leader")
         self.assertIn("leader", sub._run_summary(["hqrun-4"], status)["waitingFor"])
+
+    def test_legacy_status_probe_restores_usage_pause_without_mixing_newer_state(self):
+        path = self.hq / "runs/tail/status.json"
+        path.parent.mkdir(parents=True)
+        for state, pause in (("paused", True), ("stopped", "leader"), ("permission_needed", "leader")):
+            record = {"runId": "tail", "state": state, "usagePause": pause, "usage": {"tokens": 23},
+                      "usageSummary": "요약", "budget": None, "usageBudget": {"modelCalls": 2},
+                      "contextUsage": {}, "budgetState": "exceeded"}
+            expected = sub._run_summary(["first", "tail"], record)
+            legacy = sub._run_summary(["first", "tail"], {"runId": "tail", "state": state})
+            for current in (record, {**record, "state": "running"}, {**record, "runId": "another"}):
+                path.write_text(json.dumps(current))
+                with patch.object(NativeProbe, "request", return_value={"value": dict(legacy)}), \
+                        redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--run-id", "first"]))
+                target = expected if current == record else legacy
+                self.assertEqual(json.dumps(target, ensure_ascii=False) + "\n", out.getvalue())
 
     def test_inbox_done_records_summary_and_state(self):
         inbox = self.hq / "lead-inbox"
@@ -1624,6 +1646,26 @@ class SubRunTests(unittest.TestCase):
             sub.mark_result_read(self.project, sub.wait_run(self.project, "hqrun-r", timeout=0))
         self.assertEqual({"runId": "hqrun-r", "state": "done", "sessionId": "LEAD-1"},
                          {k: v for k, v in json.loads(marker.read_text()).items() if k in ("runId", "state", "sessionId")})
+
+    def test_stale_terminal_result_never_marks_replaced_or_continued_run_read(self):
+        folder = self.hq / "runs/hqrun-r"
+        folder.mkdir(parents=True)
+        path = folder / "status.json"
+        marker = folder / "result-read.json"
+        current = {"runId": "hqrun-r", "state": "done", "summary": "received", "parentSessionId": "LEAD-1"}
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD-1"}):
+            for change in ({"state": "running"}, {"state": "failed"}, {"runId": "other"}, {"runId": None},
+                           {"continuedBy": "next"}, {"parentSessionId": "other"}, {"summary": "replacement"}):
+                path.write_text(json.dumps({**current, **change}))
+                sub.mark_result_read(self.project, current)
+                self.assertFalse(marker.exists(), change)
+            path.write_text(json.dumps(current))
+            for change in ({"runId": " hqrun-r "}, {"parentSessionId": "other"}, {"timedOut": True},
+                           {"continuedBy": "next"}, {"runId": 5}):
+                sub.mark_result_read(self.project, {**current, **change})
+                self.assertFalse(marker.exists(), change)
+            sub.mark_result_read(self.project, current)
+            self.assertEqual("LEAD-1", json.loads(marker.read_text())["sessionId"])
 
     def test_isolation_is_recorded_and_defaults_to_worktree(self):
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
