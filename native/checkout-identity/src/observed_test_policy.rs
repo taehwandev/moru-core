@@ -1,4 +1,4 @@
-//! owner: ObservedTestPolicy; allowed imports: serde_json, Rust stdlib and exit classification;
+//! owner: ObservedTestPolicy; allowed imports: serde_json, Rust stdlib, PythonText and exit classification;
 //! forbidden imports: subprocess execution, network, project source mutation;
 //! callers/tests: agent_observed_tests (record_claude_post_tool, enforce_observed_test_execution), test_agent_observed_tests;
 //! verification: full POSIX shell tokenization, runner classification, Claude exit-code extraction, and observed-tests enforcement.
@@ -6,6 +6,7 @@
 #[path = "observed_test_exit.rs"]
 mod exit;
 
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
@@ -158,11 +159,21 @@ impl ObservedTestPolicy {
         let mut cur_seg: Vec<String> = Vec::new();
         let mut tok = String::new();
         let mut in_tok = false;
+        let mut run_args = false;
         let mut quote: Option<char> = None;
         let chars: Vec<char> = command.chars().collect();
         let mut i = 0;
         while i < chars.len() {
             let ch = chars[i];
+            if cur_seg.is_empty() {
+                run_args = false;
+            } else if !run_args
+                && cur_seg
+                    .last()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("run"))
+            {
+                run_args = true;
+            }
             if let Some(q) = quote {
                 if q == '\'' { if ch == '\'' { quote = None; } else { tok.push(ch); } }
                 else if ch == '\\' && i + 1 < chars.len() { i += 1; tok.push(chars[i]); }
@@ -185,6 +196,17 @@ impl ObservedTestPolicy {
                     if op == "&" && cur_seg.last().is_some_and(|t| t.ends_with('>')) { cur_seg.push(op); }
                     else { segs.push((std::mem::take(&mut cur_seg), op)); }
                 }
+                // shlex splits an unquoted script at ':' and outside its Latin-1
+                // word set. Quoted names reach the Unicode regexp intact.
+                ':' | '\u{80}'..='\u{10ffff}'
+                    if run_args && !matches!(ch, 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ÿ') =>
+                {
+                    if in_tok {
+                        cur_seg.push(std::mem::take(&mut tok));
+                        in_tok = false;
+                    }
+                    cur_seg.push(ch.to_string());
+                }
                 _ => { tok.push(ch); in_tok = true; }
             }
             i += 1;
@@ -193,6 +215,27 @@ impl ObservedTestPolicy {
         if in_tok { cur_seg.push(tok); }
         if !cur_seg.is_empty() { segs.push((cur_seg, String::new())); }
         Some(segs)
+    }
+
+    fn npm_script(script: &str) -> bool {
+        let script = script.strip_suffix('\n').unwrap_or(script);
+        // Python re.IGNORECASE includes four non-ASCII variants for ASCII letters.
+        let prefix: String = script
+            .chars()
+            .take(9)
+            .map(|ch| match ch {
+                'İ' | 'ı' => 'i',
+                'ſ' => 's',
+                'K' => 'k',
+                _ => ch.to_ascii_lowercase(),
+            })
+            .collect();
+        ["test", "lint", "build", "typecheck", "check"]
+            .iter()
+            .any(|p| prefix.starts_with(*p))
+            && script
+                .chars()
+                .all(|c| PythonText::word(c) || matches!(c, ':' | '-'))
     }
 
     fn segment_is_test(tokens: &[String]) -> bool {
@@ -238,11 +281,8 @@ impl ObservedTestPolicy {
         if PKG_MANAGERS.contains(&exe.as_str()) {
             return args.first().is_some_and(|a| {
                 a.eq_ignore_ascii_case("test")
-                    || (a.eq_ignore_ascii_case("run") && args.get(1).is_some_and(|s| {
-                        let sl = s.to_ascii_lowercase();
-                        ["test", "lint", "build", "typecheck", "check"].iter().any(|p| sl.starts_with(p))
-                            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
-                    }))
+                    || (a.eq_ignore_ascii_case("run")
+                        && args.get(1).is_some_and(|s| Self::npm_script(s)))
             });
         }
         if exe == "gradlew" {
@@ -251,5 +291,40 @@ impl ObservedTestPolicy {
         if exe == "node" { return args.iter().any(|a| a == "--test"); }
         if exe == "git" { return args.len() >= 2 && args[0] == "diff" && args[1..].iter().any(|a| a == "--check"); }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ObservedTestPolicy as Policy;
+
+    #[test]
+    fn npm_scripts_match_python_words_and_keep_exit_guards() {
+        for command in [
+            "npm run test:한글",
+            "npm run 'test:한글'",
+            "npm run 'test:한글:--help'",
+            "pnpm run 'LİNT:漢字'",
+            "bun run 'buıld:٣'",
+            "yarn run 'teſt-²'",
+            "npm run 'typechecK:한국'",
+            "npm run 'test:한글\n'",
+        ] {
+            assert!(Policy::is_test_command(command), "{command}");
+        }
+        for command in [
+            "npm run 'test:🍎'",
+            "npm run 'test:a\u{301}'",
+            "npm run teſt-²",
+            "npm run test.bad",
+            "npm run test:한글 --help",
+            "npm run test:한글:--help",
+            "npm run test:한글:--dry-run",
+            "npm run test:한글 || true",
+            "npm run test:한글 | cat",
+            "npm run 'test:한글\n\n'",
+        ] {
+            assert!(!Policy::is_test_command(command), "{command}");
+        }
     }
 }
