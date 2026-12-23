@@ -8,7 +8,7 @@ use crate::{
     python_text::PythonText,
 };
 use serde_json::{json, Value};
-use std::{cmp::Reverse, path::Path};
+use std::path::Path;
 
 pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     let path = Path::new(payload.get("path")?.as_str()?);
@@ -62,7 +62,8 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
     let rows = document
         .as_array()
         .or_else(|| document["records"].as_array());
-    let mut ranked = Vec::new();
+    const LIMIT: usize = 3;
+    let mut ranked: Vec<(usize, &Value, &str)> = Vec::with_capacity(LIMIT);
     for row in rows.into_iter().flatten() {
         if !row.is_object() || row["status"] == "archived" {
             continue;
@@ -89,13 +90,19 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
                 .count()
         };
         if score > 0 {
-            ranked.push((score, row, body));
+            // Insert after equal scores to preserve Python's stable ordering.
+            let index = ranked.partition_point(|entry| entry.0 >= score);
+            if index < LIMIT {
+                if ranked.len() == LIMIT {
+                    ranked.pop();
+                }
+                ranked.insert(index, (score, row, body));
+            }
         }
     }
-    ranked.sort_by_key(|(score, _, _)| Reverse(*score));
     let mut items = Vec::new();
     let mut remaining = 1200;
-    for (_, row, body) in ranked.into_iter().take(3) {
+    for (_, row, body) in ranked {
         let count = body.chars().count();
         let summary = if count <= remaining {
             remaining -= count;
@@ -163,6 +170,29 @@ mod tests {
             "build"
         )
         .is_none());
+    }
+
+    #[test]
+    fn late_matches_displace_only_lower_scores_and_keep_earlier_ties() {
+        let mut rows: Vec<Value> = (0..256)
+            .map(|id| json!({"id":id, "summary":"alpha"}))
+            .collect();
+        for (id, summary) in ["alpha beta", "alpha beta", "alpha beta gamma", "alpha beta"]
+            .iter()
+            .enumerate()
+        {
+            rows.push(json!({"id":256+id, "summary":summary}));
+        }
+        let doc = Value::Array(rows);
+        let terms = [json!("alpha"), json!("beta"), json!("gamma")];
+        for (query, expected) in [
+            (&terms[..], json!([258, 256, 257])),
+            (&terms[..0], json!([0, 1, 2])),
+        ] {
+            let selected = memory(&doc, query, "2026-12-23").unwrap();
+            let ids: Vec<Value> = selected.iter().map(|item| item["id"].clone()).collect();
+            assert_eq!(Value::Array(ids), expected);
+        }
     }
 
     #[test]

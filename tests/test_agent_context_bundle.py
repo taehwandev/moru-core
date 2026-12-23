@@ -76,6 +76,17 @@ class TestAgentContextBundle(unittest.TestCase):
             self.assertEqual([], bundle["project_memory"])
             self.assertEqual([root / "alias"], list(root.iterdir()))
 
+    def test_late_matches_keep_stable_top_three(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "memory.json"
+            summaries = ["alpha"] * 256 + ["alpha beta", "alpha beta", "alpha beta gamma", "alpha beta"]
+            path.write_text(json.dumps([{"id": i, "summary": text} for i, text in enumerate(summaries)]))
+            with patch("scripts.agent_context_bundle._native_memory", return_value=None):
+                for terms, expected in ((["alpha", "beta", "gamma"], [258, 256, 257]), ([], [0, 1, 2])):
+                    result = ContextBundleCompiler._select_memory(root, terms, memory_file=path)
+                    self.assertEqual(expected, [row["id"] for row in result])
+
     def test_enforces_memory_item_and_char_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
