@@ -31,6 +31,32 @@ class ShellRunTests(unittest.TestCase):
         assert_no_direct_notifications(Path(runner.__file__).read_text())
         assert_no_direct_notifications((SCRIPTS.parent / "native/checkout-identity/src/shell_run_process.rs").read_text())
 
+    def test_retired_worktree_stays_gone_during_shell_updates(self):
+        for phase in ("before_lock", "after_read", "stop"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / "work"
+                path = root / ".moru/shell-runs" / ("a" * 32) / "status.json"
+                sub._write_atomic(path, {"state": "running", "controlSupported": True,
+                                         "hqRunId": runner._current_hq_run_id()})
+                retired = root.with_name("retired")
+                if phase == "before_lock":
+                    root.rename(retired)
+
+                def read_then_retire(target):
+                    record = sub._read(target)
+                    root.rename(retired)
+                    return record
+
+                with patch.object(runner, "_read", side_effect=read_then_retire), self.assertRaises(FileNotFoundError):
+                    if phase == "stop":
+                        runner.stop_run(root, "a" * 32, wait=0)
+                    else:
+                        runner.update(path, phase="heartbeat")
+                self.assertFalse(root.exists())
+                archived = retired / path.relative_to(root)
+                self.assertNotIn("phase", sub._read(archived))
+                self.assertFalse(archived.with_name("control.json").exists())
+
     def test_hq_stop_only_signals_the_supervisors_live_child(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()

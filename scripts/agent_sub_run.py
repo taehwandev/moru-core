@@ -118,8 +118,12 @@ def _safe_dir(path: Path) -> Path:
     return path
 
 
-def _write_atomic(path: Path, payload: dict[str, Any], *, exclusive: bool = False) -> None:
-    _safe_dir(path.parent)
+def _write_atomic(path: Path, payload: dict[str, Any], *, exclusive: bool = False,
+                  create_parent: bool = True) -> None:
+    if create_parent:
+        _safe_dir(path.parent)
+    elif path.parent.resolve(strict=True) != path.parent or path.is_symlink():
+        raise ValueError("expected canonical existing state directory")
     temp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:

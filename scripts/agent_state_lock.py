@@ -32,11 +32,14 @@ def nonblocking_state_locks() -> Iterator[None]:
 
 
 @contextmanager
-def state_lock(path: Path) -> Iterator[None]:
+def state_lock(path: Path, *, create_parent: bool = True) -> Iterator[None]:
     """Serialize one state file's complete read-modify-write transaction."""
 
-    path = path.resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if create_parent:
+        path = path.resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+    elif path.resolve(strict=True) != path:
+        raise ValueError("expected canonical existing state path")
     lock_name = f"{path.name}.lock" if path.name.startswith(".") else f".{path.name}.lock"
     lock_path = path.with_name(lock_name)
     with lock_path.open("a+b") as lock_file:

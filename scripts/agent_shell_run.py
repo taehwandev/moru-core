@@ -63,11 +63,11 @@ def label(value):
 
 
 def update(path, **fields):
-    with state_lock(path):
+    with state_lock(path, create_parent=False):
         record = _read(path)
         if not record or record.get("state") not in ("starting", "running"):
             raise ValueError("shell run is missing or already finished")
-        _write_atomic(path, {**record, **fields, "updatedAt": _now()})
+        _write_atomic(path, {**record, **fields, "updatedAt": _now()}, create_parent=False)
 
 
 def execute(args, path, log):
@@ -167,7 +167,7 @@ def run(args, notifier=None):
     with os.fdopen(os.open(folder / "output.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
         _write_atomic(path, {"name": args.name, "state": "starting", "startedAt": now, "updatedAt": now,
                              "log": "output.log", "ownerPid": os.getpid(),
-                             "hqRunId": _current_hq_run_id(), "controlSupported": True})
+                             "hqRunId": _current_hq_run_id(), "controlSupported": True}, create_parent=False)
         if not getattr(args, "passthrough", False):
             print(f"{args.name} · {folder}", flush=True)
         try:
@@ -220,7 +220,7 @@ def stop_run(project, shell_id, wait=10.0):
                 "stopRequested": False, "alreadyFinished": True}
     if status.get("controlSupported") is not True:
         raise ValueError("tracked shell run does not support control stop")
-    _write_atomic(control_path, {"schema": 1, "action": "stop", "requestedAt": _now()})
+    _write_atomic(control_path, {"schema": 1, "action": "stop", "requestedAt": _now()}, create_parent=False)
     if wait <= 0:
         return {"id": shell_id, "state": state, "stopRequested": True}
     deadline = time.monotonic() + wait
