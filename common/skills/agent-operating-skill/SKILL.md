@@ -45,10 +45,10 @@ resume state for interruption, scope change or handoff.
 
 Continue any authorized, independent work that remains despite passes or pending
 decisions. Wait on the existing handle only when its result is needed.
-Use --heavy for builds (Swift, Next, Gradle) and full suites:
-`python3 <MORU_ROOT>/scripts/agent_shell_run.py run --heavy --name check -- COMMAND`
-Skip --heavy for versions, diffs, syntax, captures and single tests.
-Read output.log in printed dir. Match MORU_BUILD_SLOTS across agents.
+Hooks deny raw builds and suites. Submit the suggested command once for separate approval:
+`python3 <MORU_ROOT>/scripts/agent_shell_run.py start --heavy --name check -- COMMAND`
+Single tests skip queues but keep macOS memory limits.
+Check status.json and output.log in the printed directory before retrying. Match MORU_BUILD_SLOTS across agents.
 Checks queue separately. Wait excludes timeout. Jobs release slots at 1h and continue.
 For multi-minute jobs run from project root
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`

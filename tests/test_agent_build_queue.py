@@ -80,7 +80,8 @@ class QueueTests(unittest.TestCase):
     def test_default_and_disable(self):
         with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, {}, clear=True):
             with patch.object(subprocess, "check_output", return_value=str(24 << 30).encode()):
-                self.assertEqual(18 << 30, memory.limit_bytes())
+                self.assertEqual(9 << 30, memory.limit_bytes())
+                self.assertEqual(6 << 30, memory.limit_bytes(test=True))
             os.environ["MORU_BUILD_MEMORY_MIB"] = "0"
             self.assertEqual(0, memory.limit_bytes())
             with patch.object(memory.ctypes, "CDLL", side_effect=OSError):
@@ -134,6 +135,11 @@ class QueueTests(unittest.TestCase):
         self.assertEqual("ready", holder.stdout.readline().strip())
         second, folder = self.start("b", ["sh", "build.sh", "/bin/sh", "-c", "echo ok; exit 17"], "--timeout", "3")
         self.assertIn("queue #1", second.stderr.readline())
+        interrupted, _ = self.start("interrupted", ["sh", "build.sh", "/usr/bin/false"])
+        self.assertIn("queue #2", interrupted.stderr.readline())
+        interrupted.terminate()
+        interrupted.wait(timeout=5)
+        # A dead waiter must not consume a position even after abrupt termination.
         third, _ = self.start("c", ["sh", "build.sh", "/usr/bin/true"])
         self.assertIn("queue #2", third.stderr.readline())
         check, _ = self.start("check", [sys.executable, "-c", "exit(9)"])
