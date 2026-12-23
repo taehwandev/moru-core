@@ -23,7 +23,7 @@ import agent_build_memory as memory
 from agent_build_queue import admission, lane
 from agent_build_guard import command_kind
 from agent_state_lock import state_lock
-from agent_sub_run import _now, _read, _safe_dir, _write_atomic
+from agent_sub_run import _now, _read, _write_atomic
 
 HEARTBEAT_SECONDS = 15
 CONTROL_POLL_SECONDS = 0.25
@@ -161,19 +161,32 @@ def _launch(args, path, log, env):
 
 
 def run(args, notifier=None):
-    folder = _safe_dir(args.project.resolve() / ".moru/shell-runs" / uuid.uuid4().hex)
+    # A delayed launch must not reconstruct an already retired checkout.
+    folder = args.project.resolve(strict=True)
+    for name in (".moru", "shell-runs"):
+        folder = folder / name
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.resolve(strict=True) != folder:
+            raise ValueError("refusing redirected shell run directory")
+    folder = folder / uuid.uuid4().hex
+    folder.mkdir(mode=0o700)
     path = folder / "status.json"
     now = _now()
     with os.fdopen(os.open(folder / "output.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
         _write_atomic(path, {"name": args.name, "state": "starting", "startedAt": now, "updatedAt": now,
                              "log": "output.log", "ownerPid": os.getpid(),
                              "hqRunId": _current_hq_run_id(), "controlSupported": True}, create_parent=False)
-        if not getattr(args, "passthrough", False):
-            print(f"{args.name} · {folder}", flush=True)
         try:
+            if not getattr(args, "passthrough", False):
+                print(f"{args.name} · {folder}", flush=True)
             state, code = execute(args, path, log)
         except KeyboardInterrupt:
             state, code = "failed", 130
+        except Exception:
+            # Preserve the launch error even if the checkout has since disappeared.
+            with suppress(OSError, ValueError):
+                update(path, state="failed", exitCode=1)
+            raise
         update(path, state=state, exitCode=code)
         # The desktop owns notifications. Without an app receiver, the durable
         # status is the only completion receipt. Tests may inject a local callback.
@@ -303,6 +316,8 @@ def main():
                 parser.error("wait must be non-negative")
             print(json.dumps(stop_run(args.project, args.shell_id, wait=args.wait), sort_keys=True))
             return 0
+        if args.action == "start" and args.passthrough:
+            parser.error("--passthrough requires a foreground run")
         if args.command[:1] == ["--"]:
             args.command = args.command[1:]
         if not args.command or (args.timeout is not None and args.timeout < 1):

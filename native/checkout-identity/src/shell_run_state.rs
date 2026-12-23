@@ -20,12 +20,23 @@ pub(crate) struct ShellRunState {
 
 impl ShellRunState {
     pub(crate) fn create(project: &Path) -> io::Result<Self> {
-        let moru = project.canonicalize()?.join(".moru");
-        let parent = moru.join("shell-runs");
-        for root in [&moru, &parent] {
-            AtomicSibling::open_or_create_directory(root, 0o700).ok_or_else(invalid)??;
+        let project = project.canonicalize()?;
+        let parent = project.join(".moru/shell-runs");
+        let mut root = AtomicSibling::open_directory_result(&project)?;
+        // Creation is confined to the existing project, even during retirement.
+        for name in [c".moru", c"shell-runs"] {
+            if unsafe { libc::mkdirat(root.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
+            root = AtomicSibling::open_relative_result(
+                &root,
+                name,
+                libc::O_RDONLY | libc::O_DIRECTORY,
+            )?;
         }
-        let root = AtomicSibling::open_directory_result(&parent)?;
         let name = nonce()?;
         let c_name = CString::new(name.as_str()).map_err(io::Error::other)?;
         if unsafe { libc::mkdirat(root.as_raw_fd(), c_name.as_ptr(), 0o700) } < 0 {
@@ -36,10 +47,14 @@ impl ShellRunState {
             &c_name,
             libc::O_RDONLY | libc::O_DIRECTORY,
         )?;
-        Ok(Self {
-            folder: parent.join(name),
-            directory,
-        })
+        let folder = parent.join(name);
+        use std::os::unix::fs::MetadataExt;
+        let current = AtomicSibling::open_directory_result(&folder)?.metadata()?;
+        let opened = directory.metadata()?;
+        if (current.dev(), current.ino()) != (opened.dev(), opened.ino()) {
+            return Err(invalid());
+        }
+        Ok(Self { folder, directory })
     }
 
     pub(crate) fn open(folder: &Path) -> io::Result<Self> {
@@ -145,4 +160,17 @@ fn nonce() -> io::Result<String> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[test]
+fn shell_run_requires_existing_project_and_real_state_directories() {
+    let project = std::env::temp_dir().join(format!("moru-shell-root-{}", nonce().unwrap()));
+    assert!(ShellRunState::create(&project).is_err());
+    assert!(!project.exists());
+    std::fs::create_dir(&project).unwrap();
+    std::os::unix::fs::symlink(&project, project.join(".moru")).unwrap();
+    assert!(ShellRunState::create(&project).is_err());
+    assert!(!project.join("shell-runs").exists());
+    std::fs::remove_file(project.join(".moru")).unwrap();
+    std::fs::remove_dir(project).unwrap();
 }

@@ -73,17 +73,30 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
             }
             let state = ShellRunState::create(Path::new(project))?;
             let mut log = state.initialize(name)?;
-            let mut stdout = io::stdout().lock();
-            writeln!(stdout, "{name} · {}", state.folder.display())?;
-            stdout.flush()?;
-            drop(stdout);
-            let (result, code) = supervise(&state, &mut log, command, timeout, quota)?;
+            let (result, code) = settle_start_error(&state, || {
+                let mut stdout = io::stdout().lock();
+                writeln!(stdout, "{name} · {}", state.folder.display())?;
+                stdout.flush()?;
+                drop(stdout);
+                supervise(&state, &mut log, command, timeout, quota)
+            })?;
             state.update(json!({"state": result, "exitCode": code}))?;
             // Desktop attention owns notification delivery; preserve the status receipt.
             Ok(code)
         }
         _ => Err(invalid()),
     }
+}
+
+fn settle_start_error(
+    state: &ShellRunState,
+    launch: impl FnOnce() -> io::Result<(&'static str, i32)>,
+) -> io::Result<(&'static str, i32)> {
+    launch().map_err(|error| {
+        // ChildGroup has already unwound. Keep the original supervisor error.
+        let _ = state.update(json!({"state": "failed", "exitCode": 1}));
+        error
+    })
 }
 
 fn detached(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
@@ -218,4 +231,19 @@ fn label(value: &OsStr) -> io::Result<&str> {
 
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidInput)
+}
+
+#[test]
+fn broken_receipt_preserves_error_and_settles_state() {
+    let project = env::temp_dir().join(format!("moru-receipt-{}", std::process::id()));
+    std::fs::create_dir(&project).unwrap();
+    let state = ShellRunState::create(&project).unwrap();
+    drop(state.initialize("test").unwrap());
+    let error = settle_start_error(&state, || Err(io::ErrorKind::BrokenPipe.into())).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    let status: serde_json::Value =
+        serde_json::from_reader(File::open(state.folder.join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["exitCode"], 1);
+    std::fs::remove_dir_all(project).unwrap();
 }

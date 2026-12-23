@@ -31,6 +31,39 @@ class ShellRunTests(unittest.TestCase):
         assert_no_direct_notifications(Path(runner.__file__).read_text())
         assert_no_direct_notifications((SCRIPTS.parent / "native/checkout-identity/src/shell_run_process.rs").read_text())
 
+    def test_late_launch_does_not_restore_a_retired_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, "execute") as execute:
+            project = Path(tmp) / "gone"
+            with self.assertRaises(FileNotFoundError):
+                runner.run(argparse.Namespace(project=project, name="late"))
+            self.assertFalse(project.exists())
+            execute.assert_not_called()
+
+    def test_failed_receipt_or_admission_settles_starting(self):
+        for target, error in (("print", BrokenPipeError()), ("execute", PermissionError())):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                project = Path(tmp)
+                args = argparse.Namespace(project=project, name="failure")
+                with patch.object(runner, "execute") as execute, patch("builtins.print") as receipt:
+                    (receipt if target == "print" else execute).side_effect = error
+                    with self.assertRaises(type(error)) as raised:
+                        runner.run(args)
+                    self.assertIs(raised.exception, error)
+                    if target == "print":
+                        execute.assert_not_called()
+                status, = project.glob(".moru/shell-runs/*/status.json")
+                record = json.loads(status.read_text())
+                self.assertEqual(("failed", 1), (record["state"], record["exitCode"]))
+
+    def test_detached_passthrough_cannot_wait_for_child_output(self):
+        with patch.object(sys, "argv", ["agent_shell_run.py", "start", "--passthrough",
+                                       "--name", "silent", "--", "true"]), \
+                patch.object(runner, "start_detached") as start, patch("sys.stderr", io.StringIO()), \
+                self.assertRaises(SystemExit) as error:
+            runner.main()
+        self.assertEqual(2, error.exception.code)
+        start.assert_not_called()
+
     def test_retired_worktree_stays_gone_during_shell_updates(self):
         for phase in ("before_lock", "after_read", "stop"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
