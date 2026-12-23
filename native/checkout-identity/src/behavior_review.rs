@@ -21,12 +21,15 @@ const FAILURE: &str =
 
 pub(crate) struct BehaviorReview;
 enum Failure {
+    Api(&'static str),
     Invalid,
     Unsupported,
 }
 
 impl BehaviorReview {
     pub(crate) fn run(args: &[OsString]) -> i32 {
+        let api = args.len() == 6 && args[5] == "--api-errors";
+        let args = if api { &args[..5] } else { args };
         match Self::export(args) {
             Ok(value) => {
                 let mut output = python_spacing(&value);
@@ -38,7 +41,14 @@ impl BehaviorReview {
                 }
             }
             Err(Failure::Unsupported) => 78,
-            Err(Failure::Invalid) => Self::failed(),
+            Err(Failure::Api(code)) if api => {
+                if io::stdout().lock().write_all(code.as_bytes()).is_ok() {
+                    65
+                } else {
+                    Self::failed()
+                }
+            }
+            Err(_) => Self::failed(),
         }
     }
 
@@ -63,7 +73,7 @@ impl BehaviorReview {
             .read_to_end(&mut raw)
             .map_err(|_| Failure::Invalid)?;
         if raw.len() as u64 > MAX_BYTES {
-            return Err(Failure::Invalid);
+            return Err(Failure::Api("review_record_too_large"));
         }
         let text = json_bytes(&raw).ok_or(Failure::Unsupported)?;
         let journal = match PythonJson::parse_with_diagnostic(&text, Some(digit_limit), None) {
@@ -78,44 +88,52 @@ impl BehaviorReview {
         Self::normalize(&journal, provider, case_id)
     }
 
+    fn verified_events(journal: &Value) -> Result<&[Value], Failure> {
+        const INCOMPLETE: Failure = Failure::Api("review_evidence_incomplete");
+        const MISMATCH: Failure = Failure::Api("review_receipt_mismatch");
+        let object = journal.as_object().ok_or(INCOMPLETE)?;
+        if object.get("phase").and_then(Value::as_str) != Some("finished")
+            || !object.get("runtime_path").is_some_and(PythonJson::truthy)
+            || !object.get("runtime_digest").is_some_and(PythonJson::truthy)
+        {
+            return Err(INCOMPLETE);
+        }
+        let events = object
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or(INCOMPLETE)?;
+        let last = events.last().and_then(Value::as_object).ok_or(MISMATCH)?;
+        if last.get("event_type").and_then(Value::as_str) != Some("review.finished") {
+            return Err(MISMATCH);
+        }
+        // Leave Python's non-string equality and error precedence to the caller.
+        let status = last.get("status").and_then(Value::as_str);
+        let recorded = object.get("status").and_then(Value::as_str);
+        if status.is_none() || recorded.is_none() {
+            return Err(Failure::Invalid);
+        }
+        if status != recorded {
+            return Err(MISMATCH);
+        }
+        for event in events {
+            if !event.as_object().is_some_and(|row| {
+                row.iter()
+                    .all(|(key, _)| key == "event_type" || key == "status")
+            }) {
+                return Err(Failure::Api("review_event_schema_invalid"));
+            }
+        }
+        Ok(events)
+    }
+
     fn normalize(
         journal: &Value,
         provider: &str,
         case_id: &str,
     ) -> Result<serde_json::Value, Failure> {
-        let object = journal.as_object().ok_or(Failure::Invalid)?;
-        if object.get("phase").and_then(Value::as_str) != Some("finished")
-            || !object.get("runtime_path").is_some_and(PythonJson::truthy)
-            || !object.get("runtime_digest").is_some_and(PythonJson::truthy)
-        {
-            return Err(Failure::Invalid);
-        }
-        let events = object
-            .get("events")
-            .and_then(Value::as_array)
-            .ok_or(Failure::Invalid)?;
-        // Every successful reference output has these same bounded ASCII fields.
-        // Rejecting other types here cannot turn a normalizer failure into success.
-        let last = events
-            .last()
-            .and_then(Value::as_object)
-            .ok_or(Failure::Invalid)?;
-        if last.get("event_type").and_then(Value::as_str) != Some("review.finished")
-            || last.get("status").and_then(Value::as_str).is_none()
-            || last.get("status").and_then(Value::as_str)
-                != object.get("status").and_then(Value::as_str)
-        {
-            return Err(Failure::Invalid);
-        }
         let mut output = Vec::new();
-        for event in events {
+        for event in Self::verified_events(journal)? {
             let event = event.as_object().ok_or(Failure::Invalid)?;
-            if event
-                .iter()
-                .any(|(key, _)| key != "event_type" && key != "status")
-            {
-                return Err(Failure::Invalid);
-            }
             let kind = event
                 .get("event_type")
                 .and_then(Value::as_str)

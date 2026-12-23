@@ -64,6 +64,53 @@ class BehaviorTraceTests(unittest.TestCase):
                 export_review(record, provider='agy', case_id='case', native_executable=sys.executable)
             self.assertEqual(run.call_count, 1)
 
+    def test_exact_api_errors_do_not_replay_the_record(self):
+        for error in ('review_record_too_large', 'review_evidence_incomplete',
+                      'review_receipt_mismatch', 'review_event_schema_invalid'):
+            reply = subprocess.CompletedProcess([], 65, error.encode(), b'')
+            with self.subTest(error=error), \
+                    patch('agent_behavior_trace._native_export_command', return_value=['candidate']), \
+                    patch('agent_behavior_trace._run_native_export', return_value=reply) as run, \
+                    patch('agent_behavior_trace._export_review_python') as fallback:
+                with self.assertRaisesRegex(ValueError, f'^{error}$'):
+                    export_review('record', provider='agy', case_id='case', native_executable='candidate')
+                run.assert_called_once_with(['candidate', '--api-errors'])
+                fallback.assert_not_called()
+
+    def test_uncertain_api_errors_keep_reference_behavior(self):
+        known = b'review_receipt_mismatch'
+        for status, stdout, stderr in ((78, b'', b''), (65, known, b'warning'),
+                                       (65, b'unknown', b''), (1, known, b'')):
+            reply = subprocess.CompletedProcess([], status, stdout, stderr)
+            with self.subTest(reply=reply), \
+                    patch('agent_behavior_trace._native_export_command', return_value=['candidate']), \
+                    patch('agent_behavior_trace._run_native_export', return_value=reply), \
+                    patch('agent_behavior_trace._export_review_python', return_value={}) as fallback:
+                self.assertEqual({}, export_review('record', provider='agy', case_id='case',
+                                                  native_executable='candidate'))
+                fallback.assert_called_once()
+
+    @unittest.skipUnless(NATIVE, 'requires native test candidate')
+    def test_native_api_reports_reference_errors_without_reread(self):
+        record = self.record()
+        original = json.loads(record.read_text())
+        cases = (
+            ('review_record_too_large', b' ' * (4 * 1024 * 1024 + 1)),
+            ('review_evidence_incomplete', b'{}'),
+            ('review_receipt_mismatch', json.dumps({**original, 'events': []}).encode()),
+            ('review_event_schema_invalid', json.dumps({
+                **original, 'events': [{'content': 'private'}, *original['events']]}).encode()),
+        )
+        for error, raw in cases:
+            record.write_bytes(raw)
+            with self.subTest(error=error), patch.dict(os.environ, {'MORU_LAUNCHER_BACKEND': 'auto'}), \
+                    patch('support.native_launcher_install.artifact_plan', return_value={'source': Path(NATIVE)}), \
+                    patch('agent_behavior_trace._export_review_python', side_effect=AssertionError('reread')), \
+                    patch('agent_behavior_trace.subprocess.run', wraps=subprocess.run) as run:
+                with self.assertRaisesRegex(ValueError, f'^{error}$'):
+                    export_review(record, provider='agy', case_id='case', native_executable=NATIVE)
+                self.assertEqual(run.call_count, 1)
+
     @unittest.skipUnless(NATIVE, 'native test candidate requires explicit compilation approval')
     def test_real_acp_journal_through_rust_and_shared_evaluator(self):
         record = self.record()

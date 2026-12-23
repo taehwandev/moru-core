@@ -11,6 +11,8 @@ import subprocess
 import sys
 
 MAX_BYTES = 4 * 1024 * 1024
+_API_ERRORS = frozenset((b'review_record_too_large', b'review_evidence_incomplete',
+                         b'review_receipt_mismatch', b'review_event_schema_invalid'))
 
 
 def export_review(record, *, provider, case_id, native_executable):
@@ -24,12 +26,15 @@ def export_review(record, *, provider, case_id, native_executable):
             pass
     if command is not None:
         try:
-            done = _run_native_export(command)
+            done = _run_native_export([*command, '--api-errors'])
             if done.returncode == 0 and not done.stderr and len(done.stdout) <= MAX_BYTES:
                 return json.loads(done.stdout)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
-    # The reference path owns detailed API errors and custom executable behavior.
+        else:
+            if done.returncode == 65 and not done.stderr and done.stdout in _API_ERRORS:
+                raise ValueError(done.stdout.decode('ascii'))
+    # The reference path owns ambiguous failures and custom executable behavior.
     return _export_review_python(record, provider=provider, case_id=case_id,
                                  native_executable=native_executable)
 

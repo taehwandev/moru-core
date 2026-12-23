@@ -22,7 +22,7 @@ fn rejects_receipt_mismatch_invalid_provider_and_invalid_case() {
     let bad = PythonJson::parse(r#"{"phase":"finished","runtime_path":"x","runtime_digest":"x","status":"blocked","events":[{"event_type":"review.finished","status":"ok"}]}"#).unwrap();
     assert!(matches!(
         BehaviorReview::normalize(&bad, "agy", "case"),
-        Err(Failure::Invalid)
+        Err(Failure::Api("review_receipt_mismatch"))
     ));
 }
 
@@ -31,6 +31,32 @@ fn rejects_content_fields_before_projection() {
     let bad = PythonJson::parse(r#"{"phase":"finished","runtime_path":"x","runtime_digest":"x","status":"ok","events":[{"event_type":"review.finished","status":"ok","content":"private"}]}"#).unwrap();
     assert!(matches!(
         BehaviorReview::normalize(&bad, "agy", "case"),
+        Err(Failure::Api("review_event_schema_invalid"))
+    ));
+}
+
+#[test]
+fn classifies_journal_errors_in_reference_order() {
+    let mut journal = json!({"phase":"finished", "runtime_path":"x", "runtime_digest":"x",
+        "status":"ok", "events":[]});
+    assert!(matches!(
+        BehaviorReview::verified_events(&Value::Null),
+        Err(Failure::Api("review_evidence_incomplete"))
+    ));
+    assert!(matches!(
+        BehaviorReview::verified_events(&Value::from(journal.clone())),
+        Err(Failure::Api("review_receipt_mismatch"))
+    ));
+    journal["events"] = json!([{}, {"content":"private"},
+        {"event_type":"review.finished", "status":"ok"}]);
+    assert!(matches!(
+        BehaviorReview::verified_events(&Value::from(journal.clone())),
+        Err(Failure::Api("review_event_schema_invalid"))
+    ));
+    journal["status"] = json!(true);
+    journal["events"][2]["status"] = json!(1);
+    assert!(matches!(
+        BehaviorReview::verified_events(&Value::from(journal)),
         Err(Failure::Invalid)
     ));
 }
