@@ -827,6 +827,50 @@ class ReviewPacketTest(unittest.TestCase):
                                       "gaps": [(0, 0), (2, 2), (1202, 1203)], "line_count": len(new)})
             self.assertLess(len(json.dumps(payload)), 1024 * 1024)
 
+    def test_dense_short_file_uses_ranges_with_deletions_nested_functions_and_ties(self):
+        import agent_review_packet_context as context
+
+        owners = [f"f{i:03d}" for i in reversed(range(256))]
+        new = [f"def {name}(): pass" for name in owners] + [
+            "def left(): pass", "def right(): pass", "def outer():",
+            "    def inner(): pass", "    return inner()"]
+        old = ["# before", new[256], "def removed(): pass", *new[257:259],
+               "    def inner(): return 1", new[-1]]
+        index = context.ReviewContext.index("\n".join(new))
+        # A second symbol at the same span wins by name, not insertion order.
+        index["alias"] = index[owners[0]]
+        names, spans = context.ReviewContext.spans(index)
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = context.ReviewContext.changed_defs(index, old, new)
+        self.assertEqual(expected, (["alias", *owners[1:], "left", "right", "outer.inner"], False))
+        valid = {"definitions": [names.index(name) for name in expected[0]], "unindexed": False}
+        for reply in (valid, None, dict(valid, definitions=[True]), dict(valid, definitions=[0, 0])):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(context, "_changed_lines", wraps=context._changed_lines) as expanded):
+                self.assertEqual(context.ReviewContext.changed_defs(index, old, new), expected)
+            self.assertEqual(expanded.call_count, int(reply is not valid))
+            probe.assert_called_once_with("--review-packet-probe", "unified-diff", {
+                "mode": "changed_ranges", "definition_spans": spans, "line_count": len(new),
+                "gaps": [(0, 256), (257, 257), (259, 260)],
+            })
+
+    def test_named_selection_rejects_class_duplicate_and_impossible_results(self):
+        import agent_review_packet_context as context
+
+        new = ["class C:", "    def run(self):", "        return 1", "def other(): pass"]
+        old = [new[0], "    def prior(self):", "        return 2", new[-1]]
+        index = context.ReviewContext.index("\n".join(new))
+        valid = {"names": ["C.run"], "unindexed": False}
+        for reply in (valid, dict(valid, names=["C"]), dict(valid, names=["C.run", "C.run"]),
+                      dict(valid, names=[]), dict(valid, names=["C.run", "other"], unindexed=True)):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(context, "_changed_lines", wraps=context._changed_lines) as expanded):
+                self.assertEqual(context.ReviewContext.changed_defs(index, old, new), (["C.run"], False))
+            self.assertEqual(expanded.call_count, 1 + int(reply is not valid))
+            self.assertEqual(probe.call_args.args[2]["mode"], "changed_defs")
+
     def test_dense_changed_lines_stay_in_one_bounded_range(self):
         import agent_review_packet_context as context
 

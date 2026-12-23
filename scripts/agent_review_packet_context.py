@@ -12,6 +12,7 @@ import json
 from support.native_probe_transport import NativeProbe
 
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_MAX_NAMED_SPAN_CHECKS = 65_536
 
 
 def _index(text):
@@ -44,10 +45,12 @@ def _changed_lines(gaps):
 
 
 def _changed_plan(index, gaps, count):
-    # Retain the named protocol for small diffs. Beyond the diff matcher's
-    # line budget, send zero-based opcodes instead of expanding every line.
+    # The named protocol scans every function per changed line. Bound that
+    # work before expanding lines; the range matcher sweeps sorted spans.
+    # A deletion examines both neighbours, including at either file boundary.
+    changed_count = sum(end - start if end > start else 2 for start, end in gaps)
     payload = None
-    if count <= 4096:
+    if count <= 4096 and changed_count * len(index) <= _MAX_NAMED_SPAN_CHECKS:
         rows = [[name, *_span(node)] for name, node in index.items() if isinstance(node, _FUNCS)]
         payload = {"mode": "changed_defs", "func_spans": rows, "changed_lines": list(_changed_lines(gaps))}
         if sum(len(row[0]) for row in rows) > 1024 * 1024 or len(json.dumps(payload)) > 1024 * 1024:
@@ -58,18 +61,22 @@ def _changed_plan(index, gaps, count):
         reply = NativeProbe.request("--review-packet-probe", "unified-diff", payload)
     else:
         reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", payload)
-    if not isinstance(reply, dict) or type(reply.get("unindexed")) is not bool:
+    ranges = payload["mode"] == "changed_ranges"
+    key = "definitions" if ranges else "names"
+    if (type(reply) is not dict or set(reply) != {key, "unindexed"}
+            or type(reply["unindexed"]) is not bool or type(reply[key]) is not list):
         return None
-    if payload["mode"] == "changed_ranges":
-        selected = reply.get("definitions")
-        if (set(reply) == {"definitions", "unindexed"} and type(selected) is list
-                and all(type(i) is int and 0 <= i < len(symbols) for i in selected)
-                and len(set(selected)) == len(selected)):
-            return [symbols[i] for i in selected], reply["unindexed"]
-    elif (set(reply) == {"names", "unindexed"} and isinstance(reply["names"], list)
-          and all(isinstance(n, str) and n in index for n in reply["names"])):
-        return reply["names"], reply["unindexed"]
-    return None
+    selected, unindexed = reply[key], reply["unindexed"]
+    # Each matched line selects one owner, and an unindexed line selects none.
+    if not 1 <= len(selected) + int(unindexed) <= changed_count:
+        return None
+    if ranges:
+        if not all(type(i) is int and 0 <= i < len(symbols) for i in selected):
+            return None
+        selected = [symbols[i] for i in selected]
+    elif not all(type(n) is str and isinstance(index.get(n), _FUNCS) for n in selected):
+        return None
+    return (selected, unindexed) if len(set(selected)) == len(selected) else None
 
 
 def _changed_defs(index, old, new):
