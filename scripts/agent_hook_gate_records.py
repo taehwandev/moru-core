@@ -285,18 +285,16 @@ def gate_template_hook(args: argparse.Namespace) -> int:
 def _hook_progress_and_summary(
     args: argparse.Namespace, hook: str, entry_gates: list[str], ignored_hook_owned: int,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Compute remaining-gate progress and hook summary lines in one native batch."""
+    """Bind native progress and any fallback to the same post-write ledger."""
+    progress = {"remaining_gates": None, "ledger_complete": False}
     try:
-        path = preflight_evidence_path(args)
-        route = json.loads(path.read_text(encoding="utf-8"))["route"]
-        gates = route["gates"]
-        evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
+        progress, gates, evidence = _bound_gate_progress(args)
         reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
             "kind": "progress_and_summary",
             "hook": hook,
             "gates": gates,
-            "evidence": evidence,
-            "has_warnings": bool(diagnostics["warnings"]),
+            "evidence": {gate: bool(evidence.get(gate)) for gate in gates},
+            "has_warnings": progress["remaining_gates"] is None,
             "entry_gates": entry_gates,
             "ignored_hook_owned_gates": ignored_hook_owned,
         })
@@ -305,22 +303,12 @@ def _hook_progress_and_summary(
             and set(reply) == {"details", "remaining_gates", "ledger_complete"}
             and isinstance(reply["details"], list)
             and all(isinstance(line, str) for line in reply["details"])
-            and isinstance(reply["ledger_complete"], bool)
-            and (
-                reply["remaining_gates"] is None
-                or (
-                    isinstance(reply["remaining_gates"], list)
-                    and all(isinstance(g, str) for g in reply["remaining_gates"])
-                )
-            )
+            and reply["ledger_complete"] is progress["ledger_complete"]
+            and reply["remaining_gates"] == progress["remaining_gates"]
         ):
-            return (
-                {"remaining_gates": reply["remaining_gates"], "ledger_complete": reply["ledger_complete"]},
-                reply["details"],
-            )
+            return progress, reply["details"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    progress = _gate_progress(args)
     if hook == "gate":
         details = [f"gate evidence recorded: {entry_gates[0]}" if entry_gates else _IGNORED_HOOK_OWNED]
     else:
@@ -333,21 +321,28 @@ def _hook_progress_and_summary(
     return progress, details
 
 
+def _bound_gate_progress(
+    args: argparse.Namespace, *, include_evidence: bool = False,
+) -> tuple[dict[str, Any], list[str], dict[str, str]]:
+    path = preflight_evidence_path(args)
+    route = json.loads(path.read_text(encoding="utf-8"))["route"]
+    gates = route["gates"]
+    if not isinstance(gates, list) or not all(isinstance(g, str) for g in gates):
+        raise ValueError("invalid route gates")
+    evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
+    if diagnostics["warnings"]:
+        return {"remaining_gates": None, "ledger_complete": False}, gates, {}
+    remaining = [gate for gate in gates if not evidence.get(gate)]
+    progress = {"remaining_gates": remaining, "ledger_complete": not remaining}
+    if include_evidence:
+        progress.update(gate_evidence=evidence, failed_gates=diagnostics["failed_gates"])
+    return progress, gates, evidence
+
+
 def _gate_progress(args: argparse.Namespace, *, include_evidence: bool = False) -> dict[str, Any]:
     """Report the bound ledger after writing; never turn a report failure into a retry."""
     try:
-        path = preflight_evidence_path(args)
-        preflight = json.loads(path.read_text(encoding="utf-8"))
-        route = preflight["route"]
-        gates = route["gates"]
-        if not isinstance(gates, list) or not all(isinstance(g, str) for g in gates):
-            raise ValueError("invalid route gates")
-        evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
-        if diagnostics["warnings"]:
-            return {"remaining_gates": None, "ledger_complete": False}
-        remaining = [gate for gate in gates if not evidence.get(gate)]
-        return {"remaining_gates": remaining, "ledger_complete": not remaining,
-                **({'gate_evidence': evidence, 'failed_gates': diagnostics['failed_gates']} if include_evidence else {})}
+        return _bound_gate_progress(args, include_evidence=include_evidence)[0]
     except (OSError, ValueError, KeyError, TypeError):
         return {"remaining_gates": None, "ledger_complete": False}
 

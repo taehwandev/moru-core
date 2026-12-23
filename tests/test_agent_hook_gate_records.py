@@ -511,6 +511,55 @@ class GateRecordFieldTypeTests(unittest.TestCase):
 
 
 class HookGateRecordsNativeCallersTest(unittest.TestCase):
+    def test_progress_uses_one_bound_read_and_sends_only_presence_bits(self) -> None:
+        import agent_hook_gate_records as hooks
+
+        gates = ["tests", "report", "tests"]
+        path = Mock()
+        path.read_text.return_value = json.dumps({"route": {"gates": gates}})
+        merged = ({"report": "private evidence", "unrelated": "other"}, {"warnings": []})
+        details = ["1 gate evidence entries recorded", "recorded gate: report"]
+        progress = {"remaining_gates": ["tests", "tests"], "ledger_complete": False}
+        valid = {**progress, "details": details}
+        for reply in (valid, None, dict(valid, remaining_gates=["tests"]),
+                      dict(valid, ledger_complete=0), dict(valid, details=[None]),
+                      dict(valid, remaining_gates=[], ledger_complete=True)):
+            path.reset_mock()
+            with (patch.object(hooks, "preflight_evidence_path", return_value=path),
+                  patch.object(hooks, "merge_gate_evidence_from_ledger", return_value=merged) as merge,
+                  patch.object(hooks.NativeProbe, "request", return_value=reply) as probe):
+                got, summary = hooks._hook_progress_and_summary(SimpleNamespace(), "gate-batch", ["report"], 0)
+            self.assertEqual((got, summary), (progress, details))
+            self.assertEqual(summary is details, reply is valid)
+            path.read_text.assert_called_once_with(encoding="utf-8")
+            merge.assert_called_once_with(route={"gates": gates}, evidence_path=path)
+            probe.assert_called_once_with("--completion-probe", "hook-gate-records", {
+                "kind": "progress_and_summary", "hook": "gate-batch", "gates": gates,
+                "evidence": {"report": True, "tests": False}, "has_warnings": False,
+                "entry_gates": ["report"], "ignored_hook_owned_gates": 0,
+            })
+
+    def test_progress_does_not_retry_stale_or_unreadable_ledger_as_complete(self) -> None:
+        import agent_hook_gate_records as hooks
+
+        path = Mock()
+        path.read_text.return_value = json.dumps({"route": {"gates": ["tests"]}})
+        stale = {"details": ["stale"], "remaining_gates": [], "ledger_complete": True}
+        for result in (({"tests": "old"}, {"warnings": ["stale"]}), OSError("unavailable")):
+            path.reset_mock()
+            with (patch.object(hooks, "preflight_evidence_path", return_value=path),
+                  patch.object(hooks, "merge_gate_evidence_from_ledger", side_effect=[result]) as merge,
+                  patch.object(hooks.NativeProbe, "request", return_value=stale) as probe):
+                got, summary = hooks._hook_progress_and_summary(SimpleNamespace(), "gate", ["tests"], 0)
+            self.assertEqual(got, {"remaining_gates": None, "ledger_complete": False})
+            self.assertEqual(summary, ["gate evidence recorded: tests"])
+            path.read_text.assert_called_once_with(encoding="utf-8")
+            merge.assert_called_once()
+            if isinstance(result, OSError):
+                probe.assert_not_called()
+            else:
+                self.assertTrue(probe.call_args.args[2]["has_warnings"])
+
     def test_transport_isolates_hook_gate_records_probe(self) -> None:
         from support.native_probe_transport import _process_environment
 

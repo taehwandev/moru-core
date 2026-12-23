@@ -82,7 +82,8 @@ impl HookGateRecords {
     }
 
     fn progress_and_summary(obj: &Map<String, Value>) -> Option<Value> {
-        if obj.len() != 6 {
+        // The dispatcher retains "kind" alongside all six summary inputs.
+        if obj.len() != 7 {
             return None;
         }
         let hook = obj.get("hook")?.as_str()?;
@@ -288,5 +289,40 @@ fn py_str(value: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_accepts_the_seven_key_dispatch_payload_only() {
+        let mut payload = json!({
+            "kind": "progress_and_summary", "hook": "gate-batch",
+            "gates": ["tests", "report", "tests"],
+            "evidence": {"tests": false, "report": true}, "has_warnings": false,
+            "entry_gates": ["report"], "ignored_hook_owned_gates": 1,
+        });
+        assert_eq!(
+            HookGateRecords::probe(&payload),
+            Some(json!({
+                "remaining_gates": ["tests", "tests"], "ledger_complete": false,
+                "details": ["1 gate evidence entries recorded", IGNORED_HOOK_OWNED, "recorded gate: report"],
+            }))
+        );
+        payload["hook"] = json!("gate");
+        payload["evidence"]["tests"] = json!(true);
+        let complete = HookGateRecords::probe(&payload).unwrap();
+        assert_eq!(complete["ledger_complete"], json!(true));
+        assert_eq!(complete["remaining_gates"], json!([]));
+        payload["has_warnings"] = json!(true);
+        let stale = HookGateRecords::probe(&payload).unwrap();
+        assert_eq!(stale["ledger_complete"], json!(false));
+        assert!(stale["remaining_gates"].is_null());
+        payload["extra"] = json!(0);
+        assert!(HookGateRecords::probe(&payload).is_none());
+        payload.as_object_mut().unwrap().remove("entry_gates");
+        assert!(HookGateRecords::probe(&payload).is_none());
     }
 }
