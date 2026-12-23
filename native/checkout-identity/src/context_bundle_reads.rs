@@ -81,8 +81,16 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
         let score = if terms.is_empty() {
             1
         } else {
-            let applies = row.get("applies_when").map_or(Some(""), Value::as_str)?;
-            let source = row.get("source_path").map_or(Some(""), Value::as_str)?;
+            // Python interpolates an explicit None but defaults missing keys to "".
+            let search_field = |field: &str| match row.get(field) {
+                None => Some(""),
+                Some(Value::Null) => Some("None"),
+                Some(Value::Bool(true)) => Some("True"),
+                Some(Value::Bool(false)) => Some("False"),
+                Some(value) => value.as_str(),
+            };
+            let applies = search_field("applies_when")?;
+            let source = search_field("source_path")?;
             let haystack = PythonText::lowercase(&format!("{body} {applies} {source}"));
             terms
                 .iter()
@@ -170,6 +178,27 @@ mod tests {
             "build"
         )
         .is_none());
+    }
+
+    #[test]
+    fn search_distinguishes_null_bool_and_missing_metadata() {
+        let rows = json!([
+            {"id":"missing", "summary":"기록"},
+            {"id":"applies", "summary":"기록", "applies_when":null},
+            {"id":"source", "summary":"기록", "source_path":null},
+            {"id":"flag", "summary":"기록", "applies_when":false}
+        ]);
+        let items = memory(&rows, &[json!("NONE")], "2026-12-23").unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], "applies");
+        assert_eq!(items[1]["id"], "source");
+        assert!(items[1]["source_path"].is_null());
+        assert_eq!(
+            memory(&rows, &[json!("false")], "2026-12-23").unwrap()[0]["id"],
+            "flag"
+        );
+        let complex = json!([{"summary":"기록", "source_path":["x"]}]);
+        assert!(memory(&complex, &[json!("기록")], "2026-12-23").is_none());
     }
 
     #[test]

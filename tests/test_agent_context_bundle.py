@@ -76,6 +76,22 @@ class TestAgentContextBundle(unittest.TestCase):
             self.assertEqual([], bundle["project_memory"])
             self.assertEqual([root / "alias"], list(root.iterdir()))
 
+    def test_optional_search_metadata_keeps_python_interpolation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "memory.json"
+            path.write_text(json.dumps([
+                {"id": "missing", "summary": "기록"},
+                {"id": "applies", "summary": "기록", "applies_when": None},
+                {"id": "source", "summary": "기록", "source_path": None},
+                {"id": "flag", "summary": "기록", "applies_when": False},
+            ]))
+            with patch("scripts.agent_context_bundle._native_memory", return_value=None):
+                for term, ids in (("NONE", ["applies", "source"]), ("false", ["flag"])):
+                    rows = ContextBundleCompiler._select_memory(root, [term], memory_file=path)
+                    self.assertEqual(ids, [row["id"] for row in rows])
+                    self.assertTrue(all(row["source_path"] is None for row in rows))
+
     def test_late_matches_keep_stable_top_three(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
