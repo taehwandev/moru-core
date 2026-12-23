@@ -67,7 +67,23 @@ impl DoctorProject {
     }
 
     pub(super) fn permission_markers(payload: &Value) -> Option<Value> {
-        let project = Self::project(payload)?;
+        let Some(projects) = payload.get("projects") else {
+            return Self::marker_row(Self::project(payload)?);
+        };
+        let projects = projects.as_array()?;
+        if payload.as_object()?.len() != 1 || !(2..=32).contains(&projects.len()) {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(projects.len());
+        for path in projects {
+            let request = json!({"project": path.as_str()?});
+            let markers = Self::marker_row(Self::project(&request)?)?;
+            rows.push(json!({"project": path, "markers": markers}));
+        }
+        Some(json!({"rows": rows}))
+    }
+
+    fn marker_row(project: &Path) -> Option<Value> {
         let markers = Self::read_permission_markers(project)?;
         Some(json!({
             "swift": markers.swift,
@@ -264,6 +280,33 @@ impl DoctorProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_preserves_order_and_declines_unresolved_projects() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let root = base.join(format!("moru-doctor-batch-{}", std::process::id()));
+        let child = root.join("child");
+        fs::create_dir_all(child.join("src")).unwrap();
+        fs::write(root.join("Cargo.toml"), "").unwrap();
+        fs::write(child.join("src/build.gradle.kts"), "").unwrap();
+        fs::write(child.join("src/main.py"), "").unwrap();
+        let request = json!({"projects": [child, root]});
+        let reply = DoctorProject::permission_markers(&request).unwrap();
+        for index in 0..2 {
+            let path = &request["projects"][index];
+            let single = DoctorProject::permission_markers(&json!({"project": path})).unwrap();
+            assert_eq!(reply["rows"][index]["project"], *path);
+            assert_eq!(reply["rows"][index]["markers"], single);
+        }
+        assert_eq!(reply["rows"][0]["markers"]["python_scripts"], true);
+        assert_eq!(reply["rows"][1]["markers"]["rust"], true);
+        assert_eq!(reply["rows"][1]["markers"]["gradle"], true);
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&child, &link).unwrap();
+        assert!(DoctorProject::permission_markers(&json!({"projects": [child, link]})).is_none());
+        assert!(DoctorProject::permission_markers(&json!({"projects": [child]})).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn linked_source_directory_declines_only_unresolved_permission_scans() {

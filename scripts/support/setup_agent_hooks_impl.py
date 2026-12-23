@@ -30,7 +30,7 @@ from support.permission_entries import (
     codex_legacy_prefix_rule_entries,
     codex_prefix_rule_entries,
 )
-from support.project_type_detection import detect_project_permissions
+from support.project_type_detection import detect_project_permissions, preview_project_markers
 from support.moru_launcher_check import moru_launcher_result, print_launcher_notices
 from support.runtime_bridge_cleanup import cleanup_runtime_bridges, print_cleanup
 from support.setup_config_files import (
@@ -280,10 +280,15 @@ def configure_target_projects(
 
     configure_claude_target = _runtime_selected("claude", selected_runtimes) and _has_claude()
     configure_codex_target = _runtime_selected("codex", selected_runtimes) and _has_codex()
+    previews = {}
+    if (dry_run and args.github_projects and not explicit_target
+            and selected_runtimes == {"claude"} and configure_claude_target):
+        previews = preview_project_markers(target_paths)
     for project_path in target_paths:
         if configure_claude_target:
             results += configure_external_project(
-                project_path, SCRIPTS_DIR, dry_run, spill_available=spill_available
+                project_path, SCRIPTS_DIR, dry_run, spill_available=spill_available,
+                preview_markers=previews.get(project_path),
             )
         if configure_codex_target:
             config_target = Path.home() / ".codex" / "config.toml"
@@ -465,6 +470,7 @@ def configure_external_project(
     dry_run: bool,
     *,
     spill_available: bool = True,
+    preview_markers: dict[str, bool] | None = None,
 ) -> list[dict]:
     """Install Moru Core + project-type-specific permissions for an external project.
 
@@ -475,7 +481,10 @@ def configure_external_project(
     """
     target = project_path / ".claude" / "settings.json"
     entries = claude_project_permission_entries(scripts_dir, spill_available=spill_available)
-    entries += detect_project_permissions(project_path)
+    if dry_run and preview_markers is not None:
+        entries += detect_project_permissions(project_path, preview_markers=preview_markers)
+    else:
+        entries += detect_project_permissions(project_path)
     status = merge_permissions_allow(
         target,
         entries,

@@ -456,9 +456,9 @@
       "id": "scripts/setup-agent-hooks.py",
       "inventory_id": 27,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "setup-agent-hooks",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust batches project permission markers for multi-project Claude setup previews. Python retains live configuration, writes, Node scripts and fallback. Verify native previews and installed parity.",
       "verification": {}
     },
     {
@@ -1059,7 +1059,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "The Rust worker status command reads bounded completed background receipts. Python retains direct worker execution, live status and PID recovery, wait, send and lifecycle. Verify installed CLI and active-state fallback.",
+      "remaining": "Rust reads bounded completed background status receipts and returns successful wait replies with denial notices. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
       "verification": {}
     },
     {

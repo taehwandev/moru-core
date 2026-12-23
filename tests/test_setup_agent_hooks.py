@@ -24,7 +24,7 @@ from support.setup_config_files import (
     merge_permissions_allow,
 )
 from support.codex_setup import CODEX_PRETOOL_MATCHER, merge_codex_pre_tool_gate
-from support import setup_agent_hooks_impl
+from support import project_type_detection, setup_agent_hooks_impl
 from support.setup_agent_hooks_impl import (
     configure_external_project,
     configure_target_projects,
@@ -34,6 +34,73 @@ from support.stable_launcher import ensure_stable_launcher, stable_launcher_path
 
 
 class SetupAgentHooksTests(unittest.TestCase):
+    def _preview_rows(self, projects):
+        empty = dict.fromkeys(("swift", "gradle", "rust", "go", "python_packaged", "python_scripts"), False)
+        return [{"project": str(projects[0]), "markers": {**empty, "rust": True}},
+                {"project": str(projects[1]), "markers": {**empty, "python_scripts": True, "gradle": True}}]
+
+    def test_bulk_claude_preview_batches_markers_and_keeps_node_local(self):
+        with tempfile.TemporaryDirectory() as temp:
+            projects = [Path(temp) / "one", Path(temp) / "two"]
+            projects[0].mkdir()
+            (projects[0] / "Cargo.toml").touch()
+            (projects[0] / "package.json").write_text('{"scripts":{"lint":"check"}}')
+            (projects[1] / "src").mkdir(parents=True)
+            (projects[1] / "src/main.py").touch()
+            (projects[1] / "src/build.gradle.kts").touch()
+            expected = [project_type_detection.detect_project_permissions(path) for path in projects]
+            setup = setup_agent_hooks_impl
+            with (
+                patch.object(setup, "_has_claude", return_value=True),
+                patch.object(setup, "_find_github_projects", return_value=projects),
+                patch.object(setup, "claude_project_permission_entries", side_effect=lambda *a, **kw: []),
+                patch.object(setup, "claude_legacy_permission_entries", return_value=[]),
+                patch.object(setup, "ensure_local_claude_excluded", return_value="ok"),
+                patch.object(setup, "merge_permissions_allow", return_value="ok") as merge,
+                patch.object(project_type_detection, "_has_python_sources", side_effect=AssertionError("rescan")),
+                patch.object(project_type_detection.NativeProbe, "request",
+                             return_value={"rows": self._preview_rows(projects)}) as probe,
+            ):
+                configure_target_projects(
+                    setup.argparse.Namespace(target=None, github_projects=True),
+                    selected_runtimes={"claude"}, dry_run=True, launcher_configured=True, spill_available=False,
+                )
+            probe.assert_called_once_with("--completion-probe", "doctor-permission-markers",
+                                          {"projects": list(map(str, projects))})
+            self.assertEqual(expected, [call.args[1] for call in merge.call_args_list])
+            self.assertTrue(all(call.args[2] for call in merge.call_args_list))
+            self.assertIn("Bash(npm run lint)", expected[0])
+
+    def test_bulk_preview_declines_entire_malformed_snapshot(self):
+        projects = [Path("/first"), Path("/second")]
+        rows = self._preview_rows(projects)
+        markers = rows[1]["markers"]
+        for reply in (None, {}, {"rows": rows[:1]}, {"rows": rows[::-1]}, {"rows": rows, "extra": 0},
+                      {"rows": [rows[0], None]}, {"rows": [rows[0], {**rows[1], "markers": {}}]},
+                      {"rows": [rows[0], {**rows[1], "markers": {**markers, "rust": 0}}]},
+                      {"rows": [rows[0], {**rows[1], "markers": {**markers, "unknown": True}}]}):
+            with self.subTest(reply=reply), patch.object(project_type_detection.NativeProbe, "request",
+                                                         return_value=reply):
+                self.assertEqual({}, project_type_detection.preview_project_markers(projects))
+
+    def test_bulk_preview_skips_writes_single_oversized_and_other_runtimes(self):
+        setup = setup_agent_hooks_impl
+        for count, dry_run, runtimes in ((2, False, {"claude"}), (1, True, {"claude"}),
+                                         (33, True, {"claude"}), (2, True, {"codex"}), (2, True, set())):
+            with (
+                self.subTest(count=count, dry_run=dry_run, runtimes=runtimes),
+                patch.object(setup, "_has_claude", return_value=True),
+                patch.object(setup, "_has_codex", return_value=False),
+                patch.object(setup, "_find_github_projects", return_value=[Path(str(i)) for i in range(count)]),
+                patch.object(setup, "configure_external_project", return_value=[]),
+                patch.object(project_type_detection.NativeProbe, "request") as probe,
+            ):
+                configure_target_projects(
+                    setup.argparse.Namespace(target=None, github_projects=True),
+                    selected_runtimes=runtimes, dry_run=dry_run, launcher_configured=True, spill_available=False,
+                )
+                probe.assert_not_called()
+
     def test_codex_only_target_setup_adds_worktree_root_without_touching_claude(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

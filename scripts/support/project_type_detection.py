@@ -12,13 +12,14 @@ from support.native_probe_transport import NativeProbe
 
 def detect_project_permissions(
     project_path: Path, *, native_node_scan: bool = False, native_markers: bool = False,
+    preview_markers: dict[str, bool] | None = None,
 ) -> list[str]:
     """Return permission entries for a project based on detected build tools.
 
     Covers parameter variations via the 'cmd *' wildcard form so one install
     handles any argument combination at runtime.
     """
-    markers = _native_permission_markers(project_path) if native_markers else {}
+    markers = _native_permission_markers(project_path) if native_markers else (preview_markers or {})
     entries: list[str] = []
     entries += _swift_permissions(project_path, present=markers.get("swift"))
     entries += _node_permissions(project_path, native_scan=native_node_scan)
@@ -33,10 +34,32 @@ def detect_project_permissions(
 
 def _native_permission_markers(project_path: Path) -> dict[str, bool]:
     markers = NativeProbe.request("--completion-probe", "doctor-permission-markers", {"project": str(project_path)})
+    return markers if _valid_markers(markers) else {}
+
+
+def _valid_markers(markers: object) -> bool:
     keys = {"swift", "gradle", "rust", "go", "python_packaged", "python_scripts"}
-    if markers is not None and set(markers) == keys and all(isinstance(value, bool) for value in markers.values()):
-        return markers
-    return {}
+    return isinstance(markers, dict) and set(markers) == keys and all(type(v) is bool for v in markers.values())
+
+
+def preview_project_markers(projects: list[Path]) -> dict[Path, dict[str, bool]]:
+    """Accept a complete ordered snapshot only for bounded setup previews."""
+    if not 2 <= len(projects) <= 32 or len(set(projects)) != len(projects):
+        return {}
+    result = NativeProbe.request("--completion-probe", "doctor-permission-markers",
+                                 {"projects": [str(path) for path in projects]})
+    if not isinstance(result, dict) or set(result) != {"rows"}:
+        return {}
+    rows = result["rows"]
+    if not isinstance(rows, list) or len(rows) != len(projects):
+        return {}
+    previews = {}
+    for path, row in zip(projects, rows):
+        if (not isinstance(row, dict) or set(row) != {"project", "markers"}
+                or row["project"] != str(path) or not _valid_markers(row["markers"])):
+            return {}
+        previews[path] = row["markers"]
+    return previews
 
 
 # ── Swift / Xcode ──────────────────────────────────────────────────────────
