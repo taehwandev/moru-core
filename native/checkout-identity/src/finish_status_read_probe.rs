@@ -36,8 +36,10 @@ impl FinishStatusReadProbe {
     }
 
     fn load_json(path: &Path) -> Option<PyValue> {
-        match PythonInputFile::read(path.as_os_str(), MAX_EVIDENCE_BYTES, true) {
-            Some(FileRead::Bytes(bytes)) => {
+        // An uncertain read (including a concurrent replacement) must defer.
+        // An absent registry, unlike an unreadable snapshot, permits a finish alone.
+        match PythonInputFile::read(path.as_os_str(), MAX_EVIDENCE_BYTES, true)? {
+            FileRead::Bytes(bytes) => {
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     return Some(PyValue::Null);
                 };
@@ -47,7 +49,7 @@ impl FinishStatusReadProbe {
                     ParseOutcome::Unsupported => None,
                 }
             }
-            _ => Some(PyValue::Null),
+            FileRead::Error(_) | FileRead::TooLarge => Some(PyValue::Null),
         }
     }
 
@@ -165,4 +167,35 @@ impl FinishStatusReadProbe {
         }
         Some(fields)
     }
+}
+
+#[test]
+fn uncertain_registry_defers_cli_and_probe_instead_of_proving_completion() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = std::env::temp_dir().join(format!("moru-finish-uncertain-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let state = root.join(".moru");
+    fs::create_dir(&state).unwrap();
+    fs::write(
+        state.join("finish.json"),
+        r#"{"preflight_evidence":"/.moru/runs/abcd1234/preflight.json","missed_gates":[]}"#,
+    )
+    .unwrap();
+    let registry = state.join("run-registry.json");
+    let probe = || FinishStatusReadProbe::read(&serde_json::json!({"project":root}));
+    let cli = || crate::finish_status::render(&["--project".into(), root.clone().into_os_string()]);
+    assert_eq!(probe().unwrap()["finish_verified"], true);
+    assert!(cli().unwrap().contains(r#""finish_verified": true"#));
+    fs::write(
+        &registry,
+        r#"{"runs":[{"run_id":"abcd1234","state":"running"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(probe().unwrap()["finish_verified"], false);
+    assert!(cli().unwrap().contains(r#""finish_verified": false"#));
+    fs::remove_file(&registry).unwrap();
+    symlink("/dev/null", &registry).unwrap();
+    assert!(probe().is_none());
+    assert!(cli().is_none());
+    fs::remove_dir_all(root).unwrap();
 }

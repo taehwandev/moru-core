@@ -39,8 +39,10 @@ pub(crate) fn render(args: &[OsString]) -> Option<String> {
 }
 
 fn load(path: &Path) -> Option<Value> {
-    match PythonInputFile::read(path.as_os_str(), MAX_EVIDENCE_BYTES, true) {
-        Some(FileRead::Bytes(bytes)) => {
+    // An uncertain read (including a concurrent replacement) must defer.
+    // An absent registry, unlike an unreadable snapshot, permits a finish alone.
+    match PythonInputFile::read(path.as_os_str(), MAX_EVIDENCE_BYTES, true)? {
+        FileRead::Bytes(bytes) => {
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 return Some(Value::Null);
             };
@@ -50,7 +52,7 @@ fn load(path: &Path) -> Option<Value> {
                 ParseOutcome::Unsupported => None,
             }
         }
-        _ => Some(Value::Null),
+        FileRead::Error(_) | FileRead::TooLarge => Some(Value::Null),
     }
 }
 
