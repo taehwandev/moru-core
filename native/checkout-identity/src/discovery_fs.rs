@@ -52,11 +52,17 @@ impl DiscoveryFs {
         }
         // Greek capital sigma depends on surrounding cased characters.
         let mut lowered = String::with_capacity(text.len());
-        for ch in text.chars() {
-            if ch == 'Σ' {
-                return None;
+        for (offset, ch) in text.char_indices() {
+            if ch == 'Σ'
+                && crate::python_text::PythonText::final_sigma(
+                    &text[..offset],
+                    &text[offset + ch.len_utf8()..],
+                )
+            {
+                lowered.push('ς');
+            } else {
+                crate::python_text::PythonText::push_lower_scalar(&mut lowered, ch);
             }
-            crate::python_text::PythonText::push_lower_scalar(&mut lowered, ch);
         }
         Some(lowered)
     }
@@ -243,8 +249,17 @@ mod tests {
             DiscoveryFs::lower("İ КОД Ａ"),
             Some("i\u{307} код ａ".into())
         );
-        for name in ["Σ", "ΟΣ"] {
-            assert!(DiscoveryFs::lower(name).is_none());
+        for (name, expected) in [
+            ("Σ", "σ"),
+            ("ΟΣ", "ος"),
+            ("ΟΣΑ", "οσα"),
+            ("ΣΣΣ", "σσς"),
+            ("A\u{301}Σ", "a\u{301}ς"),
+            ("AΣ\u{301}B", "aσ\u{301}b"),
+            ("한Σ", "한σ"),
+            ("A-Σ", "a-σ"),
+        ] {
+            assert_eq!(DiscoveryFs::lower(name).as_deref(), Some(expected));
         }
     }
 }

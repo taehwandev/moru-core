@@ -125,7 +125,8 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         cases = [["--help"], ["--request", "진행", "--format", "unknown"],
                  ["--request", "진행", "--max-depth", "2147483648"]]
         self.project_at("ΟΣ")
-        cases.append(["--request", "진행", "--search-root", str(self.workspace)])
+        self.parity(["--request", "진행", "--search-root", str(self.workspace)])
+        self.parity(["--request", "ος", "--search-root", str(self.workspace)])
         for args in cases:
             with self.subTest(args=args):
                 self.assertEqual(result(self.call(*args, backend="python")), result(self.call(*args)))

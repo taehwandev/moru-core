@@ -6,9 +6,18 @@ use std::fmt::Write;
 mod utf8;
 pub(crate) use utf8::PythonUtf8;
 include!(concat!(env!("OUT_DIR"), "/python_text_contract.rs"));
+include!(concat!(env!("OUT_DIR"), "/lower_context.rs"));
 
 pub(crate) struct PythonText;
 impl PythonText {
+    /// Evaluate the original string before token filtering or case expansion.
+    pub(crate) fn final_sigma(before: &str, after: &str) -> bool {
+        let visible = |c: &char| LOWER_IGNORED.binary_search(&(*c as u32)).is_err();
+        let cased = |c: char| LOWER_CASED.binary_search(&(c as u32)).is_ok();
+        before.chars().rev().find(visible).is_some_and(cased)
+            && !after.chars().find(visible).is_some_and(cased)
+    }
+
     /// A single scalar's mapping. Callers handle contextual final sigma.
     pub(crate) fn push_lower_scalar(output: &mut String, ch: char) {
         if ch.is_ascii() {

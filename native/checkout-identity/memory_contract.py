@@ -1,4 +1,4 @@
-"""Build-only Unicode vocabulary for the native memory lexical owner.
+"""Build-only Unicode vocabulary for memory and shared lowercase context.
 
 Owner: memory term contract. Allowed: stdlib. Forbidden: runtime policy/store
 imports. Caller: pretool_contract.py. Verification: source/native term corpus.
@@ -59,8 +59,13 @@ def emit(output):
     rows.append('const LOWER_MAP: &[(u32,&str)] = &[')
     rows.extend(f'({point},{json.dumps(value, ensure_ascii=False)}),' for point, value in lower)
     rows.append('];')
-    for name, points in (("LOWER_CASED", cased), ("LOWER_IGNORED", ignored), ("PYTHON_SPACE", spaces)):
+    rows.append('const PYTHON_SPACE: &[u32] = &[')
+    rows.extend(f'{point},' for point in spaces)
+    rows.append('];')
+    output.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    rows = []
+    for name, points in (("LOWER_CASED", cased), ("LOWER_IGNORED", ignored)):
         rows.append(f'const {name}: &[u32] = &[')
         rows.extend(f'{point},' for point in points)
         rows.append('];')
-    output.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    output.with_name("lower_context.rs").write_text("\n".join(rows) + "\n", encoding="utf-8")

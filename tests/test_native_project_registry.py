@@ -160,11 +160,21 @@ class NativeProjectRegistryTests(unittest.TestCase):
             self.assertEqual(expected, discovery.build_entry_manifest(**args))
             load.assert_called_once()
 
+    def test_iterable_strings_and_contextual_sigma_match_python_without_a_child(self):
+        for aliases in ("launch", "a한a", "", "x" * 1024):
+            with self.subTest(aliases=aliases[:8]):
+                self.write({"projects": [{"root": str(self.target), "aliases": aliases}]})
+                selected = self.parity("target-service")["selected_project"]
+                self.assertEqual(list(aliases), selected["aliases"])
+        for alias in ("ΟΣ", "ΟΣΑ", "AΣ\u0301B", "A\u0301Σ"):
+            with self.subTest(alias=alias):
+                self.write({"projects": [{"root": str(self.target), "aliases": [alias]}]})
+                self.parity(alias.lower())
+
     def test_unusual_aliases_and_named_homes_preserve_python_fallback(self):
-        entries = [{"root": str(self.target), "aliases": "launch"},
+        entries = [{"root": str(self.target), "aliases": "x" * 1025},
                    {"root": str(self.target), "aliases": None},
-                   {"root": "~definitely_missing_moru_native_registry_user", "aliases": ["launch"]},
-                   {"root": str(self.target), "aliases": ["ΟΣ"]}]
+                   {"root": "~definitely_missing_moru_native_registry_user", "aliases": ["launch"]}]
         for entry in entries:
             with self.subTest(entry=entry):
                 self.write({"projects": [entry]})

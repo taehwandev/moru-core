@@ -105,6 +105,11 @@ impl Registry {
                     .collect(),
                 // Python iterates the keys of legacy mapping-shaped aliases.
                 Some(Value::Object(items)) => items.keys().cloned().collect(),
+                // Python iterates a legacy string by code point, retaining duplicates.
+                // Avoid expanding large strings into an unbounded number of allocations.
+                Some(Value::String(text)) if text.len() <= 1024 => {
+                    text.chars().map(|ch| ch.to_string()).collect()
+                }
                 _ => return None, // Preserve Python's uncommon iterable/error semantics.
             };
             let mut matched = false;

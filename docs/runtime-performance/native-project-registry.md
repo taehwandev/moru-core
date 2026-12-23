@@ -34,8 +34,10 @@ snapshot; the native path neither rereads it nor caches it between calls.
 
 ## Compatibility and verification
 
-Workspace groups, explicit request-path grammar, named-user homes, non-ASCII
-case transformations and uncommon alias/error shapes retain Python. Source or
+Registered discovery uses the builder's lowercase mappings and the same Greek
+final sigma context as memory normalization. Legacy string aliases up to 1024
+UTF-8 bytes iterate by code point, preserving duplicates. Longer strings,
+non-iterable aliases and named-user homes retain Python. Source or
 environment drift still replays Python; forced Python remains available. No new
 crate, service, database dependency, daemon or permission decision is introduced.
 The later [workspace-group extension](native-workspace-discovery.md) supersedes

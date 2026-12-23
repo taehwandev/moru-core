@@ -1,6 +1,7 @@
-//! owner: MemoryTerms; allowed imports: std/generated builder Unicode tables;
+//! owner: MemoryTerms; allowed imports: std, PythonText, generated builder Unicode tables;
 //! forbidden imports: filesystem, processes, stores, authority; callers/tests:
 //! MemoryRecall, MemoryUpkeep and lexical parity probes; verification: Python oracles.
+use crate::python_text::PythonText;
 use std::collections::BTreeSet;
 include!(concat!(env!("OUT_DIR"), "/memory_contract.rs"));
 type Terms = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
@@ -55,7 +56,8 @@ impl MemoryTerms {
         for (offset, c) in text.char_indices() {
             if c.is_ascii() {
                 emit(c.to_ascii_lowercase());
-            } else if c == 'Σ' && Self::final_sigma(&text[..offset], &text[offset + c.len_utf8()..])
+            } else if c == 'Σ'
+                && PythonText::final_sigma(&text[..offset], &text[offset + c.len_utf8()..])
             {
                 emit('ς');
             } else if let Ok(slot) = LOWER_MAP.binary_search_by_key(&(c as u32), |(cp, _)| *cp) {
@@ -69,13 +71,6 @@ impl MemoryTerms {
         result
     }
 
-    fn final_sigma(before: &str, after: &str) -> bool {
-        // Context is evaluated before punctuation or combining marks are removed.
-        let visible = |c: &char| LOWER_IGNORED.binary_search(&(*c as u32)).is_err();
-        let cased = |c: char| LOWER_CASED.binary_search(&(c as u32)).is_ok();
-        before.chars().rev().find(visible).is_some_and(cased)
-            && !after.chars().find(visible).is_some_and(cased)
-    }
     pub(crate) fn terms(text: &str) -> Terms {
         let (paths, rest) = Self::extract_paths(text);
         let mut stems = BTreeSet::new();
