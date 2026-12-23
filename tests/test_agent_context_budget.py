@@ -50,6 +50,23 @@ class ContextBudgetTests(unittest.TestCase):
 
 
 class ContextBudgetLauncherTests(unittest.TestCase):
+    def test_dash_and_negative_names_are_files_without_separator(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_context_budget.py"
+        with tempfile.TemporaryDirectory() as folder:
+            def run(*args):
+                return subprocess.run([sys.executable, str(script), *args], cwd=folder,
+                                      capture_output=True, stdin=subprocess.DEVNULL)
+            for name in ("-", "-42", "-.5", "-1.25", "-１２", "-bad"):
+                path = Path(folder) / name
+                path.write_bytes(b"ok\r\n")
+                result = run(name)
+                if name == "-bad":
+                    self.assertEqual(result.returncode, 2)
+                    result = run("--", name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b'{"originalBytes": 3, "injectedBytes": 3}\n')
+                self.assertEqual(path.read_bytes(), b"ok\r\n")
+
     def test_auto_forwards_arguments_and_python_measures_without_writing(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)

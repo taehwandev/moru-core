@@ -52,6 +52,15 @@ class NativeStableLauncherTests(unittest.TestCase):
     def test_context_budget_native_bytes_and_python_fallback(self):
         empty = self.base / "empty-path"
         empty.mkdir()
+        for name in ("-", "-42", "-.5", "-1.25", "-１２"):
+            path = self.base / name
+            path.write_bytes(b"ok\r\n")
+            expected = self.run_cli("context-budget", name, backend="python", cwd=self.base)
+            actual = self.run_cli("context-budget", name, path=empty, cwd=self.base)
+            self.assertEqual(expected.returncode, 0, expected.stderr)
+            self.assertEqual(actual.returncode, 0, actual.stderr)
+            self.assertEqual(actual.stdout, expected.stdout)
+            self.assertEqual(path.read_bytes(), b"ok\r\n")
         source = self.base / "-한 글.txt"
         for data in (b"", b"\r\r\n", "\ufeff🙂한\r\n".encode(), b"x" * (1 << 20)):
             source.write_bytes(data)

@@ -5,6 +5,7 @@ use crate::{
     pretool_guard::CallbackGuard,
     python_encoding::PythonEncoding,
     python_input_file::{FileRead, PythonInputFile},
+    python_text::PythonText,
 };
 use std::{
     env,
@@ -19,7 +20,7 @@ pub(crate) fn run(launcher: &OsStr, args: &[OsString]) -> Option<i32> {
         return None;
     }
     let path = match args {
-        [path] if !path.to_str()?.starts_with('-') => path,
+        [path] if PythonText::ordinary_option_value(path.to_str()?) => path,
         [separator, path] if separator == "--" => path,
         _ => return None,
     };
