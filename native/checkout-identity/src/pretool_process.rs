@@ -49,6 +49,12 @@ impl PretoolProcess {
         else {
             return false;
         };
+        // ScopeFirewall checks the whole Bash command, including a filter or cwd
+        // that QueryScope may remove. Python owns denials and template exceptions.
+        if command.contains(".env") && env::var_os("MORU_SCOPE_FIREWALL").is_some_and(|v| v == "1")
+        {
+            return false;
+        }
         let codex = args[0] == "codex-pretool-gate"
             || env::var("MORU_PRETOOL_RUNTIME").is_ok_and(|s| {
                 crate::statusline::Renderer::strip(&s).eq_ignore_ascii_case("codex")

@@ -130,6 +130,27 @@ class TestClaudePretoolGateScopeFirewallOptIn(unittest.TestCase):
             "MORU_RULES_ROOT": "",
         }
 
+    def test_bash_firewall_checks_entire_command_only_for_exact_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            (project / "src").mkdir()
+            for name in (".env", "src/.env.local", ".env.example", "notes.txt"):
+                (project / name).touch()
+            for flag in ("1", "0", "", " 1 "):
+                env = {**self._base_env(tmp), "MORU_SCOPE_FIREWALL": flag}
+                for command in ("cat .env", "cat 'src/.env.local'", "rg --files | rg '.env'",
+                                "cat .env.example", "cat notes.txt"):
+                    payload = {"tool_name": "Bash", "cwd": str(project), "session_id": "fw-bash",
+                               "tool_input": {"command": command}}
+                    with self.subTest(flag=flag, command=command), patch.dict(os.environ, env):
+                        code, out = _decide(payload)
+                        self.assertEqual(0, code)
+                        if flag == "1" and command not in ("cat .env.example", "cat notes.txt"):
+                            self.assertEqual("deny", _decision_of(out))
+                            self.assertIn("secret .env file", _reason(out))
+                        else:
+                            self.assertEqual("allow", _decision_of(out))
+
     def test_opt_in_denies_out_of_scope_and_secret_env_writes_through_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = _opt_in_project(Path(tmp))

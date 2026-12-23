@@ -24,6 +24,35 @@ class NativePretoolFileTests(unittest.TestCase):
                       request(self.project, command, **fields),
                       **({"PATH": str(self.empty)} if native_only else {}))
 
+    def test_scope_firewall_replays_raw_env_mentions_before_query_reduction(self):
+        for name in (".env", "src/.env.local", ".env.example"):
+            (self.project / name).touch()
+        for alias in ("claude-pretool-gate", "codex-pretool-gate"):
+            for command in ("cat .env", "cat 'src/.env.local'", "rg --files | rg '.env'", "cat .env.example"):
+                with self.subTest(alias=alias, command=command):
+                    args = self.launcher, self.base, self.project, alias, request(self.project, command)
+                    env = {"MORU_SCOPE_FIREWALL": "1"}
+                    self.assertEqual(127, invoke(*args, PATH=str(self.empty), **env).returncode)
+                    baseline = invoke(*args, backend="python", **env)
+                    self.assertEqual(result(baseline), result(invoke(*args, **env)))
+                    if command == "cat .env.example":
+                        self.assertEqual((0, b"", b""), result(baseline))
+                    else:
+                        decision = json.loads(baseline.stdout)["hookSpecificOutput"]
+                        self.assertEqual("deny", decision["permissionDecision"])
+                        self.assertIn("secret .env file", decision["permissionDecisionReason"])
+
+    def test_scope_firewall_keeps_ordinary_queries_and_exact_opt_in(self):
+        (self.project / ".env").touch()
+        for alias in ("claude-pretool-gate", "codex-pretool-gate"):
+            for command, flag in (("cat notes.txt", "1"), ("cat .env", None), ("cat .env", "0"),
+                                  ("cat .env", " 1 "), ("rg --files | rg '.env'", "0")):
+                with self.subTest(alias=alias, command=command, flag=flag):
+                    args = self.launcher, self.base, self.project, alias, request(self.project, command)
+                    env = {} if flag is None else {"MORU_SCOPE_FIREWALL": flag}
+                    self.assertEqual((0, b"", b""), result(invoke(*args, backend="python", **env)))
+                    self.assertEqual((0, b"", b""), result(invoke(*args, PATH=str(self.empty), **env)))
+
     def test_supported_file_forms_match_python_without_starting_it(self):
         external = self.base / "external.txt"
         external.write_text("synthetic\n")
