@@ -284,7 +284,7 @@ fn string_or_empty(value: Option<&Value>) -> Option<&str> {
     }
 }
 
-fn handoffs(hq: &Path, item_id: &str) -> Option<Value> {
+fn handoffs(hq: &Path, item_id: &str, sessions: Option<&Value>) -> Option<Value> {
     let item_id = strict_id(item_id)?;
     let folder = hq.join("lead-inbox");
     match fs::symlink_metadata(&folder) {
@@ -295,17 +295,29 @@ fn handoffs(hq: &Path, item_id: &str) -> Option<Value> {
     }
     let prefix = format!(".{item_id}.hand-");
     let mut names = Vec::new();
-    for entry in fs::read_dir(&folder).ok()? {
-        let name = entry.ok()?.file_name();
-        let name = name.to_str()?;
-        if name
-            .strip_prefix(&prefix)
-            .is_some_and(|rest| rest.ends_with(".json"))
-        {
-            names.push(name.to_owned());
+    if let Some(requested) = sessions {
+        // The caller already listed the inbox. Preserve filename ordering, including dotted IDs.
+        for value in requested.as_array()? {
+            let session = strict_id(value.as_str()?)?;
+            let name = format!("{prefix}{session}.json");
+            if names.last().is_some_and(|previous| previous >= &name) {
+                return None;
+            }
+            names.push(name);
         }
+    } else {
+        for entry in fs::read_dir(&folder).ok()? {
+            let name = entry.ok()?.file_name();
+            let name = name.to_str()?;
+            if name
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.ends_with(".json"))
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_unstable();
     }
-    names.sort_unstable();
     let mut found = Vec::new();
     for name in names {
         let Some(hand) = record(&folder.join(&name))? else {
@@ -314,6 +326,9 @@ fn handoffs(hq: &Path, item_id: &str) -> Option<Value> {
         let Some(session) = field_id(hand.get("sessionId"))? else {
             continue;
         };
+        if sessions.is_some() && name != format!("{prefix}{session}.json") {
+            return None;
+        }
         let mut entry = Map::new();
         entry.insert("sessionId".into(), json!(session));
         entry.insert(
@@ -324,6 +339,14 @@ fn handoffs(hq: &Path, item_id: &str) -> Option<Value> {
             .filter(|fields| !fields.is_empty())
         {
             let summary = string_or_empty(report.get("summary"))?;
+            if sessions.is_some()
+                && (summary.trim_matches(PythonText::whitespace).is_empty()
+                    || report
+                        .get("sessionId")
+                        .is_some_and(|id| id.as_str() != Some(session)))
+            {
+                return None;
+            }
             entry.insert("report".into(), json!(summary));
             entry.insert(
                 "reportedAt".into(),
@@ -331,6 +354,9 @@ fn handoffs(hq: &Path, item_id: &str) -> Option<Value> {
             );
         }
         found.push(Value::Object(entry));
+    }
+    if let Some(requested) = sessions {
+        return (found.len() == requested.as_array()?.len()).then(|| json!({"rows": found}));
     }
     Some(Value::Array(found))
 }
@@ -450,7 +476,11 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
             false,
             Some(payload.get("itemId")?.as_str()?),
         )?,
-        "hq-sub-run-handoffs" => handoffs(&hq, payload.get("itemId")?.as_str()?)?,
+        "hq-sub-run-handoffs" => handoffs(
+            &hq,
+            payload.get("itemId")?.as_str()?,
+            payload.get("sessions"),
+        )?,
         "hq-sub-run-runs-for" => sub_runs_for(&hq, payload.get("itemId")?.as_str()?)?,
         _ => return None,
     };

@@ -126,6 +126,9 @@ class SubRunTests(unittest.TestCase):
         for item in ("z", "a", "other", "closed"):
             write(f"lead-inbox/{item}.json", {"id": item, "title": item})
         write("lead-inbox/.other.hq.json", {"sessionId": "another-lead"})
+        write("lead-inbox/.a.hand-lead.json", {"sessionId": "lead"})
+        write("lead-inbox/.a.hand-lead.b.json", {"sessionId": "lead.b"})
+        write("lead-inbox/.a.report-lead.b.json", {"sessionId": "lead.b", "summary": "검증"})
         write("lead-inbox/closed.done.json", {})
         (self.hq / "lead-inbox/link.json").symlink_to(self.hq / "lead-inbox/a.json")
         write("lead-inbox/oversize.json", {"id": "oversize", "request": "x" * sub.MAX_JSON_BYTES})
@@ -141,6 +144,11 @@ class SubRunTests(unittest.TestCase):
              sub.inbox_item(sub.open_inbox(self.project, session="another-lead"), "other")),
         ]
         with patch.dict(os.environ, environment(self.project, root), clear=True):
+            with patch.object(sub, "_read", side_effect=AssertionError("Python handoff fallback ran")):
+                self.assertEqual(sub.handoffs(self.project, "a"), [
+                    {"sessionId": "lead.b", "handedAt": None, "report": "검증", "reportedAt": None},
+                    {"sessionId": "lead", "handedAt": None},
+                ])
             for args, reference in fixtures:
                 with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
                     with patch.object(sub, "_open_inbox_rows", side_effect=AssertionError("Python inbox ran")), \
@@ -1400,15 +1408,60 @@ class SubRunTests(unittest.TestCase):
         expected = sub.handoffs(self.project, "leadreq-h")
         native_rows = [{"sessionId": "WIN-2", "handedAt": "2026-12-03T01:00:00Z",
                         "report": "done", "reportedAt": "2026-12-03T01:05:00Z"}]
-        with patch.object(NativeProbe, "request", return_value={"value": native_rows}) as probe, \
+        with patch.object(NativeProbe, "request", return_value={"value": {"rows": native_rows}}) as probe, \
              patch.object(sub, "_read", side_effect=AssertionError("Python handoffs read ran")):
             self.assertEqual(expected, sub.handoffs(self.project, "leadreq-h"))
         probe.assert_called_once_with("--completion-probe", "hq-sub-run-handoffs",
-                                      {"project": str(self.project), "itemId": "leadreq-h"})
-        for bad in (None, {"value": "bad"}, {"value": [{"sessionId": 1}]},
-                    {"value": [{"sessionId": "WIN-2", "report": 99}]}):
+                                      {"project": str(self.project), "itemId": "leadreq-h", "sessions": ["WIN-2"]})
+        for bad in (None, {"value": "bad"}, {"value": []}, {"value": {"rows": [{"sessionId": 1}]}},
+                    {"value": {"rows": [dict(native_rows[0], report=99)]}}):
             with self.subTest(bad=bad), patch.object(NativeProbe, "request", return_value=bad):
                 self.assertEqual(expected, sub.handoffs(self.project, "leadreq-h"))
+
+    def test_handoff_membership_rejects_omissions_injections_and_false_reports(self):
+        import agent_lead_handoff as handoff
+        inbox = self.inbox_item()
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("no handoffs to probe")):
+            self.assertEqual([], sub.handoffs(self.project, "leadreq-h"))
+        for session in ("a", "a.b"):
+            (inbox / f".leadreq-h.hand-{session}.json").write_text(json.dumps({"sessionId": session}))
+        (inbox / ".leadreq-h.report-a.b.json").write_text('{"summary":"verified"}')
+        first = {"sessionId": "a.b", "handedAt": None, "report": "verified", "reportedAt": None}
+        second = {"sessionId": "a", "handedAt": None}
+        for rows in ([], [first], [first, first], [second, first], [first, dict(second, sessionId="b")],
+                     [first, second, first], [first, dict(second, report="fake", reportedAt=None)],
+                     [dict(second, sessionId="a.b"), second]):
+            with self.subTest(rows=rows), patch.object(NativeProbe, "request", return_value={"value": {"rows": rows}}):
+                self.assertEqual([first, second], sub.handoffs(self.project, "leadreq-h"))
+                self.assertFalse(handoff.snapshot(self.project, "leadreq-h")["finished"])
+        with patch.object(sub, "_read", side_effect=AssertionError("valid batch reread")), \
+                patch.object(NativeProbe, "request", return_value={"value": {"rows": [first, second]}}) as probe:
+            self.assertEqual([first, second], sub.handoffs(self.project, "leadreq-h"))
+            self.assertEqual(["a.b", "a"], probe.call_args.args[2]["sessions"])
+
+    def test_inbox_done_requires_report_records_independent_of_native_handoffs(self):
+        inbox = self.inbox_item()
+        (inbox / ".leadreq-h.hand-a.json").write_text('{"sessionId":"a"}')
+        (inbox / ".leadreq-h.report-a.json").write_text('{"summary":"ok"}')
+        hand = inbox / ".leadreq-h.hand-b.json"
+        hand.write_text('{"sessionId":"b"}')
+        report = inbox / ".leadreq-h.report-b.json"
+        with patch.object(sub, "_native_read", side_effect=AssertionError("poll cannot authorize closure")):
+            for data in (None, "{", "{}", '{"summary":false}', '{"summary":" "}',
+                         '{"sessionId":"another","summary":"done"}'):
+                if data is not None:
+                    report.write_text(data)
+                with self.subTest(data=data), self.assertRaisesRegex(ValueError, "not reported yet: b"):
+                    sub.mark_inbox_done(self.project, "leadreq-h", summary="done")
+                self.assertFalse((inbox / "leadreq-h.done.json").exists())
+            report.write_text('{"sessionId":"b","summary":"done"}')
+            hand.write_text('{"sessionId":"a"}')
+            with self.assertRaisesRegex(ValueError, "not reported yet: b"):
+                sub.mark_inbox_done(self.project, "leadreq-h", summary="done")
+            hand.write_text('{"sessionId":"b"}')
+            sub.mark_inbox_done(self.project, "leadreq-h", summary="done")
+            receipt = json.loads((inbox / "leadreq-h.done.json").read_text())
+            self.assertEqual(["a", "b"], receipt["delegation"]["sessions"])
 
     def test_sub_runs_for_requires_explicit_ticket_ownership_even_with_older_native_probe(self):
         self.inbox_item("leadreq-a", rep="REP-1")

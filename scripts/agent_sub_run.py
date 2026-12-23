@@ -1250,26 +1250,53 @@ def inbox_item(items: list[dict[str, Any]], item_id: str) -> dict[str, Any]:
 
 def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
     """Open sessions this request was handed to with `hand`, each with its `report` once the session sent one."""
-    native = _native_read(project, "hq-sub-run-handoffs", list, itemId=item_id)
-    if native is not None and all(
-        isinstance(row, dict) and isinstance(row.get("sessionId"), str)
-        and ("report" not in row or isinstance(row.get("report"), str))
-        for row in native
-    ):
-        return native
+    return _handoff_rows(project, item_id, observe=True)
+
+
+def _matches_handoff(row: Any, session: str, hand: Path, report: Path) -> bool:
+    if (type(row) is not dict or row.get("sessionId") != session or hand.is_symlink() or not hand.is_file()
+            or report.is_symlink()):
+        return False
+    keys = {"sessionId", "handedAt"}
+    if report.is_file():
+        keys.update(("report", "reportedAt"))
+        if not isinstance(row.get("report"), str) or not row["report"].strip():
+            return False
+    return set(row) == keys and all(value is None or isinstance(value, str) for value in row.values())
+
+
+def _handoff_rows(project: Path, item_id: str, *, observe: bool) -> list[dict[str, Any]]:
     folder = _hq(project) / "lead-inbox"
-    found = []
     if not folder.is_dir() or folder.is_symlink():
-        return found
-    for path in sorted(folder.glob(f".{item_id}.hand-*.json")):
+        return []
+    prefix = f".{item_id}.hand-"
+    parts = []
+    for path in sorted(folder.glob(f"{prefix}*.json")):
+        session = _id_or_none(path.name[len(prefix):-5])
+        if session:
+            parts.append((session, path, folder / f".{item_id}.report-{session}.json"))
+    if observe and parts and all(path.name == f"{prefix}{session}.json" for session, path, _ in parts):
+        # Legacy probes ignore sessions and return an unverified list. Never accept a subset.
+        native = _native_read(project, "hq-sub-run-handoffs", dict, itemId=item_id,
+                              sessions=[part[0] for part in parts])
+        rows = native["rows"] if native is not None and set(native) == {"rows"} else None
+        if (type(rows) is list and len(rows) == len(parts)
+                and all(_matches_handoff(row, *part) for row, part in zip(rows, parts))):
+            return rows
+    found = []
+    for session, path, report_path in parts:
         hand = _read(path) or {}
-        session = _id_or_none(hand.get("sessionId"))
-        if not session:
+        identity = hand.get("sessionId")
+        if not isinstance(identity, str) or _id_or_none(identity) != session:
+            # A damaged handoff cannot silently count as completed work.
+            found.append({"sessionId": session, "handedAt": None})
             continue
-        report = _read(folder / f".{item_id}.report-{session}.json")
-        found.append({"sessionId": session, "handedAt": hand.get("handedAt"),
-                      **({"report": str(report.get("summary") or ""), "reportedAt": report.get("reportedAt")}
-                         if report else {})})
+        row = {"sessionId": session, "handedAt": hand.get("handedAt")}
+        report = _read(report_path) or {}
+        summary = report.get("summary")
+        if report.get("sessionId", session) == session and isinstance(summary, str) and summary.strip():
+            row.update(report=summary, reportedAt=report.get("reportedAt"))
+        found.append(row)
     return found
 
 
@@ -1452,7 +1479,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         if state != "failed":
             raise
         runs, unverified = {}, str(error)[:300]
-    handed = handoffs(project, item_id)
+    # Closing a request requires the records themselves, independent of any poll reply.
+    handed = _handoff_rows(project, item_id, observe=False)
     if set(sessions) - {hand["sessionId"] for hand in handed}:
         raise ValueError("--handed-to requires a recorded `hand --for <id>` for this request")
     import agent_lead_delegate as delegate
