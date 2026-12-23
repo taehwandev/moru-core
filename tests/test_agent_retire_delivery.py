@@ -59,6 +59,36 @@ class RetirementTests(unittest.TestCase):
         self.cleanup(delete_remote=True)
         self.assertFalse(self.git("ls-remote", "origin", self.branch))
 
+    def test_failed_integration_preserves_lock_and_task(self):
+        main = self.git("rev-parse", "main")
+        (self.work / "change").write_text("task")
+        self.git("-C", str(self.work), "add", "change")
+        self.git("-C", str(self.work), "commit", "-qm", "task")
+        self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
+        lock = self.repo / ".git/index.lock"
+        lock.write_text("in use")
+        with self.assertRaisesRegex(ValueError, "could not acquire .git/index.lock"):
+            self.cleanup(integrate=True)
+        self.assertEqual("in use", lock.read_text())
+        self.assertEqual(main, self.git("rev-parse", "main"))
+        self.assertEqual(self.tip, self.git("rev-parse", self.branch))
+        self.assertTrue(self.work.is_dir())
+
+    def test_merge_diagnostics_do_not_expose_stderr(self):
+        for command, error, message in (
+            ("merge", b"Unable to create '/private/.git/index.lock'", "could not acquire"),
+            ("merge", b"Unable to create '.git/index.lock'", "could not acquire"),
+            ("merge", b"Unable to create '/private/.git/index.lock.old'", "merge failed"),
+            ("merge", b"Not possible to fast-forward, aborting.", "cannot fast-forward"),
+            ("merge", b"Unable to create '/private/refs/heads/index.lock'", "merge failed"),
+            ("fetch", b"Unable to create '/private/.git/index.lock'", "fetch failed"),
+        ):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 1, stderr=error + b" private-details")):
+                with self.assertRaisesRegex(ValueError, message) as failure:
+                    delivery._git(self.repo, command, "--ff-only", self.tip)
+                self.assertNotIn("private", str(failure.exception))
+
     def test_integration_automatically_retires_only_the_local_pair(self):
         self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "task")
         self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")

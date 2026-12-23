@@ -24,9 +24,21 @@ _LOCAL_UNITS = _REMOTE_UNITS | {"build", "ci", "perf", "security", "release", "s
 
 
 def _run(root, *cmd):
+    merging = cmd[:3] == ("git", "merge", "--ff-only")
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
+    if merging:
+        env["LC_ALL"] = "C"
     result = subprocess.run(cmd, cwd=root, capture_output=True, timeout=60,
-                            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"})
+                            env=env)
     if result.returncode:
+        if merging:
+            error = result.stderr.lower()
+            if re.search(rb"unable to create '(?:[^\n]*/)?\.git/index\.lock'", error):
+                raise ValueError("git merge could not acquire .git/index.lock. Check active Git operations "
+                                 "and the integration branch tip before retrying. Leave the lock in place.")
+            if b"not possible to fast-forward" in error:
+                raise ValueError("git merge cannot fast-forward. Check for concurrent changes on the "
+                                 "integration branch and review the task against the new base.")
         raise ValueError(f"{cmd[0]} {cmd[1]} failed, inspect current state before retry")
     return result.stdout
 
