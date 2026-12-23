@@ -325,7 +325,7 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         let mut beta = Vec::with_capacity(counts.len());
         for row in counts {
             let views = row[0].as_i64()?;
-            if views < 100 {
+            if views < 100 && counts.len() > 1 {
                 return None;
             }
             beta.push(posterior(views, row[2].as_i64()?)?);
@@ -763,6 +763,25 @@ mod tests {
             Some(json!({"stages":[2,0],"beta":[[101,1],[1,121]],"explore":false}))
         );
         data["counts"][0][0] = json!(99);
+        assert!(probe("marketing-funnel-stage", &data).is_none());
+    }
+
+    #[test]
+    fn one_variant_does_not_need_exploration() {
+        let mut data = json!({"version":4,"counts":[[20,5,1,1]],
+                              "thresholds":[[0.25,0.28,0.4]],"paid":[0]});
+        assert_eq!(
+            probe("marketing-funnel-stage", &data),
+            Some(json!({"stages":[1],"beta":[[2,20]],"explore":false,
+                        "rates":[["0.2500","0.0500","0.0500","0.0000"]]}))
+        );
+        for views in [1, 99, 100] {
+            data["counts"][0][0] = json!(views);
+            let reply = probe("marketing-funnel-stage", &data).unwrap();
+            assert_eq!(reply["beta"], json!([[2, views]]));
+            assert_eq!(reply["explore"], false);
+        }
+        data["counts"][0][0] = json!(0);
         assert!(probe("marketing-funnel-stage", &data).is_none());
     }
 

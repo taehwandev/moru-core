@@ -707,6 +707,43 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(probe.call_args.args[-1]["paid"], [2, 15, 12])
             self.assertEqual(rounding.call_count, 3)
 
+    def test_single_low_view_funnel_cli_batches_and_rejects_stale_diagnoses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "single.json"
+            path.write_text(json.dumps([dict(landing_view=20, value_engaged=5, activation_click=1,
+                                              account_connected=1, private_notes="keep local")]))
+
+            def run():
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(self.mod.main(["funnel", "--archetype", "saas", "--input", str(path)]), 0)
+                return out.getvalue()
+
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = run()
+            self.assertEqual(json.loads(expected)[0]["bottleneck_code"], "cta_activation_friction")
+            valid = {"beta": [[2, 20]], "stages": [1], "explore": False,
+                     "rates": [["0.2500", "0.0500", "0.0500", "0.0000"]]}
+            for reply in (valid, None, dict(valid, stages=[3]), dict(valid, stages=[True]),
+                          dict(valid, explore=True), dict(valid, beta=[[1, 21]])):
+                with (self.subTest(reply=reply), patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", side_effect=[reply, {"stages": [3]}]) as probe):
+                    self.assertEqual(run(), expected)
+                    self.assertEqual(probe.call_count, 1 if reply is valid else 2)
+                    self.assertEqual(probe.call_args_list[0].args[2], {
+                        "version": 4, "counts": [[20, 5, 1, 1]], "thresholds": [[0.25, 0.28, 0.40]], "paid": [0],
+                    })
+                    self.assertNotIn("keep local", str(probe.call_args_list))
+
+    def test_single_low_view_custom_trial_keys_stay_on_observations(self):
+        rows = [dict(visits=20, hits=1, landing_view=10, activation_click=7)]
+        options = dict(success_key="hits", trial_key="visits", draws=10, seed=27)
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = self.mod.compute_thompson_allocation(rows, **options)
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value=None) as probe):
+            self.assertEqual(self.mod.compute_thompson_allocation(rows, **options), expected)
+            self.assertEqual(probe.call_args_list[0].args[2], {"version": 3, "observations": [[20, 1]]})
+
     def test_posterior_projection_custom_keys_and_invalid_replies(self):
         variants = [{"n": n, "k": k} for n, k in [(0, -1), (4, 9), (5, 2)]]
         def allocate():
@@ -1682,8 +1719,9 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         probe.assert_called_once_with("--completion-probe", "marketing-funnel-stage", {
             "counts": [100, 25, 7, 2], "thresholds": [0.25, 0.28, 0.40],
         })
-        with patch.object(self.mod.NativeProbe, "request", return_value={"stage": True}):
-            self.assertEqual(self.mod.diagnose_bottleneck(row), fallback)
+        for stale in ({"stage": True}, {"stage": 3}, {"stage": 0}, ["stage"]):
+            with patch.object(self.mod.NativeProbe, "request", return_value=stale):
+                self.assertEqual(self.mod.diagnose_bottleneck(row), fallback)
         with patch.object(self.mod.NativeProbe, "request") as probe:
             self.assertEqual(self.mod.diagnose_bottleneck(
                 {**row, "landing_view": 2**53 + 1}

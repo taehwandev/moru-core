@@ -77,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 62 of 83 units. Sixty-one
-are partial and one needs revalidation. Another 20 are planned and one has an
+The ledger records native implementation coverage for 65 of 83 units. Sixty-four
+are partial and one needs revalidation. Another 17 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -224,8 +224,8 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 40 | `scripts/figma-handoff/figma_validate.py` | figma-validate; direct Python CLI | Partial native | Both entrypoints use Rust for ordinary file validation. Offline schema, visibility, coverage, numeric sums and ordinary file errors; exception handling and the Python compatibility path remain |
 | 41 | `scripts/figma-handoff/live_smoke.py` | figma-live-smoke; direct Python CLI | Partial native | Rust validates and assembles the ordinary post-extraction result, including coverage, frame checks, asset counts, output and exit status. The alias starts the existing extractor and cleans its temporary bundle from Rust. Python owns extraction and exceptional inspection or CLI branches. |
 | 42 | `scripts/lessons-compact.py` | Direct CLI | Python retained | Low-frequency maintenance/setup; explicit effect authorization remains required |
-| 43 | `scripts/live_device.py` | Direct CLI | Python retained | Owned protocol boundary; port with fake-device tests before any live effects |
-| 44 | `scripts/marketing-optimizer.py` | Direct CLI | Python retained | Domain/research tooling; no new model or service calls for this inventory |
+| 43 | `scripts/live_device.py` | Direct CLI | Partial native | Owned protocol boundary; port with fake-device tests before any live effects |
+| 44 | `scripts/marketing-optimizer.py` | Direct CLI | Partial native | Domain/research tooling; no new model or service calls for this inventory |
 | 45 | `scripts/migrate_skill_bundles.py` | Direct CLI | Partial native | Rust discovers ordinary flat documents and renders entrypoints and optional stubs. Rust relocates ordinary Markdown links. Python owns exceptional link resolution, migration writes and the CLI. |
 | 46 | `scripts/moru_overhead_report.py` | `overhead-report`; direct Python compatibility CLI | Native ordinary stdout CLI, ordered JSON/Markdown files, regular-file aliases, ISO calendar/week timestamps, project globs, and lossless statistics including infinite timings | Python traceback and exceptional stdio, remaining statistics and text gaps, and direct Python removal remain owned scope |
 | 47 | `scripts/mutation-check.py` | `mutation-check` and direct CLI | Partial native | The alias parses ordinary arguments and runs the mutation and restoration cycle in Rust; Python runs the requested unittest and handles compatibility |
@@ -241,7 +241,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 57 | `scripts/agent_behavior_eval.py` | `behavior-eval` and direct CLI | Partial native | Ordinary source-bound grading without Python startup; direct and exceptional compatibility and installed evidence remain |
 | 58 | `scripts/agent_behavior_trace.py` | Python argparse; source-bound private native export | Partial native | Fused bounded record IO, validation and normalization; direct library/alternate executable/raw profile and delivery closure remain |
 | 59 | `scripts/agent_pending_publication.py` | Direct CLI | Python retained | Pending-publication inspection/settlement, exact Git verification and effect boundaries |
-| 60 | `scripts/agent_review_acp.py` | Direct CLI | Python retained | Bounded local ACP review worker and child-process lifetime; no provider invocation authority implied |
+| 60 | `scripts/agent_review_acp.py` | Direct CLI | Partial native | Bounded local ACP review worker and child-process lifetime; no provider invocation authority implied |
 | 61 | `scripts/agy_required_docs_hook.py` | Direct hook CLI and private native transcript probe | Partial native | Bounded whole-file read coverage and compaction; delivery stdout, evidence and marker handling remain with the hook |
 | 62 | `scripts/workflow_dispatch_guardian.py` | Private native guardian/gate; direct Python compatibility worker | Partial native | Gated exec, durable receipts, EOF/group cleanup and no replay; bootstrap/raw/direct/installed acceptance remain open |
 | 63 | `scripts/agent_review_packet.py` | Direct CLI | Partial native | Rust reads admitted descriptors, decodes and hashes captured Git blobs, packs the packet, and exclusively creates explicit ordinary outputs. Python owns disclosure, Git commands, source selection and compatibility |

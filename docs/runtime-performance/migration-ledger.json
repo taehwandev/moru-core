@@ -634,18 +634,18 @@
       "id": "scripts/live_device.py",
       "inventory_id": 43,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust supports bounded Live Device status and combined preparation and save checks. Python retains event handling, fallback and CLI formatting. Verify installed delivery with fake devices.",
       "verification": {}
     },
     {
       "id": "scripts/marketing-optimizer.py",
       "inventory_id": 44,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust handles bounded marketing stages, rates and allocation inputs, including a single low-view variant. Python retains input handling, random draws, decline paths and output. Verify installed CLI parity.",
       "verification": {}
     },
     {
@@ -872,9 +872,9 @@
       "id": "scripts/agent_review_acp.py",
       "inventory_id": 60,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct ACP review CLI",
-      "remaining": "Port bounded ACP review transport, local journal and child lifetime/cleanup. Preserve tool denial, uncertain results and separately authorized provider execution; do not invoke a provider for migration inventory checks.",
+      "remaining": "Rust validates bounded ACP setup, plan mode and turn results. Python keeps session identity, process lifetime, transport, checkpointing and fallback. Verify installed behavior with synthetic ACP responses.",
       "verification": {}
     },
     {

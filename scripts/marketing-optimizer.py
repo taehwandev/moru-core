@@ -80,9 +80,9 @@ def diagnose_bottleneck(row: Dict[str, Any], archetype: str = "saas") -> Tuple[s
         response = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
             "counts": counts, "thresholds": thresholds,
         })
-        if response is not None and set(response) == {"stage"}:
+        if type(response) is dict and set(response) == {"stage"}:
             candidate = response["stage"]
-            if type(candidate) is int and 0 <= candidate <= 3:
+            if _valid_stage(candidate, counts, thresholds):
                 stage = candidate
     return _stage_diagnosis(counts, thresholds, stage)
 
@@ -92,6 +92,13 @@ def _funnel_measurement(row: Dict[str, Any], archetype: str) -> Tuple[List[int],
     counts = [max(1, int(row.get("landing_view", 0))), int(row.get("value_engaged", 0)),
               int(row.get("activation_click", 0)), int(row.get("account_connected", 0))]
     return counts, [limits[key] for key in ("engaged", "activated", "connected")]
+
+
+def _valid_stage(stage, counts, thresholds):
+    """Bind the diagnosis to the first missed threshold, including healthy funnels."""
+    return type(stage) is int and stage == next(
+        (i for i, floor in enumerate(thresholds) if counts[i + 1] / max(1, counts[i]) < floor), 3
+    )
 
 
 def _stage_diagnosis(counts: List[int], thresholds: List[float], stage: Optional[int]) -> Tuple[str, str]:
@@ -160,7 +167,7 @@ def _funnel_stages(
         keys = {"stages", "weights"} if "allocation" in payload else {"stages"}
         stages = reply.get("stages") if type(reply) is dict and set(reply) == keys else None
         if (type(stages) is list and len(stages) == len(measurements)
-                and all(type(stage) is int and 0 <= stage <= 3 for stage in stages)):
+                and all(_valid_stage(stage, *row) for stage, row in zip(stages, measurements))):
             if "allocation" not in payload:
                 return stages, None, rates
             weights = reply["weights"]
@@ -236,9 +243,7 @@ def _valid_experiment(reply, observations, measurements, population):
         trials = max(1, trials)
         hits = min(trials, max(0, hits))
         if (type(beta) is not list or beta != [hits + 1, trials - hits + 1]
-                or any(type(n) is not int for n in beta) or type(stage) is not int
-                or stage != next((i for i, floor in enumerate(floors)
-                                  if row[i + 1] / max(1, row[i]) < floor), 3)):
+                or any(type(n) is not int for n in beta) or not _valid_stage(stage, row, floors)):
             return False
     return True
 
@@ -279,8 +284,8 @@ def _allocate(variants, archetype, success_key, trial_key, draws, seed, min_expl
             and all(abs(n) < 2**53 for pair in pairs for n in pair)):
         payload = {"version": 3, "observations": [list(pair) for pair in pairs]}
         if (trial_key == "landing_view" and success_key == "activation_click"
-                and all(views >= 100 for views, _ in pairs)):
-            # Mature cohorts need no draw-dependent exploration adjustment.
+                and (len(pairs) == 1 or all(views >= 100 for views, _ in pairs))):
+            # A single variant needs no exploration adjustment, even below 100 views.
             measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
             counts, thresholds = zip(*measured)
             if all(abs(n) <= 2**53 for row in counts for n in row):
@@ -301,7 +306,7 @@ def _allocate(variants, archetype, success_key, trial_key, draws, seed, min_expl
             if payload["version"] == 4:
                 candidate = reply["stages"]
                 if (type(candidate) is list and len(candidate) == len(pairs)
-                        and all(type(i) is int and 0 <= i <= 3 for i in candidate)):
+                        and all(_valid_stage(stage, *row) for stage, row in zip(candidate, measured))):
                     stages = candidate
     if parameters is None:
         parameters = []
