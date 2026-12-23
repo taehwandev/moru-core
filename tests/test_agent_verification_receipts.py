@@ -85,6 +85,44 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(['test_sample.Case.test_ok'], result['passed_ids'])
         self.assertEqual(1, result['tests_run'])
 
+    def test_receipt_generation_matches_in_python_and_after_legacy_native_success(self):
+        import agent_verification_receipts as receipts
+
+        f = self.fixture()
+        ledger = gate_evidence_path_for_preflight(f.path)
+        ledger.write_bytes(b'{}')
+        key = receipts.evidence_binding_key(f.project, f.path)
+        run = dict(run_id=f.preflight['agent_run_id'],
+                   route_fingerprint=receipts.route_fingerprint(f.preflight['route']))
+        missing = object()
+        cases = [(missing, missing, True), (missing, 0, True), (0, missing, True),
+                 (2, 2, True), (2, 1, False), (2**80, 2**80, True), (2**80, 0, False)]
+        for bad in (None, False, True, 0.0, 1.5, '0', '1', -1, [], {}):
+            cases.extend([(bad, missing, False), (missing, bad, False), (bad, bad, False)])
+
+        for session_gen, run_gen, valid in cases:
+            session = dict(f.session)
+            registered = dict(run)
+            if session_gen is not missing:
+                session['resume_generation'] = session_gen
+            if run_gen is not missing:
+                registered['resume_generation'] = run_gen
+            preflight = dict(f.preflight, runtime_session=session)
+            raw = json.dumps(preflight).encode()
+            f.path.write_bytes(raw)
+            legacy = (preflight, hashlib.sha256(raw).hexdigest(), hashlib.sha256(b'{}').hexdigest())
+            for native in (False, True):
+                with (self.subTest(session=session_gen, registry=run_gen, native=native),
+                      patch.object(receipts, 'active_run_bindings', return_value={key: registered}),
+                      patch.object(receipts, '_native_bound_preflight', return_value=legacy if native else None),
+                      patch.object(receipts, '_native_verify_unchanged', return_value=True) as final_check):
+                    if valid:
+                        self.assertEqual(receipts._bound(f.project, f.project, f.path), (preflight, []))
+                    else:
+                        with self.assertRaisesRegex(receipts._ReceiptError, 'invalid_verification_binding'):
+                            receipts._bound(f.project, f.project, f.path)
+                    self.assertEqual(final_check.call_count, int(native and valid))
+
     def test_receipt_reads_only_bound_rows_without_folding_gates(self):
         import agent_verification_receipts as receipts
 

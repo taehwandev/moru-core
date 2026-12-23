@@ -22,6 +22,15 @@ pub(super) fn evaluate(payload: &Value) -> Option<Value> {
     }
 }
 
+fn resume_generation(record: &Map<String, Value>) -> Option<u64> {
+    // Only legacy records without a generation default to zero. Defer
+    // unsupported values (including wider integers) to the Python reader.
+    match record.get("resume_generation") {
+        None => Some(0),
+        Some(value) => value.as_u64(),
+    }
+}
+
 fn bound_preflight(obj: &Map<String, Value>) -> Option<Value> {
     let project = obj.get("project")?.as_str()?;
     let state_dir = fs::canonicalize(obj.get("state_dir")?.as_str()?).ok()?;
@@ -79,15 +88,11 @@ fn bound_preflight(obj: &Map<String, Value>) -> Option<Value> {
     };
     let has_runtime = session.get("runtime").is_some_and(py_truthy);
     let has_session_id = session.get("session_id").is_some_and(py_truthy);
-    let sess_gen = session
-        .get("resume_generation")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let run_gen = run
-        .get("resume_generation")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    if !has_gate || !has_runtime || !has_session_id || sess_gen != run_gen {
+    if !has_gate
+        || !has_runtime
+        || !has_session_id
+        || resume_generation(session)? != resume_generation(run)?
+    {
         return Some(err("invalid_verification_binding"));
     }
 
@@ -211,6 +216,19 @@ fn py_truthy(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_generations_default_to_zero() {
+        assert_eq!(resume_generation(&Map::new()), Some(0));
+        for value in [0, 1, u64::MAX] {
+            let row = json!({"resume_generation": value});
+            assert_eq!(resume_generation(row.as_object().unwrap()), Some(value));
+        }
+        for value in [json!(null), json!(false), json!("0"), json!(0.0), json!(-1)] {
+            let row = json!({"resume_generation": value});
+            assert_eq!(resume_generation(row.as_object().unwrap()), None);
+        }
+    }
 
     #[test]
     fn validates_review_attestation_scope_and_rejects_uncovered_path() {

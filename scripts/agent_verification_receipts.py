@@ -58,6 +58,16 @@ def _ledger_rows(raw, path, route, preflight_sha):
     return [row for row in ledger.get('entries', []) if isinstance(row, dict)]
 
 
+def _matching_generation(session, run):
+    # Older native readers collapsed malformed generations to zero. JSON
+    # booleans and floats also compare equal to integers in Python.
+    if not isinstance(session, dict):
+        return False
+    current = session.get('resume_generation', 0)
+    registered = run.get('resume_generation', 0)
+    return type(current) is int and type(registered) is int and current == registered >= 0
+
+
 def _bound(project, rules, path):
     state = project_state_dir_target(project).resolve()
     if not path.resolve().is_relative_to(state):
@@ -71,7 +81,8 @@ def _bound(project, rules, path):
     if native_bound is not None:
         preflight, preflight_sha, ledger_sha = native_bound
         route = preflight.get('route') or {}
-        if run.get('route_fingerprint') != route_fingerprint(route):
+        if (run.get('route_fingerprint') != route_fingerprint(route)
+                or not _matching_generation(preflight.get('runtime_session'), run)):
             raise _ReceiptError('invalid_verification_binding')
         ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
         if hashlib.sha256(ledger_raw).hexdigest() != ledger_sha:
@@ -92,7 +103,7 @@ def _bound(project, rules, path):
     if (not isinstance(route, dict) or not set(route.get('gates', [])) & {'tests', 'review hook'}
             or run.get('route_fingerprint') != route_fingerprint(route)
             or not isinstance(session, dict) or not session.get('runtime') or not session.get('session_id')
-            or session.get('resume_generation', 0) != run.get('resume_generation', 0)):
+            or not _matching_generation(session, run)):
         raise _ReceiptError('invalid_verification_binding')
     ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
     rows = _ledger_rows(ledger_raw, path, route, hashlib.sha256(raw).hexdigest())
