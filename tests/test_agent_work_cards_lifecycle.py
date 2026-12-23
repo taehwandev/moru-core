@@ -64,9 +64,10 @@ class WorkCardLifecycleTests(unittest.TestCase):
         other = start(self.project, ROOT, "다른 작업부터 해줘", session="other-session")
         self.assertEqual(0, other.returncode, other.stdout)
         self.assertEqual(0, turn_boundary(self.project, session="other-session").returncode)
-        first = start(self.project, ROOT, "src/module.py 의 가드를 고쳐줘")
+        first = start(self.project, ROOT, "src/module.py 의 가드를 고쳐줘", "--verbose")
         self.assertEqual(0, first.returncode, first.stdout)
         self.assertIn("Open work cards in this repository", first.stdout)
+        self.assertIn("copyable checkpoint command:", first.stdout)
         self.assertIn(run_id(other), first.stdout)
 
         _agent_hook()._transition_finished_run(
@@ -74,6 +75,8 @@ class WorkCardLifecycleTests(unittest.TestCase):
         )
         follow = start(self.project, ROOT, "이어서 해줘", "--continue-from", run_id(first))
         self.assertEqual(0, follow.returncode, follow.stdout)
+        self.assertNotIn("Open work cards in this repository", follow.stdout)
+        self.assertNotIn("copyable checkpoint command:", follow.stdout)
 
         by_work = {card["work_id"]: card["state"] for card in cards.list_cards(self.project, include_settled=True)}
         self.assertEqual({run_id(other): "active", run_id(first): "active"}, by_work,

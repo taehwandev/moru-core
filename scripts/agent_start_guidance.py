@@ -17,6 +17,52 @@ REVIEW_RANGE_SCOPE = "commit-range"
 STRUCTURE_FLAG = "--structure-review-evidence"
 
 
+# Only replace known explanatory prose. Dynamic evidence, unknown notices,
+# document paths, review arguments and authorization limits pass through.
+_SHORT = {
+    "    structured counts (optional": "    Counts include skips. Require passed>0, failed=0, exit_code=0.",
+    "Work continuity:": (
+        "Work continuity: retain unchanged context and checks. Completed runs require --continue-from, "
+        "paused goals explicit resume. Work grants no authority or remote evidence."
+    ),
+    "Closeout reuse:": (
+        "Closeout reuse: retain checks only for unchanged HEAD, bytes, target and freshness. "
+        "One evidenced repair, then affected checks and incremental review. Reuse review audit."
+    ),
+    "Reading boundary:": (
+        "Reading boundary: read required docs fully. Reuse unchanged available reads. "
+        "References only for unresolved in-scope questions."
+    ),
+    "continuation work state:": "continuation work state: checkpoint on interruption, scope change or handoff.",
+    "copyable checkpoint command:": "checkpoint --work-template for JSON, --work-shape for fields and limits.",
+    "    causal_v1 requires": "    causal_v1 requires alignment_evidence, causal_assessment and learning_decision with observed checks.",
+    "    decision_v1 requires": (
+        "    decision_v1 requires memory_decision=stored|not_needed and memory_reason. "
+        "Stored requires verified memory_record=<id>:<digest> and write authority."
+    ),
+}
+
+
+def start_brief(lines: list[str], *, repeated: bool) -> list[str]:
+    """Condense successful starts only. Never use a previous receipt as admission."""
+    result = ["Same run refreshed. Use existing run id and evidence. Fields: gate-batch --template." if repeated else
+              "Optional start flag: --verbose for full guidance and references. Fields: gate-batch --template."]
+    for line in lines:
+        if line.startswith(("Global lessons:", "Recurring block:", "Why these hooks:",
+                            "Doc takeaway: add review", "Performance: batch ready gates", "    capture: ",
+                            "    work fields, limits", "  work fields, limits")):
+            continue
+        if line.startswith("Gates requiring named fields"):
+            line = "Gate fields: --field name=value or gate-batch --gate-record JSON. Use observed results only." + (
+                " Local evidence:" + line.partition(" Local evidence:")[2] if " Local evidence:" in line else "")
+        if repeated and line.startswith(("Work continuity:", "Closeout reuse:", "continuation work state:",
+                                         "copyable checkpoint command:", "Observed counts only",
+                                         "    wording --", "Checkpoint input:")):
+            continue
+        result.append(next((short for prefix, short in _SHORT.items() if line.startswith(prefix)), line))
+    return result
+
+
 def review_shape_line(required_flags: Iterable[str]) -> str:
     """One line naming the review hook's accepted argument shape."""
 

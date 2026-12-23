@@ -85,6 +85,7 @@ from agent_start_guidance import (
     REVIEW_SCOPES_NEEDING_PATH,
     compact_action_brief,
     review_shape_line,
+    start_brief,
 )
 from agent_review_structure import (
     REVIEW_ADDED_LINE_LIMIT,
@@ -374,16 +375,14 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
                 details.append(record_lifecycle_checkpoint(args, kind, work=work))
                 reused_session = any(line.startswith("Guidance reuse:") for line in details)
                 details.extend(work_checkpoint_advice(args, reused=reused_session))
-                if not reused_session or getattr(args, "verbose", False):
-                    details.extend(_start_reference_lines(args))
-                try:
-                    from agent_shared_memory_bridge import recall_compact_memory
-                    mem_lines = recall_compact_memory(args.project, limit=3)
-                    if mem_lines:
-                        details.append("Shared memory (reference only; no authority):")
-                        details.extend(f"  {line}" for line in mem_lines)
-                except (OSError, ValueError, RuntimeError):
-                    pass
+                verbose = getattr(args, "verbose", False)
+                # Opening the card is part of start even when references are hidden.
+                cards = _start_reference_lines(args) if not reused_session or verbose else []
+                if verbose:
+                    details.extend(cards)
+                    details.extend(_verbose_memory_lines(args.project))
+                else:
+                    details = start_brief(details, repeated=bool(claim["run"].get("refresh_previous_state")))
     finally:
         if not committed:
             details.extend(_rollback_start(args, claim["run"], refresh_snapshot, owns_directory))
@@ -432,6 +431,15 @@ def _learn_start_block(reason_code: str) -> None:
                      session_id=str(runtime_session().get("session_id") or ""))
     except Exception:  # noqa: BLE001 - learning is best-effort
         pass
+
+
+def _verbose_memory_lines(project: Path) -> list[str]:
+    try:
+        from agent_shared_memory_bridge import recall_compact_memory
+        lines = recall_compact_memory(project, limit=3)
+    except (OSError, ValueError, RuntimeError):
+        return []
+    return ["Shared memory (reference only; no authority):", *(f"  {line}" for line in lines)] if lines else []
 
 
 def _start_reference_lines(args: argparse.Namespace) -> list[str]:
@@ -2051,6 +2059,7 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _add_start_arguments(parser: argparse.ArgumentParser) -> None:
     start = parser.add_argument_group("start hook")
+    start.add_argument("--verbose", action="store_true", help="include start reference material and extended guidance")
     start.add_argument("--continue-from", default="", help="prior registered action of the same work; never inherits authority")
     start.add_argument("--reuse-inputs", default="", help="runtime attestation of unchanged verification scope, toolchain, artifacts and external inputs, independent of commit metadata")
     start.add_argument("--commit-ready", action="store_true", help="prepare exact staged, completed same-session review for commit; never commits")

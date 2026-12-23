@@ -478,11 +478,11 @@ class HeartbeatPlacementTests(unittest.TestCase):
                 patch.object(agent_hook, "_apply_worker_evidence_boundary", return_value=""),
                 patch.object(agent_hook, "start_hook", return_value=0),
                 patch.object(agent_hook, "review_hook", return_value=0),
-                patch.object(agent_hook, "handoff_hook", return_value=0),
+                patch("agent_handoff_hook.handoff_hook", return_value=0),
                 patch.object(agent_hook, "gate_hook", return_value=0),
                 patch.object(agent_hook, "gate_batch_hook", return_value=0),
                 patch.object(agent_hook, "finish_hook", return_value=0),
-                patch.object(agent_hook, "create_repair_receipt", return_value={}),
+                patch("agent_repair_verification.create_repair_receipt", return_value={}),
                 patch.object(agent_hook, "finish_with_result", return_value=0),
             ):
                 parse.return_value = Namespace(
