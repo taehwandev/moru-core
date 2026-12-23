@@ -12,12 +12,17 @@ import sys
 
 MAX_BYTES = 4 * 1024 * 1024
 _API_ERRORS = frozenset((b'review_record_too_large', b'review_evidence_incomplete',
-                         b'review_receipt_mismatch', b'review_event_schema_invalid'))
+                         b'review_receipt_mismatch', b'review_event_schema_invalid',
+                         b'review_trace_too_large', b'native_trace_rejected'))
 
 
 def export_review(record, *, provider, case_id, native_executable):
     command = None
-    if all(type(value) is str and '\0' not in value for value in (provider, case_id)):
+    # Surrogate-escaped argv bytes may form valid UTF-8 with a different JSON length.
+    if all(type(value) is str and '\0' not in value
+           and (value.isascii() or (sys.getfilesystemencoding() == 'utf-8'
+                                    and not any('\ud800' <= c <= '\udfff' for c in value)))
+           for value in (provider, case_id)):
         try:
             args = argparse.Namespace(review_record=Path(record), provider=provider,
                                       case_id=case_id, native_executable=Path(native_executable))

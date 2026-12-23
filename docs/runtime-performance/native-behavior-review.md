@@ -42,7 +42,12 @@ contract.
 The imported `export_review` API can request a fixed validation code from the
 source-bound executable. A recognized code for an oversized journal, incomplete
 evidence, mismatched receipt or invalid event schema raises the corresponding
-Python exception without a second read. Ambiguous inputs, legacy responses and
+Python exception without a second read. For string-only events rejected by the
+normalizer, Rust checks the projected request size using Python's default
+JSON spacing and ASCII escaping. A request above 4 MiB yields
+`review_trace_too_large`. At or below that limit the rejection yields
+`native_trace_rejected`. Neither case needs a second normalizer process.
+Ambiguous inputs, legacy responses and
 unsupported profiles keep the Python error path. The public CLI retains its
 existing failure output. Native execution of this extension remains pending.
 

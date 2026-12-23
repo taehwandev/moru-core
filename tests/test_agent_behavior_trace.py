@@ -17,6 +17,19 @@ import test_agent_review_journal as journal_fixture
 NATIVE = os.environ.get('MORU_BEHAVIOR_NATIVE', '')
 
 
+def _projection_limits():
+    # Keep the journal below 4 MiB while the ASCII-only request reaches the limit.
+    text = '한' * 699000 + '\x7f😃\n"\\,:'
+    events = [{'event_type': text}, {'event_type': 'review.finished', 'status': 'ok'}]
+    request = {'schema_version': 1, 'provider': 'agy', 'case_id': 'case', 'events': events}
+    padding = 4 * 1024 * 1024 - len(json.dumps(request))
+    for extra, code in enumerate(('native_trace_rejected', 'review_trace_too_large')):
+        events[0]['event_type'] = text + 'x' * (padding + extra)
+        journal = {'phase': 'finished', 'runtime_path': 'x', 'runtime_digest': 'x',
+                   'events': events, 'status': 'ok'}
+        yield code, json.dumps(journal, ensure_ascii=False).encode()
+
+
 class BehaviorTraceTests(unittest.TestCase):
     def record(self):
         helper = journal_fixture.ReviewJournalTests()
@@ -64,9 +77,27 @@ class BehaviorTraceTests(unittest.TestCase):
                 export_review(record, provider='agy', case_id='case', native_executable=sys.executable)
             self.assertEqual(run.call_count, 1)
 
+    def test_python_projection_limit_precedes_normalizer_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / 'trace.json'
+            for error, raw in _projection_limits():
+                self.assertLess(len(raw), 4 * 1024 * 1024)
+                record.write_bytes(raw)
+                failure = subprocess.CompletedProcess([], 2, b'', b'rejected')
+                with self.subTest(error=error), patch('agent_behavior_trace._native_export_command', return_value=None), \
+                        patch('agent_behavior_trace.subprocess.run', return_value=failure) as run:
+                    with self.assertRaisesRegex(ValueError, f'^{error}$'):
+                        export_review(record, provider='agy', case_id='case', native_executable=sys.executable)
+                    if error == 'native_trace_rejected':
+                        run.assert_called_once()
+                        self.assertEqual(len(run.call_args.kwargs['input']), 4 * 1024 * 1024)
+                    else:
+                        run.assert_not_called()
+
     def test_exact_api_errors_do_not_replay_the_record(self):
         for error in ('review_record_too_large', 'review_evidence_incomplete',
-                      'review_receipt_mismatch', 'review_event_schema_invalid'):
+                      'review_receipt_mismatch', 'review_event_schema_invalid',
+                      'review_trace_too_large', 'native_trace_rejected'):
             reply = subprocess.CompletedProcess([], 65, error.encode(), b'')
             with self.subTest(error=error), \
                     patch('agent_behavior_trace._native_export_command', return_value=['candidate']), \
@@ -76,6 +107,14 @@ class BehaviorTraceTests(unittest.TestCase):
                     export_review('record', provider='agy', case_id='case', native_executable='candidate')
                 run.assert_called_once_with(['candidate', '--api-errors'])
                 fallback.assert_not_called()
+
+    def test_surrogate_escaped_arguments_keep_reference_length(self):
+        with patch('agent_behavior_trace._native_export_command') as select, \
+                patch('agent_behavior_trace._export_review_python', return_value={}) as fallback:
+            self.assertEqual({}, export_review('record', provider='agy', case_id='\udcc3\udca9',
+                                               native_executable='candidate'))
+            select.assert_not_called()
+            fallback.assert_called_once()
 
     def test_uncertain_api_errors_keep_reference_behavior(self):
         known = b'review_receipt_mismatch'
@@ -100,6 +139,12 @@ class BehaviorTraceTests(unittest.TestCase):
             ('review_receipt_mismatch', json.dumps({**original, 'events': []}).encode()),
             ('review_event_schema_invalid', json.dumps({
                 **original, 'events': [{'content': 'private'}, *original['events']]}).encode()),
+            ('native_trace_rejected', json.dumps({
+                **original, 'events': [{'event_type': 'unknown'}, *original['events']]}).encode()),
+            ('native_trace_rejected', json.dumps({
+                **original, 'status': 'unknown',
+                'events': [{'event_type': 'review.finished', 'status': 'unknown'}]}).encode()),
+            *_projection_limits(),
         )
         for error, raw in cases:
             record.write_bytes(raw)

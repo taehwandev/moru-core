@@ -144,9 +144,17 @@ impl BehaviorReview {
             }
             output.push(row);
         }
-        BehaviorTrace::normalize(&json!({"schema_version": 1, "provider": provider,
-            "case_id": case_id, "events": output}))
-        .map_err(|_| Failure::Invalid)
+        let input = json!({"schema_version": 1, "provider": provider,
+            "case_id": case_id, "events": output});
+        BehaviorTrace::normalize(&input).map_err(|_| {
+            // The reference checks json.dumps byte length before invoking the probe.
+            // Accepted traces have bounded ASCII labels. Only rejections need a size check.
+            match ascii_request_size(&input) {
+                Some(size) if size > MAX_BYTES => Failure::Api("review_trace_too_large"),
+                Some(_) => Failure::Api("native_trace_rejected"),
+                None => Failure::Invalid,
+            }
+        })
     }
 }
 
@@ -196,8 +204,19 @@ fn json_bytes(raw: &[u8]) -> Option<Cow<'_, str>> {
     }
 }
 
-// The normalizer guarantees ASCII strings. Preserve its key order and use the
-// public Python CLI's json.dumps separators without another subprocess.
+// JSON punctuation, quotes and control escapes already match json.dumps. With
+// ensure_ascii=True, DEL and each non-ASCII UTF-16 unit occupy six ASCII bytes.
+fn ascii_request_size(input: &serde_json::Value) -> Option<u64> {
+    let spaced = String::from_utf8(python_spacing(input)).ok()?;
+    Some(
+        spaced
+            .encode_utf16()
+            .map(|unit| if unit < 127 { 1 } else { 6 })
+            .sum(),
+    )
+}
+
+// Preserve key order and use the public Python CLI's json.dumps separators.
 fn python_spacing(value: &serde_json::Value) -> Vec<u8> {
     let mut output = Vec::new();
     let (mut quoted, mut escaped) = (false, false);
