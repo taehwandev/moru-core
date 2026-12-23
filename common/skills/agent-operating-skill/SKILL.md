@@ -47,14 +47,15 @@ Continue any authorized, independent work that remains despite passes or pending
 decisions. Wait on the existing handle only when its result is needed.
 Hooks deny raw builds and suites. Submit the suggested command once for separate approval:
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --heavy --name check -- COMMAND`
-Single tests skip queues but keep macOS memory limits.
-Check status.json and output.log in the printed directory before retrying. Match MORU_BUILD_SLOTS across agents.
-Checks queue separately. Wait excludes timeout. Jobs release slots at 1h and continue.
+Single tests skip queues, not memory limits. For results run
+`agent_shell_run.py wait --id RUN_DIR` once with a long tool timeout; never
+poll status.json. Read output.log before retries. Match MORU_BUILD_SLOTS.
+Checks queue separately, outside timeout. Slots free at 1h; jobs continue.
 For multi-minute jobs run from project root
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
 (Core: this checkout). Immediately share
 `python3 <MORU_ROOT>/scripts/agent-os-status.py --long-runs` for completion/failure.
-Only Moru desktop sends notifications. Do not poll. Suggest a new chat for unrelated work.
+Only Moru desktop sends notifications. Suggest a new chat for unrelated work.
 
 Before reporting, reconcile the full user-requested scope against results and
 do not narrow the original scope to the last approved subset. Distinguish

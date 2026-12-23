@@ -28,6 +28,10 @@ from agent_sub_run import _now, _read, _write_atomic
 HEARTBEAT_SECONDS = 15
 CONTROL_POLL_SECONDS = 0.25
 TERMINATE_GRACE_SECONDS = 2.0
+WAIT_POLL_SECONDS = 1.0
+# Below the ten minutes an agent's foreground shell call may last.
+WAIT_SECONDS = 540.0
+WAIT_TAIL_BYTES = 2000
 SHELL_RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
@@ -249,6 +253,59 @@ def stop_run(project, shell_id, wait=10.0):
         time.sleep(min(0.1, remaining))
 
 
+def _supervisor_gone(status):
+    pid = status.get("ownerPid")
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _log_tail(path):
+    if path.is_symlink() or not path.is_file():
+        return ""
+    with path.open("rb") as log:
+        log.seek(max(0, path.stat().st_size - WAIT_TAIL_BYTES))
+        return log.read().decode("utf-8", "replace").strip()
+
+
+def wait_run(project, shell_id, timeout=WAIT_SECONDS):
+    """Block until a tracked run ends, so an agent spends one call instead of re-reading its status.
+
+    Read-only. Returns (summary, exit code): the run's own code, 124 while it is still going, 1 when its
+    supervisor died without recording a result.
+    """
+    folder = _validated_run_folder(project, shell_id)
+    path = folder / "status.json"
+    if path.is_symlink():
+        raise ValueError("tracked shell run state file must not be a symlink")
+    deadline = time.monotonic() + timeout
+    while True:
+        # Check the supervisor first: a run that ends in between has already written its final state.
+        gone = _supervisor_gone(_read(path) or {})
+        status = _read(path)
+        if not isinstance(status, dict):
+            raise ValueError("tracked shell run status is missing or unreadable")
+        summary = {key: status.get(key) for key in ("name", "state", "exitCode", "phase", "failureReason")
+                   if status.get(key) is not None}
+        if status.get("state") not in ("starting", "running"):
+            code = status.get("exitCode")
+            if type(code) is not int:
+                code = 0 if status.get("state") == "done" else 1
+            return {**summary, "outputTail": _log_tail(folder / "output.log")}, code
+        if gone:
+            return {**summary, "state": "lost", "outputTail": _log_tail(folder / "output.log")}, 1
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**summary, "next": "still going; run the same wait again"}, 124
+        time.sleep(min(WAIT_POLL_SECONDS, remaining))
+
+
 def start_detached():
     # The supervisor prints its receipt only after the initial status is durable.
     process = subprocess.Popen([sys.executable, __file__, "run", *sys.argv[2:]],
@@ -301,6 +358,11 @@ def main():
     stop.add_argument("--id", required=True, dest="shell_id", help="32-hex tracked shell run id")
     stop.add_argument("--wait", type=float, default=10.0, metavar="SECONDS",
                       help="seconds to wait for the run to stop (0 to return immediately)")
+    wait = commands.add_parser("wait", help="block until a tracked shell run ends, then print its result once")
+    wait.add_argument("--project", type=Path, default=Path.cwd(), help="project status directory root")
+    wait.add_argument("--id", required=True, dest="shell_id", help="32-hex tracked shell run id")
+    wait.add_argument("--timeout", type=float, default=WAIT_SECONDS, metavar="SECONDS",
+                      help="give up waiting after this long (exit 124); the run keeps going")
     args = parser.parse_args()
     try:
         if args.action == "step":
@@ -316,6 +378,12 @@ def main():
                 parser.error("wait must be non-negative")
             print(json.dumps(stop_run(args.project, args.shell_id, wait=args.wait), sort_keys=True))
             return 0
+        if args.action == "wait":
+            if not 0 <= args.timeout < float("inf"):
+                parser.error("timeout must be finite and non-negative")
+            summary, code = wait_run(args.project, args.shell_id, timeout=args.timeout)
+            print(json.dumps(summary, ensure_ascii=False))
+            return code
         if args.action == "start" and args.passthrough:
             parser.error("--passthrough requires a foreground run")
         if args.command[:1] == ["--"]:

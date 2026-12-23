@@ -174,6 +174,44 @@ class ShellRunTests(unittest.TestCase):
             self.assertEqual(0o600, path.stat().st_mode & 0o777)
             self.assertEqual(0o600, (path.parent / state["log"]).stat().st_mode & 0o777)
 
+    def _wait(self, project, shell_id, *extra):
+        result = subprocess.run([sys.executable, runner.__file__, "wait", "--project", str(project),
+                                 "--id", shell_id, *extra], capture_output=True, text=True, timeout=30)
+        return result.returncode, json.loads(result.stdout) if result.stdout else result.stderr
+
+    def test_wait_blocks_until_the_run_ends_and_returns_its_result(self):
+        for code, state in ((0, "done"), (7, "failed")):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                started = subprocess.run(
+                    [sys.executable, runner.__file__, "start", "--project", tmp, "--name", "probe", "--",
+                     sys.executable, "-c", f"import time; time.sleep(1.5); print('last line'); raise SystemExit({code})"],
+                    capture_output=True, text=True, timeout=30)
+                shell_id = Path(started.stdout.strip().split(" · ")[-1]).name
+                got, summary = self._wait(tmp, shell_id)
+                self.assertEqual((code, state, code), (got, summary["state"], summary["exitCode"]))
+                self.assertIn("last line", summary["outputTail"])
+
+    def test_wait_reports_unfinished_and_lost_runs_without_touching_them(self):
+        with subprocess.Popen([sys.executable, "-c", ""]) as ended:
+            ended.wait()
+        for owner, state, expected in ((os.getpid(), "running", 124), (ended.pid, "lost", 1)):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp).resolve() / ".moru/shell-runs" / ("a" * 32) / "status.json"
+                sub._write_atomic(path, {"name": "probe", "state": "running", "ownerPid": owner})
+                before = path.read_bytes()
+                got, summary = self._wait(tmp, "a" * 32, "--timeout", "0")
+                self.assertEqual((expected, state), (got, summary["state"]))
+                self.assertEqual(before, path.read_bytes())
+                self.assertEqual(["status.json"], [p.name for p in path.parent.iterdir()])
+                self.assertNotEqual(0, self._wait(tmp, "../" + "a" * 29)[0])
+
+    def test_only_wait_is_a_read_for_the_hooks(self):
+        import claude_bash_readonly as readonly
+        kind = lambda *args: readonly.simple_command_kind(["python3", runner.__file__, *args])
+        self.assertEqual("read_only", kind("wait", "--id", "a" * 32))
+        for args in (("stop", "--id", "a" * 32), ("run", "--name", "wait", "--", "true")):
+            self.assertNotEqual("read_only", kind(*args))
+
     def test_ci_suppresses_injected_notifier(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CI": "true"}):
             args = argparse.Namespace(project=Path(folder), name="probe", timeout=None,

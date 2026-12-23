@@ -1746,7 +1746,8 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
     if command[2:] in (["--help"], ["start", "--help"]) and _is_hq_lead_cli(command):
         return "read_only"
     shell_run_index = _shell_run_cli_script_index(command, cwd)
-    if shell_run_index is not None and command[shell_run_index + 1:] in _SHELL_RUN_HELP_ARGS:
+    if shell_run_index is not None and (command[shell_run_index + 1:] in _SHELL_RUN_HELP_ARGS
+                                        or command[shell_run_index + 1:shell_run_index + 2] == ["wait"]):
         return "read_only"
     figma_effect = figma_command_effect(command, cwd)
     if figma_effect is not None:
