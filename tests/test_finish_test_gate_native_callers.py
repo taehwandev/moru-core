@@ -48,6 +48,21 @@ class FinishTestGateNativeCallersTest(unittest.TestCase):
             self.assertIn("missing: passed", validate_tests(evidence, fields={"executed": 1})[0])
             self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], validate_tests(evidence + " failed=1", fields={}))
 
+    def test_decimal_and_oversize_count_reference_verdicts(self):
+        with patch.object(NativeProbe, "request", return_value=None):
+            good = "executed=０２ passed=٢ failed=-０ skipped=० exit_code=0"
+            self.assertEqual([], validate_tests(good))
+            self.assertIn("exceeds executed", validate_tests(good.replace("٢", "٣"))[0])
+            self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], validate_tests(good.replace("-０", "１")))
+            self.assertIn("cannot be negative", validate_tests(good.replace("०", "-٢"))[0])
+            fields = dict(executed="10", passed="９", failed="٠", skipped="1", exit_code="-0")
+            self.assertEqual([], validate_tests("pytest", fields=fields))
+            self.assertIn("integer", validate_tests("pytest", fields=dict(fields, passed="²"))[0])
+            big = "9" * 80
+            self.assertEqual([], validate_tests("pytest", fields=dict(fields, executed=big, passed=big)))
+            for ratio in ("１/２", "1/" + big):
+                self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], validate_tests(f"pytest {ratio} tests"))
+
     def test_transport_isolates_test_gate_probe(self) -> None:
         with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
             env = _process_environment("--completion-probe", "finish-test-gate-validate")

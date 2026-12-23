@@ -1,5 +1,5 @@
 //! Owner: finish-gate test evidence validation (structured and unstructured).
-//! Allowed imports: serde_json, std collections, and private matcher submodules.
+//! Allowed imports: serde_json, std collections, PythonText and private matcher submodules.
 //! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
 //! Callers/tests: agent_finish_gate_doc_test_validators.validate_tests; test_finish_test_gate_native_callers.
 //! Verification: focused Python adapter tests and rustfmt --check.
@@ -9,6 +9,7 @@ mod negation;
 #[path = "finish_test_gate_results.rs"]
 mod results;
 
+use crate::python_text::PythonText;
 use negation::NegationMatcher as M;
 use results::ResultMatcher as R;
 use serde_json::{json, Value};
@@ -48,19 +49,57 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         }
         _ => return None,
     };
-    Some(json!({"failures": evaluate(evidence, fields.as_ref())}))
+    let (mut structured, prose) = parse_structured(evidence, fields.as_ref());
+    // The prose patterns mix [0-9] and Python regex decimal classes. Never
+    // normalize an entire sentence or turn an overflowing ratio into zero.
+    if prose
+        .iter()
+        .any(|&c| !c.is_ascii() && PythonText::decimal(c))
+        || prose
+            .split(|c| !c.is_ascii_digit())
+            .any(|digits| digits.len() > 38)
+    {
+        return None;
+    }
+    let failures = if structured.is_empty() {
+        evaluate(evidence)
+    } else {
+        for raw in structured.values_mut() {
+            *raw = canonical_count(raw)?;
+        }
+        evaluate_structured(&structured, &prose)
+    };
+    Some(json!({"failures": failures}))
 }
 
 fn has_any(text: &str, pipe: &str) -> bool {
     pipe.split('|').any(|p| text.contains(p))
 }
 
-fn py_repr(raw: &str) -> String {
-    if raw.contains('\'') && !raw.contains('"') {
-        format!("\"{raw}\"")
-    } else {
-        format!("'{}'", raw.replace('\\', "\\\\").replace('\'', "\\'"))
+fn canonical_count(raw: &str) -> Option<String> {
+    // Stay within the smallest configurable CPython integer conversion limit.
+    // Invalid input goes to Python for its exact repr and error precedence.
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    if digits.is_empty() || digits.chars().count() > 640 {
+        return None;
     }
+    let mut normalized = String::with_capacity(digits.len());
+    for c in digits.chars() {
+        let digit = if c.is_ascii_digit() {
+            c as u8 - b'0'
+        } else {
+            PythonText::decimal_value(c)?
+        };
+        if digit != 0 || !normalized.is_empty() {
+            normalized.push(char::from(b'0' + digit));
+        }
+    }
+    if normalized.is_empty() {
+        normalized.push('0');
+    } else if raw.starts_with('-') {
+        normalized.insert(0, '-');
+    }
+    Some(normalized)
 }
 
 fn parse_structured(
@@ -107,6 +146,9 @@ fn parse_structured(
         }
         i += 1;
     }
+    if parsed.is_empty() {
+        return (parsed, chars);
+    }
     let mut rem = Vec::new();
     let mut last = 0;
     for (s, e) in spans {
@@ -129,40 +171,26 @@ fn evaluate_structured(structured: &HashMap<String, String>, rem: &[char]) -> Ve
             missing.join(", ")
         )];
     }
-    let mut counts = HashMap::new();
-    for &name in STRUCTURED_FIELDS {
-        let raw = &structured[name];
-        let digits = raw.strip_prefix('-').unwrap_or(raw);
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return vec![format!(
-                "tests structured field {name} must be an integer, got {}",
-                py_repr(raw)
-            )];
-        }
-        let Ok(v) = raw.parse::<i128>() else {
-            return vec![format!(
-                "tests structured field {name} must be an integer, got {}",
-                py_repr(raw)
-            )];
-        };
-        counts.insert(name, v);
-    }
+    let counts = structured;
     if ["executed", "passed", "failed", "skipped"]
         .iter()
-        .any(|k| counts[k] < 0)
+        .any(|&k| counts[k].starts_with('-'))
     {
         return vec![
             "tests structured counts (executed, passed, failed, skipped) cannot be negative".into(),
         ];
     }
-    if counts["exit_code"] != 0
-        || counts["failed"] > 0
-        || counts["executed"] <= 0
-        || counts["passed"] <= 0
+    if counts["exit_code"] != "0"
+        || counts["failed"] != "0"
+        || counts["executed"] == "0"
+        || counts["passed"] == "0"
     {
         return vec![FAILING_ZERO_MSG.into()];
     }
-    if counts["passed"] + counts["failed"] > counts["executed"] {
+    // Failures are already zero. Compare canonical positives without a machine integer bound.
+    let passed = &counts["passed"];
+    let executed = &counts["executed"];
+    if (passed.len(), passed) > (executed.len(), executed) {
         return vec![
             "tests structured counts are inconsistent: passed + failed exceeds executed".into(),
         ];
@@ -173,11 +201,7 @@ fn evaluate_structured(structured: &HashMap<String, String>, rem: &[char]) -> Ve
     Vec::new()
 }
 
-fn evaluate(evidence: &str, fields: Option<&HashMap<String, String>>) -> Vec<String> {
-    let (structured, rem) = parse_structured(evidence, fields);
-    if !structured.is_empty() {
-        return evaluate_structured(&structured, &rem);
-    }
+fn evaluate(evidence: &str) -> Vec<String> {
     let text = evidence.to_lowercase();
     if text.is_empty() {
         return Vec::new();
@@ -215,6 +239,36 @@ fn evaluate(evidence: &str, fields: Option<&HashMap<String, String>>) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_counts_follow_the_builder_and_unbounded_fallback() {
+        let check = |line: &str| validate(&json!({"evidence": line, "fields": null}));
+        let good = "executed=０２ passed=٢ failed=-０ skipped=० exit_code=0";
+        assert_eq!(check(good), Some(json!({"failures": []})));
+        for line in [
+            good.replace('٢', "٣"),
+            good.replace("-０", "１"),
+            good.replace('०', "-٢"),
+        ] {
+            assert_eq!(
+                check(&line).unwrap()["failures"].as_array().unwrap().len(),
+                1
+            );
+        }
+        let fields =
+            json!({"executed":"10", "passed":"９", "failed":"٠", "skipped":"1", "exit_code":"-0"});
+        assert_eq!(
+            validate(&json!({"evidence": "pytest", "fields": fields})),
+            Some(json!({"failures": []}))
+        );
+        let big = "9".repeat(80);
+        let line = format!("executed={big} passed={big} failed=0 skipped=0 exit_code=0");
+        assert_eq!(check(&line), Some(json!({"failures": []})));
+        assert_eq!(check(&line.replace(&big, &"1".repeat(641))), None);
+        assert_eq!(check("pytest １/２ tests"), None);
+        assert_eq!(check(&format!("pytest 1/{big} tests")), None);
+        assert_eq!(check("executed=²"), None);
+    }
 
     #[test]
     fn structured_fields_precede_inline_and_expanding_case_declines() {
