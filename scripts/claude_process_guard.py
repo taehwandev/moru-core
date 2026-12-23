@@ -96,15 +96,19 @@ def _unsafe_command(words: list[str], lookup: bool, depth: int) -> bool:
     if name == "eval":
         return _inspect(" ".join(argv[1:]), lookup, depth + 1)
     if name == "kill":
-        return (lookup or SUBSTITUTION_PLACEHOLDER in argv) and not _single_pid(argv[1:])
+        return _unsafe_kill(argv[1:], lookup or SUBSTITUTION_PLACEHOLDER in argv)
     return False
 
 
-def _single_pid(args: list[str]) -> bool:
+def _unsafe_kill(args: list[str], indirect: bool) -> bool:
+    # Consume the signal first: -1 can mean SIGHUP or an all-process target.
+    listing = args[:1] in (["-l"], ["-L"], ["--list"])
     if args[:1] in (["-s"], ["-n"]):
         args = args[2:]
     elif args and re.fullmatch(r"-[A-Za-z0-9]+", args[0]):
         args = args[1:]
     if args[:1] == ["--"]:
         args = args[1:]
-    return len(args) == 1 and bool(re.fullmatch(r"[1-9][0-9]*", args[0]))
+    if not listing and any(re.match(r"(?:[+-]?0+|-0*1)(?:[<>]|$)", arg) for arg in args):
+        return True
+    return indirect and not (len(args) == 1 and re.fullmatch(r"[1-9][0-9]*", args[0]) is not None)

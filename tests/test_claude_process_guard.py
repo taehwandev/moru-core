@@ -13,6 +13,24 @@ import claude_pretool_gate as gate
 
 
 class ProcessGuardTests(unittest.TestCase):
+    def test_reserved_kill_targets_are_not_signal_options(self):
+        from claude_process_guard import unsafe_termination
+
+        for command in (
+            "kill -9 -1", "kill -TERM -- -1", "kill 0", "kill -9 0",
+            "kill -- -1", "kill -s TERM 4321 0", "kill -n 9 -- -1",
+            "/bin/kill -1 -1", "sh -c 'kill -TERM 0'", "kill -9 -1>out",
+            "kill +0", "kill -TERM -01", "kill -TERM 00",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(unsafe_termination(command))
+        for command in (
+            "kill -TERM -4321", "kill -1 4321", "kill -l", "kill -l 0",
+            "kill -0 4321", "kill -s 0 4321", "kill -- -4321",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(unsafe_termination(command))
+
     def test_block_before_workflow_admission(self):
         for command in (
             'pkill -f "next build" -U $(id -u) -n 2>/dev/null; true',
