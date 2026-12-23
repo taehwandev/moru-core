@@ -205,14 +205,14 @@ impl ResultMatcher {
                     }
                 }
             }
-        }
-        if let Some(e) = M::match_word(c, i, "ok") {
-            let mut p = M::skip_ws(c, e);
-            if c.get(p) == Some(&'(') {
-                p = M::skip_ws(c, p + 1);
-            }
-            if c.get(p).is_some_and(|ch| ch.is_ascii_digit() && *ch != '0') {
-                return true;
+            if let Some(e) = M::match_lit(c, i, "ok") {
+                let mut p = M::skip_ws(c, e);
+                if c.get(p) == Some(&'(') {
+                    p = M::skip_ws(c, p + 1);
+                }
+                if c.get(p).is_some_and(|ch| ch.is_ascii_digit() && *ch != '0') {
+                    return true;
+                }
             }
         }
         false
@@ -251,20 +251,27 @@ impl ResultMatcher {
     fn pass_after_path(c: &[char], p: usize) -> bool {
         // Arguments require whitespace. An immediate colon or arrow may
         // introduce a verdict but not arbitrary text.
-        let accepts_args = M::skip_ws(c, p) > p;
-        let mut q = p;
-        while q < c.len() && !matches!(c[q], '\n' | ';' | ',') {
-            let mut r = M::skip_ws(c, q);
+        let mut q = M::skip_ws(c, p);
+        let accepts_args = q > p;
+        while q < c.len() {
+            let token = M::skip_ws(c, q);
+            let mut r = token;
             if let Some(arrow) = M::match_lit(c, r, "->").or_else(|| M::match_lit(c, r, ":")) {
                 r = M::skip_ws(c, arrow);
             }
             if M::match_pass_word(c, r) {
                 return true;
             }
-            if !accepts_args {
+            // Whitespace may cross a line at either end of the argument list,
+            // but an argument cannot continue on a new line.
+            if !accepts_args
+                || token == c.len()
+                || c[q..token].contains(&'\n')
+                || matches!(c[token], ';' | ',')
+            {
                 break;
             }
-            q += 1;
+            q = token + 1;
         }
         false
     }
@@ -286,6 +293,10 @@ mod tests {
             "./tools/check.py passed",
             "node tools/check.js passed",
             "node tools/check.js->ok",
+            "node tools/check.js\npassed",
+            "node tools/check.js\n--flag passed",
+            "node tools/check.js --flag\n-> ok",
+            "ok1",
         ] {
             assert!(result(input), "{input}");
         }
@@ -298,6 +309,11 @@ mod tests {
             "./check.py passed",
             "node tools/check.js! passed",
             "node tools/.js passed",
+            "node tools/check.js --flag\nother passed",
+            "node tools/check.js --flag; passed",
+            "node tools/check.js --flag, passed",
+            "book1",
+            "ok0",
         ] {
             assert!(!result(input), "{input}");
         }

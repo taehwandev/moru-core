@@ -50,14 +50,24 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         _ => return None,
     };
     let (mut structured, prose) = parse_structured(evidence, fields.as_ref());
-    // The prose patterns mix [0-9] and Python regex decimal classes. Never
-    // normalize an entire sentence or turn an overflowing ratio into zero.
+    // The Python zero-error pattern uses "crashes?", which differs from
+    // ordinary English inflection. Defer ambiguous spellings, including
+    // "tests: 0 crash", rather than granting a zero-run exception.
+    if prose.iter().enumerate().any(|(i, &ch)| {
+        ch == 'c'
+            && (M::match_word(&prose, i, "crash").is_some()
+                || M::match_word(&prose, i, "crashe").is_some())
+    }) {
+        return None;
+    }
+    // Keep mixed regex decimal classes and counts above Python's minimum
+    // configurable integer conversion limit on the reference path.
     if prose
         .iter()
         .any(|&c| !c.is_ascii() && PythonText::decimal(c))
         || prose
             .split(|c| !c.is_ascii_digit())
-            .any(|digits| digits.len() > 38)
+            .any(|digits| digits.len() > 640)
     {
         return None;
     }
@@ -266,7 +276,19 @@ mod tests {
         assert_eq!(check(&line), Some(json!({"failures": []})));
         assert_eq!(check(&line.replace(&big, &"1".repeat(641))), None);
         assert_eq!(check("pytest １/２ tests"), None);
-        assert_eq!(check(&format!("pytest 1/{big} tests")), None);
+        assert_eq!(
+            check(&format!("pytest 1/{big} tests")),
+            check("pytest 1/2 tests")
+        );
+        assert_eq!(check(&format!("pytest tests: 0 crash run {big}")), None);
+        assert_eq!(check("pytest tests: 0 crashe"), None);
+        assert!(check("pytest 0 crashes").is_some());
+        let limit = "9".repeat(640);
+        assert_eq!(
+            check(&format!("pytest {limit}/{limit} tests")),
+            Some(json!({"failures": []}))
+        );
+        assert_eq!(check(&format!("pytest 1/{limit}9 tests")), None);
         assert_eq!(check("executed=²"), None);
     }
 

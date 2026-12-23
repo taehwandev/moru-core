@@ -130,11 +130,10 @@ impl NegationMatcher {
                 i += 1;
                 continue;
             }
-            let (num, den) = (
-                rn.parse::<u128>().unwrap_or(0),
-                rd.parse::<u128>().unwrap_or(0),
-            );
-            if num == 0 {
+            // The denominator has no leading zero here when compared.
+            // Compare decimal magnitudes without machine integer overflow.
+            let num = rn.trim_start_matches('0');
+            if num.is_empty() {
                 fail = true;
             } else if !rd.starts_with('0') {
                 let aws = Self::skip_ws(c, de);
@@ -152,9 +151,9 @@ impl NegationMatcher {
                             && Self::match_lit(c, bs - ul, u) == Some(bs)
                     });
                 if unit_after || (unit_before && aws > de && Self::match_pass_word(c, aws)) {
-                    if num == den && den > 0 {
+                    if num == rd.as_str() {
                         ok = true;
-                    } else if num < den {
+                    } else if (num.len(), num) < (rd.len(), rd.as_str()) {
                         fail = true;
                     }
                 }
@@ -318,6 +317,21 @@ mod tests {
         for line in ["0건의실패", "-1건의실패", "v1의오류", "exit 0"] {
             assert!(!failing(line), "{line}");
         }
+    }
+
+    #[test]
+    fn ratio_comparison_keeps_decimal_magnitude() {
+        let ratio = |text: &str| M::ratio_verdict(&text.chars().collect::<Vec<_>>());
+        let big = "9".repeat(640);
+        let smaller = format!("{}8", "9".repeat(639));
+        assert_eq!(ratio(&format!("{big}/{big} tests")), (true, false));
+        assert_eq!(ratio(&format!("{smaller}/{big} tests")), (false, true));
+        assert_eq!(ratio(&format!("{big}/1 tests")), (false, false));
+        assert_eq!(ratio(&format!("{big}/{big} seconds")), (false, false));
+        assert_eq!(ratio("0002/2 tests"), (true, false));
+        assert_eq!(ratio("2/02 tests"), (false, false));
+        assert_eq!(ratio("000/00"), (false, true));
+        assert_eq!(ratio("2/2 tests 1/3 tests"), (true, true));
     }
 
     #[test]

@@ -63,6 +63,36 @@ class FinishTestGateNativeCallersTest(unittest.TestCase):
             for ratio in ("１/２", "1/" + big):
                 self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], validate_tests(f"pytest {ratio} tests"))
 
+    def test_ratio_reference_compares_full_decimal_magnitudes(self):
+        from agent_finish_gate_doc_test_validators import _ratio_verdict
+
+        big = "9" * 640
+        smaller = big[:-1] + "8"
+        with patch.object(NativeProbe, "request", return_value=None):
+            self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE],
+                             validate_tests(f"pytest tests: 0 crash run {big}"))
+        for text, expected in (
+            (f"{big}/{big} tests", (True, False)),
+            (f"{smaller}/{big} tests", (False, True)),
+            (f"{big}/1 tests", (False, False)),
+            (f"{big}/{big} seconds", (False, False)),
+            ("0002/2 tests", (True, False)),
+            ("2/02 tests", (False, False)),
+            ("000/00", (False, True)),
+            ("2/2 tests 1/3 tests", (True, True)),
+        ):
+            self.assertEqual(expected, _ratio_verdict(text), text)
+
+    def test_script_verdict_separators_match_the_reference(self):
+        from agent_finish_gate_doc_test_validators import _has_falsifiable_result
+
+        for text in ("node tools/check.js\npassed", "node tools/check.js\n--flag passed",
+                     "node tools/check.js --flag\n-> ok", "ok1"):
+            self.assertTrue(_has_falsifiable_result(text), text)
+        for text in ("node tools/check.js --flag\nother passed", "node tools/check.js --flag; passed",
+                     "node tools/check.js --flag, passed", "book1", "ok0"):
+            self.assertFalse(_has_falsifiable_result(text), text)
+
     def test_transport_isolates_test_gate_probe(self) -> None:
         with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
             env = _process_environment("--completion-probe", "finish-test-gate-validate")
