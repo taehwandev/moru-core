@@ -4,8 +4,7 @@
 //! callers/tests: agent_review_merge_baseline and real merge structure fixtures.
 //! verification: MERGE_HEAD check, clean worktree/index requirement and parent equivalence.
 use super::{
-    capsule_worktree_signature::WorktreeSignature,
-    structure_merge_baseline::StructureMergeBaseline,
+    capsule_worktree_signature::WorktreeSignature, structure_merge_baseline::StructureMergeBaseline,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -58,6 +57,7 @@ impl ReviewMergeBaselineScan {
                 &[
                     "diff",
                     "--cached",
+                    "--relative",
                     "--name-only",
                     "--no-renames",
                     "-z",
@@ -78,11 +78,13 @@ impl ReviewMergeBaselineScan {
                 String::from_utf8(existing_out).ok()?,
             ]));
         }
-        StructureMergeBaseline::classify(&json!({
+        let mut result = StructureMergeBaseline::classify(&json!({
             "parent": parent,
             "selected": selected,
             "refs": refs,
-        }))
+        }))?;
+        result["path_basis"] = json!("project-relative-v1");
+        Some(result)
     }
 }
 

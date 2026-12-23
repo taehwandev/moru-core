@@ -654,6 +654,35 @@ class NativeCompletionTests(unittest.TestCase):
             self.assertEqual(expected, structure_preview.structure_review_preview(self.project))
         self.assertIn("; and 2 more", expected[1])
 
+    def test_native_merge_scan_uses_nested_project_relative_paths(self):
+        def git(*args):
+            return subprocess.run(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", *args],
+                cwd=self.project, env=self.env, capture_output=True, check=True, timeout=8,
+            ).stdout.decode().strip()
+
+        git("config", "diff.relative", "false")
+        git("add", "AGENTS.md")
+        git("commit", "-qm", "base")
+        git("checkout", "-qb", "incoming")
+        nested = self.project / "src"
+        nested.mkdir()
+        for name in ("edited.py", "same.py"):
+            (nested / name).write_text("value = 1\n")
+        git("add", "src")
+        git("commit", "-qm", "incoming")
+        incoming = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        git("merge", "--no-ff", "--no-commit", "incoming")
+        (nested / "edited.py").write_text("value = 2\n")
+        git("add", "src/edited.py")
+        result = self.raw("review-merge-baseline-scan", {
+            "project": str(nested), "selected": ["edited.py", "same.py"],
+        }, PATH=self.env["PATH"])
+        self.assertEqual((0, b""), (result.returncode, result.stderr))
+        self.assertEqual({"path_basis": "project-relative-v1", "inherited": {"same.py": incoming}},
+                         json.loads(result.stdout)["result"])
+
     def test_structure_merge_baseline_matches_native_parent_precedence(self):
         parent = "a" * 64
         selected = ["same\n한.py", "head.py", "incoming.py", "mode.py", "absent.py"]

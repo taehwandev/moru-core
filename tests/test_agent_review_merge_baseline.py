@@ -100,6 +100,35 @@ class MergeStructureBaselineTests(unittest.TestCase):
         self.assertEqual({}, review["inherited_merge_paths"])
         self.assertTrue(review["failures"])
 
+    def test_nested_project_keeps_staged_merge_edits_under_strict_review(self):
+        self.git("config", "diff.relative", "false")
+        self.merge()
+        with (self.project / "src/large.py").open("a") as stream:
+            stream.write("new_value = 356\n")
+        self.git("add", "src/large.py")
+        review = structure_review(self.project / "src", 500, 120, self.run_command)
+        self.assertEqual({"owners.py": self.incoming}, review["inherited_merge_paths"])
+        self.assertIn("large.py", review["strict_checked_paths"])
+        self.assertIn("combined.py", review["strict_checked_paths"])
+        self.assertTrue(any("large.py adds 356 lines" in item for item in review["failures"]))
+
+    def test_nested_project_rechecks_legacy_positive_scan(self):
+        from unittest.mock import patch
+        from agent_command_runtime import run_command
+        from agent_review_merge_baseline import inherited_merge_paths
+        from support.native_probe_transport import NativeProbe
+
+        self.git("config", "diff.relative", "false")
+        self.merge()
+        paths = [Path("combined.py"), Path("owners.py")]
+        legacy = {"inherited": {str(path): self.incoming for path in paths}}
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value=legacy
+        ) as probe:
+            actual = inherited_merge_paths(self.project / "src", paths, run_command)
+        self.assertEqual({"owners.py": self.incoming}, actual)
+        probe.assert_called_once()
+
     def test_unresolved_conflict_disables_parent_reuse(self):
         self.merge(conflict=True)
         review = self.review()
@@ -149,13 +178,15 @@ class MergeStructureBaselineTests(unittest.TestCase):
         paths = [Path("src/large.py"), Path("src/owners.py"), Path("src/combined.py")]
         expected = {"src/large.py": self.incoming, "src/owners.py": self.incoming}
         with patch.object(NativeProbe, "available", return_value=True):
-            with patch.object(NativeProbe, "request", return_value={"inherited": expected}) as request:
+            reply = {"inherited": expected, "path_basis": "project-relative-v1"}
+            with patch.object(NativeProbe, "request", return_value=reply) as request:
                 self.assertEqual(expected, inherited_merge_paths(self.project, paths, runtime_run_command))
                 request.assert_called_once_with("--completion-probe", "review-merge-baseline-scan", {
                     "project": str(self.project.resolve()),
                     "selected": ["src/combined.py", "src/large.py", "src/owners.py"],
                 })
-            with patch.object(NativeProbe, "request", return_value={"inherited": {"foreign.py": self.incoming}}):
+            invalid = {**reply, "inherited": {"foreign.py": self.incoming}}
+            with patch.object(NativeProbe, "request", return_value=invalid):
                 actual = inherited_merge_paths(self.project, paths, runtime_run_command)
                 self.assertEqual(expected, actual)
 

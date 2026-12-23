@@ -31,12 +31,16 @@ def inherited_merge_paths(
         return {}
     selected = {str(path) for path in paths}
     ordered = sorted(selected)
+    legacy_scan = False
     if _is_runtime_runner(run_command) and NativeProbe.available():
         native = NativeProbe.request("--completion-probe", "review-merge-baseline-scan", {
             "project": str(project.resolve()), "selected": ordered,
         })
         inherited = native.get("inherited") if isinstance(native, dict) else None
-        if isinstance(inherited, dict) and all(
+        # Older scans compared repository-relative diffs with project-relative tree entries.
+        # Empty results cannot exempt a file. Recheck positive legacy answers locally.
+        legacy_scan = isinstance(native, dict) and bool(inherited) and native.get("path_basis") != "project-relative-v1"
+        if not legacy_scan and isinstance(inherited, dict) and all(
             path in selected and isinstance(ref, str)
             and (ref == "HEAD" or (len(ref) in (40, 64) and all(ch in "0123456789abcdef" for ch in ref)))
             for path, ref in inherited.items()
@@ -55,7 +59,7 @@ def inherited_merge_paths(
     refs = []
     for ref in ("HEAD", parent):
         changed = run_command(
-            ["git", "diff", "--cached", "--name-only", "--no-renames", "-z", ref, "--"],
+            ["git", "diff", "--cached", "--relative", "--name-only", "--no-renames", "-z", ref, "--"],
             project,
         )
         existing = run_command(
@@ -65,6 +69,8 @@ def inherited_merge_paths(
         if changed["returncode"] or existing["returncode"]:
             return {}
         refs.append((changed["stdout"], existing["stdout"]))
+    if legacy_scan:
+        return _python_inherited_paths(selected, parent, refs)
     native = NativeProbe.request("--completion-probe", "structure-merge-baseline", {
         "parent": parent, "selected": ordered, "refs": refs,
     })
