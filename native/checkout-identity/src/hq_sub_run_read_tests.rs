@@ -146,7 +146,10 @@ fn sub_runs_for_discovers_named_and_session_runs_and_skips_failed() {
         "hq-sub-run-runs-for",
         &json!({"project": project.path().to_str().unwrap(), "itemId": "leadreq-a"}),
     );
-    assert_eq!(result, Some(json!({"value": ["hqrun-1", "subreq-2", "subreq-6"]})));
+    assert_eq!(
+        result,
+        Some(json!({"value": ["hqrun-1", "subreq-2", "subreq-6"]}))
+    );
 }
 
 #[test]
@@ -175,5 +178,38 @@ fn sub_runs_for_falls_back_to_lead_session_and_declines_invalid_item_id() {
             &json!({"project": project.path().to_str().unwrap(), "itemId": " leadreq-b "}),
         ),
         None
+    );
+}
+
+#[test]
+fn compact_inbox_filters_before_truncating_at_python_codepoints() {
+    let project = TempProject::new("compact");
+    let body = format!("{} \n🙂", "한".repeat(159));
+    let request = format!("[티켓 서브런 시작됨] note\n\n{body}");
+    project.write_hq("lead-inbox/a.json", &json!({"id":"a","request":request}));
+    project.write_hq("lead-inbox/b.json", &json!({"id":"b","request":"hidden"}));
+    project.write_hq("lead-inbox/.b.hq.json", &json!({"sessionId":"other"}));
+    project.write_hq(
+        "lead-inbox/c.json",
+        &json!({"id":"c","request":"[티켓 서브런 시작됨]"}),
+    );
+    project.write_hq(
+        "lead-inbox/d.json",
+        &json!({"id":"d","request":"🙂".repeat(160)}),
+    );
+    let mut query = json!({"project":project.path(), "session":"leader","compact":true});
+    let result = read("hq-sub-run-inbox", &query).unwrap();
+    let items = result["value"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|item| item.get("request").is_none()));
+    assert_eq!(items[0]["preview"], format!("{}…", "한".repeat(159)));
+    assert_eq!(items[0]["chars"], 162);
+    assert_eq!(items[0]["ticketStarted"], true);
+    assert_eq!(items[1]["chars"], 0);
+    assert_eq!(items[2]["preview"], "🙂".repeat(160));
+    query["compact"] = json!(false);
+    assert_eq!(
+        read("hq-sub-run-inbox", &query).unwrap()["value"][0]["request"],
+        request
     );
 }

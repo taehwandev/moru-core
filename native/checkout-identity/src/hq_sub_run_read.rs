@@ -141,7 +141,45 @@ fn status(hq: &Path, kind: &str, key: &str) -> Option<Value> {
     Some(json!({"reqId": key, "state": "pending"}))
 }
 
-fn inbox(hq: &Path, session: Option<&str>) -> Option<Value> {
+// Keep full requests out of the probe reply for the default leader list.
+fn summary(item: &Map<String, Value>) -> Map<String, Value> {
+    let text = item.get("request").and_then(Value::as_str).unwrap_or("");
+    let started = text.starts_with("[티켓 서브런 시작됨]");
+    let body = if started {
+        text.split_once("\n\n").map_or("", |(_, body)| body)
+    } else {
+        text
+    };
+    let mut preview = String::new();
+    let mut space = false;
+    let mut width = 0;
+    for ch in body.chars() {
+        if PythonText::whitespace(ch) {
+            space = width != 0;
+            continue;
+        }
+        if width + usize::from(space) >= 160 {
+            preview.push('…');
+            break;
+        }
+        if space {
+            preview.push(' ');
+            width += 1;
+            space = false;
+        }
+        preview.push(ch);
+        width += 1;
+    }
+    let mut row = fields(item, &["id", "title", "createdAt"]);
+    row.insert("preview".into(), Value::String(preview));
+    row.insert("chars".into(), json!(body.chars().count()));
+    if started {
+        row.insert("ticketStarted".into(), Value::Bool(true));
+    }
+    row
+}
+
+fn inbox(hq: &Path, session: Option<&str>, compact: bool) -> Option<Value> {
     let folder = hq.join("lead-inbox");
     match fs::symlink_metadata(&folder) {
         Ok(meta) if meta.is_dir() => {}
@@ -177,9 +215,13 @@ fn inbox(hq: &Path, session: Option<&str>) -> Option<Value> {
                 continue;
             }
         }
-        items.push(fields(&item, &["id", "title", "request", "createdAt"]));
+        items.push(Value::Object(if compact {
+            summary(&item)
+        } else {
+            fields(&item, &["id", "title", "request", "createdAt"])
+        }));
     }
-    Some(json!(items))
+    Some(Value::Array(items))
 }
 
 fn strict_id(text: &str) -> Option<&str> {
@@ -311,7 +353,9 @@ fn sub_runs_for(hq: &Path, item_id: &str) -> Option<Value> {
         let request = raw_request.as_ref().or(accepted.as_ref());
         // An accepted follow-up goes on in its earlier run, which is listed already and reaches it as `continuedBy`.
         let accepted_run = field_id(accepted.as_ref().and_then(|fields| fields.get("runId")))?;
-        if accepted_run.is_some() && !is_falsy(request.and_then(|fields| fields.get("previousRunId"))) {
+        if accepted_run.is_some()
+            && !is_falsy(request.and_then(|fields| fields.get("previousRunId")))
+        {
             continue;
         }
         let named = request
@@ -354,7 +398,11 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
             payload.get("kind")?.as_str()?,
             payload.get("key")?.as_str()?,
         )?,
-        "hq-sub-run-inbox" => inbox(&hq, payload.get("session").and_then(Value::as_str))?,
+        "hq-sub-run-inbox" => inbox(
+            &hq,
+            payload.get("session").and_then(Value::as_str),
+            payload.get("compact") == Some(&Value::Bool(true)),
+        )?,
         "hq-sub-run-handoffs" => handoffs(&hq, payload.get("itemId")?.as_str()?)?,
         "hq-sub-run-runs-for" => sub_runs_for(&hq, payload.get("itemId")?.as_str()?)?,
         _ => return None,

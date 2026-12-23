@@ -84,7 +84,7 @@ class SubRunTests(unittest.TestCase):
             (["status", "--run-id", "run-1"], "hq-sub-run-status",
              {"kind": "run", "key": "run-1"}, {"runId": "run-1", "state": "done"}),
             (["inbox", "--session", " lead-1 "], "hq-sub-run-inbox",
-             {"session": "lead-1"}, []),
+             {"session": "lead-1", "compact": True}, []),
         ]
         for args, operation, payload, value in cases:
             with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
@@ -139,6 +139,25 @@ class SubRunTests(unittest.TestCase):
                          patch.object(sub, "request_status", side_effect=AssertionError("Python request status ran")):
                         self.assertEqual(0, sub.main(["--project", str(self.project), *args]))
                     self.assertEqual(json.dumps(reference, ensure_ascii=False) + "\n", output.getvalue())
+
+    def test_compact_inbox_compatibility_and_preview_limits(self):
+        body = "한" * 159 + " \n🙂"
+        full = [{"id": "a", "request": sub.TICKET_STARTED_TAG + " note\n\n" + body},
+                {"id": "b", "request": "🙂" * 160}, {"id": "c", "request": sub.TICKET_STARTED_TAG}]
+        expected = sub.inbox_rows(full)
+        self.assertEqual(expected[0]["preview"], "한" * 159 + "…")
+        self.assertEqual(expected[0]["chars"], 162)
+        self.assertEqual(expected[1]["preview"], "🙂" * 160)
+        self.assertEqual(expected[2]["chars"], 0)
+        for reply in (expected, full, [dict(expected[0], request="private")],
+                      [dict(expected[0], chars=False)], [dict(expected[0], preview="x" * 162)]):
+            with patch.object(NativeProbe, "request", return_value={"value": reply}), \
+                    patch.object(sub, "open_inbox", return_value=full) as fallback:
+                self.assertEqual(sub._compact_inbox(self.project, "lead"), expected)
+                if reply is expected:
+                    fallback.assert_not_called()
+                else:
+                    fallback.assert_called_once_with(self.project, session="lead")
 
     def test_inbox_lists_one_short_row_per_request_and_show_reads_one_whole(self):
         folder = self.hq / "lead-inbox"

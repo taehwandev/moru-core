@@ -1181,6 +1181,35 @@ def inbox_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
+def _inbox_action(project: Path, args: argparse.Namespace) -> Any:
+    session = _id_or_none(args.session)
+    if args.view != "show" and not args.full:
+        return _compact_inbox(project, session)
+    items = _native_read(project, "hq-sub-run-inbox", list, session=session)
+    if items is None:
+        items = open_inbox(project, session=session)
+    if args.view != "show":
+        return items
+    if not _id_or_none(args.item_id):
+        raise ValueError("inbox show needs --id <REQUEST_ID>")
+    return _inbox_history_item(project, items, args.item_id.strip())
+
+
+def _compact_inbox(project: Path, session: str | None) -> list[dict[str, Any]]:
+    rows = _native_read(project, "hq-sub-run-inbox", list, session=session, compact=True)
+    keys = {"id", "title", "createdAt", "preview", "chars"}
+    if rows is not None and all(
+        type(row) is dict and set(row) in (keys, keys | {"ticketStarted"})
+        and isinstance(row["id"], str) and row.get("ticketStarted", True) is True
+        and type(row["chars"]) is int and row["chars"] >= 0
+        and isinstance(row["preview"], str) and len(row["preview"]) <= INBOX_PREVIEW_CHARS + 1
+        for row in rows
+    ):
+        return rows
+    # Older probes ignore compact and return whole requests. Never print those rows.
+    return inbox_rows(open_inbox(project, session=session))
+
+
 def inbox_item(items: list[dict[str, Any]], item_id: str) -> dict[str, Any]:
     """The whole open request `item_id` (as `inbox` lists it for this session)."""
     for item in items:
@@ -1810,16 +1839,7 @@ def main(argv: list[str] | None = None) -> int:
             import agent_owner_wait as owner_wait
             result = owner_wait.handle(project, args)
         elif args.action == "inbox":
-            session = _id_or_none(args.session)
-            result = _native_read(project, "hq-sub-run-inbox", list, session=session)
-            if result is None:
-                result = open_inbox(project, session=session)
-            if args.view == "show":
-                if not _id_or_none(args.item_id):
-                    raise ValueError("inbox show needs --id <REQUEST_ID>")
-                result = _inbox_history_item(project, result, args.item_id.strip())
-            elif not args.full:
-                result = inbox_rows(result)
+            result = _inbox_action(project, args)
         else:
             if args.summary_file == args.proof_file == "-":
                 raise ValueError("use --summary when --proof-file reads stdin")
