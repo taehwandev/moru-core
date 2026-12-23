@@ -185,6 +185,45 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertEqual(0, observed.returncode)
         self.assertEqual(result(expected), result(observed))
 
+    def test_relative_session_and_invalid_utf8_snapshots_without_python(self):
+        from native_launcher_support import NATIVE
+        from native_pretool_support import invoke, prepare, result
+
+        if not NATIVE.is_file():
+            self.skipTest("source-bound native test fixture unavailable")
+        base = self.home.resolve()
+        launcher, project = prepare(base)
+        empty = base / "empty-path"
+        empty.mkdir()
+        session = project / "한글 session"
+        session.mkdir()
+        for directory in (project, session):
+            (directory / "usage.json").write_text(json.dumps({
+                "session": {"totalTokens": 2400, "costUsdTicks": 15000000000}}))
+        for relative in ("updates.jsonl", "./한글 session/updates.jsonl"):
+            payload = self.payload(cost={}, context_window={}, transcript_path=relative).encode()
+            expected = invoke(launcher, base, project, "grok-statusline", payload, backend="python", NO_COLOR="1")
+            observed = invoke(launcher, base, project, "grok-statusline", payload, PATH=str(empty), NO_COLOR="1")
+            self.assertEqual(0, expected.returncode)
+            self.assertIn(b"$1.50 2k tok", expected.stdout)
+            self.assertEqual(result(expected), result(observed))
+
+        for path in (session / "usage.json", base / "home/.moru/grok-hook/rate-limit.json",
+                     base / "home/.moru/grok-statusline/plan-usage.json"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'{"session":{"totalTokens":999}}\xff')
+        payload = self.payload(cost={}, transcript_path="./한글 session/updates.jsonl").encode()
+        expected = invoke(launcher, base, project, "grok-statusline", payload, backend="python", NO_COLOR="1")
+        observed = invoke(launcher, base, project, "grok-statusline", payload, PATH=str(empty), NO_COLOR="1")
+        self.assertIn(b"461k tok", expected.stdout)
+        self.assertEqual(result(expected), result(observed))
+
+        (project / "link").symlink_to(session, target_is_directory=True)
+        for relative in ("link/updates.jsonl", "../updates.jsonl"):
+            payload = self.payload(cost={}, transcript_path=relative).encode()
+            observed = invoke(launcher, base, project, "grok-statusline", payload, PATH=str(empty))
+            self.assertEqual(127, observed.returncode)
+
     def test_malformed_overlays_leave_the_local_line_intact(self):
         cache = grok_plan_usage.cache_path()
         marker = self.home / ".moru" / "grok-hook" / "rate-limit.json"

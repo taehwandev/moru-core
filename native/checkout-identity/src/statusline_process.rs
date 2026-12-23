@@ -99,7 +99,12 @@ impl StatuslineProcess {
 
     fn grok_usage(transcript: &str) -> Option<String> {
         let parent = Path::new(transcript).parent()?;
-        Self::local_snapshot(parent, c"usage.json")
+        // pathlib resolves relative transcripts against the process cwd. Keep
+        // the same no-follow directory walk, including its rejection of "..".
+        if parent.is_absolute() {
+            return Self::local_snapshot(parent, c"usage.json");
+        }
+        Self::local_snapshot(&env::current_dir().ok()?.join(parent), c"usage.json")
     }
 
     fn local_snapshot(parent: &Path, name: &std::ffi::CStr) -> Option<String> {
@@ -131,9 +136,14 @@ impl StatuslineProcess {
         if !file.metadata().ok()?.is_file() {
             return None;
         }
-        let mut text = String::new();
-        file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-        (text.len() as u64 <= LIMIT).then_some(text)
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > LIMIT {
+            return None;
+        }
+        // Each Python snapshot reader treats UnicodeDecodeError as missing
+        // data. Never render a valid prefix or lossy values from that file.
+        Some(String::from_utf8(bytes).unwrap_or_default())
     }
 
     fn grok_limit(raw: &str, now: f64, color: bool) -> Option<String> {
@@ -492,6 +502,23 @@ mod encoding_tests {
         let snapshot = StatuslineProcess::grok_usage(path.to_str().unwrap());
         std::fs::remove_dir(dir).unwrap();
         assert_eq!(snapshot.as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn invalid_utf8_skips_only_the_optional_snapshot() {
+        let dir = std::env::temp_dir().join(format!("moru-grok-bytes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let parent = dir.canonicalize().unwrap();
+        let path = parent.join("usage.json");
+        std::fs::write(&path, b"{}\xff").unwrap();
+        assert_eq!(
+            StatuslineProcess::local_snapshot(&parent, c"usage.json").as_deref(),
+            Some("")
+        );
+        std::fs::write(&path, vec![0xff; 128 * 1024 + 1]).unwrap();
+        assert!(StatuslineProcess::local_snapshot(&parent, c"usage.json").is_none());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
