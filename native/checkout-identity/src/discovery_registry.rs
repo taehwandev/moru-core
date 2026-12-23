@@ -114,7 +114,9 @@ impl Registry {
             };
             let mut matched = false;
             for alias in &aliases {
-                matched |= Candidates::matches(alias, request, true)?;
+                let standalone = Fs::lower(crate::statusline::Renderer::strip(alias))?
+                    == crate::statusline::Renderer::strip(request);
+                matched |= Candidates::matches(alias, request, standalone)?;
             }
             if matched
                 || Candidates::matches(

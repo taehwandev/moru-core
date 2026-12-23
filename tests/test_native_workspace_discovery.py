@@ -69,7 +69,9 @@ class NativeWorkspaceDiscoveryTests(unittest.TestCase):
                                 ("desktop", self.app), ("sample web", self.web), ("sample-app", self.app)):
             with self.subTest(request=request):
                 self.assertEqual(str(target), self.parity(request)["selected_project"]["path"])
-        self.assertEqual("not_found", self.parity("xsuite")["status"])
+        self.write([self.group()], projects=[{"root": str(self.web), "aliases": ["app"]}])
+        for request in ("xsuite", "fix this app", "desktop 수정"):
+            self.assertEqual("not_found", self.parity(request)["status"])
 
     def test_alias_normalization_name_id_fallback_and_member_role_precedence(self):
         cases = [({"name": "", "id": "idgroup"}, "idgroup"),

@@ -69,14 +69,18 @@ impl WorkspaceGroups {
                     aliases.push(basename.to_owned());
                 }
                 Self::aliases(&mut aliases, member.get("aliases"));
-                let mut specific_aliases = Vec::new();
+                let mut member_match = false;
                 for alias in &aliases {
                     let lowered = Fs::lower(crate::statusline::Renderer::strip(alias))?;
-                    if !group_lowered.contains(&lowered) {
-                        specific_aliases.push(alias.clone());
+                    let allow_generic =
+                        group_match || lowered == crate::statusline::Renderer::strip(request);
+                    if !group_lowered.contains(&lowered)
+                        && Candidates::matches(alias, request, allow_generic)?
+                    {
+                        member_match = true;
+                        break;
                     }
                 }
-                let member_match = Self::matches(&specific_aliases, request)?;
                 if !group_match && !member_match {
                     continue;
                 }

@@ -10,6 +10,7 @@ from agent_project_search import (
     find_project_root,
     instruction_files,
     project_markers,
+    request_name_matches,
     safe_resolve,
     usable_directory,
 )
@@ -28,6 +29,15 @@ from agent_workspace_registry import (
 )
 from workflow_common import unique
 from support.native_probe_transport import NativeProbe
+
+
+def _member_match(aliases: list[str], request_lc: str, *, named_group: bool = False) -> bool:
+    # Generic roles identify a member only inside its group or as a standalone selector.
+    selector = request_lc.strip()
+    return any(
+        request_name_matches(alias, request_lc, allow_generic=named_group or selector == alias.strip().lower())
+        for alias in aliases
+    )
 
 
 def add_workspace_group_candidates(
@@ -49,7 +59,7 @@ def add_workspace_group_candidates(
                 continue
             aliases = member_aliases(member, root)
             specific_aliases = [a for a in aliases if a.strip().lower() not in group_alias_set]
-            member_matched = matches_request(specific_aliases, request_lc)
+            member_matched = _member_match(specific_aliases, request_lc, named_group=group_matched)
             if not group_matched and not member_matched:
                 continue
 
@@ -211,7 +221,7 @@ def _select_workspace_group(
     for group in workspace_groups(registry):
         if matches_request(group_aliases(group), request_lc):
             return group, "group_alias"
-        if any(matches_request(member_aliases(member, member_path(member)), request_lc) for member in group_members(group)):
+        if any(_member_match(member_aliases(member, member_path(member)), request_lc) for member in group_members(group)):
             return group, "member_alias"
         if selected_path and any(_member_resolves_to(member, selected_path) for member in group_members(group)):
             return group, "selected_member"

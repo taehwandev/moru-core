@@ -80,7 +80,10 @@ def _discover_projects(
         if not root or not isinstance(entry, dict):
             continue
         aliases = [alias for alias in entry.get("aliases", []) if isinstance(alias, str)]
-        matched_aliases = [alias for alias in aliases if request_name_matches(alias, request_lc, allow_generic=True)]
+        matched_aliases = any(
+            request_name_matches(alias, request_lc, allow_generic=alias.strip().lower() == request_lc.strip())
+            for alias in aliases
+        )
         if matched_aliases or request_name_matches(root.name, request_lc):
             build_and_add_candidate(candidates, root, 120, "registry alias or project name matched request",
                                     "registry", aliases=aliases)

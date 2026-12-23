@@ -322,6 +322,56 @@ class AgentProjectDiscoveryTests(unittest.TestCase):
             self.assertEqual([str(app.resolve()), str(web.resolve())], manifest["workspace_scope"]["primary_candidates"])
             self.assertIn("workspace_scope:", format_entry_text(manifest))
 
+    def test_registered_generic_alias_requires_standalone_selector(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            local, remote = base / "current", base / "sample"
+            for root in (local, remote):
+                root.mkdir()
+                (root / "AGENTS.md").touch()
+            registry = base / "projects.json"
+            registry.write_text(json.dumps({"projects": [
+                {"root": str(remote), "aliases": ["app", "web", "publisher"]},
+            ]}))
+            for request, expected in (("fix this app", local), ("web 수정", local),
+                                      (" APP ", remote), ("fix publisher", remote)):
+                with self.subTest(request=request):
+                    result = discover_projects(request, local, registry_path=registry,
+                                               include_default_search_roots=False)
+                    self.assertEqual(expected.resolve(), result.selected.path)
+
+    def test_generic_member_role_cannot_redirect_an_unrelated_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            local, remote, other = (base / name for name in ("local", "sample-app", "second-app"))
+            for root in (local, remote, other):
+                root.mkdir()
+                (root / "AGENTS.md").touch()
+            registry = base / "projects.json"
+            registry.write_text(json.dumps({"workspace_groups": [
+                {"name": "suite", "members": [{"role": "app", "root": str(remote),
+                                               "aliases": ["desktop", "browser"]}]},
+                {"name": "second", "members": [{"role": "app", "root": str(other)}]},
+            ]}))
+
+            def manifest(request, cwd=local):
+                return build_entry_manifest(request, cwd, runtime="codex", registry_path=registry,
+                                            include_default_search_roots=False)
+
+            for request in ("fix this app", "desktop 수정"):
+                with self.subTest(request=request):
+                    entry = manifest(request)
+                    self.assertEqual(str(local.resolve()), entry["selected_project"]["path"])
+                    self.assertIsNone(entry["workspace_scope"]["workspace_group"])
+                    self.assertEqual("not_found", manifest(request, base)["status"])
+            for request, target, group in (("  DESKTOP  ", remote, "suite"),
+                                           ("fix browser", remote, "suite"),
+                                           ("second app 수정", other, "second")):
+                with self.subTest(request=request):
+                    entry = manifest(request)
+                    self.assertEqual(str(target.resolve()), entry["selected_project"]["path"])
+                    self.assertEqual(group, entry["workspace_scope"]["workspace_group"])
+
     def test_workspace_group_member_alias_selects_primary_with_checkpoint_guidance(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
