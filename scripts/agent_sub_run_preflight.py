@@ -48,6 +48,10 @@ _INHERITED_ENV_KEYS = (
 )
 
 
+class StartTimeout(RuntimeError):
+    """Temporary launcher failure, distinct from an admission refusal."""
+
+
 def _safe_intent(req_id: str, explicit: str | None = None) -> str:
     slug = _SLUG_BAD_RE.sub("-", (explicit or f"hq-{req_id}").strip().lower()).strip("-")[:48]
     return slug if len(slug) >= 3 else "hq-sub-run"
@@ -271,7 +275,7 @@ def prepare_sub_run_preflight(
         output = exc.stderr if isinstance(exc.stderr, str) and exc.stderr.strip() else exc.stdout
         detail = output.strip()[:200] if isinstance(output, str) else ""
         suffix = f": {detail}" if detail else ""
-        raise RuntimeError(f"Moru sub-run start timed out after {start_timeout:g}s{suffix}") from exc
+        raise StartTimeout(f"MORU_START_TIMEOUT retryable=true Moru sub-run start timed out after {start_timeout:g}s{suffix}") from exc
     if done.returncode != 0:
         raise RuntimeError(f"Moru sub-run start failed (exit {done.returncode}): {(done.stderr or done.stdout or 'unknown').strip()[:400]}")
 
@@ -373,6 +377,9 @@ def main(argv: list[str] | None = None) -> int:
             allow_raw_agents=args.allow_raw_agents,
             raw_agents_ttl_seconds=args.raw_agents_ttl_seconds,
         )
+    except StartTimeout as error:
+        print(str(error), file=sys.stderr)
+        return os.EX_TEMPFAIL
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub-run preflight failed: {error}", file=sys.stderr)
         return 1

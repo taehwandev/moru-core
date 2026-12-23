@@ -521,6 +521,8 @@ class SubRunPreflightTests(unittest.TestCase):
                     session_id="sub-sess-timeout-1",
                     base_env={k: v for k, v in os.environ.items() if k != "MORU_SUB_RUN_START_TIMEOUT_SECONDS"},
                 )
+            self.assertIsInstance(ctx.exception, preflight.StartTimeout)
+            self.assertIn("MORU_START_TIMEOUT retryable=true", str(ctx.exception))
             self.assertEqual([180.0], seen_timeouts)
             self.assertIn("timed out after 180s", str(ctx.exception))
             self.assertIn("vibeguard still scanning", str(ctx.exception))
