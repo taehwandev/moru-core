@@ -8,6 +8,27 @@ from test_agent_hook_summary import agent_hook as hook
 
 
 class NoticeBudgetTests(unittest.TestCase):
+    def test_start_brief_preserves_current_obligations_on_refresh(self):
+        required = [
+            "Route: bugfix gates=['tests', 'review hook']",
+            "VibeGuard overall: Needs review", "Permission evidence: current approval only",
+            "Required knowledge (1 required docs)", "  common/skills/testing/SKILL.md",
+            "Required hooks: ['start', 'review', 'finish']", "  tests: check, result",
+            "Review shape: --allow-vibeguard-review", "Push audit reuse: strict",
+            "run id: active", "evidence: current", "Warning: shared rules changed",
+        ]
+        lines = required + ["Global lessons: counts", "Recurring block: old",
+                            "Work continuity: instructions", "Closeout reuse: instructions",
+                            "copyable checkpoint command:\nlong command"]
+        first = hook.start_brief(lines, repeated=False)
+        repeat = hook.start_brief(lines, repeated=True)
+        for output in (first, repeat):
+            self.assertTrue(set(required).issubset(output))
+            self.assertNotIn("long command", "\n".join(output))
+            self.assertNotIn("Global lessons: counts", output)
+        self.assertLess(len("\n".join(repeat)), len("\n".join(first)))
+        self.assertIn("Same run", repeat[0])
+
     COMMON = ['common/skills/agent-operating-skill/SKILL.md',
               'workflows/skills/review-and-commit/SKILL.md']
     NEW_CARD = 'workflows/skills/new-task/SKILL.md'
