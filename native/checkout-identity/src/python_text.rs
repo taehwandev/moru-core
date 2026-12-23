@@ -165,6 +165,10 @@ impl PythonText {
             Self::contains(WORD, character)
         }
     }
+    pub(crate) fn identifier_char(character: char, first: bool) -> bool {
+        Self::contains(if first { IDENT_START } else { IDENT_CONTINUE }, character)
+    }
+
     pub(crate) fn printable(character: char) -> bool {
         Self::contains(PRINTABLE, character)
     }

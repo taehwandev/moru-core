@@ -289,6 +289,8 @@ class AgentNextVerificationTests(unittest.TestCase):
                             selectors=["t0"], passed_ids=["t0.case"], passed_selectors=[],
                             pending=False, inputs_sha256="x", pattern="t0")
             start = dict(terminal, successful=False, pending=True, failed_ids=[], ids_complete=False)
+            # Pending starts carry pairing metadata, never successful test witnesses.
+            sent_start = {k: v for k, v in start.items() if k not in ("passed_ids", "passed_selectors")}
             reader.return_value.history.return_value = [terminal, start]
             for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[]),
                              dict(advice, suggested_commands=[command, "keep"])):
@@ -300,7 +302,8 @@ class AgentNextVerificationTests(unittest.TestCase):
                 self.assertEqual(["keep", command], state["suggested_commands"])
                 self.assertEqual(1, probe.call_count)
                 self.assertEqual("verification-receipt-selection", probe.call_args.args[1])
-                self.assertEqual([terminal, start], probe.call_args.args[2]["facts"])
+                self.assertEqual([terminal, sent_start], probe.call_args.args[2]["facts"])
+                self.assertEqual(["t0.case"], start["passed_ids"])
                 self.assertEqual("local tool", probe.call_args.args[2]["batch"]["advice"]["launcher"])
 
             from agent_verification_receipts import covered_execution_plan

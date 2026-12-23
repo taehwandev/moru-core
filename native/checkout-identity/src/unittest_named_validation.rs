@@ -105,7 +105,8 @@ fn named_unicode_selectors_still_require_one_plain_source() {
     };
     let name = "test_검증.사례.test_한글2";
     assert_eq!(check(name), Some(json!({"valid":true})));
-    for invalid in ["test_검증.1사례", "test_검증.é", "test_검증..한글"] {
+    assert_eq!(check("test_검증.é"), Some(json!({"valid":true})));
+    for invalid in ["test_검증.1사례", "test_검증.\u{301}a", "test_검증..한글"] {
         assert!(check(invalid).is_none());
     }
     fs::write(dir.join("test_검증.pyc"), "").unwrap();

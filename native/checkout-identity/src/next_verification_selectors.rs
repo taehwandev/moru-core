@@ -1,6 +1,7 @@
-//! owner: VerificationSelectors; allowed imports: std metadata/path;
+//! owner: VerificationSelectors; allowed imports: std metadata/path, PythonText;
 //! forbidden imports: git, writes, subprocess; callers/tests: Verification, NextAdvice, NextProcess;
 //! verification: directory-relative selector eligibility and POSIX quoting parity.
+use crate::python_text::PythonText;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
@@ -43,13 +44,9 @@ impl VerificationSelectors {
             match ch {
                 'a'..='z' | 'A'..='Z' | '_' => {}
                 '0'..='9' if offset != 0 => {}
-                // Stable identifier letters, including decomposed Hangul on macOS.
-                '\u{1100}'..='\u{11ff}'
-                | '\u{3041}'..='\u{3096}'
-                | '\u{30a1}'..='\u{30fa}'
-                | '\u{4e00}'..='\u{9fa5}'
-                | '\u{ac00}'..='\u{d7a3}' => {}
                 c if c.is_ascii() => return Some(false),
+                c if PythonText::identifier_char(c, offset == 0) => {}
+                // A different runtime Unicode version can know more characters.
                 _ => known = false,
             }
         }
@@ -148,13 +145,22 @@ impl VerificationSelectors {
 #[test]
 fn supported_letters_do_not_admit_unknown_characters_or_ascii_punctuation() {
     let check = VerificationSelectors::supported_identifier;
-    for name in ["검증", "한", "test_漢字", "かなカナ2"] {
+    for name in [
+        "검증",
+        "한",
+        "test_漢字",
+        "かなカナ2",
+        "é",
+        "a\u{0301}",
+        "س٢",
+        "Δοκιμή",
+    ] {
         assert_eq!(check(name), Some(true));
     }
     for name in ["", "0한글", "test_한글-bad", "é!"] {
         assert_eq!(check(name), Some(false));
     }
-    for name in ["é", "한🙂", "test_・", "a\u{0301}"] {
+    for name in ["한🙂", "٢start", "\u{0301}a", "test_²"] {
         assert_eq!(check(name), None);
     }
 }

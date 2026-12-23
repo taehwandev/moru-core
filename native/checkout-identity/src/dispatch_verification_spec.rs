@@ -57,7 +57,13 @@ mod tests {
 
     #[test]
     fn unicode_selectors_keep_order_duplicates_and_character_limit() {
-        let names = json!(["검증.방법2", "測試.テスト", "검증.방법2", "한".repeat(240)]);
+        let names = json!([
+            "검증.방법2",
+            "測試.テスト",
+            "검증.방법2",
+            "café.검증",
+            "한".repeat(240)
+        ]);
         let input = json!({"declaration":{"required":false, "selectors":names}});
         assert_eq!(
             spec(&input),
@@ -74,6 +80,6 @@ mod tests {
                 Some(json!({"required":true,"spec":{"invalid":true}}))
             );
         }
-        assert!(spec(&json!({"declaration":{"selectors":["café.검증"]}})).is_none());
+        assert!(spec(&json!({"declaration":{"selectors":["\u{301}a.검증"]}})).is_none());
     }
 }

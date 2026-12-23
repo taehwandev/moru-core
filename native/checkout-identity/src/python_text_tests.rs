@@ -14,6 +14,8 @@ fn every_unicode_scalar_matches_builder_python() {
             u8::from(PythonText::decimal(character)),
             u8::from(PythonText::whitespace(character)),
             u8::from(PythonText::word(character)),
+            u8::from(PythonText::identifier_char(character, true)),
+            u8::from(PythonText::identifier_char(character, false)),
             PythonText::decimal_value(character).unwrap_or(255),
         ]);
         lower.clear();

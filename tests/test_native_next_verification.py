@@ -133,6 +133,15 @@ class NativeNextVerificationTests(unittest.TestCase):
         actual = self.parity(self.fake_git("?? tests/검증/test_漢字かな.py\n".encode()))
         self.assertEqual(["검증.test_漢字かな"], actual["test_selectors"])
 
+    def test_combining_letters_and_non_ascii_digits_in_selectors(self):
+        (self.project / "tests").mkdir()
+        names = ["test_Δοκιμή", "test_e\u0301", "test_س٢"]
+        for name in names:
+            (self.project / "tests" / (name + ".py")).touch()
+        lines = "".join(f"?? tests/{name}.py\n" for name in names)
+        actual = self.parity(self.fake_git(lines.encode()))
+        self.assertCountEqual(names, actual["test_selectors"])
+
     def test_mixed_unicode_selector_with_ascii_punctuation_is_rejected(self):
         tests = self.project / "tests"
         tests.mkdir()

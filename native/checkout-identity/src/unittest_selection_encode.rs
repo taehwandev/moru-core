@@ -202,7 +202,11 @@ mod tests {
             r#"@selectors:["ns.test_case.\uc0ac\ub840.test_\ud55c\uae00","ns.test_case"]"#
         );
         assert!(req(json!(["ns.test_case.2한글"]))["error"].is_string());
-        for uncertain in ["ns.test_case.é".to_owned(), "한".repeat(81)] {
+        assert_eq!(
+            req(json!(["ns.test_case.é", "ns.test_case.e\u{301}"]))["encoded"],
+            r#"@selectors:["ns.test_case.\u00e9","ns.test_case.e\u0301"]"#
+        );
+        for uncertain in ["ns.test_case.\u{301}e".to_owned(), "한".repeat(81)] {
             assert!(encode(&json!({
                 "directory": dir, "names": [uncertain],
                 "source_suffixes": [".py"], "other_suffixes": [".pyc"]

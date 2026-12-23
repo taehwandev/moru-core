@@ -41,6 +41,12 @@ on Python. Source, state and lock-path symlink guards are unchanged. Existing re
 filename strings is preserved, not reinterpreted. This does not change the
 separate pretool classifier's quoted file-operand contract.
 
+Named test selectors use the builder's Python identifier tables. First and
+subsequent characters have distinct rules. The original spelling is retained
+for file lookups and output. Unsupported non-ASCII characters defer to Python.
+This does not change repair command eligibility, source shadowing checks or
+the limits on selector counts and lengths.
+
 ## Test language and acceptance
 
 Rust unit tests own CLI admission, exact JSON/Markdown formatting and the pure

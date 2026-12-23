@@ -201,20 +201,23 @@ def emit_python_text(output):
     """Bind text semantics to the artifact builder's Unicode database.
 
     Digest order per valid scalar: repr UTF-8, LF, then four raw boolean
-    bytes in printable/decimal/whitespace/regex-word order, then decimal value or 255.
+    bytes in printable/decimal/whitespace/regex-word order, two identifier
+    flags for the first and subsequent positions, then decimal value or 255.
     Append the scalar's lowercase UTF-8 and LF. Surrogates are excluded.
     """
-    ranges = [[], [], [], []]
+    names = ("PRINTABLE", "DECIMAL", "WHITESPACE", "WORD", "IDENT_START", "IDENT_CONTINUE")
+    ranges = [[] for _ in names]
     lowercase = []
-    starts = [None, None, None, None]
+    starts = [None] * len(names)
     word = re.compile(r"\w")
     digest = hashlib.sha256()
     for codepoint in range(0x110000):
         scalar = not 0xD800 <= codepoint <= 0xDFFF
         text = chr(codepoint)
         flags = (
-            (text.isprintable(), text.isdecimal(), text.isspace(), bool(word.fullmatch(text)))
-            if scalar else (False, False, False, False)
+            (text.isprintable(), text.isdecimal(), text.isspace(), bool(word.fullmatch(text)),
+             text.isidentifier(), ("_" + text).isidentifier())
+            if scalar else (False,) * len(names)
         )
         for index, enabled in enumerate(flags):
             if enabled and starts[index] is None:
@@ -244,7 +247,7 @@ def emit_python_text(output):
         f"const UNICODE_VERSION: &str = {json.dumps(unicodedata.unidata_version)};",
         f"#[cfg(test)] const SCALAR_GOLDEN_SHA256: &str = {json.dumps(digest.hexdigest())};",
     ]
-    for name, entries in zip(("PRINTABLE", "DECIMAL", "WHITESPACE", "WORD"), ranges):
+    for name, entries in zip(names, ranges):
         rows.append(f"const {name}: &[(u32, u32)] = &[")
         rows.extend(f"    (0x{start:x}, 0x{end:x})," for start, end in entries)
         rows.append("];")
