@@ -23,6 +23,17 @@ def _completed(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess[
 
 
 class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
+    def test_reference_splitlines_and_python_whitespace(self):
+        cases = [
+            (scope.enumerate_worktrees, "worktree /root\r\nworktree /한글\x1f\u2028worktree /a\x1cworktree /a",
+             ["/a", "/한글"]),
+            (scope.enumerate_merged_branches, "* main\v+ active\u2029\x1ftopic\x1f\r\nother", ["other", "topic"]),
+        ]
+        for reader, stdout, expected in cases:
+            with patch.object(scope.subprocess, "run", return_value=_completed(stdout)), \
+                    patch.object(NativeProbe, "request", return_value=None):
+                self.assertEqual(reader(Path("/repo")), expected)
+
     def test_enumerate_worktrees_uses_prepared_porcelain_dto_and_falls_back(self) -> None:
         porcelain = (
             "worktree /repo/primary\n"

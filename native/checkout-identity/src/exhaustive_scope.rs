@@ -1,8 +1,9 @@
 //! owner: pure exhaustive-scope worktree porcelain parsing, merged-branch projection, and pending manifest batch selection.
-//! allowed imports: serde_json and std::collections::BTreeSet.
+//! allowed imports: PythonText, serde_json and std::collections::BTreeSet.
 //! forbidden imports: filesystem, git/process execution, network, protected-branch or cleanup policy, and manifest persistence.
 //! callers/tests: scripts/agent_exhaustive_scope.py and tests/test_exhaustive_scope_native_callers.py.
 //! verification: bounded DTO guards, Python-parity line/whitespace rules, deterministic ordering, and unit tests.
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -25,13 +26,13 @@ fn worktrees(payload: &Value) -> Option<Value> {
     let stdout = bounded_stdout(payload)?;
     let mut line_count = 0usize;
     let mut paths = Vec::new();
-    for line in stdout.lines() {
+    for line in PythonText::splitlines(stdout) {
         line_count += 1;
         if line_count > MAX_LINES {
             return None;
         }
         if let Some(rest) = line.strip_prefix("worktree ") {
-            paths.push(rest.trim());
+            paths.push(rest.trim_matches(PythonText::whitespace));
         }
     }
     if paths.len() <= 1 {
@@ -45,12 +46,12 @@ fn merged_branches(payload: &Value) -> Option<Value> {
     let stdout = bounded_stdout(payload)?;
     let mut line_count = 0usize;
     let mut branches = BTreeSet::new();
-    for raw in stdout.lines() {
+    for raw in PythonText::splitlines(stdout) {
         line_count += 1;
         if line_count > MAX_LINES {
             return None;
         }
-        let line = raw.trim();
+        let line = raw.trim_matches(PythonText::whitespace);
         if line.is_empty() || line.starts_with('*') || line.starts_with('+') {
             continue;
         }
@@ -93,26 +94,7 @@ fn bounded_stdout(payload: &Value) -> Option<&str> {
         return None;
     }
     let stdout = map.get("stdout")?.as_str()?;
-    if stdout.len() > MAX_STDOUT_BYTES || !has_python_parity_lines(stdout) {
-        return None;
-    }
-    Some(stdout)
-}
-
-fn has_python_parity_lines(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    for (index, &byte) in bytes.iter().enumerate() {
-        if byte == b'\r' && bytes.get(index + 1) != Some(&b'\n') {
-            return false;
-        }
-    }
-    !text.chars().any(|ch| {
-        matches!(
-            ch,
-            '\u{000b}' | '\u{000c}' | '\u{001c}'
-                ..='\u{001f}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-        )
-    })
+    (stdout.len() <= MAX_STDOUT_BYTES).then_some(stdout)
 }
 
 #[cfg(test)]
@@ -150,7 +132,7 @@ mod tests {
                 "exhaustive-worktree-porcelain",
                 &json!({ "stdout": "worktree /a\rworktree /b" })
             ),
-            None
+            Some(json!({"worktrees":["/b"]}))
         );
         assert_eq!(
             decide(
@@ -182,8 +164,31 @@ mod tests {
                 "exhaustive-merged-branches",
                 &json!({ "stdout": "  a\u{0085}  b" })
             ),
-            None
+            Some(json!({"branches":["a","b"]}))
         );
+    }
+
+    #[test]
+    fn unicode_separators_preserve_primary_and_active_exclusions() {
+        assert_eq!(
+            decide(
+                "exhaustive-worktree-porcelain",
+                &json!({"stdout":
+                "worktree /root\r\nworktree /한글\u{1f}\u{2028}worktree /a\u{1c}worktree /a"})
+            ),
+            Some(json!({"worktrees":["/a","/한글"]}))
+        );
+        assert_eq!(
+            decide(
+                "exhaustive-merged-branches",
+                &json!({"stdout":
+                "* main\u{b}+ active\u{2029}\u{1f}topic\u{1f}\r\nother"})
+            ),
+            Some(json!({"branches":["other","topic"]}))
+        );
+        let full = "a\u{85}".repeat(super::MAX_LINES);
+        assert!(decide("exhaustive-merged-branches", &json!({"stdout":full})).is_some());
+        assert!(decide("exhaustive-merged-branches", &json!({"stdout":full + "b"})).is_none());
     }
 
     #[test]
