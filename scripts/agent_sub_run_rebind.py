@@ -60,13 +60,14 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def write_binding_marker(evidence: Path, *, placeholder: str, work_dir: Path, runtime: str,
-                         rebind: bool = True) -> Path:
+                         rebind: bool = True, approved_path: str | None = None) -> Path:
     """Record (preflight helper side) the sub-run binding; ``rebind`` allows one rebind from ``placeholder``."""
 
     marker = evidence.parent / BINDING_NAME
     marker.write_text(json.dumps({
         "schema": 1, "placeholderSessionId": placeholder, "workDir": str(work_dir.resolve()), "runtime": runtime,
         "rebind": bool(rebind),
+        **({"approvedPath": approved_path, "coreRunId": evidence.parent.name} if approved_path else {}),
     }), encoding="utf-8")
     return marker
 

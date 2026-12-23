@@ -224,6 +224,7 @@ def prepare_sub_run_preflight(
     base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
     allow_raw_agents: bool = False, raw_agents_ttl_seconds: int | None = None,
     start_timeout_seconds: float | None = None,
+    approved_path: str | None = None,
 ) -> dict[str, Any]:
     """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
 
@@ -243,6 +244,8 @@ def prepare_sub_run_preflight(
     if not hook_script.is_file():
         raise ValueError(f"agent-hook.py not found under rules root: {resolved_rules}")
     route_cmd, req_eff, app_eff = _resolve_effects(isolation, requested_effect, approved_effect, command)
+    from agent_cleanup_path import validate_path
+    validate_path(approved_path, app_eff, route_cmd, isolation)
     bound_session_id = session_id.strip() if session_id else str(uuid.uuid4())
     if not _ID_RE.fullmatch(bound_session_id):
         raise ValueError("invalid session_id")
@@ -295,7 +298,7 @@ def prepare_sub_run_preflight(
     from agent_sub_run_rebind import write_binding_marker
 
     write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
-                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session))
+                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session), approved_path=approved_path)
     grant_info: dict[str, Any] | None = None
     if allow_raw_agents:
         if not hq_run_id:
@@ -332,6 +335,8 @@ def prepare_sub_run_preflight(
         "requestedEffect": req_eff, "approvedEffect": app_eff,
         "env": worker_env,
     }
+    if approved_path:
+        handoff["approvedPath"] = approved_path
     if grant_info:
         handoff["allowRawAgents"] = True
         handoff["rawAgentsGrantPath"] = grant_info["grantPath"]
@@ -354,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         ("--isolation", {"choices": ISOLATIONS, "default": "worktree"}),
         ("--req-id", {}), ("--hq-run-id", {}), ("--session-id", {}),
         ("--requested-effect", {"choices": EFFECTS}), ("--approved-effect", {"choices": EFFECTS}),
+        ("--approved-path", {}),
         ("--command", {}), ("--intent", {}), ("--target-summary", {}),
         ("--brief-file", {"required": True, "help": "brief file, or - for stdin"}),
         ("--rebind-to-runtime-session", {"action": "store_true",
@@ -372,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
             rules=args.rules, runtime=args.runtime, prompt=prompt, isolation=args.isolation,
             req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
             requested_effect=args.requested_effect, approved_effect=args.approved_effect,
+            approved_path=args.approved_path,
             command=args.command, intent=args.intent, target_summary=args.target_summary,
             rebind_to_runtime_session=args.rebind_to_runtime_session,
             allow_raw_agents=args.allow_raw_agents,

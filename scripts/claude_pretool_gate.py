@@ -933,6 +933,8 @@ def deny_reason(
             "For HTTP reads use curl -q with GET/HEAD and stdout. For an already "
             "approved write, reuse the user's exact scope in writable workflow entry."
         )
+        if cwd_roots and root not in cwd_roots:
+            cause += "\nFor sibling cleanup, request destructive approval with --approved-path and use one literal rm -r -- PATH.\n"
     cause = f"{cause}{governed_because(root, cwd_roots)}"
     return (
         f"Moru Core: run the workflow start hook before {action}. {cause} "
@@ -3363,6 +3365,11 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
     if not isinstance(command, str) or _BROKEN_INSTALL:
         return None
     tokens = scope.tokens
+    if tokens[:1] == ["rm"] and scope.syntax_is_simple:
+        from agent_cleanup_path import approved_removal
+        if approved_removal(cwd, str(payload.get("session_id") or ""), command, tokens,
+                            session_evidence, evidence_is_fresh):
+            return _approve("Verified exact destructive cleanup in a sibling worktree.")
     if tokens:
         if not (("worktree" in tokens and "remove" in tokens)
                 or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
