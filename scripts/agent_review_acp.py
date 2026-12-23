@@ -63,19 +63,7 @@ def _validate_initialize(initial, resume_session):
 
 
 def _validate_session_new(result, client, checkpoint):
-    reply = _native_acp_setup({'mode': 'session-new', 'result': result})
-    if type(reply) is dict:
-        if set(reply) == {'ok', 'session_id'} and reply['ok'] is True and isinstance(reply['session_id'], str) and reply['session_id']:
-            client.session = reply['session_id']
-            if checkpoint:
-                checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
-            return
-        if reply.get('ok') is False and reply.get('error') in _ACP_SETUP_ERRORS:
-            if isinstance(reply.get('session_id'), str) and reply['session_id']:
-                client.session = reply['session_id']
-                if checkpoint:
-                    checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
-            raise ValueError(reply['error'])
+    # Bind the original session before checking its modes, even on rejection.
     client.session = result.get('sessionId')
     if not isinstance(client.session, str) or not client.session:
         raise ValueError('missing_session')
@@ -83,6 +71,14 @@ def _validate_session_new(result, client, checkpoint):
         checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
     modes = result.get('modes', {})
     available = modes.get('availableModes') if isinstance(modes, dict) else None
+    if isinstance(available, list) and 0 < len(available) <= 256:
+        ids = [m.get('id') if isinstance(m, dict) else None for m in available]
+        if all(type(mode) is str and len(mode) <= 128 for mode in ids):
+            reply = _native_acp_setup({'mode': 'session-new-plan', 'ids': ids})
+            if type(reply) is dict and set(reply) == {'plan_index'}:
+                index = reply['plan_index']
+                if type(index) is int and 0 <= index < len(ids) and ids[index] == 'plan':
+                    return
     if not isinstance(available, list) or not any(
         isinstance(m, dict) and m.get('id') == 'plan'
         for m in available

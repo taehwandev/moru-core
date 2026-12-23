@@ -143,6 +143,47 @@ class ReviewInputsBatch2NativeTests(unittest.TestCase):
                     with journal_mod.ReviewJournal(output, root, "prompt", exe):
                         pass
 
+    def test_acp_plan_probe_only_receives_mode_ids_and_keeps_source_session(self) -> None:
+        result = {"sessionId": "source", "modes": {"availableModes": [
+            {"id": "default", "description": "private"}, {"id": "plan"},
+        ]}}
+        for reply in ({"plan_index": 1}, None, {"plan_index": 0}, {"plan_index": None},
+                      {"ok": True, "session_id": "foreign"},
+                      {"ok": False, "error": "read_only_mode_unavailable", "session_id": "foreign"}):
+            checkpoints = []
+            client = SimpleNamespace(session="")
+            with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply) as probe:
+                acp._validate_session_new(result, client, checkpoints.append)
+                probe.assert_called_once_with("--completion-probe", "review-acp-setup-validate", {
+                    "mode": "session-new-plan", "ids": ["default", "plan"],
+                })
+                self.assertEqual(client.session, "source")
+                self.assertEqual(checkpoints, [{"session_id": "source", "phase": "prepared", "status": "running"}])
+
+    def test_acp_probe_cannot_supply_missing_plan_or_session(self) -> None:
+        result = {"sessionId": "source", "modes": {"availableModes": [{"id": "default"}]}}
+        for reply in ({"plan_index": 0}, {"plan_index": True}, {"plan_index": -1}, {"plan_index": 1},
+                      {"ok": True, "session_id": "foreign"}, None):
+            checkpoints = []
+            client = SimpleNamespace(session="")
+            with self.subTest(reply=reply), patch.object(acp, "_native_acp_setup", return_value=reply):
+                with self.assertRaisesRegex(ValueError, "read_only_mode_unavailable"):
+                    acp._validate_session_new(result, client, checkpoints.append)
+                self.assertEqual(client.session, "source")
+                self.assertEqual(checkpoints, [{"session_id": "source", "phase": "prepared", "status": "running"}])
+        with patch.object(acp, "_native_acp_setup") as probe:
+            with self.assertRaisesRegex(ValueError, "missing_session"):
+                acp._validate_session_new({"modes": result["modes"]}, SimpleNamespace(), None)
+            probe.assert_not_called()
+
+    def test_acp_unbounded_or_malformed_modes_use_python(self) -> None:
+        for extra in ([None], [{"id": "한" * 129}], [{"id": "default"}] * 256):
+            result = {"sessionId": "source", "modes": {"availableModes": [*extra, {"id": "plan"}]}}
+            with patch.object(acp, "_native_acp_setup") as probe:
+                acp._validate_session_new(result, SimpleNamespace(), None)
+                probe.assert_not_called()
+
     def test_acp_native_setup_and_turn_verdict(self) -> None:
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={"ok": False, "error": "unsupported_protocol"}

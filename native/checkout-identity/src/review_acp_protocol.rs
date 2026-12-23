@@ -45,6 +45,23 @@ fn validate_setup(payload: &Value) -> Option<Value> {
             }
             Some(json!({"ok": true}))
         }
+        "session-new-plan" if map.len() == 2 => {
+            let ids = map.get("ids")?.as_array()?;
+            if !(1..=256).contains(&ids.len()) {
+                return None;
+            }
+            let mut plan = None;
+            for (index, id) in ids.iter().enumerate() {
+                let id = id.as_str()?;
+                if id.chars().count() > 128 {
+                    return None;
+                }
+                if id == "plan" && plan.is_none() {
+                    plan = Some(index);
+                }
+            }
+            Some(json!({"plan_index": plan}))
+        }
         "session-new" => {
             if map.len() != 2 {
                 return None;
@@ -141,6 +158,24 @@ fn turn_verdict(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_selection_checks_all_ids_without_session_data() {
+        let select = |ids: Value| {
+            evaluate(
+                "review-acp-setup-validate",
+                &json!({"mode": "session-new-plan", "ids": ids}),
+            )
+        };
+        assert_eq!(
+            select(json!(["default", "plan", "plan"])),
+            Some(json!({"plan_index": 1}))
+        );
+        assert_eq!(select(json!(["Plan"])), Some(json!({"plan_index": null})));
+        assert_eq!(select(json!(["plan", false])), None);
+        assert_eq!(select(json!(["한".repeat(129)])), None);
+        assert_eq!(select(json!(vec!["plan"; 257])), None);
+    }
 
     #[test]
     fn validates_setup_and_decides_turn_verdicts() {
