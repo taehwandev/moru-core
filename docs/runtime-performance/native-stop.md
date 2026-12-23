@@ -23,6 +23,11 @@ Any queued message/lease, armed task, turn budget, missing or busy lock, source 
 unknown state or uncertain path replays raw input once to Python. Even a disabled
 Stop gate must acknowledge shown messages; mailbox eligibility is checked first.
 
+Claude mailbox and Stop callbacks with a desktop session and a possible HQ owner
+defer to Python even when no message is waiting. A rejection can set a leader
+deadline, and an observed successful turn can clear it. A missing transcript
+alone cannot clear a live deadline for that leader.
+
 The exact registry must be absent or contain only terminal `completed`,
 `cancelled` or `failed` rows. Any other row, even for another session or an older
 claim, conservatively selects Python. A cheap preliminary history check only

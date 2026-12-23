@@ -15,6 +15,19 @@ pub(crate) struct Mailboxes {
 }
 
 impl Mailboxes {
+    // Empty queues do not rule out quota transitions. Python verifies ownership.
+    pub(crate) fn no_leader_quota_change(cwd: &Path, runtime: &str) -> Option<()> {
+        if runtime == "claude" && env::var_os("MORU_SESSION_ID").is_some_and(|v| !v.is_empty()) {
+            for parent in cwd.ancestors() {
+                match fs::symlink_metadata(parent.join(".moru/hq/owner.json")) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(())
+    }
+
     // The Python bridge reads HOME, independently of MORU_STATE_HOME.
     // A different registry or any configured group requires sibling lookup.
     pub(crate) fn no_workspace_groups() -> Option<()> {

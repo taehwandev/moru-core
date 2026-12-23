@@ -140,6 +140,29 @@ class NativeStopTests(unittest.TestCase):
             evidence.write_text(json.dumps({"runtime_session": {"runtime": runtime, "session_id": "synthetic-stop"}}))
             self.fallback(runtime)
 
+    def test_empty_mailbox_still_observes_claude_leader_quota(self):
+        import time
+        from native_mailbox_support import invoke as mailbox
+        hq = self.project / ".moru/hq"
+        hq.mkdir(parents=True, exist_ok=True)
+        owner = {"schema": 1, "kind": "leader", "state": "running",
+                 "sessionId": "desktop", "runtime": "claude"}
+        (hq / "owner.json").write_text(json.dumps(owner))
+        marker = hq / "leader-limit.json"
+        child = self.project / "child"
+        child.mkdir()
+        reset = int(time.time()) + 3600
+        payload = {"cwd": str(child), "session_id": "synthetic-stop", "error": "rate_limit",
+                   "quotaLimits": {"resetsAt": reset}, "hook_event_name": "StopFailure"}
+        env = {"MORU_SESSION_ID": "desktop", "payload": payload}
+        self.assertEqual(127, self.hook(PATH=str(self.bin), **env).returncode)
+        self.assertFalse(marker.exists())
+        self.assertEqual(0, self.hook(**env).returncode)
+        self.assertEqual(reset * 1000, json.loads(marker.read_text())["resumeAt"])
+        marker.unlink()
+        self.assertEqual(0, mailbox(self.launcher, self.base, self.project, action="ack", **env).returncode)
+        self.assertEqual(reset * 1000, json.loads(marker.read_text())["resumeAt"])
+
     def test_targeted_stop_checks_workspace_siblings(self):
         from native_mailbox_support import reference
         sibling = self.base / "sibling"

@@ -76,6 +76,7 @@ impl MailboxProcess {
         }
         let project = cwd.ancestors().find(|p| p.join(".git").exists())?;
         let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
+        Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let mailboxes = Mailboxes::quiet(project, runtime)?;
         if action == "deliver" {
             mailboxes.prompt_ready(&root, runtime, session)?;

@@ -57,6 +57,7 @@ impl StopProcess {
         } else {
             "codex"
         };
+        Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let mut mailbox = Mailboxes::quiet(project, runtime)?;
         let gate = if runtime == "claude" {
             "MORU_CLAUDE_STOP_GATE"

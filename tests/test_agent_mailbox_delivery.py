@@ -89,6 +89,76 @@ class SessionDeliveryTests(unittest.TestCase):
             self.assertEqual(0, self.store.status("claude")["pending"])
             self.assertEqual(0, json.loads((hq / "leader-limit.json").read_text())["resumeAt"])
 
+    def leader_payload(self):
+        hq = self.project / ".moru/hq"
+        hq.mkdir(parents=True)
+        (hq / "owner.json").write_text(json.dumps({
+            "schema": 1, "state": "running", "kind": "leader", "sessionId": "desktop", "runtime": "claude",
+        }))
+        env = patch.dict(os.environ, {"MORU_SESSION_ID": "desktop"})
+        env.start()
+        self.addCleanup(env.stop)
+        return {"session_id": "native", "cwd": str(self.project)}
+
+    def test_leader_rejection_survives_missing_transcript_without_sliding_reset(self):
+        from agent_leader_quota import rejected_until
+        payload = self.leader_payload()
+        marker = self.project / ".moru/hq/leader-limit.json"
+        now = int(self.now.timestamp())
+        reset = now + 3600
+        failure = dict(payload, hook_event_name="StopFailure", error="rate_limit",
+                       quotaLimits={"resetsAt": reset})
+        self.send("still pending")
+        self.assertEqual(reset, rejected_until(failure, "claude"))
+        with patch("time.time", return_value=now + 10):
+            with redirect_stdout(io.StringIO()) as out:
+                hook.deliver(payload, "claude")
+            self.assertEqual("", out.getvalue())
+            hook.acknowledge(dict(payload, hook_event_name="Stop"), "claude")
+            self.assertEqual(reset * 1000, json.loads(marker.read_text())["resumeAt"])
+            self.assertEqual(1, self.store.status("claude")["pending"])
+            self.assertEqual(0, rejected_until(dict(payload, agent_id="worker"), "claude"))
+            self.assertEqual(0, rejected_until(payload, "agy"))
+            with patch.dict(os.environ, {"MORU_SESSION_ID": "other"}):
+                self.assertEqual(0, rejected_until(payload, "claude"))
+        with patch("time.time", return_value=reset + 1):
+            with redirect_stdout(io.StringIO()) as out:
+                hook.deliver(dict(payload, hook_event_name="UserPromptSubmit"), "claude")
+            self.assertIn("still pending", out.getvalue())
+            hook.acknowledge(dict(payload, hook_event_name="Stop"), "claude")
+            self.assertEqual(0, self.store.status("claude")["pending"])
+
+    def test_undated_rejection_does_not_renew_on_every_read(self):
+        from agent_leader_quota import rejected_until
+        payload = self.leader_payload()
+        row = {"isApiErrorMessage": True, "error": "rate_limit"}
+        with patch("agent_leader_quota._last_assistant", return_value=row):
+            for now in (1000, 1200, 2000):
+                with patch("time.time", return_value=now):
+                    self.assertEqual(1900, rejected_until(payload, "claude"))
+            with patch("time.time", return_value=2000):
+                self.assertEqual(2900, rejected_until(dict(payload, error="rate_limit"), "claude"))
+
+    def test_claude_quota_orders_saved_and_provider_signals(self):
+        from agent_leader_quota import rejected_until
+        payload = dict(self.leader_payload(), hook_event_name="Stop")
+        reset = int(self.now.timestamp()) + 3600
+        direct = dict(payload, hook_event_name="StopFailure", error="rate_limit", quotaLimits={"resetsAt": reset})
+        old = {"timestamp": (self.now - timedelta(minutes=2)).isoformat()}
+        fresh = {"timestamp": (self.now + timedelta(minutes=2)).isoformat()}
+        self.assertEqual(reset, rejected_until(direct, "claude"))
+        rejected_until(direct, "agy")
+        for row in (old, dict(old, error="rate_limit", isApiErrorMessage=True, quotaLimits={"resetsAt": reset - 600})):
+            with patch("agent_leader_quota._last_assistant", return_value=row):
+                self.assertEqual(reset, rejected_until(payload, "claude"))
+        with patch("agent_leader_quota._last_assistant", return_value=fresh):
+            self.assertEqual(0, rejected_until(payload, "claude"))
+        with patch("time.time", return_value=reset + 1):
+            self.assertEqual(reset, rejected_until(direct, "claude"))
+            prompt = dict(payload, hook_event_name="UserPromptSubmit")
+            self.assertEqual(reset, rejected_until(prompt, "claude"))
+            self.assertEqual(0, rejected_until(prompt, "claude"))
+
     def test_quota_marker_requires_a_live_leader_and_provider_evidence(self):
         from agent_leader_quota import rejected_until
         hq = self.project / ".moru" / "hq"
