@@ -25,20 +25,23 @@ impl MailboxProcess {
     }
 
     fn callback(args: &[OsString]) -> Option<(&str, &str)> {
-        // Only ack has no prompt guidance or task reset. Preserve the narrower
-        // delivery grammar and replay the original argv for any real work.
-        let runtime = match args {
-            [action, flag, value] if action == "deliver" && flag == "--runtime" => {
-                let runtime = value.to_str()?;
-                return matches!(runtime, "claude" | "codex").then_some(("deliver", runtime));
+        let (action, runtime) = match args {
+            [action, flag, value] | [flag, value, action] if flag == "--runtime" => {
+                (action, value.to_str()?)
             }
-            [action, flag, value] if action == "ack" && flag == "--runtime" => value.to_str()?,
-            [flag, value, action] if action == "ack" && flag == "--runtime" => value.to_str()?,
-            [action, flag] if action == "ack" => flag.to_str()?.strip_prefix("--runtime=")?,
-            [flag, action] if action == "ack" => flag.to_str()?.strip_prefix("--runtime=")?,
+            [first, second] => match first.to_str()?.strip_prefix("--runtime=") {
+                Some(runtime) => (second, runtime),
+                None => (first, second.to_str()?.strip_prefix("--runtime=")?),
+            },
             _ => return None,
         };
-        matches!(runtime, "claude" | "codex" | "antigravity" | "grok").then_some(("ack", runtime))
+        let action = action.to_str()?;
+        match (action, runtime) {
+            ("deliver" | "ack", "claude" | "codex") | ("ack", "antigravity" | "grok") => {
+                Some((action, runtime))
+            }
+            _ => None,
+        }
     }
 
     fn quiet(launcher: &OsString, action: &str, runtime: &str, raw: &[u8]) -> Option<()> {
@@ -49,10 +52,13 @@ impl MailboxProcess {
         if action == "deliver" {
             // New requests can update the session record or emit leader guidance
             // even when the queues and continuity receipt look unchanged.
-            if payload.get("prompt").is_some()
-                || (runtime == "codex"
-                    && (payload.get("user_prompt").is_some()
-                        || payload.get("userPrompt").is_some()))
+            let blank = |key: &str| match payload.get(key) {
+                None | Some(Value::Null) => true,
+                Some(Value::String(text)) => crate::statusline::Renderer::strip(text).is_empty(),
+                _ => false,
+            };
+            if !blank("prompt")
+                || (runtime == "codex" && (!blank("user_prompt") || !blank("userPrompt")))
             {
                 return None;
             }
@@ -90,7 +96,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ack_accepts_only_an_exact_runtime_and_one_action() {
+    fn callbacks_accept_only_an_exact_runtime_and_one_action() {
         for args in [
             "ack --runtime grok",
             "--runtime grok ack",
@@ -101,13 +107,25 @@ mod tests {
             assert_eq!(MailboxProcess::callback(&words), Some(("ack", "grok")));
         }
         for args in [
+            "deliver --runtime codex",
+            "--runtime codex deliver",
+            "deliver --runtime=codex",
+            "--runtime=codex deliver",
+        ] {
+            let words: Vec<_> = args.split_whitespace().map(OsString::from).collect();
+            assert_eq!(MailboxProcess::callback(&words), Some(("deliver", "codex")));
+        }
+        for args in [
             "ack --runtime=agy",
             "ack --runtime=GROK",
             "ack --runtime=",
             "ack --runtime=codex --runtime=grok",
             "deliver --runtime grok",
             "pause-tasks --runtime codex",
-            "--runtime codex deliver",
+            "--runtime=antigravity deliver",
+            "--runtime=codex deliver --runtime=claude",
+            "deliver --runtime=codex ack",
+            "deliver --runtime=",
             "ack --runtime",
         ] {
             let words: Vec<_> = args.split_whitespace().map(OsString::from).collect();

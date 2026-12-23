@@ -43,13 +43,16 @@ bounded task records under the existing lock when all are paused, continued or
 completed. An armed task, budget file, unreadable record or unknown status
 returns to Python. Acknowledgement does not pause tasks or refresh guidance.
 
-For an empty mailbox, `ack` also supports Grok and Antigravity with their
-canonical runtime names. It accepts `--runtime NAME` and `--runtime=NAME` before
-or after `ack`. Any lease still requires Python, including orphan cleanup.
-The delivery command keeps its original argument order and runtime set.
+Both commands accept one `--runtime NAME` or `--runtime=NAME` before or after
+the action. Delivery supports Claude and Codex. Acknowledgement also supports
+Grok and Antigravity with their canonical runtime names. Any lease still
+requires Python, including orphan cleanup.
 
-Prompt-bearing deliveries use Python so that request recording and leader
-guidance still run after the first turn. Delivery and session-targeted Stop
+Delivery can skip Python only if `prompt` is absent, null, empty or entirely
+whitespace under Python's `str.strip()` rules. Codex also requires both
+`user_prompt` and `userPrompt` to pass that check. Other values, including
+nonempty notices, use Python so that request recording and leader guidance
+still run after the first turn. Delivery and session-targeted Stop
 also defer when a workspace group may contain sibling queues. The group
 registry defaults to `~/.moru/projects.json`, independently of the mailbox
 state directory. An explicit registry override retains Python lookup.

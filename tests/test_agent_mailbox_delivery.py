@@ -49,6 +49,25 @@ class SessionDeliveryTests(unittest.TestCase):
     def ids(self, packets):
         return [packet["message_id"] for packet in packets]
 
+    def test_blank_delivery_forms_keep_the_last_request_and_warm_receipt(self):
+        from claude_pretool_auto_start import current_request
+        for runtime in ("claude", "codex"):
+            session = f"quiet-{runtime}"
+            payload = {"cwd": str(self.project), "session_id": session, "prompt": "Synthetic request"}
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, hook.deliver(payload, runtime))
+            self.assertIn("Keep passed checks.", out.getvalue())
+            forms = (["deliver", "--runtime", runtime], ["--runtime", runtime, "deliver"],
+                     ["deliver", f"--runtime={runtime}"], [f"--runtime={runtime}", "deliver"])
+            for form, value in zip(forms, (None, "", " \t\n", "\u3000\x1c")):
+                blank = dict(payload, prompt=value, user_prompt=value, userPrompt=value)
+                with (self.subTest(form=form), patch.object(sys, "argv", ["mailbox-hook", *form]),
+                      patch.object(sys, "stdin", io.StringIO(json.dumps(blank))),
+                      redirect_stdout(io.StringIO()) as out):
+                    self.assertEqual(0, hook.main())
+                    self.assertEqual("", out.getvalue())
+                    self.assertEqual(payload["prompt"], current_request(session))
+
     def test_rejected_claude_turn_retains_mail_until_recovery(self):
         import time
         config = self.root / "claude"

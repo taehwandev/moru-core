@@ -78,6 +78,22 @@ class NativeMailboxTests(unittest.TestCase):
             self.fallback(args=["mailbox-hook", f"--runtime={runtime}", "ack"])
             self.assertFalse(orphan.exists())
 
+    def test_deliver_runtime_forms_with_blank_prompts_preserve_state(self):
+        before = snapshot(self.base, self.project)
+        for runtime in ("claude", "codex"):
+            forms = (["deliver", "--runtime", runtime], ["--runtime", runtime, "deliver"],
+                     ["deliver", f"--runtime={runtime}"], [f"--runtime={runtime}", "deliver"])
+            for form, prompt in zip(forms, (None, "", " \t\n", "\u3000\x1c")):
+                with self.subTest(form=form, prompt=prompt):
+                    payload = {"cwd": str(self.project), "session_id": "synthetic-mailbox", "prompt": prompt}
+                    if runtime == "codex":
+                        payload.update(user_prompt=prompt, userPrompt=prompt)
+                    args = ["mailbox-hook", *form]
+                    self.assertEqual((0, b"", b""), result(self.run_hook(
+                        args=args, payload=payload, PATH=str(self.bin))))
+                    self.parity(args=args, payload=payload)
+                    self.assertEqual(before, snapshot(self.base, self.project))
+
     def test_warm_delivery_still_records_new_prompts(self):
         from claude_pretool_auto_start import current_request
         for runtime in ("claude", "codex"):
@@ -88,8 +104,12 @@ class NativeMailboxTests(unittest.TestCase):
             self.assertEqual(0, self.run_hook(runtime=runtime, payload=payload).returncode)
             self.assertEqual(payload["prompt"], current_request(payload["session_id"]))
         for key in ("user_prompt", "userPrompt"):
-            self.fallback(runtime="codex", payload={"cwd": str(self.project),
-                          "session_id": "synthetic-mailbox", key: "Synthetic request"})
+            self.fallback(args=["mailbox-hook", "--runtime=codex", "deliver"],
+                          payload={"cwd": str(self.project), "session_id": "synthetic-mailbox",
+                                   "prompt": "", key: "Synthetic request"})
+        for prompt in (False, [], "<system-reminder>synthetic</system-reminder>"):
+            self.fallback(payload={"cwd": str(self.project), "session_id": "synthetic-mailbox",
+                                   "prompt": prompt})
 
     def test_workspace_delivery_checks_sibling_even_with_empty_primary(self):
         sibling = self.base / "sibling"
@@ -189,8 +209,8 @@ class NativeMailboxTests(unittest.TestCase):
         (tasks / "unknown").write_text("unknown state")
         self.fallback()
 
-    def test_reordered_arguments_and_python_environment_use_compatibility(self):
-        self.fallback(args=["mailbox-hook", "--runtime", "claude", "deliver"])
+    def test_extra_arguments_and_python_environment_use_compatibility(self):
+        self.fallback(args=["mailbox-hook", "--runtime", "claude", "deliver", "--runtime=claude"])
         self.fallback(PYTHONPATH="synthetic")
 
     def test_linked_worktree_uses_the_same_reference_mailbox(self):
