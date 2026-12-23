@@ -45,6 +45,12 @@ resume state for interruption, scope change or handoff.
 
 Continue any authorized, independent work that remains despite passes or pending
 decisions. Wait on the existing handle only when its result is needed.
+Queue heavy builds and tests across projects, even short Swift, Next and Gradle jobs.
+Use `python3 <MORU_ROOT>/scripts/agent_shell_run.py run --heavy --name check -- COMMAND`
+for foreground verification. Keep original arguments and read output.log in the printed directory.
+Use --heavy for custom scripts and shell pipelines too. Direct commands bypass admission.
+The per-user FIFO defaults to one slot per six physical cores and 12 GiB (minimum one).
+Set MORU_BUILD_SLOTS consistently across agents to override. Waiting excludes command timeout.
 For multi-minute jobs run from project root
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
 (Core: this checkout). Immediately share

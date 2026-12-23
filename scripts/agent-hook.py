@@ -298,12 +298,8 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
     # reads the default one, so every edit is denied with no in-band way out.
     # Sweeping, deciding and registering happen in one registry transaction, so
     # two concurrent starts cannot both conclude the path is free.
-    claim = claim_run(
-        args.project,
-        evidence_path,
-        {"command": args.command},
-        request_intake,
-    )
+    with stage("registry_claim"):
+        claim = claim_run(args.project, evidence_path, {"command": args.command}, request_intake)
     if claim["conflict"]:
         _learn_start_block("run_claim_conflict")
         return finish_with_result(
@@ -342,6 +338,9 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
             result = run_script_main(ROOT / "scripts" / "agent-preflight.py", command, args.project)
         success = result["returncode"] == 0
         details.append("preflight completed" if success else "preflight failed")
+        if success and not args.read_only:
+            details.append("Heavy builds/tests: python3 <MORU_ROOT>/scripts/agent_shell_run.py "
+                           "run --heavy --name check -- COMMAND (shared build queue)")
         details.extend(_summary_lines(result))
         if success:
             try:
@@ -358,21 +357,22 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
                 details.append(capsule_detail)
             # Validate and refresh context before registering the run. If context
             # validation fails, start must not leave an orphaned running record.
-            success = _refresh_started_context(
-                args,
-                details,
-                prior_repair_binding=prior_repair_binding,
-            ) and success
+            with stage("start_context"):
+                success = _refresh_started_context(
+                    args, details, prior_repair_binding=prior_repair_binding,
+                ) and success
             if success:
                 success = _bind_read_only_execution_state(args, details)
             if success:
-                success = _register_started_run(args, details, claim["run"])
+                with stage("register"):
+                    success = _register_started_run(args, details, claim["run"])
                 committed = success
             if success:
                 # The route and objective are known and nothing has been mutated
                 # yet, which is the only moment an initial packet can describe.
-                kind, work = start_checkpoint(args)
-                details.append(record_lifecycle_checkpoint(args, kind, work=work))
+                with stage("checkpoint"):
+                    kind, work = start_checkpoint(args)
+                    details.append(record_lifecycle_checkpoint(args, kind, work=work))
                 reused_session = any(line.startswith("Guidance reuse:") for line in details)
                 details.extend(work_checkpoint_advice(args, reused=reused_session))
                 verbose = getattr(args, "verbose", False)

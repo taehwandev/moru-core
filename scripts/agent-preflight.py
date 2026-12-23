@@ -15,6 +15,7 @@ from typing import Any
 from agent_execution_capsule import create_preflight_snapshot
 from agent_hq_report import hq_run_id_from_env
 from agent_execution_capsule_state import atomic_write_json
+from support.stage_timing import stage
 from agent_project_route_docs import project_route_docs
 from agent_route_state import request_fingerprint
 from agent_block_lessons import recurring_lines
@@ -581,29 +582,32 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     evidence_path = resolve_evidence_path(args, project)
     read_only = effective_read_only(args.command, args.read_only)
 
-    git_status = run_command(["git", "status", "--short", "--untracked-files=all"], project)
+    with stage("git_status"):
+        git_status = run_command(["git", "status", "--short", "--untracked-files=all"], project)
     if is_git_status_review_only(project, git_status):
         git_status["review_only"] = True
         git_status["review_note"] = non_git_writing_workspace_note(project)
-    route_result_payload = route_result(args, moru_root, project, git_status)
-    route_payload, route_parse_error = parse_route_payload(route_result_payload)
+    with stage("route"):
+        route_result_payload = route_result(args, moru_root, project, git_status)
+        route_payload, route_parse_error = parse_route_payload(route_result_payload)
     if route_result_payload["returncode"] == 0:
         claim_worker_evidence_reservation(args, evidence_path, project)
-    vibeguard = (
-        skipped_vibeguard(project)
-        if read_only
-        else cached_vibeguard(
-            project=project,
-            rules=rules,
-            run_command=run_command,
-            vibeguard_command=vibeguard_command,
-            parse_overall=parse_overall,
-            git_status_result=git_status,
+    with stage("vibeguard"):
+        vibeguard = (
+            skipped_vibeguard(project)
+            if read_only
+            else cached_vibeguard(
+                project=project,
+                rules=rules,
+                run_command=run_command,
+                vibeguard_command=vibeguard_command,
+                parse_overall=parse_overall,
+                git_status_result=git_status,
+            )
         )
-    )
     global_lessons = lesson_summary()
 
-    write_json(evidence_path, {
+    preflight = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "moru_root": str(moru_root),
         "project": str(project),
@@ -617,8 +621,9 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
         "vibeguard": vibeguard,
         "global_lessons": global_lessons,
         "runtime_session": runtime_session(), **_hq_binding(),
-    })
-    hook_warnings, hook_failures = check_agent_hooks(moru_root)
+    }
+    with stage("runtime_hooks"):
+        hook_warnings, hook_failures = check_agent_hooks(moru_root)
     failures = collect_failures(
         route_result_payload,
         route_payload,
@@ -629,15 +634,22 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     )
     if not failures and route_payload:
         try:
-            preflight = json.loads(evidence_path.read_text(encoding="utf-8"))
-            preflight["execution_snapshot"] = create_preflight_snapshot(
-                rules,
-                route_payload,
-                preflight.get("request_intake") or {},
-            )
-            _attach_project_route_docs(preflight, project, route_payload)
-            write_json(evidence_path, preflight)
-            reset_and_record_preflight_gate(evidence_path, preflight)
+            with stage("snapshot"):
+                preflight["execution_snapshot"] = create_preflight_snapshot(
+                    rules,
+                    route_payload,
+                    preflight.get("request_intake") or {},
+                )
+                _attach_project_route_docs(preflight, project, route_payload)
+        except (OSError, RuntimeError, ValueError) as error:
+            failures.append(f"preflight snapshot initialization failed: {error}")
+    # Publish once, including diagnostics on failure, before binding the ledger.
+    with stage("evidence_write"):
+        write_json(evidence_path, preflight)
+    if not failures and route_payload:
+        try:
+            with stage("gate_init"):
+                reset_and_record_preflight_gate(evidence_path, preflight)
         except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
             failures.append(f"preflight gate ledger initialization failed: {error}")
 
