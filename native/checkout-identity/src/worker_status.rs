@@ -1,17 +1,21 @@
-//! owner: completed background worker status; allowed imports: source guard, bounded reads, JSON, std;
+//! owner: completed worker reports; allowed imports: launcher lookup, source guard, bounded reads, JSON, std;
 //! forbidden imports: worker lifecycle, process probes, state writes and visible session access;
-//! callers/tests: worker status and wait CLI, test_agent_lab_worker, test_native_stable_launcher;
+//! callers/tests: worker status, wait and open CLI, test_agent_lab_worker, test_native_stable_launcher;
 //! verification: ordered Python output bytes, unchanged receipts and active-worker deferral.
 use crate::{
+    completion_process::managed_worker_launcher,
     pretool_guard::CallbackGuard,
     python_encoding::PythonEncoding,
     python_input_file::{FileRead, PythonInputFile},
-    python_json::{Number, PythonJson, Value},
+    python_json::{Number, Object, PythonJson, Value},
+    python_text::PythonText,
 };
+use serde_json::json;
 use std::{
     collections::BTreeSet,
     env,
     ffi::OsString,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -22,7 +26,7 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     };
     let id = id.to_str()?;
     let suffix = id.strip_prefix("bgw-")?;
-    if (action != "status" && action != "wait")
+    if (action != "status" && action != "wait" && action != "open")
         || flag != "--run"
         || suffix.len() != 12
         || !suffix
@@ -45,6 +49,8 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     let row = completed(&home.join("bg").join(id), id)?;
     let mut output = if action == "wait" {
         wait_answer(&row)?
+    } else if action == "open" {
+        open_report(&row)?
     } else {
         PythonJson::render(&row, false, false)?
     };
@@ -56,6 +62,93 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
             .and_then(|_| stdout.flush())
             .is_err(),
     ))
+}
+
+fn env_text(key: &str) -> Option<String> {
+    env::var_os(key).unwrap_or_default().into_string().ok()
+}
+
+fn worker_launcher_available(explicit: &str, home: &str, path: &str) -> Option<bool> {
+    let found =
+        managed_worker_launcher(&json!({"explicit": explicit, "home": home, "path": path}))?;
+    if found.get("launcher")?.is_string() {
+        return Some(true);
+    }
+    // shutil.which can also accept executable special files. Never infer a raw
+    // resume command from a negative regular-file lookup in that case.
+    if !path.is_empty() {
+        for directory in env::split_paths(path) {
+            match fs::metadata(directory.join("moru")) {
+                Ok(meta) if meta.is_file() || meta.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(false)
+}
+
+fn open_report(row: &Value) -> Option<String> {
+    let runtime = row.get("runtime")?.as_str()?;
+    let option = match runtime {
+        "claude" | "grok" => "--resume",
+        "codex" => "resume",
+        "agy" => "--conversation",
+        _ => return None,
+    };
+    let cid = row
+        .get("conversationId")
+        .filter(|value| PythonJson::truthy(value))
+        .or_else(|| row.get("sessionId"))
+        .unwrap_or(&Value::Null);
+    let (command, note) = if PythonJson::truthy(cid) {
+        let id = cid.as_str()?;
+        if id.chars().any(char::is_control) {
+            return None;
+        }
+        // Python shlex.quote leaves only its ASCII safe set unquoted.
+        let quoted = if id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
+        {
+            id.to_owned()
+        } else {
+            format!("'{}'", id.replace('\'', "'\"'\"'"))
+        };
+        let managed = worker_launcher_available(
+            env_text("MORU_CLI_BIN")?.trim_matches(PythonText::whitespace),
+            &env_text("HOME")?,
+            &env_text("PATH")?,
+        )?;
+        let prefix = if managed {
+            format!("moru {runtime} --")
+        } else {
+            runtime.to_owned()
+        };
+        (
+            Value::String(format!("{prefix} {option} {quoted}")),
+            "moru-ade task run does not yet support --resume <conversation-id>; \
+             run resumeCommand in a terminal in folder to continue this conversation visibly.",
+        )
+    } else {
+        (
+            Value::Null,
+            "No conversationId recorded yet; wait for the worker to initialize.",
+        )
+    };
+    let mut report = Object::new();
+    report.insert("runId".into(), row.get("runId")?.clone());
+    report.insert("runtime".into(), Value::String(runtime.into()));
+    report.insert("conversationId".into(), cid.clone());
+    report.insert(
+        "folder".into(),
+        row.get("folder").cloned().unwrap_or(Value::Null),
+    );
+    report.insert("state".into(), row.get("state")?.clone());
+    report.insert("resumeCommand".into(), command);
+    report.insert("openedInApp".into(), Value::Bool(false));
+    report.insert("note".into(), Value::String(note.into()));
+    PythonJson::render(&Value::Object(report), false, false)
 }
 
 fn read(path: &Path) -> Option<Vec<u8>> {

@@ -95,7 +95,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                         exec python3 "$0" "$@"
                     fi
                     case "$2" in
-                        status|wait) ;;
+                        status|wait|open) ;;
                         *) exec python3 "$0" "$@" ;;
                     esac
                     case "$4" in

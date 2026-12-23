@@ -1,7 +1,7 @@
 //! Owner: managed worker launcher discovery.
 //! Allowed imports: std, JSON, and the existing executable file check.
 //! Forbidden: shell execution, workflow writes, provider and process state.
-//! Callers/tests: completion probe, background worker launch fixtures.
+//! Callers/tests: completion probe, worker open, background worker launch fixtures.
 //! Verification: candidate ordering and missing executable behavior.
 
 use super::worker_executable::executable;
@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn launcher(payload: &Value) -> Option<Value> {
+pub(crate) fn launcher(payload: &Value) -> Option<Value> {
     let explicit = payload.get("explicit")?.as_str()?;
     let home = payload.get("home")?.as_str()?;
     let path = payload.get("path")?.as_str()?;

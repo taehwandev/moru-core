@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -585,15 +586,42 @@ class LabWorkerTests(unittest.TestCase):
         run = "bgw-abcdef012345"
         exact = ("status", "--run", run)
         wait = ("wait", "--run", run)
+        inspect = ("open", "--run", run)
         for args in (exact, (*exact, "extra"), ("status", "--run", run[:-1]), ("status", "--run", run + "0"),
                      ("status", "--run", "bgw-Abcdef012345"), ("status", "--run", "bgw-123456789ab/"),
                      ("status", "--run", "visible"), ("status", "--run=" + run), wait, (*wait, "--timeout", "0"),
                      ("wait", "--run", "visible"), ("wait", "--run", run + "0"),
-                     ("send", "--run", run), ("open", "--run", run), ("start",), ()):
+                     ("send", "--run", run), inspect, (*inspect, "extra"), ("open", "--run", "visible"),
+                     ("start",), ()):
             with self.subTest(args=args):
                 done = subprocess.run([str(entry), "worker", *args], env={"PATH": str(root)},
                                       text=True, capture_output=True, check=True, timeout=5)
-                self.assertEqual("moru-hook-native\n" if args in (exact, wait) else "python3\n", done.stdout)
+                self.assertEqual("moru-hook-native\n" if args in (exact, wait, inspect) else "python3\n", done.stdout)
+
+    def test_background_open_uses_current_launcher_and_quotes_session_without_launching(self) -> None:
+        root = Path(self.tmp.name)
+        run = "bgw-abcdef012345"
+        folder = root / "bg" / run
+        folder.mkdir(parents=True)
+        (folder / "final.json").write_text('{"answer":"private"}')
+        cid = "작업 'one' $HOME"
+        for runtime, flag in (("claude", "--resume"), ("codex", "resume"), ("agy", "--conversation"),
+                              ("grok", "--resume")):
+            row = {"schema": 1, "mode": "background", "runId": run, "state": "done", "runtime": runtime,
+                   "conversationId": "", "sessionId": cid, "launcher": "ignored"}
+            (folder / "status.json").write_text(json.dumps(row))
+            for managed in (False, True):
+                env = {"MORU_LAB_WORKER_HOME": str(root), "MORU_CLI_BIN": f" {self.ade} " if managed else ""}
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(0, worker.main(["open", "--run", run], environ=env))
+                report = json.loads(out.getvalue())
+                prefix = f"moru {runtime} --" if managed else runtime
+                self.assertEqual(report["resumeCommand"], f"{prefix} {flag} {shlex.quote(cid)}")
+                self.assertEqual(cid, report["conversationId"])
+                self.assertFalse(report["openedInApp"])
+                self.assertNotIn("private", out.getvalue())
+                self.assertFalse(self.state.exists())
 
     def test_background_wait_keeps_denials_summary_and_failure_channel(self) -> None:
         home = Path(self.tmp.name) / "workers"

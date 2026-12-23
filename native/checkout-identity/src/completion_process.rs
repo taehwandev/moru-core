@@ -34,6 +34,7 @@ mod review_doc_metadata;
 mod app_worker_availability;
 #[path = "managed_worker_launch.rs"]
 mod managed_worker_launch;
+pub(crate) use managed_worker_launch::launcher as managed_worker_launcher;
 #[path = "managed_worker_raw_cli.rs"]
 mod managed_worker_raw_cli;
 #[path = "worker_executable.rs"]

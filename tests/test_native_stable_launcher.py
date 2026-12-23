@@ -98,12 +98,45 @@ class NativeStableLauncherTests(unittest.TestCase):
             self.assertEqual((0, b""), (expected.returncode, expected.stderr))
             self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
 
+    def test_completed_worker_open_matches_python_with_current_launcher_and_quoted_ids(self):
+        run = "bgw-012345abcdef"
+        args = ("worker", "open", "--run", run)
+        folder = self.home / ".moru/lab-workers/bg" / run
+        folder.mkdir(parents=True)
+        (folder / "final.json").write_text('{"answer":"private"}')
+        empty = self.base / "empty"
+        empty.mkdir()
+        tool = self.base / "tools/moru"
+        local = self.home / ".local/bin/moru"
+        for binary in (tool, local):
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_text('#!/bin/sh\necho invoked > "$HOME/unexpected"\n')
+            binary.chmod(0o755 if binary == tool else 0o644)
+        for source, runtime, cid in (("none", "claude", "a:b_1"), ("explicit", "codex", "a'b $(echo x)"),
+                                     ("path", "agy", "한글"), ("none", "grok", None), ("local", "grok", "g-2")):
+            if source == "local":
+                local.chmod(0o755)
+            row = {"schema": 1, "mode": "background", "runId": run, "runtime": runtime, "folder": "/한 글",
+                   "state": "failed" if source == "local" else "done", "launcher": "ignored",
+                   "conversationId": "" if source == "explicit" else cid, "sessionId": cid}
+            (folder / "status.json").write_text(json.dumps(row))
+            env = pretool_environment(self.base)
+            env.update(HOME=str(self.home), PATH=str(tool.parent if source == "path" else empty),
+                       MORU_CLI_BIN=f" {tool} " if source == "explicit" else "")
+            expected = subprocess.run([sys.executable, str(self.launcher), *args], env=env,
+                                      capture_output=True, timeout=8)
+            actual = subprocess.run([str(self.launcher), *args], env=env, capture_output=True, timeout=8)
+            self.assertEqual((0, b""), (expected.returncode, expected.stderr))
+            self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+            self.assertNotIn(b"private", actual.stdout)
+            self.assertFalse((self.home / "unexpected").exists())
+
     def test_worker_status_defers_uncertain_and_active_records_to_python(self):
         root = self.base / "workers"
         run = "bgw-012345abcdef"
         folder = root / "bg" / run
         folder.mkdir(parents=True)
-        row = {"schema": 1, "mode": "background", "runId": run, "state": "done"}
+        row = {"schema": 1, "mode": "background", "runId": run, "state": "done", "runtime": "codex"}
         status = folder / "status.json"
         final = folder / "final.json"
         stub = self.base / "python3"
@@ -122,6 +155,7 @@ class NativeStableLauncherTests(unittest.TestCase):
             status.write_text(json.dumps(row))
             deferred(*args)
             deferred("wait", "--run", run)
+            deferred("open", "--run", run)
             for raw in (b"{", b'{"answer":null}', b"\xff", b'{"answer":"x"}'.ljust((1 << 20) + 1)):
                 final.write_bytes(raw)
                 deferred(*args)
@@ -131,6 +165,14 @@ class NativeStableLauncherTests(unittest.TestCase):
                 status.write_text(json.dumps({**row, **changes}))
                 deferred(*args)
                 deferred("wait", "--run", run)
+                deferred("open", "--run", run)
+            for changes in ({"runtime": "other"}, {"runtime": "codex", "conversationId": "bad\nid"},
+                            {"runtime": "grok", "conversationId": 7}):
+                status.write_text(json.dumps({**row, **changes}))
+                deferred("open", "--run", run)
+            status.write_text(json.dumps({**row, "runtime": "agy", "conversationId": "s-1"}))
+            os.mkfifo(self.base / "moru", mode=0o700)
+            deferred("open", "--run", run)
             for changes in ({"state": "failed"}, {"denials": [{"tool_name": 7}]}, {"denials": "bad"}):
                 status.write_text(json.dumps({**row, **changes}))
                 deferred("wait", "--run", run)
