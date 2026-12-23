@@ -200,6 +200,42 @@ def _identity_rows(rows) -> tuple | None:
     return tuple(tuple(row) for row in rows) if rows else None
 
 
+def retention_summary(directory: Path, context: dict) -> dict[str, int] | None:
+    """Accept only bounded counts for reporting, never a removal plan."""
+    try:
+        result = NativeProbe.request("--registry-read-probe", "retention-plan", {
+            "preview": {"directory": str(directory), **context},
+        })
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if type(result) is not dict or set(result) != {"value"}:
+        return None
+    data = result["value"]
+    groups = ("finished", "unfinished", "abandoned", "orphaned", "unclassified")
+    if type(data) is not dict or set(data) != {*groups, "removable", "removable_bytes", "unclassified_bytes"}:
+        return None
+    if any(type(data[k]) is not int or data[k] < 0 for k in (*groups, "removable")):
+        return None
+    if sum(data[k] for k in groups) > 4096:
+        return None
+    minimum = max(0, data["finished"] - context["keep"]) + data["abandoned"]
+    if not minimum <= data["removable"] <= minimum + data["orphaned"]:
+        return None
+    if context["registry_uncertain"] and any(data[k] for k in ("finished", "abandoned", "orphaned")):
+        return None
+    if context["registry_states"] is None and data["orphaned"]:
+        return None
+    summary = dict(data, removed=0, freed_bytes=0)
+    for group in ("removable", "unclassified"):
+        value = data[group + "_bytes"]
+        if (data[group] > 256 or type(value) is not str or not 1 <= len(value) <= 24
+                or not value.isascii() or not value.isdecimal() or str(int(value)) != value
+                or (not data[group] and value != "0")):
+            return None
+        summary[group + "_bytes"] = int(value)
+    return summary
+
+
 def retention_plan(directory: Path, context: dict) -> dict | None:
     """Project prepared, read-only planning data; opaque policy options stay local."""
     try:

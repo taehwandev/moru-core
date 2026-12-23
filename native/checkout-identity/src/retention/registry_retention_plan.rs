@@ -91,6 +91,12 @@ impl RegistryRead {
     }
 
     pub(super) fn retention_plan(payload: &Value) -> Option<Value> {
+        if let Some(preview) = payload.get("preview") {
+            if payload.as_object()?.len() != 1 {
+                return None;
+            }
+            return Self::retention_summary(preview);
+        }
         let mut plan = Self::retention_preview_plan(payload)?;
         let removable = plan["removable"].as_array()?;
         if removable.len() > 256 {
@@ -109,6 +115,35 @@ impl RegistryRead {
             .collect::<Option<Vec<_>>>()?;
         plan["identities"] = json!(identities);
         Some(plan)
+    }
+
+    // Reports need file sizes including link targets, never deletion identities.
+    fn retention_summary(payload: &Value) -> Option<Value> {
+        let plan = Self::retention_preview_plan(payload)?;
+        let directory = Path::new(payload.get("directory")?.as_str()?);
+        let mut result = json!({});
+        for key in [
+            "finished",
+            "unfinished",
+            "abandoned",
+            "orphaned",
+            "removable",
+            "unclassified",
+        ] {
+            let names = plan.get(key)?.as_array()?;
+            result[key] = json!(names.len());
+            if matches!(key, "removable" | "unclassified") {
+                if names.len() > 256 {
+                    return None;
+                }
+                let paths = names
+                    .iter()
+                    .map(|name| name.as_str().map(|s| directory.join(s)));
+                let bytes = Self::retention_bytes_total(paths)?;
+                result[format!("{key}_bytes")] = json!(bytes.to_string());
+            }
+        }
+        Some(result)
     }
 
     pub(super) fn retention_preview_plan(payload: &Value) -> Option<Value> {

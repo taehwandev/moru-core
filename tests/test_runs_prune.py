@@ -32,6 +32,7 @@ _spec.loader.exec_module(runs_prune)
 from agent_os_maintenance import run_maintenance  # noqa: E402
 from agent_run_evidence import prune_run_evidence  # noqa: E402
 import agent_run_evidence as retention  # noqa: E402
+from support.native_probe_transport import NativeProbe  # noqa: E402
 from agent_run_registry import register_run, registered_run, resume_run, transition_run  # noqa: E402
 from agent_state_lock import fcntl  # noqa: E402
 
@@ -366,6 +367,72 @@ class MaintenanceRunsThisPolicyTests(unittest.TestCase):
         self.assertTrue(named.exists())
         self.assertEqual(1, summary["unclassified"])
         self.assertEqual(100, summary["unclassified_bytes"])
+
+    def test_preview_combines_counts_without_identity_or_byte_requests(self) -> None:
+        done = self._run(1, "done", 1)
+        held = self._run(2, "done", 1)
+        named = self.runs / "notes"
+        named.mkdir()
+        (named / "data").write_bytes(b"abc")
+        states = {done.name: "completed", held.name: "completed"}
+        options = dict(keep=0, protected=[held.name], registry_states=states, apply=False)
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = prune_run_evidence(self.project, **options)
+        reply = {key: str(v) if key.endswith("_bytes") else v for key, v in expected.items()
+                 if key not in {"removed", "freed_bytes"}}
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"value": reply}) as request, \
+                patch.object(retention, "ordered_paths", side_effect=AssertionError("reclassified")), \
+                patch.object(retention, "apply_plan", side_effect=AssertionError("applied")):
+            self.assertEqual(expected, prune_run_evidence(self.project, **options))
+        request.assert_called_once()
+        protocol, operation, payload = request.call_args.args
+        self.assertEqual(("--registry-read-probe", "retention-plan"), (protocol, operation))
+        self.assertEqual([held.name], payload["preview"]["protected"])
+        self.assertEqual(3, expected["unclassified_bytes"])
+        self.assertTrue(done.exists() and held.exists() and named.exists())
+
+    def test_preview_declines_bad_or_legacy_counts_without_replaying_inputs(self) -> None:
+        held = self._run(1, "done", 1)
+        values = dict(finished=0, unfinished=1, abandoned=0, orphaned=0, unclassified=0,
+                      removable=0, removable_bytes="0", unclassified_bytes="0")
+        expected = dict(values, removed=0, freed_bytes=0, removable_bytes=0, unclassified_bytes=0)
+        for bad in (None, {"identities": []}, dict(values, removed=1), dict(values, finished=False),
+                    dict(values, removable=1), dict(values, removable_bytes="1"),
+                    dict(values, unclassified_bytes="00"), dict(values, unclassified_bytes="०"),
+                    dict(values, unclassified_bytes="1" * 25), dict(values, unfinished=4097)):
+            with self.subTest(reply=bad), patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value={"value": bad} if bad else None) as request, \
+                    patch.object(retention, "read_registry_states", return_value={}) as read:
+                actual = prune_run_evidence(self.project, keep=0, protected=iter([held.name]), apply=False)
+                self.assertEqual(expected, actual)
+                read.assert_called_once()
+                self.assertEqual(1, sum(c.args[1] == "retention-plan" for c in request.call_args_list))
+
+    def test_preview_preserves_custom_candidate_iteration(self) -> None:
+        self._run(1, "done", 1)
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None) as request, \
+                patch.object(retention._RemovalCandidates, "__iter__", lambda paths: iter(())):
+            result = prune_run_evidence(self.project, keep=0, apply=False)
+        self.assertEqual(1, result["removable"])
+        self.assertEqual(0, result["removable_bytes"])
+        self.assertFalse(any("preview" in call.args[2] for call in request.call_args_list))
+
+    def test_preview_preserves_custom_byte_reader_and_apply_uses_full_plans(self) -> None:
+        path = self._run(1, "done", 1)
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None) as request, \
+                patch.object(retention, "directory_bytes", return_value=27) as size:
+            result = prune_run_evidence(self.project, keep=0, apply=False)
+            self.assertEqual(27, result["removable_bytes"])
+            self.assertTrue(size.called)
+            self.assertTrue(path.exists())
+            result = prune_run_evidence(self.project, keep=0, apply=True)
+            self.assertEqual(1, result["removed"])
+        plans = [call.args[2] for call in request.call_args_list if call.args[1] == "retention-plan"]
+        self.assertTrue(plans)
+        self.assertTrue(all("directory" in plan and "preview" not in plan for plan in plans))
 
     def test_a_report_only_pass_removes_nothing(self) -> None:
         abandoned = self._run(1, "acting", age_seconds=60 * 60 * 24 * 40)

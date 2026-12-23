@@ -54,6 +54,31 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn preview_only_counts_protected_runs_and_both_byte_groups_without_identities() {
+    let f = Fixture::new();
+    let packet = br#"{"phase":"done"}"#;
+    let done = f.run(1, packet, 1);
+    let held = f.run(2, packet, 1);
+    let named = f.0.join("notes");
+    fs::create_dir(&named).unwrap();
+    fs::write(named.join("data"), b"abc").unwrap();
+    symlink(named.join("data"), f.0.join(done).join("link")).unwrap();
+    let mut payload = f.payload();
+    payload["protected"] = json!([held]);
+    let summary = RegistryRead::inspect("retention-plan", &json!({"preview":payload})).unwrap();
+    assert_eq!(
+        summary,
+        json!({"finished":1, "unfinished":1, "abandoned":0, "orphaned":0,
+               "removable":1, "removable_bytes":(packet.len() + 3).to_string(),
+               "unclassified":1, "unclassified_bytes":"3"})
+    );
+    assert!(RegistryRead::retention_plan(&json!({"preview":payload, "extra":true})).is_none());
+    let plan = RegistryRead::retention_plan(&payload).unwrap();
+    assert_eq!(plan["identities"].as_array().unwrap().len(), 1);
+    assert!(plan.get("removable_bytes").is_none());
+}
+
+#[test]
 fn finished_ties_keep_and_removal_groups_preserve_reference_order() {
     let f = Fixture::new();
     let a = f.run(1, br#"{"phase":"done"}"#, 20);

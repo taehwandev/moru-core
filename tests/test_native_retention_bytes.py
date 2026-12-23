@@ -117,13 +117,17 @@ class NativeRetentionBytesTests(unittest.TestCase):
         for name in ("a"*32,"b"*32):
             folder=runs/name;folder.mkdir();(folder/"continuation.json").write_text('{"phase":"done"}')
             (folder/"data").write_bytes(b"content")
+        named=runs/"manual";named.mkdir();(named/"notes").write_bytes(b"notes")
         before={str(p.relative_to(project)):p.read_bytes() for p in project.rglob("*") if p.is_file()}
         with patch.dict(os.environ,{**self.env,"MORU_LAUNCHER_BACKEND":"python"},clear=True):
             expected=self.oracle.prune_run_evidence(project,keep=0,apply=False)
         with patch.dict(os.environ,self.env,clear=True),patch.object(NativeProbe,"request",wraps=NativeProbe.request) as request:
             actual,calls=self.profile(lambda:source.prune_run_evidence(project,keep=0,apply=False))
         self.assertEqual(expected,actual);self.assertNotIn("reference",calls)
-        self.assertEqual(1,sum(call.args[1]=="retention-bytes" for call in request.call_args_list))
+        plans=[call for call in request.call_args_list if call.args[1]=="retention-plan"]
+        self.assertEqual(1,len(plans));self.assertEqual({"preview"},set(plans[0].args[2]))
+        self.assertFalse(any(call.args[1] in {"retention-bytes","retention-identities"}
+                             for call in request.call_args_list))
         self.assertEqual(before,{str(p.relative_to(project)):p.read_bytes() for p in project.rglob("*") if p.is_file()})
 
 

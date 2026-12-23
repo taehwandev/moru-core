@@ -239,7 +239,8 @@ def _plan_profile(directory, states, held, keep) -> bool:
                and dict(fn.__kwdefaults__ or {})==kw for actual,fn,code,defaults,kw in bindings)
 
 
-def _prepared_native_plan(directory, states, uncertain, held, cutoff, orphan_cutoff, keep, project, options):
+def _prepared_native_plan(directory, states, uncertain, held, cutoff, orphan_cutoff, keep, project, options,
+                          *, preview=False):
     from support.native_probe_transport import NativeProbe
     if not _plan_profile(directory,states,held,keep) or not NativeProbe.available():
         return None,False
@@ -252,13 +253,16 @@ def _prepared_native_plan(directory, states, uncertain, held, cutoff, orphan_cut
         entries.close()
     if not nonempty:
         return None,False
-    from agent_registry_read import retention_plan
-    value=retention_plan(directory,{
+    from agent_registry_read import retention_plan, retention_summary
+    context = {
         "registry_states":states,"registry_uncertain":uncertain,"protected":sorted(held),
         "cutoff":cutoff,"orphan_cutoff":orphan_cutoff,"keep":max(0,keep),
         "holding_states":sorted(CLAIM_HOLDING_STATES),"settled_states":sorted(SETTLED_STATES),
         "finished_phases":sorted(FINISHED_PHASES),
-        "int_digits":getattr(sys,"get_int_max_str_digits",lambda:0)()})
+        "int_digits":getattr(sys,"get_int_max_str_digits",lambda:0)()}
+    if preview:
+        return retention_summary(directory, context), True
+    value = retention_plan(directory, context)
     if value is None:
         return None,True
     identities=value.pop("identities")
@@ -286,6 +290,13 @@ def plan(
     active moments ago) and that nothing here may remove.
     """
 
+    return _plan_or_preview(project, keep=keep, abandoned_after_seconds=abandoned_after_seconds,
+                            orphan_after_seconds=orphan_after_seconds, registry_states=registry_states,
+                            protected=protected, use_registry=use_registry, now=now, preview=False)
+
+
+def _plan_or_preview(project, *, keep, abandoned_after_seconds, orphan_after_seconds,
+                     registry_states, protected, use_registry=True, now=None, preview=True):
     directory = runs_dir(project)
     if not directory.is_dir():
         return {
@@ -311,7 +322,7 @@ def plan(
     options={"abandoned_after_seconds":abandoned_after_seconds,
              "orphan_after_seconds":orphan_after_seconds,"protected":held}
     native,declined=_prepared_native_plan(directory,registry_states,registry_uncertain,held,
-                                         cutoff,orphan_cutoff,keep,project,options)
+                                         cutoff,orphan_cutoff,keep,project,options,preview=preview)
     if native is not None:
         return native
     finished: list[Path] = []
@@ -345,6 +356,16 @@ def plan(
     finished.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     keep = max(0, int(keep))
     removable=[*finished[keep:],*abandoned,*removable_orphans]
+    if preview and declined:
+        # Reuse the snapshot on decline without a second probe or deletion identities.
+        return {
+            "finished": len(finished), "unfinished": len(unfinished),
+            "abandoned": len(abandoned), "orphaned": len(orphaned),
+            "removable": len(removable), "removed": 0, "freed_bytes": 0,
+            "removable_bytes": _directory_bytes_reference(removable),
+            "unclassified": len(unclassified),
+            "unclassified_bytes": _directory_bytes_reference(unclassified),
+        }
     observations={"_native_identities":{path:_identity(path) for path in removable}} if declined else {}
     return {
         "finished": finished,
@@ -413,6 +434,12 @@ def _directory_bytes_reference(paths: list[Path]) -> int:
     )
 
 
+_PREVIEW_CALLS = tuple(
+    (fn.__name__, fn, fn.__code__, fn.__defaults__, dict(fn.__kwdefaults__ or {}))
+    for fn in (plan, directory_bytes, _directory_bytes_reference)
+)
+
+
 def prune_run_evidence(
     project: Path,
     *,
@@ -430,7 +457,16 @@ def prune_run_evidence(
     about and it was invisible until it was counted.
     """
 
-    report = plan(
+    preview = apply is False and all(
+        getattr(_RemovalCandidates, name, None) is getattr(list, name)
+        for name in ("__iter__", "__len__", "__getitem__")
+    ) and all(
+        globals().get(name) is fn and fn.__code__ is code and fn.__defaults__ is defaults
+        and dict(fn.__kwdefaults__ or {}) == kw
+        for name, fn, code, defaults, kw in _PREVIEW_CALLS
+    )
+    planner = _plan_or_preview if preview else plan
+    report = planner(
         project,
         keep=keep,
         abandoned_after_seconds=abandoned_after_seconds,
@@ -438,6 +474,8 @@ def prune_run_evidence(
         registry_states=registry_states,
         protected=protected,
     )
+    if preview and "removable_bytes" in report:
+        return report
     removable = report["removable"]
     freed = directory_bytes(removable) if removable else 0
     removed = apply_plan(removable) if apply and removable else 0
