@@ -21,18 +21,21 @@ from support.path_inventory import request_stems
 
 
 def _matching_rows(rows: list[list[bool | None]]) -> list[int]:
-    if not rows:
+    # Count the authoritative matches independently. A sorted subset must never
+    # hide a running project from wait or allow inbox-done to close early.
+    matches = [next((flag for flag in row if flag is not None), False) for row in rows]
+    count = sum(matches)
+    if not count:
         return []
+    if count == len(rows):
+        return list(range(count))
     reply = NativeProbe.request("--completion-probe", "hq-delegation-status", {"rows": rows})
-    indices = reply.get("indices") if reply and set(reply) == {"indices"} else None
-    if (isinstance(indices, list)
-            and all(type(index) is int and 0 <= index < len(rows) for index in indices)
-            and indices == sorted(set(indices))):
+    indices = reply["indices"] if type(reply) is dict and set(reply) == {"indices"} else None
+    if (type(indices) is list and len(indices) == count
+            and all(type(index) is int and 0 <= index < len(rows) and matches[index] for index in indices)
+            and all(left < right for left, right in zip(indices, indices[1:]))):
         return indices
-    return [
-        index for index, row in enumerate(rows)
-        if next((match for match in row if match is not None), False)
-    ]
+    return [index for index, match in enumerate(matches) if match]
 
 
 def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
@@ -48,8 +51,12 @@ def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
         if (folder / f"{stem}.failed.json").exists():
             continue
         done = sub._read(folder / f"{stem}.done.json")
-        processed = sub._read(folder / f"{stem}.processed.json")
-        request = sub._read(folder / f"{stem}.json")
+        # The first nonempty record fixes ownership. A matching completion may
+        # still need the processed record for an omitted service or child ID.
+        needs_ids = (done and done.get("parentInboxId") == item_id
+                     and (not done.get("serviceId") or not done.get("childInboxId")))
+        processed = sub._read(folder / f"{stem}.processed.json") if not done or needs_ids else None
+        request = sub._read(folder / f"{stem}.json") if not done and not processed else None
         records.append((stem, done, processed, request))
         matches.append([
             record.get("parentInboxId") == item_id if record else None
