@@ -2,8 +2,8 @@
 
 Owner: the pretool gate's automatic workflow entry.
 Allowed imports: the standard library, ``support.global_state`` and, lazily,
-``workflow`` for the intake classifier. The gate imports this module; this
-module never imports the gate.
+``workflow`` for intake and run registry, owner and state locks for timeout recovery.
+The gate imports this module. This module never imports the gate.
 Callers/tests: ``claude_pretool_gate.main`` and ``workflow._print_advisory_once``;
 coverage lives in ``tests/test_claude_pretool_auto_start.py``.
 Verification: run that module.
@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -165,9 +166,82 @@ def _target_summary(tool: str, target: str) -> str:
     return label if len(label) <= 160 else label[:159] + "…"
 
 
+def _release_empty_claim(root: Path, pid: int, token: str) -> None:
+    """A timed-out child cannot run its normal release_run_claim finally block."""
+    from datetime import datetime, timezone
+    from agent_run_owner import owner_death_is_proven
+    from agent_run_registry import cancel_run
+    from agent_state_read import read_json_object, registry_path
+
+    owner = {"pid": pid, "start_token": token}
+    if not token or not owner_death_is_proven(owner):
+        return
+    registry = registry_path(root)
+    if registry.parent.resolve() != registry.parent or not stat.S_ISREG(registry.lstat().st_mode):
+        return
+    rows = read_json_object(registry).get("runs", [])
+    matches = [r for r in rows if isinstance(r, dict) and r.get("claim_owner") == owner]
+    if len(matches) != 1:
+        return
+    run = matches[0]
+    run_id = run.get("run_id")
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id):
+        return
+    folder = registry.parent / "runs" / run_id
+
+    def refuse(current):
+        if (current != run or current.get("state") != "claiming" or current.get("command") != AUTO_ROUTE
+                or current.get("resume_generation") != 0 or current.get("evidence_name") != "preflight.json"
+                or any(key in current for key in ("owner", "refresh_previous_state", "refresh_previous_owner",
+                                                  "hq_run_id", "cancellation"))
+                or not owner_death_is_proven(owner) or folder.resolve() != folder):
+            return "not an empty, abandoned initial auto-start claim"
+        try:
+            info = folder.lstat()
+        except FileNotFoundError:
+            return None  # Registration precedes directory creation.
+        if not stat.S_ISDIR(info.st_mode) or any(folder.iterdir()):
+            return "not an empty, abandoned initial auto-start claim"
+        return None
+
+    cancel_run(root, folder / "preflight.json", run_id=run_id, require_owner=False,
+               run_precondition=refuse, cancellation={
+                   "schema_version": 1, "status": "cancelled", "reason": "abandoned_without_completion",
+                   "operator_reason": "Auto-start timed out before writing evidence",
+                   "source_run_id": run_id, "request_fingerprint": run["request_fingerprint"],
+                   "created_at": datetime.now(timezone.utc).isoformat(),
+               })
+
+
+def _bounded_start(command, *, timeout, cwd, capture_output, **kwargs):
+    from agent_run_owner import _process_start_token
+    from agent_state_lock import nonblocking_state_locks
+
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Read identity before reaping: this PID still belongs to our child.
+            try:
+                try:
+                    token = _process_start_token(child.pid)
+                finally:
+                    child.kill()
+                    child.wait()
+                with nonblocking_state_locks():
+                    _release_empty_claim(Path(cwd), child.pid, token)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                pass  # An uncertain claim remains protected. Keep the original denial.
+            raise
+        except BaseException:
+            child.kill()
+            raise
+        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
 def start_run(
     root: Path, session_id: str, runtime: str, tool: str, target: str,
-    *, runner=subprocess.run, now: float | None = None,
+    *, runner=_bounded_start, now: float | None = None,
 ) -> str:
     """Start the writable run and return its id, or "" when nothing started."""
 

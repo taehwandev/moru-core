@@ -152,7 +152,7 @@ def _owner_pid() -> int:
     # Its runtime runs hooks in that session, while tool shells can open new ones.
     if leader > 1 and _runtime_of(_process_name(leader)):
         return leader
-    pid = os.getppid()
+    pid = leader if os.getpid() == leader else os.getppid()
     for _ in range(32):
         if pid <= 1 or pid == leader:
             break

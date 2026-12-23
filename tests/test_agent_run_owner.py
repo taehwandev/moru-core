@@ -56,6 +56,7 @@ class ProcessTree:
         agent_run_owner._owner_identity.cache_clear()
         try:
             with (
+                patch.object(agent_run_owner.os, "getpid", return_value=pid),
                 patch.object(agent_run_owner.os, "getsid", return_value=self.sessions[pid]),
                 patch.object(agent_run_owner.os, "getppid", return_value=self.parents.get(pid, 0)),
                 patch.object(agent_run_owner, "_parent_pid", side_effect=lambda child: self.parents.get(child, 0)),
@@ -373,6 +374,13 @@ class OwnerLivenessTests(unittest.TestCase):
         self.assertEqual(agy, tree.owner_of(tool))
         # Negative control: another agy under the same dispatcher stays a different owner.
         self.assertEqual(other_agy, tree.owner_of(other_hook))
+
+    def test_session_leader_and_child_share_launcher_below_runtime(self) -> None:
+        tree = ProcessTree(parents={104: 103, 103: 102, 102: 101},
+                           sessions={104: 103, 103: 103},
+                           names={101: "codex", 102: "python", 103: "python"})
+        self.assertEqual(102, tree.owner_of(103))
+        self.assertEqual(102, tree.owner_of(104))
 
     def test_negative_control_an_ordinary_session_leader_keeps_the_launcher_anchor(self) -> None:
         launcher, leader, hook = 100, 200, 201

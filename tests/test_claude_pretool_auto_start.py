@@ -134,6 +134,75 @@ class StartRunTests(unittest.TestCase):
             self.assertEqual("", auto.start_run(Path(tmp), "s1", "claude", "Edit", "", runner=runner))
 
 
+class TransientClaimTests(unittest.TestCase):
+    def test_timeout_releases_only_empty_new_claim(self):
+        from agent_run_owner import process_owner
+        if not process_owner(current_process=True).get("start_token"):
+            self.skipTest("process identity unavailable")
+        for create_folder in (True, False):
+            with self.subTest(create_folder=create_folder):
+                self._timeout_fixture(create_folder)
+
+    def _timeout_fixture(self, create_folder):
+        env = {"MORU_HQ_ATTEMPT_RUN_ID": ""}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {STATE_HOME_ENV: tmp + "/state", **env}):
+            project = Path(tmp).resolve()
+            (project / ".git").mkdir()
+            scripts = project / "scripts"
+            scripts.mkdir()
+            child = scripts / "agent-hook.py"
+            child.write_text(f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT / 'scripts')!r})
+from agent_run_registry import claim_run
+root = Path.cwd()
+evidence = root / ".moru/runs" / ("1" * 32) / "preflight.json"
+if {create_folder!r}:
+    evidence.parent.mkdir(parents=True)
+claim_run(root, evidence, {{"command": "small-change"}}, {{"request": "fixture"}})
+time.sleep(30)
+""")
+            auto.record_request(_prompt_payload("s1", "서버 재시작해줘"))
+            with patch.object(auto, "__file__", str(scripts / "auto.py")), \
+                    patch.object(auto, "START_TIMEOUT_SECONDS", 4):
+                self.assertEqual("", auto.start_run(project, "s1", "claude", "Edit", ""))
+            registry = json.loads((project / ".moru/run-registry.json").read_text())
+            run, = registry["runs"]
+            self.assertEqual("cancelled", run["state"])
+            self.assertEqual("abandoned_without_completion", run["cancellation"]["reason"])
+
+    @patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": ""})
+    def test_timeout_never_releases_live_foreign_refresh_or_started_claims(self):
+        from agent_run_owner import process_owner
+        from agent_run_registry import claim_run, registered_run
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            evidence = root / ".moru/runs" / ("2" * 32) / "preflight.json"
+            evidence.parent.mkdir(parents=True)
+            owner = process_owner(current_process=True)
+            claim_run(root, evidence, {"command": "small-change"}, {"request": "fixture"})
+            auto._release_empty_claim(root, owner["pid"], owner["start_token"])
+            self.assertEqual("claiming", registered_run(root, evidence)["state"])
+            registry = root / ".moru/run-registry.json"
+            original = json.loads(registry.read_text())
+            dead = {"pid": 999999, "start_token": "synthetic"}
+            for changes in ({"refresh_previous_state": "running"}, {"hq_run_id": "worker"},
+                            {"resume_generation": 1}, {"command": "bugfix"}, {"state": "running"},
+                            {"claim_owner": {"pid": 999999, "start_token": "someone-else"}}):
+                with self.subTest(changes=changes):
+                    payload = json.loads(json.dumps(original))
+                    payload["runs"][0].update({"claim_owner": dead, **changes})
+                    registry.write_text(json.dumps(payload))
+                    auto._release_empty_claim(root, 999999, "synthetic")
+                    self.assertEqual(payload, json.loads(registry.read_text()))
+            original["runs"][0]["claim_owner"] = dead
+            registry.write_text(json.dumps(original))
+            evidence.write_text("{}")
+            auto._release_empty_claim(root, 999999, "synthetic")
+            self.assertEqual(original, json.loads(registry.read_text()))
+
+
 class GateAutoStartTests(unittest.TestCase):
     def _edit(self, project: Path, session: str) -> dict:
         return {"tool_name": "Edit", "cwd": str(project), "session_id": session,
