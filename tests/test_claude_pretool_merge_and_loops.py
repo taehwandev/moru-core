@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -296,6 +297,67 @@ class LoopBodiesAreReadTests(unittest.TestCase):
                     code, out = _run(project, command)
                     self.assertEqual(0, code, command)
                     self.assertIn("still open", _reason(out), command)
+
+    @patch.dict(os.environ, MORU_PRETOOL_RUNTIME="claude", MORU_SHELL_RUN_DIR="")
+    def test_local_build_retry_in_open_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _project(Path(tmp))
+            evidence = next(project.glob(".moru/runs/*/preflight.json"))
+            record = json.loads(evidence.read_text())
+            record["route"]["request_classification"] = {"intent_envelope": {
+                "authority": "envelope", "effective_effect": "local_write",
+                "schema_valid": True, "failures": [],
+            }}
+            evidence.write_text(json.dumps(record))
+            for command in (
+                "swift build", "./gradlew assembleDebug", "next build",
+                "Unity -batchmode -buildTarget Android -executeMethod Build.Android",
+                "xcodebuild -scheme App CODE_SIGN_IDENTITY='Apple Development' build",
+                "python3 macos/scripts/package-release.py --build-system native "
+                "--version $(cat VERSION) --output-dir out --identity 'Developer ID: Example (TEST)'",
+            ):
+                with self.subTest(command=command):
+                    _, out = _run(project, command)
+                    self.assertEqual("deny", base._decision_of(out))
+                    retry = _reason(out).split("\n", 1)[1]
+                    self.assertEqual(command, shlex.split(retry)[-1])
+                    self.assertEqual("", _run(project, retry)[1])
+            for command in ("swift build; git push", "python3 macos/scripts/package-release.py --notarize p"):
+                _, out = _run(project, command)
+                retry = _reason(out).split("\n", 1)[1] if "agent_shell_run.py" in out else command
+                _, refused = _run(project, retry)
+                self.assertEqual("deny", base._decision_of(refused))
+                self.assertIn("still open", _reason(refused))
+
+    def test_wrapper_publication_parity(self):
+        from claude_pretool_publication import open_run_publication_hold as hold
+        for action in ("start", "run"):
+            prefix = f"python3 scripts/agent_shell_run.py {action} --heavy --name check -- "
+            for cmd, expected in (
+                ("swift build", ""), ("git push", "publishes"), ("git tag build", "publishes"),
+                ("gh release upload v1 app.zip", "publishes"),
+                ("python3 macos/scripts/package-release.py --notarize=profile", "publishes"),
+                ("python3 -u macos/scripts/package-release.py --not profile", "publishes"),
+                ("xcrun notarytool submit app.zip", "publishes"),
+                ("xcrun altool --upload-app -f app.ipa", "publishes"),
+                ("git $action", "unreadable"), ("env -S opaque", "unreadable"),
+            ):
+                with self.subTest(action=action, cmd=cmd):
+                    self.assertEqual(expected, hold(prefix + cmd))
+                    if expected != "unreadable":
+                        self.assertEqual(expected, hold(cmd))
+                    wrapped = prefix + "/bin/zsh -c " + shlex.quote(cmd)
+                    self.assertEqual(expected, hold(wrapped))
+                    self.assertEqual(expected, hold(prefix + wrapped))
+            for body in ("echo 'git push'", "printf '%s' 'a; git push'"):
+                self.assertEqual("", hold(prefix + "sh -c " + shlex.quote(body)))
+            for body in ("echo $(git push)", "echo ok; git 'pu'sh", "echo 'x'; git tag v1"):
+                self.assertEqual("publishes", hold(prefix + "sh -c " + shlex.quote(body)))
+            nested = prefix + "sh -c " + shlex.quote('bash -c "echo $body"')
+            self.assertEqual("unreadable", hold(nested))
+            self.assertEqual("unreadable", hold(prefix * 6 + "git push"))
+            for payload in ('"echo $body"', '"echo $(cat file)"', "-- 'git push'", "'$cmd'"):
+                self.assertTrue(hold(prefix + "bash -c " + payload), payload)
 
     def test_shell_run_wrapper_recursively_judges_wrapped_command(self) -> None:
         from claude_pretool_gate import publication_hold
