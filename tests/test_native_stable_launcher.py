@@ -49,6 +49,73 @@ class NativeStableLauncherTests(unittest.TestCase):
     def run_cli(self, *args, **kwargs):
         return run_launcher(self.launcher, self.home, *args, **kwargs)
 
+    def test_completed_worker_status_matches_ordered_python_bytes_without_writes(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        run = "bgw-012345abcdef"
+        args = ("worker", "status", "--run", run)
+        for state, answer in (("done", "한글\n🙂"), ("failed", "")):
+            home = self.base / "작업" if state == "done" else self.home / ".moru/lab-workers"
+            folder = home / "bg" / run
+            folder.mkdir(parents=True)
+            row = {"schema": 1, "mode": "background", "runId": run, "state": state,
+                   "denials": [{"tool": "read", "count": 1}], "once": False, "model": None}
+            if state == "failed":
+                row = {"reply": "obsolete", **row}
+            (folder / "status.json").write_text(json.dumps(row, indent=2))
+            (folder / "final.json").write_text(json.dumps({"answer": answer}, ensure_ascii=False), encoding="utf-8")
+
+            def snapshot():
+                return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()}
+
+            before = snapshot()
+            env = pretool_environment(self.base)
+            if state == "done":
+                env["MORU_LAB_WORKER_HOME"] = str(home)
+            with patch.dict(os.environ, env, clear=True):
+                expected = self.run_cli(*args, backend="python")
+                actual = self.run_cli(*args, path=empty)
+            self.assertEqual((0, b""), (expected.returncode, expected.stderr))
+            self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+            self.assertEqual(before, snapshot())
+
+    def test_worker_status_defers_uncertain_and_active_records_to_python(self):
+        root = self.base / "workers"
+        run = "bgw-012345abcdef"
+        folder = root / "bg" / run
+        folder.mkdir(parents=True)
+        row = {"schema": 1, "mode": "background", "runId": run, "state": "done"}
+        status = folder / "status.json"
+        final = folder / "final.json"
+        stub = self.base / "python3"
+        stub.write_text('#!/bin/sh\necho "$2 $3 $4 $5"\nexit 7\n')
+        stub.chmod(0o755)
+
+        def deferred(*args, **overrides):
+            env = {"MORU_LAB_WORKER_HOME": str(root), **overrides}
+            result = self.run_cli("worker", *args, path=self.base, backend="rust", **env)
+            self.assertEqual((7, ("worker " + " ".join(args) + "\n").encode(), b""),
+                             (result.returncode, result.stdout, result.stderr))
+
+        args = ("status", "--run", run)
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            deferred(*args)
+            status.write_text(json.dumps(row))
+            deferred(*args)
+            for raw in (b"{", b'{"answer":null}', b"\xff", b'{"answer":"x"}'.ljust((1 << 20) + 1)):
+                final.write_bytes(raw)
+                deferred(*args)
+            final.write_text('{"answer":"old"}')
+            for changes in ({"state": "running", "pid": 123}, {"state": "starting"}, {"schema": True},
+                            {"runId": "other"}, {"mode": "visible"}, {"state": "unknown"}):
+                status.write_text(json.dumps({**row, **changes}))
+                deferred(*args)
+            status.write_text(json.dumps(row))
+            deferred(*args, PYTHONIOENCODING="latin-1")
+            deferred(*args, MORU_LAB_WORKER_HOME="workers")
+            deferred("send", "--run", run)
+            deferred("wait", "--run", run)
+
     def test_context_budget_native_bytes_and_python_fallback(self):
         empty = self.base / "empty-path"
         empty.mkdir()

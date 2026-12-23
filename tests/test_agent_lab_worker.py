@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -566,6 +567,48 @@ class LabWorkerTests(unittest.TestCase):
             code = worker.main(["status", "--run", "run-7"], environ={})
         self.assertEqual(code, 1)
         self.assertIn("Not a Moru app session", err.getvalue())
+
+    def test_auto_launcher_selects_only_exact_background_status(self) -> None:
+        with patch.object(sys, "path", [str(Path(worker.__file__).parent), *sys.path]):
+            from support.native_launcher_install import native_launcher_header
+
+        root = Path(self.tmp.name)
+        entry = root / "moru-hook"
+        entry.write_text(native_launcher_header())
+        entry.chmod(0o755)
+        for name in ("moru-hook-native", "python3"):
+            stub = root / name
+            stub.write_text(f'#!/bin/sh\necho "{name}"\n')
+            stub.chmod(0o755)
+        run = "bgw-abcdef012345"
+        exact = ("status", "--run", run)
+        for args in (exact, (*exact, "extra"), ("status", "--run", run[:-1]), ("status", "--run", run + "0"),
+                     ("status", "--run", "bgw-Abcdef012345"), ("status", "--run", "bgw-123456789ab/"),
+                     ("status", "--run", "visible"), ("status", "--run=" + run), ("wait", "--run", run),
+                     ("send", "--run", run), ("open", "--run", run), ("start",), ()):
+            with self.subTest(args=args):
+                done = subprocess.run([str(entry), "worker", *args], env={"PATH": str(root)},
+                                      text=True, capture_output=True, check=True, timeout=5)
+                self.assertEqual("moru-hook-native\n" if args == exact else "python3\n", done.stdout)
+
+    def test_completed_background_status_preserves_reply_position_and_unicode(self) -> None:
+        home = Path(self.tmp.name) / "작업"
+        run = "bgw-abcdef012345"
+        folder = home / "bg" / run
+        folder.mkdir(parents=True)
+        for state, answer in (("done", "한글\n🙂"), ("failed", "")):
+            row = {"schema": 1, "runId": run, "reply": "old", "mode": "background", "state": state}
+            status = folder / "status.json"
+            final = folder / "final.json"
+            status.write_text(json.dumps(row))
+            final.write_text(json.dumps({"answer": answer}))
+            before = (status.read_bytes(), final.read_bytes())
+            with redirect_stdout(io.StringIO()) as out:
+                code = worker.main(["status", "--run", run], environ={"MORU_LAB_WORKER_HOME": str(home)})
+            self.assertEqual(0, code)
+            self.assertEqual(json.dumps({**row, "reply": answer}, ensure_ascii=False) + "\n", out.getvalue())
+            self.assertEqual(before, (status.read_bytes(), final.read_bytes()))
+            self.assertFalse(self.state.exists())
 
     def test_background_worker_default_start_status_wait_send_resume_and_open(self) -> None:
         root = Path(self.tmp.name)

@@ -190,6 +190,7 @@ mod scoped_review_digest;
 mod shell_run_process;
 mod shell_run_state;
 mod decision_response;
+mod worker_status;
 mod workflow_offline_score;
 mod workflow_wikimap_rank;
 mod unittest_admission;
@@ -310,6 +311,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
             finish(memory_process::context_bundle_cli::run_cli(launcher, &args[1..])?)
         }
         "loop" => finish(loop_status::LoopStatus::run(launcher, &args[1..])?),
+        "worker" => finish(worker_status::run(launcher, &args[1..])?),
         "path-claims" => finish(path_claims_cli::PathClaimsCli::run(launcher, args)?),
         "codex-statusline-setup" => {
             finish(codex_statusline::CodexStatusLine::setup(launcher, &args[1..])?)

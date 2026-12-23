@@ -90,6 +90,16 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                         *) exec python3 "$0" "$@" ;;
                     esac
                     ;;
+                worker)
+                    if [ "$#" -ne 4 ] || [ "${2-}" != status ] || [ "${3-}" != --run ]; then
+                        exec python3 "$0" "$@"
+                    fi
+                    case "$4" in
+                        bgw-*[!0123456789abcdef]*) exec python3 "$0" "$@" ;;
+                        bgw-????????????) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
+                    ;;
                 loop)
                     if [ "${2-}" != status ]; then
                         exec python3 "$0" "$@"
