@@ -195,7 +195,7 @@ def _select_rows(operation: str, groups: list, width: int, **query) -> Optional[
     if not groups:
         return None
     result = NativeProbe.request("--completion-probe", operation, {"groups": groups, **query})
-    if result is None or set(result) != {"indices"}:
+    if type(result) is not dict or set(result) != {"indices"}:
         return None
     indices = result["indices"]
     if not isinstance(indices, list) or len(indices) != len(groups):
@@ -262,7 +262,32 @@ def _save_selection(
                   for rows in live.values()]
     except (OSError, OverflowError):
         return None
-    return _select_rows("live-device-check-selection", groups, 1, files=files, since=since)
+    flags = [[row["event"].get("reason") == "prepare" for row in rows] for rows in live.values()]
+    pairs = _select_rows("live-device-check-selection", groups, 2, files=files, since=since, prepare_failed=flags)
+    if pairs is None:
+        return None
+    # Bind to this log snapshot. An in-range stale success can hide a later
+    # preparation failure, failed compile, pending save or timestamp cutoff.
+    for items, group, (preparation, save) in zip(live.values(), groups, pairs):
+        problem = _preparation_result(items)
+        if problem is not None:
+            if preparation is None or items[preparation] is not problem or save is not None:
+                return None
+            continue
+        if preparation is not None:
+            return None
+        latest = None
+        for i in reversed(range(len(group))):
+            kind, moment, touched = group[i]
+            if since is not None and (moment is None or moment < since):
+                break
+            if kind == "applying" or kind in RESULTS:
+                if not files or any(_same_file(have, want) for have in touched for want in files):
+                    latest = i
+                    break
+        if latest != save:
+            return None
+    return pairs
 
 
 def status(project: Path, args: argparse.Namespace) -> int:
@@ -295,18 +320,16 @@ def check(project: Path, args: argparse.Namespace) -> int:
         return MISSING_EXIT
     files = [_relative(project, raw) for raw in args.files]
     since = _since_epoch(args.since) if args.since else None
-    preparation = {name: _preparation_result(items) for name, items in live.items()}
-    candidates = {name: items for name, items in live.items() if preparation[name] is None}
-    indices = _save_selection(candidates, files, since)
-    selected = dict(zip(candidates, indices)) if indices is not None else {}
+    indices = _save_selection(live, files, since)
+    selected = dict(zip(live, indices)) if indices is not None else {}
     results = {}
     for name, items in live.items():
-        if preparation[name] is not None:
-            results[name] = ("problem", preparation[name])
-        elif name in selected:
-            results[name] = _save_result(items, selected[name][0])
+        if name in selected:
+            preparation, save = selected[name]
+            results[name] = ("problem", items[preparation]) if preparation is not None else _save_result(items, save)
         else:
-            results[name] = result_for(items, files, since)
+            problem = _preparation_result(items)
+            results[name] = ("problem", problem) if problem is not None else result_for(items, files, since)
     states = {state for state, _ in results.values()}
     code = PROBLEM_EXIT if "problem" in states else MISSING_EXIT if "pending" in states else 0
     if args.json:

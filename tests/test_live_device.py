@@ -154,11 +154,12 @@ class LiveDeviceTests(unittest.TestCase):
         with patch.object(live_device.NativeProbe, "request", return_value=None):
             expected = self.run_cli(*args)
         with (patch.object(live_device.NativeProbe, "request",
-                           return_value={"indices": [[1], [None]]}) as probe,
+                           return_value={"indices": [[None, 1], [None, None]]}) as probe,
               patch.object(live_device, "result_for", side_effect=AssertionError("unexpected Python scan"))):
             self.assertEqual(self.run_cli(*args), expected)
         probe.assert_called_once_with("--completion-probe", "live-device-check-selection", {
             "files": ["Price.kt"], "since": live_device._since_epoch(args[-1]),
+            "prepare_failed": [[False] * 4, [False] * 3],
             "groups": [
                 [("ready", live_device._since_epoch("2026-10-16T01:00:00Z"), []),
                  ("needs_rebuild", live_device._since_epoch("2026-10-16T01:02:00Z"), ["/app/Price.kt/"]),
@@ -169,11 +170,42 @@ class LiveDeviceTests(unittest.TestCase):
                  ("unchanged", None, ["Other.kt"])],
             ],
         })
-        with patch.object(live_device.NativeProbe, "request", return_value={"indices": [[True], [None]]}):
-            self.assertEqual(self.run_cli(*args), expected)
+        for reply in ([[1], [None]], [[None, True], [None, None]], [[None, 1], [None, 1]],
+                      [[None, 3], [None, None]], [[None, None], [None, None]]):
+            with self.subTest(reply=reply), patch.object(live_device.NativeProbe, "request",
+                                                        return_value={"indices": reply}):
+                self.assertEqual(self.run_cli(*args), expected)
         self.assertEqual(expected[0], live_device.MISSING_EXIT)
         self.assertIn("rebuilt and relaunched", expected[1])
         self.assertIn("ios SIM-1: no result yet", expected[1])
+
+    def test_check_pairs_bind_preparation_and_latest_save_to_each_device(self) -> None:
+        self.start_both()
+        self.log("android", "emulator-5554", "2026-10-16T01:01:00Z", {"event": "failed", "reason": "prepare"})
+        self.log("ios", "SIM-1", "2026-10-16T01:01:00Z", {"event": "preparing"})
+        self.log("ios", "SIM-1", "2026-10-16T01:01:30Z", {"event": "ready"})
+        for platform, device in (("android", "emulator-5554"), ("ios", "SIM-1")):
+            self.log(platform, device, "2026-10-16T01:02:00Z", {"event": "applied", "files": ["Price.kt"]})
+        self.log("ios", "SIM-1", "2026-10-16T01:03:00Z",
+                 {"event": "failed", "reason": "compile", "files": ["Price.kt"]})
+        args = ("check", "--files", "Price.kt", "--since", "2026-10-16T01:02:00Z", "--json")
+        with patch.object(live_device.NativeProbe, "request", return_value=None):
+            expected = self.run_cli(*args)
+        self.assertEqual(expected[0], live_device.PROBLEM_EXIT)
+        devices = json.loads(expected[1])["devices"]
+        self.assertEqual(devices["android emulator-5554"]["entry"]["event"]["reason"], "prepare")
+        self.assertEqual(devices["ios SIM-1"]["entry"]["event"]["reason"], "compile")
+        with (patch.object(live_device.NativeProbe, "request",
+                           return_value={"indices": [[1, None], [None, 4]]}) as probe,
+              patch.object(live_device, "result_for", side_effect=AssertionError("unexpected fallback"))):
+            self.assertEqual(self.run_cli(*args), expected)
+            self.assertEqual(probe.call_args.args[2]["prepare_failed"],
+                             [[False, True, False], [False] * 5])
+        for reply in ({"indices": [[None, 2], [None, 4]]}, {"indices": [[1, 2], [None, 4]]},
+                      {"indices": [[1, None], [None, 3]]}, {"indices": [[1, None], [1, None]]},
+                      {"indices": [[0, None], [None, 4]]}, {"indices": [[1, None]]}, ["indices"]):
+            with self.subTest(reply=reply), patch.object(live_device.NativeProbe, "request", return_value=reply):
+                self.assertEqual(self.run_cli(*args), expected)
 
     def test_malformed_lines_are_skipped(self) -> None:
         self.start_both()

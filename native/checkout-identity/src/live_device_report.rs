@@ -28,6 +28,7 @@ struct CheckQuery {
     groups: Vec<Vec<SaveRow>>,
     files: Vec<String>,
     since: Option<f64>,
+    prepare_failed: Option<Vec<Vec<bool>>>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +65,36 @@ impl LiveDeviceReport {
         if !bounded(&query.groups) {
             return None;
         }
+        if let Some(flags) = &query.prepare_failed {
+            if flags.len() != query.groups.len() {
+                return None;
+            }
+            let mut indices = Vec::with_capacity(flags.len());
+            for (rows, failed) in query.groups.iter().zip(flags) {
+                if rows.len() != failed.len() {
+                    return None;
+                }
+                // A new preparation takes precedence even outside the save window.
+                let mut preparation = None;
+                for (i, row) in rows.iter().enumerate().rev() {
+                    if row.0 == "ready" {
+                        break;
+                    }
+                    if row.0 == "preparing" || (row.0 == "failed" && failed[i]) {
+                        preparation = Some(i);
+                        break;
+                    }
+                }
+                let save = if preparation.is_none() {
+                    matching_save(rows, &query.files, query.since)
+                } else {
+                    None
+                };
+                indices.push([preparation, save]);
+            }
+            return Some(json!({"indices": indices}));
+        }
+        // Older callers have already removed preparing devices.
         let indices: Vec<_> = query
             .groups
             .iter()
@@ -107,4 +138,33 @@ fn same_file(first: &str, second: &str) -> bool {
             || second
                 .strip_suffix(first)
                 .is_some_and(|prefix| prefix.ends_with('/')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preparation_precedes_file_and_time_filters_until_ready() {
+        let mut query = json!({
+            "files": ["View.kt"], "since": 10,
+            "groups": [
+                [["ready", 0, []], ["failed", 1, []], ["applied", 11, ["View.kt"]]],
+                [["preparing", 0, []], ["ready", 1, []], ["applied", 10, ["View.kt"]]],
+                [["preparing", null, []]]
+            ],
+            "prepare_failed": [[false, true, false], [false, false, false], [false]]
+        });
+        assert_eq!(
+            LiveDeviceReport::check(&query),
+            Some(json!({"indices": [[1, null], [null, 2], [0, null]]}))
+        );
+        query["prepare_failed"][0] = json!([]);
+        assert_eq!(LiveDeviceReport::check(&query), None);
+        query.as_object_mut().unwrap().remove("prepare_failed");
+        assert_eq!(
+            LiveDeviceReport::check(&query),
+            Some(json!({"indices": [[2], [2], [null]]}))
+        );
+    }
 }
