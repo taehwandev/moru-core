@@ -142,8 +142,7 @@ class NativeRequestPathTests(unittest.TestCase):
         for request in native_requests:
             with self.subTest(request=request):
                 self.parity(request)
-        requests = [f"x\u00a0{self.target}", f"x\x1c{self.target}",
-                    "~definitely_missing_moru_native_path_user"]
+        requests = [f"x\x07{self.target}", "~definitely_missing_moru_native_path_user"]
         for request in requests:
             with self.subTest(request=request):
                 self.assertEqual(result(self.call(request, backend="python")), result(self.call(request)))
@@ -154,6 +153,13 @@ class NativeRequestPathTests(unittest.TestCase):
         self.assertEqual((expected.returncode, expected.stdout), (actual.returncode, actual.stdout))
         self.assertIn(b"# code object from", actual.stderr)
         self.assertEqual(127, self.call(str(self.target), PATH=str(self.empty), PYTHONVERBOSE="1").returncode)
+
+    def test_unicode_whitespace_paths_match_shlex_and_malformed_quote_fallback(self):
+        for separator in ("\u00a0", "\x1c", "\u3000"):
+            for prefix in ("x", "'x"):
+                request = f"{prefix}{separator}{self.target}{separator}수정"
+                with self.subTest(request=request):
+                    self.assertEqual(str(self.target), self.parity(request)["selected_project"]["path"])
 
 
 if __name__ == "__main__":

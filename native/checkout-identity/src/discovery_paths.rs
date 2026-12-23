@@ -1,8 +1,10 @@
 //! Owner: ordinary explicit request-path candidates, preserving Python grammar.
-//! Allowed: std and existing filesystem/candidate readers.
+//! Allowed: std, Python character tables and existing filesystem/candidate readers.
 //! Forbidden: shell execution, variable expansion, writes, scope or launch policy.
 //! Callers/tests: discovery_search; native request-path tests and bundle smoke.
-use crate::{discovery_candidates::Candidates, discovery_fs::DiscoveryFs as Fs};
+use crate::{
+    discovery_candidates::Candidates, discovery_fs::DiscoveryFs as Fs, python_text::PythonText,
+};
 use std::{collections::BTreeSet, path::Path};
 
 pub(crate) struct RequestPaths;
@@ -47,16 +49,21 @@ impl RequestPaths {
     }
 
     fn tokens(request: &str) -> Option<BTreeSet<String>> {
-        // Unusual whitespace stays Python-owned: shlex and regex differ there.
         if request
             .chars()
-            .any(|c| (c.is_control() || c.is_whitespace()) && ![' ', '\t', '\r', '\n'].contains(&c))
+            .any(|c| c.is_control() && !PythonText::whitespace(c))
         {
             return None;
         }
-        let mut tokens = Self::shell_words(request)
-            .unwrap_or_else(|| request.split_whitespace().map(str::to_owned).collect());
-        // Equivalent to (?:~|/|\.)[^\s,;:]+ for the subset admitted above.
+        // shlex splits on four ASCII characters. Python str.split() on malformed
+        // quotes and the independent path regex both use Unicode whitespace.
+        let mut tokens = Self::shell_words(request).unwrap_or_else(|| {
+            request
+                .split(PythonText::whitespace)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
         // Include embedded paths as well as complete whitespace-delimited words.
         let mut tail = request;
         while let Some(start) = tail.find(['~', '/', '.']) {
@@ -64,7 +71,7 @@ impl RequestPaths {
             let end = value
                 .char_indices()
                 .skip(1)
-                .find(|(_, c)| c.is_whitespace() || [',', ';', ':'].contains(c))
+                .find(|(_, c)| PythonText::whitespace(*c) || [',', ';', ':'].contains(c))
                 .map_or(value.len(), |(index, _)| index);
             if end > 1 {
                 tokens.insert(value[..end].to_owned());
@@ -137,8 +144,19 @@ mod tests {
         let tokens = RequestPaths::tokens("\"/one two\" /three\\ four").unwrap();
         assert!(tokens.contains("/one two"));
         assert!(tokens.contains("/three four"));
-        for request in ["x\u{a0}/one", "x\u{1c}/one"] {
-            assert!(RequestPaths::tokens(request).is_none(), "{request}");
+    }
+
+    #[test]
+    fn python_whitespace_separates_paths_but_not_shell_words() {
+        for space in ['\u{a0}', '\u{1c}', '\u{3000}'] {
+            let request = format!("x{space}/one{space}tail");
+            let tokens = RequestPaths::tokens(&request).unwrap();
+            assert!(tokens.contains(&request));
+            assert!(tokens.contains("/one"));
+            let broken = RequestPaths::tokens(&format!("'{request}")).unwrap();
+            assert_eq!(broken.len(), 3);
+            assert!(broken.contains("'x") && broken.contains("/one") && broken.contains("tail"));
         }
+        assert!(RequestPaths::tokens("x\u{7}/one").is_none());
     }
 }
