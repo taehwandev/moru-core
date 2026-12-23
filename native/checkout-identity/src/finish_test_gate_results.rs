@@ -53,7 +53,7 @@ impl ResultMatcher {
                     }
                 }
             }
-            if c[i] == '/' && i > 0 && M::is_path_ch(c[i - 1]) {
+            if c[i] == '/' && i > 0 && c[i - 1] != '/' && M::is_path_ch(c[i - 1]) {
                 let mut p = i + 1;
                 while p < c.len() && M::is_path_ch(c[p]) {
                     if M::match_lit(c, p, "test").is_some() && !M::is_word(c[p - 1]) {
@@ -65,24 +65,31 @@ impl ResultMatcher {
             if (i == 0 || !M::is_word(c[i - 1])) && M::match_lit(c, i, "test").is_some() {
                 let mut p = i + 4;
                 while p < c.len() && (M::is_word(c[p]) || matches!(c[p], '.' | '-')) {
+                    if c[p] == '.'
+                        && M::match_any_pipe(
+                            c,
+                            p + 1,
+                            "py|kt|kts|swift|ts|tsx|js|jsx|rb|go|java|cs",
+                            true,
+                        )
+                        .is_some()
+                    {
+                        return true;
+                    }
                     p += 1;
                 }
-                let tok: String = c[i..p].iter().collect();
-                let exts = [
-                    "py", "kt", "kts", "swift", "ts", "tsx", "js", "jsx", "rb", "go", "java", "cs",
-                ];
-                if exts.iter().any(|ext| tok.ends_with(&format!(".{ext}"))) {
-                    return true;
-                }
-            }
-            if M::match_lit(c, i, "_test.").is_some()
-                && i > 0
-                && (M::is_word(c[i - 1]) || matches!(c[i - 1], '.' | '-'))
-                && c.get(i + 6).is_some_and(|ch| ch.is_ascii_lowercase())
-            {
-                return true;
             }
             if let Some(e) = M::match_any_pipe(c, i, "tests|test|specs|spec", true) {
+                // A bare test/spec is not a named selector. The prefix starts
+                // at a word boundary and can include dots and hyphens.
+                let named = c[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|&&ch| M::is_word(ch) || matches!(ch, '.' | '-'))
+                    .any(|&ch| M::is_word(ch));
+                if !named {
+                    continue;
+                }
                 let p = M::skip_ws(c, e);
                 let sep = M::match_lit(c, p, "::")
                     .or_else(|| M::match_lit(c, p, "#"))
@@ -99,8 +106,8 @@ impl ResultMatcher {
     }
 
     fn zero_error_at(c: &[char], i: usize) -> bool {
-        if (i == 0 || !M::is_num_prev(c[i - 1]))
-            && (M::match_word(c, i, "0").is_some() || M::match_word(c, i, "zero").is_some())
+        if (i == 0 || (!M::is_num_prev(c[i - 1]) && !M::is_word(c[i - 1])))
+            && (c[i] == '0' || M::match_word(c, i, "zero").is_some())
         {
             let mut p = if c[i] == '0' { i + 1 } else { i + 4 };
             if c[i] == '0' {
@@ -108,7 +115,7 @@ impl ResultMatcher {
                 if matches!(c.get(k), Some('건' | '개')) {
                     k = M::skip_ws(c, k + 1);
                 }
-                if c.get(k) == Some(&'의') && M::skip_ws(c, k + 1) > k + 1 {
+                if c.get(k) == Some(&'의') {
                     k = M::skip_ws(c, k + 1);
                 }
                 if M::match_any_pipe(c, k, KO_ZERO_ERR, false).is_some() {
@@ -223,19 +230,28 @@ impl ResultMatcher {
             .map(|e| M::skip_ws(c, e))
         });
         let Some(mut p) = exec else { return false };
-        let start = p;
+        let mut filename = None;
         while p < c.len() && M::is_path_ch(c[p]) {
+            if c[p] == '/' {
+                filename = Some(p + 1);
+            } else if c[p] == '.' && filename.is_some_and(|start| start < p) {
+                if let Some(end) =
+                    M::match_any_pipe(c, p + 1, "py|mjs|cjs|js|ts|sh|bash|zsh|rb|pl|php", false)
+                {
+                    if Self::pass_after_path(c, end) {
+                        return true;
+                    }
+                }
+            }
             p += 1;
         }
-        let seg: String = c[start..p].iter().collect();
-        let exts = [
-            "py", "mjs", "cjs", "js", "ts", "sh", "bash", "zsh", "rb", "pl", "php",
-        ];
-        if !exts.iter().any(|ext| seg.ends_with(&format!(".{ext}")))
-            || !(seg.contains('/') || (i + 2 <= start && c[i] == '.' && c[i + 1] == '/'))
-        {
-            return false;
-        }
+        false
+    }
+
+    fn pass_after_path(c: &[char], p: usize) -> bool {
+        // Arguments require whitespace. An immediate colon or arrow may
+        // introduce a verdict but not arbitrary text.
+        let accepts_args = M::skip_ws(c, p) > p;
         let mut q = p;
         while q < c.len() && !matches!(c[q], '\n' | ';' | ',') {
             let mut r = M::skip_ws(c, q);
@@ -245,8 +261,71 @@ impl ResultMatcher {
             if M::match_pass_word(c, r) {
                 return true;
             }
+            if !accepts_args {
+                break;
+            }
             q += 1;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResultMatcher as R;
+
+    #[test]
+    fn zero_counts_and_script_paths() {
+        let result = |s: &str| R::has_result(&s.chars().collect::<Vec<_>>());
+        for input in [
+            "검증 0건 오류",
+            "0개의오류",
+            "0오류",
+            "0 의실패",
+            "zero console errors",
+            "./tools/check.py passed",
+            "node tools/check.js passed",
+            "node tools/check.js->ok",
+        ] {
+            assert!(result(input), "{input}");
+        }
+        for input in [
+            "v0건 오류",
+            "-0건 오류",
+            "0건 경치",
+            "0errors",
+            "0.0건 오류",
+            "./check.py passed",
+            "node tools/check.js! passed",
+            "node tools/.js passed",
+        ] {
+            assert!(!result(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn named_runner_boundaries() {
+        let runner = |s: &str| R::has_runner(&s.chars().collect::<Vec<_>>());
+        for input in [
+            "featuretest::case",
+            "widgetspec#name",
+            "my_test.py",
+            "test.py",
+            "pkg/test_a",
+            "./test_a",
+            "test_unit.py.bak",
+        ] {
+            assert!(runner(input), "{input}");
+        }
+        for input in [
+            "test::case",
+            "spec#foo",
+            "...test::case",
+            "//test_a",
+            "test.unknown",
+            "spec.bar",
+        ] {
+            assert!(!runner(input), "{input}");
+        }
     }
 }
