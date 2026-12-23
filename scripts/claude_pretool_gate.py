@@ -79,6 +79,7 @@ try:  # The gate must never fail to load; the import is only used for a message.
     from claude_command_effect import INTERPRETER_REASON, command_effect, unknown_recovery
     from claude_hq_lead_command import HQ_RECEIPT_KINDS, hq_lead_effect
     from claude_scratch_checkout import scratch_command, scratch_script_command, throwaway_checkout
+    from agent_checkout_discard import discard_denial
     from claude_pretool_checkout_removal import (
         checkout_removal_denial, merged_worktree_removal, worktree_removal_targets,
     )
@@ -3421,6 +3422,10 @@ def _decide(payload: dict) -> int:
         # uncommitted work or an open Moru run in the checkout it deletes.
         removal = checkout_removal_denial(tokens, effective_cwd, run_cwd=cwd, session={
             "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")})
+        if not _BROKEN_INSTALL and (("worktree" in tokens and "remove" in tokens)
+                                    or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
+            removal = discard_denial(removal, cwd, _BLOCK_SESSION["session_id"], payload["tool_input"]["command"],
+                                     tokens, syntax_is_simple, session_evidence, evidence_is_fresh)
         if removal:
             return deny(removal, code="checkout_removal_loses_work")
     if root is None:

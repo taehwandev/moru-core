@@ -1598,6 +1598,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pref.add_argument("--requested-effect", choices=EFFECTS)
     pref.add_argument("--approved-effect", choices=EFFECTS)
     pref.add_argument("--approved-path")
+    pref.add_argument("--approved-discard", action="append", nargs=2, metavar=("ABS_PATH", "OWNER_RUN"))
     pref.add_argument("--command", dest="moru_command")
     pref.add_argument("--allow-raw-agents", action="store_true",
                       help="bind an owner-approved per-request raw-agent CLI grant to this sub run's evidence")
@@ -1746,7 +1747,7 @@ def main(argv: list[str] | None = None) -> int:
                 runtime=args.runtime, prompt=brief, isolation=args.isolation, req_id=args.req_id,
                 hq_run_id=args.hq_run_id, session_id=args.session_id, approved_path=args.approved_path,
                 requested_effect=args.requested_effect, approved_effect=args.approved_effect,
-                command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
+                command=args.moru_command, allow_raw_agents=args.allow_raw_agents, approved_discard=args.approved_discard,
             )
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")

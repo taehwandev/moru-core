@@ -183,7 +183,11 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             f'git -C {shlex.quote(handoff["targetRepo"])} merge --ff-only <full-reviewed-SHA>',
             "Verify main afterwards. A commit alone does not authorize merging. No push or deployment.",
         ])
-    if handoff.get("route") == "cleanup" and handoff["approvedEffect"] == "destructive":
+    if handoff.get("approvedDiscard"):
+        lines.extend(["Use only the bound discard paths, one literal command at a time from this worker.",
+                      'git worktree remove --force "<absolute approved path>"',
+                      "Keep branches and stashes. Finish checks the archive and worktree listing."])
+    elif handoff.get("route") == "cleanup" and handoff["approvedEffect"] == "destructive":
         lines.extend([
             "For each authorized, clean, settled and integrated .moru/worktrees entry, "
             "issue separate literal commands from this worker. Never use a shell loop, chain or substitution.",
@@ -217,57 +221,8 @@ def _resolve_start_timeout(
     return float(DEFAULT_START_TIMEOUT_SECONDS)
 
 
-def prepare_sub_run_preflight(
-    *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
-    prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
-    session_id: str | None = None, requested_effect: str | None = None, approved_effect: str | None = None,
-    command: str | None = None, intent: str | None = None, target_summary: str | None = None,
-    base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
-    allow_raw_agents: bool = False, raw_agents_ttl_seconds: int | None = None,
-    start_timeout_seconds: float | None = None,
-    approved_path: str | None = None,
-) -> dict[str, Any]:
-    """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
-
-    ``rebind_to_runtime_session``: ``session_id`` is a placeholder because the runtime picks its own id at start
-    (fresh Codex/Antigravity/Grok). The evidence then carries a binding marker so the worker's first hook rebinds it
-    to the reported session once (agent_sub_run_rebind.py).
-    """
-    moru_runtime = RUNTIME_MAP.get(runtime.strip().lower())
-    if not moru_runtime:
-        raise ValueError(f"unsupported runtime: {runtime}")
-    if not prompt.strip():
-        raise ValueError("prompt must be non-empty")
-    resolved_req_project = requesting_project.expanduser().resolve()
-    resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
-    resolved_rules = rules.expanduser().resolve()
-    hook_script = resolved_rules / "scripts" / "agent-hook.py"
-    if not hook_script.is_file():
-        raise ValueError(f"agent-hook.py not found under rules root: {resolved_rules}")
-    route_cmd, req_eff, app_eff = _resolve_effects(isolation, requested_effect, approved_effect, command)
-    from agent_cleanup_path import validate_path
-    validate_path(approved_path, app_eff, route_cmd, isolation)
-    bound_session_id = session_id.strip() if session_id else str(uuid.uuid4())
-    if not _ID_RE.fullmatch(bound_session_id):
-        raise ValueError("invalid session_id")
-
-    request = "".join(prompt.splitlines(keepends=True)[:3])
-    if len(request) > 400:
-        # A truncated line must not look like a complete discard directive.
-        request = request[:398] + " …"
-    argv = [
-        sys.executable, str(hook_script), "start",
-        "--project", str(resolved_work), "--rules", str(resolved_rules), "--command", route_cmd,
-        "--request", request,
-        "--intent", _safe_intent(req_id or "sub-run", intent),
-        "--target-summary", (target_summary or f"{resolved_target.name} ({isolation})").strip()[:120],
-        "--requested-effect", req_eff, "--runtime", moru_runtime, "--runtime-session-id", bound_session_id,
-    ]
-    if isolation == "readonly":
-        argv.append("--read-only")
-    if EFFECT_RANK[req_eff] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
-        argv.extend(["--approved-effect", app_eff])
-
+def _start_bound_run(argv, resolved_work, moru_runtime, bound_session_id, hq_run_id, req_id,
+                     base_env, start_timeout_seconds):
     start_timeout = _resolve_start_timeout(start_timeout_seconds, base_env)
     try:
         done = subprocess.run(
@@ -296,6 +251,69 @@ def prepare_sub_run_preflight(
     if Path(str(payload.get("project") or "")).resolve() != resolved_work:
         raise RuntimeError("preflight evidence project does not match work_dir")
 
+    return core_run_id, resolved_evidence
+
+
+def prepare_sub_run_preflight(
+    *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
+    prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
+    session_id: str | None = None, requested_effect: str | None = None, approved_effect: str | None = None,
+    command: str | None = None, intent: str | None = None, target_summary: str | None = None,
+    base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
+    allow_raw_agents: bool = False, raw_agents_ttl_seconds: int | None = None,
+    start_timeout_seconds: float | None = None,
+    approved_path: str | None = None, approved_discard: list[list[str]] | None = None,
+) -> dict[str, Any]:
+    """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
+
+    ``rebind_to_runtime_session``: ``session_id`` is a placeholder because the runtime picks its own id at start
+    (fresh Codex/Antigravity/Grok). The evidence then carries a binding marker so the worker's first hook rebinds it
+    to the reported session once (agent_sub_run_rebind.py).
+    """
+    moru_runtime = RUNTIME_MAP.get(runtime.strip().lower())
+    if not moru_runtime:
+        raise ValueError(f"unsupported runtime: {runtime}")
+    if not prompt.strip():
+        raise ValueError("prompt must be non-empty")
+    resolved_req_project = requesting_project.expanduser().resolve()
+    resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
+    resolved_rules = rules.expanduser().resolve()
+    hook_script = resolved_rules / "scripts" / "agent-hook.py"
+    if not hook_script.is_file():
+        raise ValueError(f"agent-hook.py not found under rules root: {resolved_rules}")
+    route_cmd, req_eff, app_eff = _resolve_effects(isolation, requested_effect, approved_effect, command)
+    from agent_cleanup_path import validate_path
+    validate_path(approved_path, app_eff, route_cmd, isolation)
+    if approved_discard:
+        from agent_checkout_discard import targets, bind
+        if approved_path or allow_raw_agents:
+            raise ValueError("discard requires a separate destructive cleanup")
+        paths = targets(approved_discard, app_eff, route_cmd, isolation)
+        if any(Path(path).parent != resolved_work.parent or Path(path) == resolved_work for path in paths):
+            raise ValueError("discard requires sibling worktrees")
+    bound_session_id = session_id.strip() if session_id else str(uuid.uuid4())
+    if not _ID_RE.fullmatch(bound_session_id):
+        raise ValueError("invalid session_id")
+
+    request = "".join(prompt.splitlines(keepends=True)[:3])
+    if len(request) > 400:
+        # A truncated line must not look like a complete discard directive.
+        request = request[:398] + " …"
+    argv = [
+        sys.executable, str(hook_script), "start",
+        "--project", str(resolved_work), "--rules", str(resolved_rules), "--command", route_cmd,
+        "--request", request,
+        "--intent", _safe_intent(req_id or "sub-run", intent),
+        "--target-summary", (target_summary or f"{resolved_target.name} ({isolation})").strip()[:120],
+        "--requested-effect", req_eff, "--runtime", moru_runtime, "--runtime-session-id", bound_session_id,
+    ]
+    if isolation == "readonly":
+        argv.append("--read-only")
+    if EFFECT_RANK[req_eff] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
+        argv.extend(["--approved-effect", app_eff])
+
+    core_run_id, resolved_evidence = _start_bound_run(
+        argv, resolved_work, moru_runtime, bound_session_id, hq_run_id, req_id, base_env, start_timeout_seconds)
     from agent_sub_run_rebind import write_binding_marker
 
     write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
@@ -338,6 +356,8 @@ def prepare_sub_run_preflight(
     }
     if approved_path:
         handoff["approvedPath"] = approved_path
+    if approved_discard:
+        bind(handoff, paths)
     if grant_info:
         handoff["allowRawAgents"] = True
         handoff["rawAgentsGrantPath"] = grant_info["grantPath"]
@@ -361,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         ("--req-id", {}), ("--hq-run-id", {}), ("--session-id", {}),
         ("--requested-effect", {"choices": EFFECTS}), ("--approved-effect", {"choices": EFFECTS}),
         ("--approved-path", {}),
+        ("--approved-discard", {"action": "append", "nargs": 2, "metavar": ("ABS_PATH", "OWNER_RUN")}),
         ("--command", {}), ("--intent", {}), ("--target-summary", {}),
         ("--brief-file", {"required": True, "help": "brief file, or - for stdin"}),
         ("--rebind-to-runtime-session", {"action": "store_true",
@@ -379,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
             rules=args.rules, runtime=args.runtime, prompt=prompt, isolation=args.isolation,
             req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
             requested_effect=args.requested_effect, approved_effect=args.approved_effect,
-            approved_path=args.approved_path,
+            approved_path=args.approved_path, approved_discard=args.approved_discard,
             command=args.command, intent=args.intent, target_summary=args.target_summary,
             rebind_to_runtime_session=args.rebind_to_runtime_session,
             allow_raw_agents=args.allow_raw_agents,

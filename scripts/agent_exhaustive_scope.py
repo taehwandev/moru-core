@@ -1,7 +1,7 @@
 """Deterministic exhaustive-scope manifest and 4-state ledger for all/every/to-the-end runs.
 
 Owner: exhaustive-scope candidate enumeration and completion ledger (`exhaustive-manifest.json`).
-Allowed imports: Python standard library, native transport and path inventory, `agent_exhaustive_record` (lazily, for the command a failure names).
+Allowed imports: Python standard library, native transport and path inventory, checkout discard reconciliation, `agent_exhaustive_record` (lazily, for the command a failure names).
 Forbidden imports: network, provider SDKs, prompt-based authorization inference.
 Callers/tests: `agent_work_completion.work_completion_failures`, `agent_stop_continuation.continuation_reason`,
 `agent_exhaustive_record.py` (its item-state command line),
@@ -355,6 +355,11 @@ def _record_command(evidence: Path) -> str:
 def exhaustive_completion_failures(project: Path, evidence: Path) -> list[str]:
     """Return finish-blocking failures if an exhaustive manifest has unexamined or blocked items."""
     data = load_manifest(evidence)
+    if evidence.with_name("sub-run-binding.json").exists():
+        from agent_checkout_discard import reconcile
+        items = data["items"] if data and data.get("kind") == "worktrees" else {}
+        if errors := reconcile(project, evidence, items):
+            return errors
     if data is None:
         return []
     kind = str(data.get("kind") or "")
