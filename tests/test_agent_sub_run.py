@@ -1690,6 +1690,47 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual({"runId": "hqrun-r", "state": "done", "sessionId": "LEAD-1"},
                          {k: v for k, v in json.loads(marker.read_text()).items() if k in ("runId", "state", "sessionId")})
 
+    def test_cli_result_receipt_requires_complete_flushed_output(self):
+        cases = [
+            (["status", "--run-id", "r"], True),
+            (["status", "--req-id", "req"], False),
+            (["wait", "--run", "r", "--timeout", "0"], False),
+        ]
+        status = {"runId": "r", "state": "done", "parentSessionId": "LEAD-1", "summary": "완료"}
+        expected = sub._run_summary(["r"], status)
+        path = self.hq / "runs/r/status.json"
+        marker = path.with_name("result-read.json")
+        sub._write_atomic(self.hq / "sub-requests/req.processed.json", {"runId": "r"})
+
+        class Output:
+            def write(stream, text):
+                self.assertFalse(marker.exists())
+                self.assertEqual(json.dumps(expected, ensure_ascii=False) + "\n", text)
+                if mode == "broken":
+                    raise BrokenPipeError("pipe closed")
+                return len(text) - 1 if mode == "short" else len(text)
+
+            def flush(stream):
+                self.assertFalse(marker.exists())
+                if mode == "flush":
+                    raise OSError("flush failed")
+                if mode == "changed":
+                    sub._write_atomic(path, dict(status, continuedBy="next"))
+
+        for args, native in cases:
+            for mode in ("short", "broken", "flush", "changed", "ok"):
+                sub._write_atomic(path, status)
+                marker.unlink(missing_ok=True)
+                reply = {"value": dict(expected)} if native else None
+                with self.subTest(args=args, mode=mode), patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD-1"}), \
+                        patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                        redirect_stdout(Output()), redirect_stderr(io.StringIO()):
+                    code = sub.main(["--project", str(self.project), *args])
+                    self.assertEqual(0 if mode in ("changed", "ok") else 1, code)
+                    self.assertEqual(mode == "ok", marker.exists())
+                    if args[0] == "status":
+                        self.assertEqual("hq-sub-run-status", probe.call_args.args[1])
+
     def test_stale_terminal_result_never_marks_replaced_or_continued_run_read(self):
         folder = self.hq / "runs/hqrun-r"
         folder.mkdir(parents=True)

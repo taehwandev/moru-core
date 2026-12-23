@@ -1782,6 +1782,16 @@ def _inbox_history_item(project: Path, session: str | None, item_id: str) -> Any
     return inbox_item(_open_inbox_rows(project, session, item_id), item_id)
 
 
+def _emit_run_result(project: Path, result: dict[str, Any]) -> int:
+    """Only a fully delivered CLI result can suppress a later HQ notification."""
+    output = json.dumps(result, ensure_ascii=False) + "\n"
+    if sys.stdout.write(output) != len(output):
+        raise OSError("incomplete sub run output")
+    sys.stdout.flush()
+    mark_result_read(project, result)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
@@ -1840,12 +1850,12 @@ def main(argv: list[str] | None = None) -> int:
                         result["checkoutRetirement"] = retirement
                     if kept := _checkout_keep_reason(project, run):
                         result["kept"] = kept
-                mark_result_read(project, result)
+                return _emit_run_result(project, result)
         elif args.action == "delegate":
             result = _delegate_action(project, args)
         elif args.action == "wait" and args.run_id:
             result = wait_run(project, args.run_id, timeout=args.timeout)
-            mark_result_read(project, result)
+            return _emit_run_result(project, result)
         elif args.action in ("hand", "report", "wait"):
             import agent_lead_handoff as handoff
             if args.action == "hand":
