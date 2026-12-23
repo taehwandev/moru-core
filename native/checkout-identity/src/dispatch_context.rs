@@ -1,6 +1,6 @@
 //! owner: offline dispatch context; allowed imports: source guard, std IO, JSON;
 //! forbidden imports: provider calls, capability policy, writes, worker launch;
-//! callers/tests: workflow_dispatch through the launcher; six profile cases.
+//! callers/tests: workflow_dispatch through the launcher; profile and isolation fixtures.
 use crate::pretool_guard::CallbackGuard;
 use serde_json::{json, Value};
 use std::{
@@ -70,7 +70,12 @@ impl DispatchContext {
                 };
                 (mode, same, "resolved mechanical phase inherits the current model with low worker reasoning")
             }
-            "reasoning" if !isolated => {
+            "reasoning" if isolated => (
+                "child",
+                parent == target,
+                "explicit isolation requires a child process",
+            ),
+            "reasoning" => {
                 let same = parent == target;
                 let reason = match (complete, same) {
                     (false, _) => "parent profile is incomplete; continue inline",
@@ -154,9 +159,26 @@ mod tests {
     }
 
     #[test]
+    fn explicit_isolation_precedes_profile_completeness() {
+        let target = ["model", "low", "read-only"];
+        for parent in [target, ["", "", ""], ["other", "high", "workspace-write"]] {
+            assert_eq!(
+                DispatchContext::select(&json!({
+                    "phase": "reasoning", "parent": parent, "target": target, "isolated": true,
+                })),
+                Some(json!([
+                    "child",
+                    parent == target,
+                    "explicit isolation requires a child process"
+                ]))
+            );
+        }
+    }
+
+    #[test]
     fn dispatch_context_declines_legacy_cases() {
         for (phase, isolated) in [
-            ("reasoning", true),
+            ("mechanical", true),
             ("mechanical", false),
             ("unknown", false),
         ] {

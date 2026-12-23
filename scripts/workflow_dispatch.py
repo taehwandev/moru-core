@@ -306,40 +306,27 @@ def _select_execution_context(
     parent_fields = (parent_model, parent_reasoning_effort, parent_sandbox_mode)
     if execution_phase not in {"reasoning", "mechanical"}:
         raise ValueError("Unsupported execution phase")
-    # The probe receives only profile metadata. Python still owns classification,
-    # capability checks, capsule admission and all worker effects.
+    mechanical = execution_phase == "mechanical"
+    if mechanical and not all(parent_fields):
+        raise ValueError("Mechanical dispatch needs the current parent model, effort and sandbox; do not guess them.")
+    target = (profile["codex_model"], profile["reasoning_effort"], sandbox_mode)
+    same_profile = (parent_fields[1:] == ("low", sandbox_mode) if mechanical else parent_fields == target)
+    mode = "child" if isolation_required else ("native" if mechanical and not same_profile else "inline")
+    if mechanical:
+        profile = dict(profile, codex_model=parent_model, model_tier="inherited", reasoning_effort="low")
+    # Keep isolation and profile constraints local even when the probe supplies the decision.
     if all(type(field) is str for field in parent_fields) and type(isolation_required) is bool:
         result = NativeProbe.request("--dispatch-context-probe", "select", {
-            "phase": execution_phase,
-            "parent": parent_fields,
-            "target": [profile["codex_model"], profile["reasoning_effort"], sandbox_mode],
+            "phase": execution_phase, "parent": parent_fields, "target": list(target),
             "isolated": isolation_required,
         })
-        value = result.get("value") if result else None
-        if (type(value) is list and len(value) == 3
-                and type(value[0]) is str
-                and value[0] in ({"child"} if isolation_required else {"inline", "native"})
-                and type(value[1]) is bool and type(value[2]) is str):
-            mode, same, reason = value
-            if execution_phase == "mechanical":
-                profile = dict(profile, codex_model=parent_model, model_tier="inherited", reasoning_effort="low")
-            else:
-                reason = f"{selection_reason}; {reason}"
-            return selected_kind, profile, sandbox_mode, mode, same, reason
-    if execution_phase == "mechanical":
-        if not all(parent_fields):
-            raise ValueError("Mechanical dispatch needs the current parent model, effort and sandbox; do not guess them.")
-        profile = dict(profile, codex_model=parent_model, model_tier="inherited", reasoning_effort="low")
-        same = parent_reasoning_effort == "low" and parent_sandbox_mode == sandbox_mode
-        mode = "child" if isolation_required else ("inline" if same else "native")
-        return selected_kind, profile, sandbox_mode, mode, same, "resolved mechanical phase inherits the current model with low worker reasoning"
-    same_profile = all(
-        (
-            parent_model == profile["codex_model"],
-            parent_reasoning_effort == profile["reasoning_effort"],
-            parent_sandbox_mode == sandbox_mode,
-        )
-    )
+        value = result["value"] if type(result) is dict and set(result) == {"value"} else None
+        if (type(value) is list and len(value) == 3 and value[0] == mode
+                and value[1] is same_profile and type(value[2]) is str and value[2]):
+            reason = value[2] if mechanical else f"{selection_reason}; {value[2]}"
+            return selected_kind, profile, sandbox_mode, value[0], value[1], reason
+    if mechanical:
+        return selected_kind, profile, sandbox_mode, mode, same_profile, "resolved mechanical phase inherits the current model with low worker reasoning"
     # Dispatch is an execution-boundary decision, not a model-switching
     # mechanism. Keep any profile mismatch inspectable, but stay in the
     # parent session unless the caller explicitly requires isolation.
@@ -355,7 +342,7 @@ def _select_execution_context(
         selected_kind,
         profile,
         sandbox_mode,
-        "child" if isolation_required else "inline",
+        mode,
         same_profile,
         f"{selection_reason}; {execution_reason}",
     )

@@ -191,6 +191,7 @@ def _process_environment(protocol, operation):
     if (
         isolated_completion or isolated_setup or isolated_workflow_query
         or isolated_registry or isolated_memory or isolated_cards or protocol == "--review-packet-probe"
+        or (protocol, operation) == ("--dispatch-context-probe", "select")
         or (protocol, operation) == ("--decision-cache-probe", "encode-request")
         or (protocol, operation) == ("--registry-read-probe", "completed-session-evidence")
     ):

@@ -869,6 +869,49 @@ class WorkflowDispatchTests(unittest.TestCase):
             self.assertFalse(manifest["handoff_state"]["worker_evidence_reserved"])
             self.assertFalse((project / ".moru" / "workers").exists())
 
+    def test_native_dispatch_constrains_mode_and_profile_before_acceptance(self):
+        import workflow_dispatch as dispatch
+
+        profile = {"codex_model": "model", "reasoning_effort": "low"}
+        args = dict(work_kind="implementation", execution_phase="reasoning", complexity_evidence="",
+                    parent_model="model", parent_reasoning_effort="low", parent_sandbox_mode="workspace-write",
+                    isolation_required=True)
+        with (patch.object(dispatch, "select_work_kind", return_value=("implementation", "fixture")),
+              patch.object(dispatch, "profile_for_work_kind", return_value=profile),
+              patch.object(dispatch.NativeProbe, "request") as probe):
+            def choose(**changes):
+                return dispatch._select_execution_context("feature", {}, **{**args, **changes})[3:]
+
+            probe.return_value = {"value": ["child", True, "native fixture"]}
+            self.assertEqual(choose(), ("child", True, "fixture; native fixture"))
+            self.assertTrue(probe.call_args.args[2]["isolated"])
+            for changes in ({}, {"isolation_required": False}, {"parent_model": ""},
+                            {"execution_phase": "mechanical", "isolation_required": False,
+                             "parent_reasoning_effort": "high"}):
+                probe.return_value = None
+                expected = choose(**changes)
+                mode, same, _ = expected
+                for bad in (["unwrapped"], {"value": [mode, same, "wrong"], "extra": True},
+                            {"value": [mode, int(same), "wrong"]}, {"value": [mode, not same, "wrong"]},
+                            *({"value": [other, same, "wrong"]} for other in ("child", "native", "inline")
+                              if other != mode)):
+                    probe.return_value = bad
+                    self.assertEqual(choose(**changes), expected)
+            probe.reset_mock()
+            with self.assertRaisesRegex(ValueError, "Mechanical dispatch"):
+                choose(execution_phase="mechanical", parent_model="")
+            probe.assert_not_called()
+
+    def test_dispatch_probe_uses_only_guard_environment(self):
+        from support.native_probe_transport import _process_environment
+
+        with patch.dict(os.environ, {"HOME": "/fixture", "AMBIENT_VALUE": "fixture"}, clear=True):
+            env = _process_environment("--dispatch-context-probe", "select")
+            self.assertEqual(env["HOME"], "/fixture")
+            self.assertNotIn("AMBIENT_VALUE", env)
+            os.environ["PYTHONPATH"] = "/fixture"
+            self.assertIsNone(_process_environment("--dispatch-context-probe", "select"))
+
     def test_dispatch_requires_child_when_isolation_is_explicit(self) -> None:
         manifest = build_dispatch_manifest(
             "feature",
