@@ -85,6 +85,37 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(['test_sample.Case.test_ok'], result['passed_ids'])
         self.assertEqual(1, result['tests_run'])
 
+    def test_receipt_identity_checks_apply_to_local_and_stale_native_success(self):
+        import agent_verification_receipts as receipts
+
+        f = self.fixture()
+        key = receipts.evidence_binding_key(f.project, f.path)
+        cases = [({'agent_run_id': 'another-run'}, 'foreign_preflight_binding'),
+                 ({'project': str(f.project.parent)}, 'foreign_preflight_binding'),
+                 ({'rules': str(f.project.parent)}, 'foreign_preflight_binding'),
+                 ({'rules': None}, 'invalid_verification_binding')]
+        for session in (None, {}, {'runtime': 'codex'}, {'session_id': 'only'},
+                        dict(f.session, runtime=True), dict(f.session, session_id=['other']),
+                        dict(f.session, runtime='\x1f'), dict(f.session, session_id=' ')):
+            cases.append(({'runtime_session': session}, 'invalid_verification_binding'))
+        for gates in (None, [], 'tests', ['report'], {'tests': 1}, ['tests', 1], ['tests', ' ']):
+            cases.append(({'route': dict(f.preflight['route'], gates=gates)}, 'invalid_verification_binding'))
+        for changes, reason in cases:
+            preflight = dict(f.preflight, **changes)
+            # Even a matching route fingerprint is insufficient for malformed gates.
+            run = dict(run_id=f.preflight['agent_run_id'],
+                       route_fingerprint=receipts.route_fingerprint(preflight['route']))
+            raw = json.dumps(preflight).encode()
+            f.path.write_bytes(raw)
+            legacy = (preflight, hashlib.sha256(raw).hexdigest(), '0' * 64)
+            for native in (False, True):
+                with (self.subTest(changes=changes, native=native),
+                      patch.object(receipts, 'active_run_bindings', return_value={key: run}),
+                      patch.object(receipts, '_native_bound_preflight', return_value=legacy if native else None),
+                      patch.object(receipts, '_native_verify_unchanged', side_effect=AssertionError),
+                      self.assertRaisesRegex(receipts._ReceiptError, reason)):
+                    receipts._bound(f.project, f.project, f.path)
+
     def test_receipt_generation_matches_in_python_and_after_legacy_native_success(self):
         import agent_verification_receipts as receipts
 
@@ -139,7 +170,8 @@ class ExecutionReceiptTests(unittest.TestCase):
                      ledger_sha256=hashlib.sha256(raw).hexdigest())
         with (patch.object(receipts, 'active_run_bindings', return_value=bindings),
               patch.object(receipts.NativeProbe, 'available', return_value=True),
-              patch.object(receipts.NativeProbe, 'request', side_effect=[bound, {'ok': True}]) as probe,
+              patch.object(receipts.NativeProbe, 'request', side_effect=lambda _, op, payload:
+                           bound if payload['mode'] == 'bound_preflight' else dict(ok=True, nonce=payload['nonce'])) as probe,
               patch.object(receipts, '_bounded', wraps=receipts._bounded) as read,
               patch('agent_gate_evidence._admitted_fold_entries', side_effect=AssertionError('fold'))):
             self.assertEqual(receipts._bound(f.project, f.project, f.path)[1], expected)

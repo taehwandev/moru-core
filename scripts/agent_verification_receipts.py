@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 from pathlib import Path
 
@@ -68,6 +69,27 @@ def _matching_generation(session, run):
     return type(current) is int and type(registered) is int and current == registered >= 0
 
 
+def _receipt_route(preflight, project, rules, run):
+    """Apply the same identity checks to local, current and legacy probe results."""
+    if not isinstance(preflight, dict) or not isinstance(preflight.get('rules'), str):
+        raise _ReceiptError('invalid_verification_binding')
+    expected_rules = Path(preflight['rules']).resolve() if rules is None else rules
+    run_id = run.get('run_id')
+    if (not isinstance(run_id, str) or not run_id.strip() or preflight.get('agent_run_id') != run_id
+            or preflight.get('project') != str(project) or preflight['rules'] != str(expected_rules)):
+        raise _ReceiptError('foreign_preflight_binding')
+    route, session = preflight.get('route'), preflight.get('runtime_session')
+    gates = route.get('gates') if isinstance(route, dict) else None
+    if (not isinstance(gates, list) or not all(isinstance(gate, str) and gate.strip() for gate in gates)
+            or not ('tests' in gates or 'review hook' in gates)
+            or not isinstance(session, dict)
+            or not all(isinstance(session.get(k), str) and session[k].strip() for k in ('runtime', 'session_id'))
+            or not _matching_generation(session, run)
+            or run.get('route_fingerprint') != route_fingerprint(route)):
+        raise _ReceiptError('invalid_verification_binding')
+    return route
+
+
 def _bound(project, rules, path):
     state = project_state_dir_target(project).resolve()
     if not path.resolve().is_relative_to(state):
@@ -80,10 +102,7 @@ def _bound(project, rules, path):
     native_bound = _native_bound_preflight(project, rules, state, path, ledger_path, run)
     if native_bound is not None:
         preflight, preflight_sha, ledger_sha = native_bound
-        route = preflight.get('route') or {}
-        if (run.get('route_fingerprint') != route_fingerprint(route)
-                or not _matching_generation(preflight.get('runtime_session'), run)):
-            raise _ReceiptError('invalid_verification_binding')
+        route = _receipt_route(preflight, project, rules, run)
         ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
         if hashlib.sha256(ledger_raw).hexdigest() != ledger_sha:
             raise _ReceiptError('verification_changed_during_read')
@@ -93,18 +112,7 @@ def _bound(project, rules, path):
         return preflight, rows
     raw = _bounded(path, 1024 * 1024)
     preflight = json.loads(raw)
-    if not isinstance(preflight, dict) or not isinstance(preflight.get('rules'), str):
-        raise _ReceiptError('invalid_verification_binding')
-    rules = Path(preflight['rules']).resolve() if rules is None else rules
-    if (not isinstance(preflight, dict) or preflight.get('agent_run_id') != run.get('run_id')
-            or preflight.get('project') != str(project) or preflight.get('rules') != str(rules)):
-        raise _ReceiptError('foreign_preflight_binding')
-    route, session = preflight.get('route') or {}, preflight.get('runtime_session') or {}
-    if (not isinstance(route, dict) or not set(route.get('gates', [])) & {'tests', 'review hook'}
-            or run.get('route_fingerprint') != route_fingerprint(route)
-            or not isinstance(session, dict) or not session.get('runtime') or not session.get('session_id')
-            or not _matching_generation(session, run)):
-        raise _ReceiptError('invalid_verification_binding')
+    route = _receipt_route(preflight, project, rules, run)
     ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
     rows = _ledger_rows(ledger_raw, path, route, hashlib.sha256(raw).hexdigest())
     if (ledger_raw != _bounded(ledger_path, 8 * 1024 * 1024)
@@ -135,22 +143,26 @@ def _native_bound_preflight(project, rules, state, path, ledger_path, run):
     preflight = reply.get('preflight')
     preflight_sha = reply.get('preflight_sha256')
     ledger_sha = reply.get('ledger_sha256')
-    if (isinstance(preflight, dict) and isinstance(preflight_sha, str) and len(preflight_sha) == 64
-            and isinstance(ledger_sha, str) and len(ledger_sha) == 64):
+    if (set(reply) == {'ok', 'preflight', 'preflight_sha256', 'ledger_sha256'}
+            and isinstance(preflight, dict)
+            and all(isinstance(s, str) and re.fullmatch('[0-9a-f]{64}', s) for s in (preflight_sha, ledger_sha))):
         return preflight, preflight_sha, ledger_sha
     return None
 
 
 def _native_verify_unchanged(path, ledger_path, preflight_sha, ledger_sha):
+    # A bare success from an older reader cannot prove this particular recheck.
+    nonce = secrets.token_hex(16)
     reply = NativeProbe.request('--completion-probe', 'verification-receipt-binding', {
         'mode': 'verify_unchanged',
+        'nonce': nonce,
         'evidence_path': str(path),
         'ledger_path': str(ledger_path),
         'preflight_sha256': preflight_sha,
         'ledger_sha256': ledger_sha,
     })
     if isinstance(reply, dict) and type(reply.get('ok')) is bool:
-        if reply['ok'] is True:
+        if reply == {'ok': True, 'nonce': nonce}:
             return True
         if reply.get('reason') == 'verification_changed_during_read':
             return False

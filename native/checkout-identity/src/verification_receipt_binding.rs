@@ -1,9 +1,10 @@
 //! owner: bounded canonical verification preflight/ledger binding, race-check digests, and review attestation scope reads.
-//! allowed imports: serde_json, sha2, libc open flags and read-only std filesystem/IO helpers.
+//! allowed imports: PythonText, serde_json, sha2, libc open flags and read-only std filesystem/IO helpers.
 //! forbidden imports: test/provider execution, lifecycle writes, git mutations, and settlement.
 //! callers/tests: agent_verification_receipts, test_agent_verification_receipts, test_native_verification_receipts_and_dispatch.
 //! verification: symlink/noncanonical rejection, size caps, foreign-binding refusals, and attestation pathspec coverage.
 
+use crate::python_text::PythonText;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
@@ -65,7 +66,8 @@ fn bound_preflight(obj: &Map<String, Value>) -> Option<Value> {
             Err(_) => return Some(err("foreign_preflight_binding")),
         },
     };
-    if preflight.get("agent_run_id") != run.get("run_id")
+    if !run.get("run_id").is_some_and(nonblank)
+        || preflight.get("agent_run_id") != run.get("run_id")
         || preflight.get("project").and_then(Value::as_str) != Some(project)
         || preflight_rules != expected_rules
     {
@@ -78,16 +80,17 @@ fn bound_preflight(obj: &Map<String, Value>) -> Option<Value> {
         .get("gates")
         .and_then(Value::as_array)
         .is_some_and(|gates| {
-            gates
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|g| matches!(g, "tests" | "review hook"))
+            gates.iter().all(nonblank)
+                && gates
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|g| matches!(g, "tests" | "review hook"))
         });
     let Some(session) = preflight.get("runtime_session").and_then(Value::as_object) else {
         return Some(err("invalid_verification_binding"));
     };
-    let has_runtime = session.get("runtime").is_some_and(py_truthy);
-    let has_session_id = session.get("session_id").is_some_and(py_truthy);
+    let has_runtime = session.get("runtime").is_some_and(nonblank);
+    let has_session_id = session.get("session_id").is_some_and(nonblank);
     if !has_gate
         || !has_runtime
         || !has_session_id
@@ -125,7 +128,14 @@ fn verify_unchanged(obj: &Map<String, Value>) -> Option<Value> {
     if sha256_hex(&ledger_raw) != ledger_sha || sha256_hex(&preflight_raw) != preflight_sha {
         return Some(err("verification_changed_during_read"));
     }
-    Some(json!({"ok": true}))
+    match obj.get("nonce") {
+        None => Some(json!({"ok": true})),
+        Some(value) => {
+            let nonce = value.as_str()?;
+            (nonce.len() == 32 && nonce.bytes().all(|c| c.is_ascii_hexdigit()))
+                .then(|| json!({"ok": true, "nonce": nonce}))
+        }
+    }
 }
 
 fn review_attestation_read(obj: &Map<String, Value>) -> Option<Value> {
@@ -202,20 +212,65 @@ fn err(reason: &str) -> Value {
     json!({"ok": false, "reason": reason})
 }
 
-fn py_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
+fn nonblank(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| !text.trim_matches(PythonText::whitespace).is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_every_gate_and_replies_to_only_the_current_recheck() {
+        let dir = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = dir.join(format!("moru-binding-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("preflight.json");
+        let mut preflight = json!({
+            "agent_run_id": "run", "project": dir, "rules": dir,
+            "route": {"gates": ["tests", "report"]},
+            "runtime_session": {"runtime": "claude", "session_id": "session"}
+        });
+        let request = json!({
+            "mode": "bound_preflight", "project": dir, "state_dir": dir, "rules": dir,
+            "evidence_path": path, "ledger_path": path, "run": {"run_id": "run"}
+        });
+        fs::write(&path, preflight.to_string()).unwrap();
+        let bound = evaluate(&request).unwrap();
+        assert_eq!(bound["ok"], true);
+        let mut recheck = json!({
+            "mode": "verify_unchanged", "evidence_path": path, "ledger_path": path,
+            "preflight_sha256": bound["preflight_sha256"], "ledger_sha256": bound["ledger_sha256"]
+        });
+        assert_eq!(evaluate(&recheck), Some(json!({"ok": true})));
+        let nonce = "f".repeat(32);
+        recheck["nonce"] = json!(nonce);
+        assert_eq!(
+            evaluate(&recheck),
+            Some(json!({"ok": true, "nonce": nonce}))
+        );
+        preflight["route"]["gates"][1] = json!(true);
+        fs::write(&path, preflight.to_string()).unwrap();
+        assert_eq!(
+            evaluate(&request),
+            Some(err("invalid_verification_binding"))
+        );
+        assert_eq!(
+            evaluate(&recheck),
+            Some(err("verification_changed_during_read"))
+        );
+        preflight["route"]["gates"] = json!(["review hook"]);
+        preflight["runtime_session"]["runtime"] = json!("\u{1f}");
+        fs::write(&path, preflight.to_string()).unwrap();
+        assert_eq!(
+            evaluate(&request),
+            Some(err("invalid_verification_binding"))
+        );
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn only_missing_generations_default_to_zero() {

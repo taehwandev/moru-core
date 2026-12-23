@@ -40,6 +40,26 @@ class NativeVerificationReceiptBindingTests(unittest.TestCase):
                     Path("/p"), Path("/r"), Path("/p/.moru"), Path("/p/.moru/p.json"), Path("/p/.moru/g.json"), {"run_id": "1"},
                 )
 
+    def test_verify_unchanged_rechecks_legacy_and_replayed_success_locally(self) -> None:
+        import hashlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "preflight.json"
+            ledger = path.with_name("ledger.json")
+            path.write_bytes(b"original")
+            ledger.write_bytes(b"ledger")
+            args = (path, ledger, hashlib.sha256(path.read_bytes()).hexdigest(),
+                    hashlib.sha256(ledger.read_bytes()).hexdigest())
+            with patch.object(NativeProbe, "request", return_value={"ok": True}) as probe:
+                self.assertTrue(receipts_mod._native_verify_unchanged(*args))
+                old = probe.call_args.args[2]["nonce"]
+                path.write_bytes(b"changed")
+                for stale in ({"ok": True}, {"ok": True, "nonce": old}, {"ok": 1, "nonce": old}):
+                    probe.return_value = stale
+                    self.assertFalse(receipts_mod._native_verify_unchanged(*args))
+                    self.assertNotEqual(old, probe.call_args.args[2]["nonce"])
+
     def test_native_verify_unchanged_detects_race(self) -> None:
         with patch.object(
             NativeProbe,
