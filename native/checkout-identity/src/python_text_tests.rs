@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 fn every_unicode_scalar_matches_builder_python() {
     assert!(!UNICODE_VERSION.is_empty());
     let mut digest = Sha256::new();
+    let mut lower = String::new();
     for character in (0..=0x10ffff).filter_map(char::from_u32) {
         digest.update(PythonText::repr(&character.to_string()).as_bytes());
         digest.update(b"\n");
@@ -15,6 +16,10 @@ fn every_unicode_scalar_matches_builder_python() {
             u8::from(PythonText::word(character)),
             PythonText::decimal_value(character).unwrap_or(255),
         ]);
+        lower.clear();
+        PythonText::push_lower_scalar(&mut lower, character);
+        digest.update(lower.as_bytes());
+        digest.update(b"\n");
     }
     assert_eq!(
         format!("{:x}", digest.finalize()),

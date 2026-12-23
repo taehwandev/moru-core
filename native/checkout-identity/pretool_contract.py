@@ -202,9 +202,10 @@ def emit_python_text(output):
 
     Digest order per valid scalar: repr UTF-8, LF, then four raw boolean
     bytes in printable/decimal/whitespace/regex-word order, then decimal value or 255.
-    Surrogates are excluded.
+    Append the scalar's lowercase UTF-8 and LF. Surrogates are excluded.
     """
     ranges = [[], [], [], []]
+    lowercase = []
     starts = [None, None, None, None]
     word = re.compile(r"\w")
     digest = hashlib.sha256()
@@ -229,6 +230,12 @@ def emit_python_text(output):
             digest.update(b"\n")
             digest.update(bytes(flags))
             digest.update(bytes([digit]))
+            lower = text.lower()
+            digest.update(lower.encode("utf-8"))
+            digest.update(b"\n")
+            if codepoint >= 128 and lower != text:
+                escaped = "".join(f"\\u{{{ord(ch):x}}}" for ch in lower)
+                lowercase.append(f'    (0x{codepoint:x}, "{escaped}"),')
     for index, start in enumerate(starts):
         if start is not None:
             ranges[index].append((start, 0x10FFFF))
@@ -241,6 +248,7 @@ def emit_python_text(output):
         rows.append(f"const {name}: &[(u32, u32)] = &[")
         rows.extend(f"    (0x{start:x}, 0x{end:x})," for start, end in entries)
         rows.append("];")
+    rows.extend(["const LOWERCASE: &[(u32, &str)] = &[", *lowercase, "];"])
     output.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 

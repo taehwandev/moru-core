@@ -9,6 +9,17 @@ include!(concat!(env!("OUT_DIR"), "/python_text_contract.rs"));
 
 pub(crate) struct PythonText;
 impl PythonText {
+    /// A single scalar's mapping. Callers handle contextual final sigma.
+    pub(crate) fn push_lower_scalar(output: &mut String, ch: char) {
+        if ch.is_ascii() {
+            output.push(ch.to_ascii_lowercase());
+        } else if let Ok(index) = LOWERCASE.binary_search_by_key(&(ch as u32), |row| row.0) {
+            output.push_str(LOWERCASE[index].1);
+        } else {
+            output.push(ch);
+        }
+    }
+
     /// Values accepted by both supported argparse negative-number grammars.
     pub(crate) fn ordinary_option_value(value: &str) -> bool {
         if !value.starts_with('-') || value == "-" {

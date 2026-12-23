@@ -1,5 +1,5 @@
 //! Owner: read-only project filesystem probes and bounded BFS.
-//! Allowed: std, existing libc error constants. Forbidden: policy, writes or caches.
+//! Allowed: std, PythonText, existing libc error constants. Forbidden: policy, writes or caches.
 //! Callers/tests: discovery_search; test_native_project_discovery and Rust tests.
 use std::{
     collections::VecDeque,
@@ -50,20 +50,13 @@ impl DiscoveryFs {
         if text.is_ascii() {
             return Some(text.to_ascii_lowercase());
         }
-        // Latin-1 uppercase letters have stable single-character mappings.
-        // Defer other non-ASCII changes, including contextual final sigma.
+        // Greek capital sigma depends on surrounding cased characters.
         let mut lowered = String::with_capacity(text.len());
         for ch in text.chars() {
-            if ch.is_ascii() {
-                lowered.push(ch.to_ascii_lowercase());
-            } else if matches!(ch, 'À'..='Ö' | 'Ø'..='Þ') {
-                lowered.extend(ch.to_lowercase());
-            } else {
-                if !ch.to_lowercase().eq([ch]) {
-                    return None;
-                }
-                lowered.push(ch);
+            if ch == 'Σ' {
+                return None;
             }
+            crate::python_text::PythonText::push_lower_scalar(&mut lowered, ch);
         }
         Some(lowered)
     }
@@ -246,7 +239,11 @@ mod tests {
     fn case_contract_is_conservative() {
         assert_eq!(DiscoveryFs::lower("AbC 한글 ß"), Some("abc 한글 ß".into()));
         assert_eq!(DiscoveryFs::lower("CAFÉ Ø"), Some("café ø".into()));
-        for name in ["Σ", "ΟΣ", "İ"] {
+        assert_eq!(
+            DiscoveryFs::lower("İ КОД Ａ"),
+            Some("i\u{307} код ａ".into())
+        );
+        for name in ["Σ", "ΟΣ"] {
             assert!(DiscoveryFs::lower(name).is_none());
         }
     }

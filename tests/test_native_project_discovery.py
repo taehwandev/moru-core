@@ -151,6 +151,17 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
                             "--search-root", str(self.workspace), "--format", "json"])
         self.assertEqual(str(root), json.loads(done.stdout)["selected_project"]["path"])
 
+    def test_unicode_case_maps_in_search_and_registry_without_python(self):
+        root = self.project_at("ПРОЕКТ")
+        registry = self.base / "registry.json"
+        registry.write_text(json.dumps({"projects": [{"root": str(root), "aliases": ["İzmir", "ＡＢＣ"]}]}))
+        for request in ("проект", "ПрОеКт", "i\u0307zmir", "ａｂｃ"):
+            with self.subTest(request=request):
+                done = self.parity(["--request", request, "--cwd", str(self.workspace),
+                                    "--registry", str(registry), "--search-root", str(self.workspace),
+                                    "--format", "json"])
+                self.assertEqual(str(root), json.loads(done.stdout)["selected_project"]["path"])
+
     def test_ordered_alias_mapping_selects_registered_project(self):
         root = self.project_at("local")
         aliases = {"zulu": True, "sync-target": {}, "alpha": False}
