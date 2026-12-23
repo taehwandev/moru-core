@@ -51,6 +51,7 @@ mod completion_progress;
 mod completion_quality;
 mod completion_requirements;
 mod codex_statusline;
+mod context_budget;
 mod core_profile_cli;
 mod discovery_candidates;
 mod discovery_fs;
@@ -303,6 +304,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         }
         "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
+        "context-budget" => finish(context_budget::run(launcher, &args[1..])?),
         "context-bundle" => {
             finish(memory_process::context_bundle_cli::run_cli(launcher, &args[1..])?)
         }

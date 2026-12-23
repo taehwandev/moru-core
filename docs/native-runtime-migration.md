@@ -259,7 +259,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
 | 77 | `scripts/support/bg_worker.py` | Direct tracked background worker CLI | Python retained | Manage worker process lifecycle and receipts; shared launcher selection has native support. |
 | 78 | `scripts/agent_aux_worktrees.py` | Direct Python CLI | Python retained | Create and reclaim detached worktrees with ownership, liveness and integration checks. |
-| 79 | `scripts/agent_context_budget.py` | Direct Python CLI | Python retained | Measure UTF-8 context bytes while preserving the source file. |
+| 79 | `scripts/agent_context_budget.py` | context-budget; direct Python CLI | Python retained | Measure UTF-8 context bytes while preserving the source file. |
 | 80 | `scripts/agent_exhaustive_record.py` | Direct Python CLI | Python retained | Record per-item outcomes in the exhaustive manifest for finish verification. |
 | 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Python retained | Preview, archive and restore HQ history while protecting active continuations. |
 | 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Python retained | Check integration or explicit discard authority before retiring recovery archives. |

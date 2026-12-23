@@ -49,6 +49,24 @@ class NativeStableLauncherTests(unittest.TestCase):
     def run_cli(self, *args, **kwargs):
         return run_launcher(self.launcher, self.home, *args, **kwargs)
 
+    def test_context_budget_native_bytes_and_python_fallback(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        source = self.base / "-한 글.txt"
+        for data in (b"", b"\r\r\n", "\ufeff🙂한\r\n".encode(), b"x" * (1 << 20)):
+            source.write_bytes(data)
+            args = ("context-budget", "--", source.name)
+            expected = self.run_cli(*args, backend="python", cwd=self.base)
+            actual = self.run_cli(*args, path=empty, cwd=self.base)
+            self.assertEqual(expected.returncode, 0, expected.stderr)
+            self.assertEqual(actual.returncode, 0, actual.stderr)
+            self.assertEqual(actual.stdout, expected.stdout)
+            self.assertEqual(source.read_bytes(), data)
+        source.write_bytes(b"\xff")
+        result = self.run_cli("context-budget", str(source))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"UnicodeDecodeError", result.stderr)
+
     def test_checkout_fast_path_and_python_rollback_match(self):
         for root in (self.git.main, self.git.linked, self.git.detached):
             with self.subTest(root=root.name):

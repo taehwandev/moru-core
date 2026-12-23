@@ -1076,7 +1076,7 @@
       "inventory_id": 79,
       "kind": "ancillary",
       "status": "planned",
-      "entry_aliases": "Direct Python CLI",
+      "entry_aliases": "context-budget; direct Python CLI",
       "remaining": "Measure UTF-8 context bytes while preserving the source file.",
       "verification": {}
     },
@@ -1120,6 +1120,8 @@
   "unmigrated_python_sources": [
     "scripts/adapter_gate_policy.py",
     "scripts/agent_aux_worktrees.py",
+    "scripts/agent_build_memory.py",
+    "scripts/agent_build_queue.py",
     "scripts/agent_checkout_archive.py",
     "scripts/agent_checkout_judgment.py",
     "scripts/agent_checkout_owner_message.py",
@@ -1128,6 +1130,7 @@
     "scripts/agent_exhaustive_record.py",
     "scripts/agent_finish_evidence.py",
     "scripts/agent_hq_archive.py",
+    "scripts/agent_inbox_proof.py",
     "scripts/agent_land_commit.py",
     "scripts/agent_leader_quota.py",
     "scripts/agent_owner_wait.py",
@@ -1136,6 +1139,7 @@
     "scripts/agent_retire_delivery.py",
     "scripts/agent_sub_run_recovery.py",
     "scripts/claude_hq_lead_command.py",
+    "scripts/claude_process_guard.py",
     "scripts/agent_compaction_user_words.py",
     "scripts/agent_shell_run.py",
     "scripts/agent_sub_run_preflight.py",

@@ -1,3 +1,5 @@
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -6,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_context_budget import bounded_context, measure
 import agent_sub_run as sub
+from support.stable_launcher import _launcher_script_text
 
 
 class ContextBudgetTests(unittest.TestCase):
@@ -44,3 +47,30 @@ class ContextBudgetTests(unittest.TestCase):
             self.assertEqual(result["usageBudget"], {"totalTokens": 100000, "modelCalls": 500})
             self.assertEqual(result["contextUsage"]["originalBytes"], 24000)
             self.assertLessEqual(result["contextUsage"]["injectedBytes"], 8192)
+
+
+class ContextBudgetLauncherTests(unittest.TestCase):
+    def test_auto_forwards_arguments_and_python_measures_without_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            launcher = base / "moru-hook"
+            launcher.write_text(_launcher_script_text(native=True), encoding="utf-8")
+            native = base / "moru-hook-native"
+            native.write_text('#!/bin/sh\nshift\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+            native.chmod(0o755)
+            source = base / "-한 글.txt"
+            data = "\ufeff한🙂\r\n\r\n\r".encode()
+            source.write_bytes(data)
+            args = ["context-budget", "--", source.name]
+            env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1])}
+            for backend, expected in [
+                ("auto", ("\n".join(args) + "\n").encode()),
+                ("python", b'{"originalBytes": 13, "injectedBytes": 13}\n'),
+            ]:
+                with self.subTest(backend=backend):
+                    result = subprocess.run(
+                        ["/bin/sh", str(launcher), *args], cwd=base, capture_output=True,
+                        env={**env, "MORU_LAUNCHER_BACKEND": backend}, check=True,
+                    )
+                    self.assertEqual(result.stdout, expected)
+                    self.assertEqual(source.read_bytes(), data)

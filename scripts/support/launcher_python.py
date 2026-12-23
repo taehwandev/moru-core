@@ -63,6 +63,7 @@ SCRIPT_ALIASES = {
     "muse-hook": "muse_hook_adapter.py",
     "doctor": "agent_doctor.py",
     "next": "agent_next_action.py",
+    "context-budget": "agent_context_budget.py",
     "context-bundle": "agent_context_bundle.py",
     "worker": "agent_lab_worker.py",
 }
