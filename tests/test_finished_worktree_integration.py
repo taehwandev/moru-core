@@ -358,12 +358,12 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
             check=True, capture_output=True, text=True,
         ).stdout
 
-    def finish_the_slice(self) -> str:
+    def finish_the_slice(self, *, runtime="claude") -> str:
         """Run the lifecycle the way the loop does: work, finish, commit."""
 
-        _write_preflight(self.worktree, self.SESSION)
+        _write_preflight(self.worktree, self.SESSION, runtime=runtime)
         evidence = resolve_runtime_evidence(
-            self.worktree, {"runtime": "claude", "session_id": self.SESSION}
+            self.worktree, {"runtime": runtime, "session_id": self.SESSION}
         )
         assert evidence is not None
         (self.worktree / "source").write_text("reviewed change")
@@ -505,6 +505,36 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
                 self.assertEqual(0, code)
                 refused = bool(out) and "run the workflow start hook" in self.reason(out)
                 self.assertEqual(not admitted, refused, out)
+
+    def _assert_stop_checks_delivery(self, runtime):
+        from native_pretool_support import environment
+        branch = "tester/refactor/stop-check"
+        self.git(self.worktree, "branch", "-m", branch)
+        sha = self.finish_the_slice(runtime=runtime)
+        self.git(self.main, "merge", "--ff-only", sha)
+        env = environment(self.main.parent)
+        env[STATE_HOME_ENV] = os.environ[STATE_HOME_ENV]
+        env["MORU_LAUNCHER_BACKEND"] = "python"
+
+        def stop(**flags):
+            data = dict(cwd=str(self.main), session_id=self.SESSION, **flags)
+            return subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / f"{runtime}_stop_gate.py")],
+                                  input=json.dumps(data), env=env, cwd=self.main, capture_output=True,
+                                  text=True, check=True, timeout=20).stdout
+        self.assertFalse(stop(approval_pending=True))
+        self.assertFalse(stop(user_interrupted=True))
+        notice = json.loads(stop())
+        self.assertEqual("block", notice["decision"])
+        self.assertIn(branch, notice["reason"])
+        self.assertIn(sha, notice["reason"])
+        self.assertFalse(stop())
+        self.assertTrue(self.worktree.is_dir())
+
+    def test_codex_stop_checks_linked_delivery_once(self):
+        self._assert_stop_checks_delivery("codex")
+
+    def test_claude_stop_checks_linked_delivery_once(self):
+        self._assert_stop_checks_delivery("claude")
 
     def test_ordinary_local_integration_notifies_only_the_finishing_session_once(self):
         from agent_pending_publication import pending_session_reason

@@ -303,10 +303,10 @@ def session_projects(session_id: str, cwd_root: Path | None) -> list[Path]:
 
 
 def block_reason(root: Path) -> str:
-    launcher = stable_launcher_path()
+    from shlex import join
+    command = join([str(stable_launcher_path()), "finish", "--project", str(root)])
     return (
-        f"Moru Core: unverified edits in {root}. Record tests and review, then run "
-        f"`{launcher} finish --project {root}`. "
+        f"Moru Core: unverified edits. Record tests and review, then run `{command}`. "
         "If blocked, begin your final answer with `NOT FINISHED:` and list the unverified checks."
     )
 

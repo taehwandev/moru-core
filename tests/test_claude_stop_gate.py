@@ -345,6 +345,16 @@ class ClaudeStopGateTests(unittest.TestCase):
 
         self.assertEqual(0, code)
 
+    def test_finish_hint_quotes_paths_and_names_the_project_only_once(self) -> None:
+        import shlex
+        project = Path("/tmp/team space/project's work")
+        launcher = Path("/tmp/agent tools/moru-hook")
+        with patch.object(gate, "stable_launcher_path", return_value=launcher):
+            reason = gate.block_reason(project)
+        command = reason.split("`")[1]
+        self.assertEqual([str(launcher), "finish", "--project", str(project)], shlex.split(command))
+        self.assertEqual(1, reason.count("team space"))
+
     def test_block_reason_uses_resolved_absolute_launcher_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = _opt_in_project(Path(tmp))

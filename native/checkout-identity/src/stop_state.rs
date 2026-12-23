@@ -1,6 +1,7 @@
 //! Terminal-history/legacy-marker proof. Never interprets unfinished work.
 use crate::callback_state::LocalState as State;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -12,7 +13,7 @@ pub(crate) struct StopState;
 impl StopState {
     // Advisory before the source scan; only rejects. Quiet admission rechecks
     // this exact condition under the existing project and registry locks.
-    pub(crate) fn candidate(root: &Path) -> Option<()> {
+    pub(crate) fn candidate(root: &Path, session: Option<&str>) -> Option<()> {
         let registry = root.join(".moru/run-registry.json");
         State::safe_path(root, &registry)?;
         if !missing(&registry)? {
@@ -20,12 +21,23 @@ impl StopState {
             if value.get("schema_version")?.as_u64()? != 1 {
                 return None;
             }
+            let mut remaining = 1024 * 1024;
+            let mut checked = 0;
             for run in value.get("runs")?.as_array()? {
                 if !matches!(
                     run.get("state")?.as_str()?,
                     "completed" | "cancelled" | "failed"
                 ) {
                     return None;
+                }
+                if let Some(session) = session {
+                    if run.get("state")?.as_str()? == "completed" {
+                        checked += 1;
+                        if checked > 64 {
+                            return None;
+                        }
+                        unrelated_completion(root, run, session, &mut remaining)?;
+                    }
                 }
             }
         }
@@ -80,13 +92,68 @@ impl StopState {
             // Python creates these locks on first lookup; never skip that effect.
             let _project_lock = State::lock(&local.join(".state.lock.lock"))?;
             let _registry_lock = State::lock(&local.join(".run-registry.json.lock"))?;
-            Self::candidate(&root)?;
+            // Publication and retirement are session-wide across Git checkouts.
+            // Do not infer that peers are quiet from the current registry.
+            let git = root.join(".git");
+            if State::absent_dir(&git)?
+                || [
+                    "GIT_DIR",
+                    "GIT_COMMON_DIR",
+                    "GIT_WORK_TREE",
+                    "MORU_WORKER_EVIDENCE",
+                ]
+                .iter()
+                .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
+            {
+                return None;
+            }
+            State::empty(&git.join("worktrees"))?;
+            Self::candidate(&root, Some(session))?;
             if runtime == "claude" && !legacy_quiet(&root, session)? {
                 return None;
             }
         }
         Some(())
     }
+}
+
+// A completed run may still owe delivery. Only inspect canonical or legacy
+// preflights under the existing locks. Python owns every matching session.
+fn unrelated_completion(
+    root: &Path,
+    run: &Value,
+    session: &str,
+    remaining: &mut u64,
+) -> Option<()> {
+    let id = run.get("run_id")?.as_str()?;
+    let name = run.get("evidence_name")?.as_str()?;
+    if id.len() != 32
+        || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || matches!(name, "" | "." | "..")
+        || name.contains('/')
+    {
+        return None;
+    }
+    let key = run.get("evidence_key")?.as_str()?;
+    let relative = [format!(".moru/runs/{id}/{name}"), format!(".moru/{name}")]
+        .into_iter()
+        .find(|path| format!("{:x}", Sha256::digest(path.as_bytes())) == key)?;
+    let path = root.join(relative);
+    State::safe_path(root, &path)?;
+    if missing(&path)? {
+        return Some(());
+    }
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let raw = State::read(&path, *remaining)?;
+    *remaining -= raw.len() as u64;
+    let evidence: Value = serde_json::from_str(&raw).ok()?;
+    let bound = evidence
+        .get("runtime_session")?
+        .get("session_id")?
+        .as_str()?;
+    (bound != session).then_some(())
 }
 
 fn missing(path: &Path) -> Option<bool> {

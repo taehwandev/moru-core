@@ -112,6 +112,34 @@ class NativeStopTests(unittest.TestCase):
             (directory / (message + ".json")).write_text(json.dumps(dict(record, status="completed")))
         self.fallback()
 
+    def test_registered_worktrees_prevent_silencing_delivery(self):
+        from test_finished_worktree_integration import FinishedWorktreeIntegrationGateTests
+        from native_stop_support import seed_stop
+        for runtime in ("claude", "codex"):
+            case = FinishedWorktreeIntegrationGateTests()
+            self.addCleanup(case.doCleanups)
+            case.setUp()
+            seed_stop(self.launcher, self.base, case.main)
+            branch = "tester/refactor/stop-check"
+            case.git(case.worktree, "branch", "-m", branch)
+            sha = case.finish_the_slice(runtime=runtime)
+            case.git(case.main, "merge", "--ff-only", sha)
+            payload = {"cwd": str(case.main), "session_id": case.SESSION}
+            self.assertEqual(127, self.hook(runtime, case.main, payload=payload, PATH=str(self.bin)).returncode)
+            notice = json.loads(self.hook(runtime, case.main, payload=payload).stdout)
+            self.assertEqual("block", notice["decision"])
+            self.assertIn(sha, notice["reason"])
+            self.assertEqual((0, b"", b""), result(self.hook(runtime, case.main, payload=payload)))
+            self.assertTrue(case.worktree.is_dir())
+
+    def test_completed_same_session_requires_delivery_lookup(self):
+        evidence = self.project / ".moru/preflight.json"
+        for runtime in ("claude", "codex"):
+            evidence.write_text(json.dumps({"runtime_session": {"runtime": runtime, "session_id": "other"}}))
+            self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(self.bin))))
+            evidence.write_text(json.dumps({"runtime_session": {"runtime": runtime, "session_id": "synthetic-stop"}}))
+            self.fallback(runtime)
+
     def test_targeted_stop_checks_workspace_siblings(self):
         from native_mailbox_support import reference
         sibling = self.base / "sibling"

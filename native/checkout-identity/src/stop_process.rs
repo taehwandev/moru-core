@@ -50,7 +50,7 @@ impl StopProcess {
             return None;
         }
         let project = cwd.ancestors().find(|p| p.join(".git").exists())?;
-        StopState::candidate(project)?;
+        StopState::candidate(project, None)?;
         CallbackGuard::root(launcher, "git")?;
         let runtime = if args[0] == "claude-stop-gate" {
             "claude"

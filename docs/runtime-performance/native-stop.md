@@ -19,7 +19,7 @@ Native requires a valid source/environment snapshot, a canonical Git project,
 quiet project/reference mailbox state and existing nonblocking locks. Shared
 `LocalState` owns bounded regular-file reads, symlink rejection and compatible
 locks for mailbox and Stop consumers. No files or locks are created natively.
-Any queued message/lease, task record/budget, missing or busy lock, source drift,
+Any queued message/lease, armed task, turn budget, missing or busy lock, source drift,
 unknown state or uncertain path replays raw input once to Python. Even a disabled
 Stop gate must acknowledge shown messages; mailbox eligibility is checked first.
 
@@ -30,6 +30,14 @@ rejects candidates before the source scan; it cannot admit a native result.
 Admission repeats the history check under the existing project/registry locks.
 Active, paused, resuming, claiming, blocked, interrupted, reconciliation and
 unknown states therefore keep Python's current authority and effects.
+
+Terminal status alone cannot prove that a session has finished delivery.
+Linked checkouts, repositories with registered worktrees, worker evidence and
+Git directory overrides defer to Python for cross-checkout inspection. Under
+the registry lock, the standalone Rust path checks up to 64 completed claims
+and 1 MiB of preflights. It declines same-session records, unknown evidence
+layouts and ambiguous files. Python observes publication and issues the
+one-time cleanup notice. Stop never deletes a checkout.
 
 Claude's legacy edit marker must be absent, already covered by a newer/equal
 finished/settled marker, or already reported by a newer/equal stop-blocked marker.
