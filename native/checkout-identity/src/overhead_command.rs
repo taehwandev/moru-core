@@ -35,7 +35,11 @@ impl OverheadCommand {
         if let Some(code) = parsed.exit {
             return Some(code);
         }
-        if stdout_only && (parsed.out.is_some() || parsed.md.is_some()) {
+        if stdout_only
+            && [&parsed.out, &parsed.md]
+                .iter()
+                .any(|path| path.as_deref().is_some_and(|s| !s.is_empty()))
+        {
             return None;
         }
         let clock = OverheadClock::for_report(

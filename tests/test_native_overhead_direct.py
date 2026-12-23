@@ -63,6 +63,23 @@ class NativeOverheadDirectTests(unittest.TestCase):
             native_stamp.encode(), expected_stamp.encode(), 1
         ))
 
+    def test_stdout_with_empty_destinations_and_superseded_days_stays_native(self):
+        status = self.base / "status"
+        for options in (("--out=", "--md="), ("--out=unused", "--out", ""),
+                        ("--days=9223372036854775808",),
+                        ("--days=-9223372036854775809", "--since=", "--days=1")):
+            with self.subTest(options=options):
+                status.unlink(missing_ok=True)
+                reference = self.invoke(*options, MORU_LAUNCHER_BACKEND="python")
+                native = self.invoke(*options)
+                self.assertEqual((0, b""), (reference.returncode, reference.stderr))
+                self.assertEqual((0, b""), (native.returncode, native.stderr))
+                self.assertEqual("0", status.read_text())
+                expected, actual = json.loads(reference.stdout), json.loads(native.stdout)
+                actual["generated_at"] = expected["generated_at"]
+                self.assertEqual(expected, actual)
+                self.assertFalse((self.base / "unused").exists())
+
     def test_file_output_declines_before_python_writes(self):
         output = self.base / "report.json"
         result = self.invoke("--ou", str(output))

@@ -126,12 +126,19 @@ impl OverheadCli {
         if !extras.is_empty() {
             return result.error(&format!("unrecognized arguments: {}", extras.join(" ")));
         }
+        // Only the final --days matters, and a nonempty --since bypasses it.
+        // Never pass a saturated day count to calendar arithmetic.
+        if matches!(result.days, i64::MIN | i64::MAX)
+            && result.since.as_deref().is_none_or(str::is_empty)
+        {
+            return None;
+        }
         Some(result)
     }
     fn assign(&mut self, name: &str, value: &str) -> Option<Result<(), String>> {
         match name {
             "--days" | "--min-turns" => {
-                let number = match Self::integer(value, name == "--min-turns")? {
+                let number = match Self::integer(value)? {
                     Ok(number) => number,
                     Err(()) => {
                         return Some(Err(format!(
@@ -233,7 +240,7 @@ impl OverheadCli {
         };
         !numeric
     }
-    fn integer(value: &str, threshold: bool) -> Option<Result<i64, ()>> {
+    fn integer(value: &str) -> Option<Result<i64, ()>> {
         let mut normalized = String::new();
         for character in value.chars() {
             if character.is_ascii() {
@@ -267,16 +274,15 @@ impl OverheadCli {
         if limit > 0 && count > limit {
             return Some(Err(()));
         }
-        // A turn consumes at least one transcript record in a single bounded
-        // input buffer. Only the threshold comparison may saturate, never date arithmetic.
+        // Turn counts are bounded by the transcript buffer. For days, defer
+        // the range check until all options have been parsed.
         match value.replace('_', "").parse::<i64>() {
             Ok(number) => Some(Ok(number)),
-            Err(error) if threshold => match error.kind() {
+            Err(error) => match error.kind() {
                 std::num::IntErrorKind::PosOverflow => Some(Ok(i64::MAX)),
                 std::num::IntErrorKind::NegOverflow => Some(Ok(i64::MIN)),
                 _ => None,
             },
-            Err(_) => None,
         }
     }
     fn error(mut self, message: &str) -> Option<Self> {

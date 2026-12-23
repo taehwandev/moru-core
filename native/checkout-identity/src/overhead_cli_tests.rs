@@ -42,14 +42,13 @@ fn integer_coercion_preserves_python_unicode_and_separators() {
         ("\u{85}-2\u{85}", -2),
         ("-0", 0),
     ] {
-        assert_eq!(OverheadCli::integer(text, false), Some(Ok(expected)));
+        assert_eq!(OverheadCli::integer(text), Some(Ok(expected)));
     }
     for text in ["", "_1", "1_", "1__2", "+ 1", "1.0", "\u{1c}1", "²"] {
-        assert_eq!(OverheadCli::integer(text, false), Some(Err(())), "{text:?}");
+        assert_eq!(OverheadCli::integer(text), Some(Err(())), "{text:?}");
     }
-    assert_eq!(OverheadCli::integer("9223372036854775808", false), None);
     assert_eq!(
-        OverheadCli::integer("9223372036854775808", true),
+        OverheadCli::integer("9223372036854775808"),
         Some(Ok(i64::MAX))
     );
 }
@@ -113,7 +112,19 @@ fn wide_filter_bounds_do_not_relax_day_or_syntax_checks() {
     );
     assert!(parse(&["--days=9223372036854775808"]).is_none());
     assert_eq!(
-        OverheadCli::integer("9223372036854775808__0", true),
+        OverheadCli::integer("9223372036854775808__0"),
         Some(Err(()))
     );
+}
+
+#[test]
+fn only_effective_day_offsets_need_calendar_arithmetic() {
+    for days in ["--days=9223372036854775808", "--days=-9223372036854775809"] {
+        let since = "--since=2026-10-01";
+        assert_eq!(parse(&[days, since]).unwrap().exit, None);
+        assert_eq!(parse(&[since, days]).unwrap().exit, None);
+        assert_eq!(parse(&[days, "--days=1"]).unwrap().days, 1);
+        assert!(parse(&[days, since, "--since="]).is_none());
+        assert!(parse(&["--days=1", days]).is_none());
+    }
 }
