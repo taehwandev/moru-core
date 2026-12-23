@@ -143,12 +143,15 @@ fn parse_iso8601_utc_nanos(input: &str) -> Option<i128> {
             Some((input, 0))
         })?;
     let (dt, frac_ns) = match core.split_once('.') {
-        Some((base, frac)) if !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()) => {
-            let mut scaled = frac.chars().take(6).collect::<String>();
-            while scaled.len() < 9 {
-                scaled.push('0');
-            }
-            (base, scaled.parse::<i128>().ok()?)
+        // Older Python interpreters accept only milliseconds or microseconds.
+        // Let the active interpreter decide other fractional widths.
+        Some((base, frac)) if frac.bytes().all(|b| b.is_ascii_digit()) => {
+            let scale = match frac.len() {
+                3 => 1_000_000,
+                6 => 1_000,
+                _ => return None,
+            };
+            (base, frac.parse::<i128>().ok()? * scale)
         }
         Some(_) => return None,
         None => (core, 0i128),
@@ -212,6 +215,8 @@ mod tests {
             "2026/01/01T00:00:00Z",
             "2026-01-01T00:00:00+24:00",
             "0001-01-01T00:00:00+01:00",
+            "1970-01-01T00:00:00.1Z",
+            "1970-01-01T00:00:00.123456789Z",
             "9999-12-31T23:59:59-01:00",
             "2026-01-01T00:00:00+999999999999999999:30",
         ] {
@@ -219,7 +224,11 @@ mod tests {
         }
         assert!(parse_iso8601_utc_nanos("2024-02-29T00:00:00Z").is_some());
         assert_eq!(
-            parse_iso8601_utc_nanos("1970-01-01T00:00:00.123456789Z"),
+            parse_iso8601_utc_nanos("1970-01-01T00:00:00.123Z"),
+            Some(123_000_000)
+        );
+        assert_eq!(
+            parse_iso8601_utc_nanos("1970-01-01T00:00:00.123456Z"),
             Some(123456000)
         );
     }
