@@ -582,14 +582,34 @@ class LabWorkerTests(unittest.TestCase):
             stub.chmod(0o755)
         run = "bgw-abcdef012345"
         exact = ("status", "--run", run)
+        wait = ("wait", "--run", run)
         for args in (exact, (*exact, "extra"), ("status", "--run", run[:-1]), ("status", "--run", run + "0"),
                      ("status", "--run", "bgw-Abcdef012345"), ("status", "--run", "bgw-123456789ab/"),
-                     ("status", "--run", "visible"), ("status", "--run=" + run), ("wait", "--run", run),
+                     ("status", "--run", "visible"), ("status", "--run=" + run), wait, (*wait, "--timeout", "0"),
+                     ("wait", "--run", "visible"), ("wait", "--run", run + "0"),
                      ("send", "--run", run), ("open", "--run", run), ("start",), ()):
             with self.subTest(args=args):
                 done = subprocess.run([str(entry), "worker", *args], env={"PATH": str(root)},
                                       text=True, capture_output=True, check=True, timeout=5)
-                self.assertEqual("moru-hook-native\n" if args == exact else "python3\n", done.stdout)
+                self.assertEqual("moru-hook-native\n" if args in (exact, wait) else "python3\n", done.stdout)
+
+    def test_background_wait_keeps_denials_summary_and_failure_channel(self) -> None:
+        home = Path(self.tmp.name) / "workers"
+        run = "bgw-abcdef012345"
+        folder = home / "bg" / run
+        folder.mkdir(parents=True)
+        row = {"schema": 1, "runId": run, "mode": "background", "summary": "요약",
+               "denials": [{"tool_name": "쓰기"}, {}, {"tool_name": "Bash", "tool_input": "private"},
+                           {"tool_name": "Bash"}, {"tool_name": ""}, None]}
+        notice = ("\n\n[moru-hook worker] Permission was refused in the background for: ?, Bash, 쓰기. "
+                  "Approve it and `send` a follow-up, or rerun the worker with --visible.\n")
+        for state, answer in (("done", "작업\n"), ("done", ""), ("failed", "do not print")):
+            (folder / "status.json").write_text(json.dumps({**row, "state": state}))
+            (folder / "final.json").write_text(json.dumps({"answer": answer}))
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                code = worker.main(["wait", "--run", run], environ={"MORU_LAB_WORKER_HOME": str(home)})
+            expected = (0, (answer or "요약") + notice, "") if state == "done" else (1, "", "moru-hook worker: 요약\n")
+            self.assertEqual(expected, (code, out.getvalue(), err.getvalue()))
 
     def test_completed_background_status_preserves_reply_position_and_unicode(self) -> None:
         home = Path(self.tmp.name) / "작업"

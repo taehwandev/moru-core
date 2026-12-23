@@ -79,6 +79,25 @@ class NativeStableLauncherTests(unittest.TestCase):
             self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
             self.assertEqual(before, snapshot())
 
+    def test_completed_worker_wait_matches_python_answer_and_denial_bytes(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        run = "bgw-012345abcdef"
+        args = ("worker", "wait", "--run", run)
+        folder = self.home / ".moru/lab-workers/bg" / run
+        folder.mkdir(parents=True)
+        row = {"schema": 1, "runId": run, "mode": "background", "state": "done", "summary": "요약"}
+        for answer, denials in (("한글\n🙂\n", []), ("", [None]), (" ", [{"tool_name": "Bash"}]),
+                                ("done", [{"tool_name": "쓰기"}, {"tool_name": "Bash"}, {}, None,
+                                          {"tool_name": ""}, {"tool_name": "Bash", "tool_input": "private"}])):
+            (folder / "status.json").write_text(json.dumps({**row, "denials": denials}))
+            (folder / "final.json").write_text(json.dumps({"answer": answer}))
+            with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+                expected = self.run_cli(*args, backend="python")
+                actual = self.run_cli(*args, path=empty)
+            self.assertEqual((0, b""), (expected.returncode, expected.stderr))
+            self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+
     def test_worker_status_defers_uncertain_and_active_records_to_python(self):
         root = self.base / "workers"
         run = "bgw-012345abcdef"
@@ -88,7 +107,7 @@ class NativeStableLauncherTests(unittest.TestCase):
         status = folder / "status.json"
         final = folder / "final.json"
         stub = self.base / "python3"
-        stub.write_text('#!/bin/sh\necho "$2 $3 $4 $5"\nexit 7\n')
+        stub.write_text('#!/bin/sh\nshift\necho "$*"\nexit 7\n')
         stub.chmod(0o755)
 
         def deferred(*args, **overrides):
@@ -102,6 +121,7 @@ class NativeStableLauncherTests(unittest.TestCase):
             deferred(*args)
             status.write_text(json.dumps(row))
             deferred(*args)
+            deferred("wait", "--run", run)
             for raw in (b"{", b'{"answer":null}', b"\xff", b'{"answer":"x"}'.ljust((1 << 20) + 1)):
                 final.write_bytes(raw)
                 deferred(*args)
@@ -110,11 +130,15 @@ class NativeStableLauncherTests(unittest.TestCase):
                             {"runId": "other"}, {"mode": "visible"}, {"state": "unknown"}):
                 status.write_text(json.dumps({**row, **changes}))
                 deferred(*args)
+                deferred("wait", "--run", run)
+            for changes in ({"state": "failed"}, {"denials": [{"tool_name": 7}]}, {"denials": "bad"}):
+                status.write_text(json.dumps({**row, **changes}))
+                deferred("wait", "--run", run)
             status.write_text(json.dumps(row))
             deferred(*args, PYTHONIOENCODING="latin-1")
             deferred(*args, MORU_LAB_WORKER_HOME="workers")
             deferred("send", "--run", run)
-            deferred("wait", "--run", run)
+            deferred("wait", "--run", run, "--timeout", "0")
 
     def test_context_budget_native_bytes_and_python_fallback(self):
         empty = self.base / "empty-path"
