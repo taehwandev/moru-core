@@ -28,6 +28,7 @@ from support.native_probe_transport import NativeProbe
 
 _SCHEMA_VERSION, _MAX_SOURCE_BYTES = 1, 256 * 1024
 _MAX_FILES, _MAX_CHECKS, _MAX_FIELD, _MIN_BYTES, _MAX_BYTES = 25, 50, 300, 2048, 1024 * 1024
+_MAX_FINDING_SOURCES = 50
 _TOO_BIG, _RECORDED = "exceeds_max_bytes", "recorded_by_caller_not_executed_or_verified_by_this_builder"
 _SECRET_NAMES = {".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json", "id_rsa", "id_ed25519"}
 _SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx", ".keystore")
@@ -831,18 +832,57 @@ def _decode_contract_groups(reply, rows):
 
 
 
+def _finding_snapshots(root, head, loaded, raw_findings):
+    """Preload metadata only for the same distinct sources the finding reader admits."""
+    slots = _MAX_FINDING_SOURCES - len(loaded)
+    if len(raw_findings) < 2 or slots < 2:
+        return {}
+    paths = {}
+    for item in raw_findings[:_MAX_CHECKS]:
+        if type(item) is str:
+            continue
+        if type(item) is not dict:
+            return {}
+        rel = item.get("file")
+        if isinstance(rel, str) and type(rel) is not str:
+            return {}
+        if type(rel) is str and rel and rel not in loaded:
+            paths[rel] = None
+    if not 2 <= len(paths) <= slots or not _probe_snapshots() or not _same_snapshot_environment():
+        return {}
+    targets = [["finding", rel] for rel in paths]
+    try:
+        for label, rel in targets:
+            _guard(root, label, rel)
+    except _PacketError:
+        return {}  # The individual reader owns exclusion and omission ordering.
+    reply = NativeProbe.request("--completion-probe", "review-packet-guard-load", {
+        "project": root, "targets": targets, "head": head, "head_pinned": True, "related": "finding"})
+    if (type(reply) is not dict or set(reply) != {"head", "entries"} or reply["head"] != head
+            or type(reply["entries"]) is not list or len(reply["entries"]) != len(paths)):
+        return {}
+    snapshots = {}
+    for rel, entry in zip(paths, reply["entries"]):
+        snapshot = _related_snapshot({"head": head, "entry": entry}, "finding", rel, head)
+        if snapshot is None:
+            return {}
+        snapshots[rel] = snapshot
+    return snapshots
+
+
 def _packet_findings(root, head, loaded, files, raw_findings, diff_paths):
     if not raw_findings:
         return [], None, []
     omissions = []
+    snapshots = _finding_snapshots(root, head, loaded, raw_findings)
     def read_source(rel):
         if rel in loaded:
             return loaded[rel][0]
-        if len(loaded) >= 50:
+        if len(loaded) >= _MAX_FINDING_SOURCES:
             omissions.append(_omit("finding_source", rel, "source_file_budget"))
             return {"status": "unverified_file"}
         try:
-            loaded[rel] = _load_related(root, "finding", rel, head)
+            loaded[rel] = snapshots.get(rel) or _load_related(root, "finding", rel, head)
             files.append(dict(loaded[rel][0], role="finding"))
             return loaded[rel][0]
         except _PacketError:

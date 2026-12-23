@@ -53,6 +53,79 @@ class AssemblyTests(unittest.TestCase):
                 "project": root, "targets": [[label, path]], "head": head, "head_pinned": True,
                 "related": label}))
 
+    def test_finding_batch_pins_head_and_preserves_order_and_existing_sources(self):
+        packet = fixture.packet_module
+        root = os.path.realpath(self.root)
+        paths = ["notes.txt", "fixtures.py"]
+        raw = [{"id": str(i), "file": path, "claim": "private claim"}
+               for i, path in enumerate(["app.py", *paths, paths[0]])]
+        for head in (fixture.git(self.root, "rev-parse", "HEAD"), None):
+            with (patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None)):
+                selected = {"app.py": packet._load(root, "app.py", head)}
+                expected_files = []
+                expected = packet._packet_findings(root, head, dict(selected), expected_files, raw, set())
+            entries = [{k: v for k, v in item.items() if k != "role"} for item in expected_files]
+            self.assertEqual([item["path"] for item in entries], paths)
+            loaded, files = dict(selected), []
+            calls = []
+
+            def probe(protocol, op, payload):
+                if op == "review-packet-guard-load":
+                    calls.append(payload)
+                    return {"head": head, "entries": entries}
+                return None
+
+            with (self.subTest(head=head), patch.dict(os.environ, packet._GIT_ENV, clear=True),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=probe),
+                  patch.object(packet, "_load_related", side_effect=AssertionError("duplicate read"))):
+                self.assertEqual(packet._packet_findings(root, head, loaded, files, raw, set()), expected)
+                self.assertEqual(files, expected_files)
+                self.assertEqual(calls, [{"project": root, "head": head, "head_pinned": True,
+                                          "related": "finding", "targets": [["finding", p] for p in paths]}])
+                for path in paths:
+                    self.assertEqual(loaded[path][1:], (None, None, None))
+
+    def test_finding_batch_rejects_whole_response_on_uncertain_metadata(self):
+        packet = fixture.packet_module
+        root = os.path.realpath(self.root)
+        paths = ["app.py", "notes.txt"]
+        raw = [{"id": str(i), "file": path} for i, path in enumerate(paths)]
+        with patch.object(NativeProbe, "available", return_value=False):
+            local = {path: packet._load(root, path, None) for path in paths}
+        a, b = (local[path][0] for path in paths)
+        valid = {"head": None, "entries": [a, b]}
+        for bad in (None, {"error": "unsupported"}, dict(valid, head="f" * 40), dict(valid, current="private"),
+                    dict(valid, entries=[b, a]), dict(valid, entries=[a]), dict(valid, entries=[a, a]),
+                    dict(valid, entries=[a, dict(b, sha256="bad")]), dict(valid, entries=[a, dict(b, bytes=True)])):
+            def probe(protocol, op, payload):
+                return bad if op == "review-packet-guard-load" else None
+
+            with (self.subTest(reply=bad), patch.dict(os.environ, packet._GIT_ENV, clear=True),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=probe),
+                  patch.object(packet, "_load_related", side_effect=lambda r, l, p, h: local[p]) as individual):
+                loaded = {}
+                packet._packet_findings(root, None, loaded, [], raw, set())
+                self.assertEqual(loaded, local)
+                self.assertEqual([call.args[2] for call in individual.call_args_list], paths)
+
+    def test_finding_batch_never_expands_the_guard_or_count_limits(self):
+        packet = fixture.packet_module
+        root = os.path.realpath(self.root)
+        rows = [{"file": "app.py"}, {"file": "notes.txt"}]
+        with (patch.dict(os.environ, packet._GIT_ENV, clear=True),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value=None) as probe):
+            for path in (".env", "link.py", "ignored.txt", "untracked.py", "../outside/secret.py"):
+                self.assertEqual(packet._finding_snapshots(root, None, {}, [*rows, {"file": path}]), {})
+            self.assertEqual(packet._finding_snapshots(root, None, dict.fromkeys(range(49)), rows), {})
+            self.assertEqual(packet._finding_snapshots(root, None, {}, [rows[0]] * 50 + [rows[1]]), {})
+            probe.assert_not_called()
+            packet._finding_snapshots(root, None, dict.fromkeys(range(48)), rows)
+            probe.assert_called_once()
+
     def test_related_snapshot_preserves_guards_and_falls_back_on_malformed_or_stale_content(self):
         packet = fixture.packet_module
         root = os.path.realpath(self.root)

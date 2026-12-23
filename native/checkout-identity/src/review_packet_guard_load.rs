@@ -76,14 +76,20 @@ impl ReviewPacketGuardLoad {
             },
         };
         if let Some(role) = payload.get("related") {
+            if !payload.get("head_pinned")?.as_bool()?
+                || !(payload.get("head")?.is_null() || payload.get("head")?.is_string())
+            {
+                return None;
+            }
+            if role == "finding" && parsed_targets.len() > 1 {
+                return Self::finding_entries(&parsed_targets, head.as_deref(), |rel| {
+                    Self::load_one(&root, rel, head.as_deref()).ok()
+                });
+            }
             let &[(label, rel)] = parsed_targets.as_slice() else {
                 return None;
             };
-            if role.as_str()? != label
-                || !matches!(label, "local contract" | "finding")
-                || !payload.get("head_pinned")?.as_bool()?
-                || !(payload.get("head")?.is_null() || payload.get("head")?.is_string())
-            {
+            if role.as_str()? != label || !matches!(label, "local contract" | "finding") {
                 return None;
             }
             return match Self::load_one(&root, rel, head.as_deref()) {
@@ -98,6 +104,33 @@ impl ReviewPacketGuardLoad {
             payload.get("allow_prefix") == Some(&Value::Bool(true)),
             |rel| Self::load_one(&root, rel, head.as_deref()),
         )
+    }
+
+    fn finding_entries(
+        targets: &[(&str, &str)],
+        head: Option<&str>,
+        mut load: impl FnMut(&str) -> Option<Value>,
+    ) -> Option<Value> {
+        let mut seen = std::collections::BTreeSet::new();
+        if !(2..=50).contains(&targets.len())
+            || targets
+                .iter()
+                .any(|&(label, rel)| label != "finding" || !seen.insert(rel))
+            || head.is_some_and(|sha| {
+                !matches!(sha.len(), 40 | 64)
+                    || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        {
+            return None;
+        }
+        // Discard both bodies before loading the next source. No partial pages.
+        let mut entries = Vec::with_capacity(targets.len());
+        for &(label, rel) in targets {
+            let mut row = related_snapshot::related(label, head, load(rel)?)?;
+            entries.push(row["entry"].take());
+        }
+        let reply = json!({"head": head, "entries": entries});
+        (serde_json::to_vec(&reply).ok()?.len() <= MAX_REPLY_BYTES).then_some(reply)
     }
 
     fn resolve_head(root: &Path) -> Result<Option<String>, String> {
@@ -430,6 +463,41 @@ impl ReviewPacketGuardLoad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finding_batch_returns_only_ordered_metadata_or_nothing() {
+        let targets = [("finding", "z.py"), ("finding", "a.py")];
+        let load = |rel: &str| {
+            Some(json!({
+                "entry": {"path": rel, "status": "added"}, "reason": null,
+                "current": "private body", "previous": "private baseline"
+            }))
+        };
+        let sha = "a".repeat(40);
+        for head in [None, Some(sha.as_str())] {
+            let batch = ReviewPacketGuardLoad::finding_entries(&targets, head, load);
+            assert_eq!(
+                batch,
+                Some(json!({"head":head, "entries":[
+                    {"path":"z.py","status":"added"}, {"path":"a.py","status":"added"}
+                ]}))
+            );
+        }
+        let refused = ReviewPacketGuardLoad::finding_entries(&targets, None, |rel| {
+            if rel == "a.py" {
+                None
+            } else {
+                load(rel)
+            }
+        });
+        assert!(refused.is_none());
+        for invalid in [[targets[0]; 2], [targets[0], ("local contract", "a.py")]] {
+            assert!(ReviewPacketGuardLoad::finding_entries(&invalid, None, |_| panic!()).is_none());
+        }
+        assert!(
+            ReviewPacketGuardLoad::finding_entries(&targets, Some("HEAD"), |_| panic!()).is_none()
+        );
+    }
 
     #[test]
     fn selected_file_refuses_links_and_keeps_only_one_oversize_byte() {
