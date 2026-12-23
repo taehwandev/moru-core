@@ -30,6 +30,7 @@ from claude_bash_syntax import (
     command_behind_wrappers,
     computed_word,
     shell_c_payload,
+    single_quote_masked,
     without_passive_heredocs,
 )
 from claude_bash_xargs import xargs_runs_local_program
@@ -43,7 +44,7 @@ _SHELL_RUN_VALUED_OPTIONS = frozenset({"--project", "--name", "--timeout", "--qu
 # publication is spelled with, or a construct that names its program only at
 # run time (`eval`, `bash -c "$x"`, `$cmd ...`, `git $action`).
 _PUBLICATION_SIGNAL = re.compile(
-    r"\b(?:push|publish|release|deploy|upload|tag|eval)\b|\bmerge\b(?!-)"
+    r"agent_shell_run\.py|\b(?:push|publish|release|deploy|upload|tag|eval)\b|\bmerge\b(?!-)"
     r"|\bgh\b"
     r"|(?:^|[;&|({]|\b(?:do|then|else|xargs|exec|command|env|nohup|sudo|time|nice|timeout)\b|\s-c)"
     r"\s*[\"']?\$"
@@ -114,6 +115,7 @@ def publication_hold(
     depth: int = 0,
     root: Path | None = None,
     cwd: Path | None = None,
+    wrappers: int = 0,
 ) -> str:
     """The strongest hold any segment of this command line asks for.
 
@@ -127,11 +129,11 @@ def publication_hold(
     still calls it computed.
     """
 
-    if depth >= 3:
+    if depth >= 3 or wrappers > 4:
         return "unreadable"
     command = without_passive_heredocs(command)
     read = read_substitutions(
-        command, lambda body: publication_hold(body, depth + 1, root, cwd), "publishes"
+        command, lambda body: publication_hold(body, depth + 1, root, cwd, wrappers), "publishes"
     )
     if read is None:
         return "unreadable"
@@ -141,8 +143,16 @@ def publication_hold(
     segments = raw_command_segments(command, drop_redirect_targets=True)
     if segments is None:
         return "unreadable"
+    # Expansion by the outer shell can splice arguments or rewrite a -c
+    # program before the runner receives it. Guard-generated bodies are
+    # single-quoted and are parsed only at their own shell level.
     for tokens in segments:
-        found = _segment_hold(tokens, depth, root, cwd)
+        if wrappers or any("agent_shell_run.py" in token for token in tokens):
+            argv = command_behind_wrappers(tokens)
+            if argv and (_shell_run_args(argv) is not None or Path(argv[0]).name in SHELL_PROGRAMS):
+                if computed_word(single_quote_masked(command)):
+                    verdict = "unreadable"
+        found = _segment_hold(tokens, depth, root, cwd, wrappers)
         if found == "publishes":
             return "publishes"
         if found == "unreadable":
@@ -172,7 +182,7 @@ def _shell_run_wrapped_command(arguments: list[str]) -> "tuple[list[str] | None,
         return None, True
     if arguments[0] in {"-h", "--help"}:
         return (None, True) if len(arguments) == 1 else (None, False)
-    if arguments[0] in {"step", "stop"}:
+    if arguments[0] in {"step", "stop", "wait"}:
         return None, True
     if arguments[0] not in {"start", "run"}:
         return None, False
@@ -185,7 +195,7 @@ def _shell_run_wrapped_command(arguments: list[str]) -> "tuple[list[str] | None,
         if token == "--":
             wrapped = rest[index + 1:]
             return (wrapped, True) if wrapped else (None, False)
-        if token == "--passthrough":
+        if token in {"--heavy", "--passthrough"}:
             index += 1
             continue
         if token.startswith("-"):
@@ -210,10 +220,11 @@ def _segment_hold(
     depth: int,
     root: Path | None = None,
     cwd: Path | None = None,
+    wrappers: int = 0,
 ) -> str:
     """One simple command: what it publishes, or that its program is hidden."""
 
-    if depth >= 3:
+    if depth >= 3 or wrappers > 4:
         return "unreadable"
     command = command_behind_wrappers(tokens)
     if command is None:
@@ -228,7 +239,7 @@ def _segment_hold(
     if head in LOOP_CLOSING_WORDS:
         return "" if len(command) == 1 else "unreadable"
     if head in CLAUSE_WORDS:
-        return _segment_hold(command[1:], depth, root, cwd) if len(command) > 1 else ""
+        return _segment_hold(command[1:], depth, root, cwd, wrappers) if len(command) > 1 else ""
     if head == "for":
         # The word list is data. `$(...)` in it was already judged, and an
         # arithmetic `for ((...))` header is not modelled.
@@ -241,7 +252,7 @@ def _segment_hold(
         return "" if balanced else "unreadable"
     # Checked on what the reader returned, so `! (git push)` is seen as the
     # construct it is rather than as a command called `!`.
-    if head in SHELL_STRUCTURE_WORDS or head[0] in "({":
+    if not head or head in SHELL_STRUCTURE_WORDS or head[0] in "({":
         return "unreadable"
     # A program the shell computes -- `$cmd push`, `bash -c "$cmd"`,
     # `$(echo git) push`, `eval "$cmd"` -- names nothing this can read.
@@ -249,11 +260,11 @@ def _segment_hold(
         return "unreadable"
     if Path(command[0]).name in SHELL_PROGRAMS:
         payload, readable = shell_c_payload(command, 1)
-        if not readable:
+        if not readable or (payload is not None and payload.startswith("-")):
             return "unreadable"
         # `bash script.sh` runs a script, which is an ordinary program.
         return (
-            publication_hold(payload, depth + 1, root, cwd)
+            publication_hold(payload, depth + 1, root, cwd, wrappers)
             if payload is not None
             else ""
         )
@@ -262,12 +273,18 @@ def _segment_hold(
         wrapped, readable = _shell_run_wrapped_command(shell_run_args)
         if not readable:
             return "unreadable"
-        return (
-            _segment_hold(wrapped, depth + 1, root, cwd)
-            if wrapped is not None
-            else ""
-        )
+        if wrapped is None:
+            return ""
+        # The runner passes argv directly. Only a literal shell -c reparses
+        # its argument. Charge transport separately from shell recursion.
+        if Path(wrapped[0]).name in SHELL_PROGRAMS and wrapped[1:2] == ["-c"]:
+            if len(wrapped) < 3 or wrapped[2].startswith("-"):
+                return "unreadable"
+            return publication_hold(wrapped[2], depth, root, cwd, wrappers + 1)
+        return _segment_hold(wrapped, depth, root, cwd, wrappers + 1)
     program = Path(command[0]).name
+    if _apple_upload(command):
+        return "publishes"
     if program == "git":
         subcommand, _arguments = git_subcommand(command)
         if subcommand and computed_word(subcommand):
@@ -280,3 +297,17 @@ def _segment_hold(
     if root is not None:
         return project_publication_kind(root, command, cwd or root)
     return ""
+
+
+def _apple_upload(argv: list[str]) -> bool:
+    """Signing and local packaging do not upload. Notarization does."""
+    tool = Path(argv[0]).name
+    if tool.startswith("python"):
+        tool = next((Path(arg).name for arg in argv[1:] if not arg.startswith("-")), "")
+    if tool == "package-release.py":
+        # argparse accepts unambiguous abbreviations, including --n.
+        return any(arg.startswith(("--n", "--upload")) for arg in argv[1:])
+    if tool in {"xcrun", "notarytool", "altool"}:
+        return ("notarytool" in {tool, *argv[1:]} and "submit" in argv
+                or any(arg.startswith("--upload-") for arg in argv[1:]))
+    return False
