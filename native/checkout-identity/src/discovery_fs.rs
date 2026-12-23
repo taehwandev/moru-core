@@ -47,24 +47,7 @@ pub(crate) struct DiscoveryFs;
 
 impl DiscoveryFs {
     pub(crate) fn lower(text: &str) -> Option<String> {
-        if text.is_ascii() {
-            return Some(text.to_ascii_lowercase());
-        }
-        // Greek capital sigma depends on surrounding cased characters.
-        let mut lowered = String::with_capacity(text.len());
-        for (offset, ch) in text.char_indices() {
-            if ch == 'Σ'
-                && crate::python_text::PythonText::final_sigma(
-                    &text[..offset],
-                    &text[offset + ch.len_utf8()..],
-                )
-            {
-                lowered.push('ς');
-            } else {
-                crate::python_text::PythonText::push_lower_scalar(&mut lowered, ch);
-            }
-        }
-        Some(lowered)
+        Some(crate::python_text::PythonText::lowercase(text))
     }
 
     pub(crate) fn expand(path: &Path) -> Option<PathBuf> {

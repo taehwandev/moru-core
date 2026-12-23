@@ -51,10 +51,14 @@ fn worker(document: &Value, id: &str) -> Option<Value> {
 }
 
 fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> {
-    let terms = terms
-        .iter()
-        .map(|term| ascii_lower(term.as_str()?))
-        .collect::<Option<Vec<_>>>()?;
+    let mut lowered = Vec::with_capacity(terms.len());
+    for term in terms {
+        let term = term.as_str()?;
+        if !term.trim_matches(PythonText::whitespace).is_empty() {
+            lowered.push(PythonText::lowercase(term));
+        }
+    }
+    let terms = lowered;
     let rows = document
         .as_array()
         .or_else(|| document["records"].as_array());
@@ -78,7 +82,7 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
         } else {
             let applies = row.get("applies_when").map_or(Some(""), Value::as_str)?;
             let source = row.get("source_path").map_or(Some(""), Value::as_str)?;
-            let haystack = ascii_lower(&format!("{body} {applies} {source}"))?;
+            let haystack = PythonText::lowercase(&format!("{body} {applies} {source}"));
             terms
                 .iter()
                 .filter(|term| haystack.contains(term.as_str()))
@@ -123,10 +127,6 @@ fn body(row: &Value) -> Option<&str> {
     Some("")
 }
 
-fn ascii_lower(text: &str) -> Option<String> {
-    text.is_ascii().then(|| text.to_ascii_lowercase())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +163,29 @@ mod tests {
             "build"
         )
         .is_none());
+    }
+
+    #[test]
+    fn unicode_scope_terms_preserve_punctuation_and_stable_ties() {
+        let records = json!([
+            {"id":"first","summary":"인증","applies_when":"i\u{307}","source_path":"src/한글.ts"},
+            {"id":"second","summary":"Σ ΟΣ","source_path":"SRC/한글.ts"},
+            {"id":"archived","status":"archived","summary":"ΟΣ İ src/한글.ts"},
+            {"id":"old","review_on":"2025-11-15","summary":"ΟΣ İ src/한글.ts"},
+            {"id":"third","summary":"ος"},
+            {"id":"wrong","summary":"src 한글 ts"}
+        ]);
+        let selected = memory(
+            &records,
+            &[json!("src/한글.ts"), json!("İ"), json!("ΟΣ"), json!("  ")],
+            "2026-12-23",
+        )
+        .unwrap();
+        let ids: Vec<_> = selected
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["first", "second", "third"]);
     }
 
     #[test]

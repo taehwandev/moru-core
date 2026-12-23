@@ -10,6 +10,22 @@ include!(concat!(env!("OUT_DIR"), "/lower_context.rs"));
 
 pub(crate) struct PythonText;
 impl PythonText {
+    pub(crate) fn lowercase(text: &str) -> String {
+        if text.is_ascii() {
+            return text.to_ascii_lowercase();
+        }
+        // Greek capital sigma depends on surrounding cased characters.
+        let mut lowered = String::with_capacity(text.len());
+        for (offset, ch) in text.char_indices() {
+            if ch == 'Σ' && Self::final_sigma(&text[..offset], &text[offset + ch.len_utf8()..]) {
+                lowered.push('ς');
+            } else {
+                Self::push_lower_scalar(&mut lowered, ch);
+            }
+        }
+        lowered
+    }
+
     /// Evaluate the original string before token filtering or case expansion.
     pub(crate) fn final_sigma(before: &str, after: &str) -> bool {
         let visible = |c: &char| LOWER_IGNORED.binary_search(&(*c as u32)).is_err();

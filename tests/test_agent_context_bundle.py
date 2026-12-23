@@ -41,6 +41,28 @@ class TestAgentContextBundle(unittest.TestCase):
             )
             self.assertEqual(str(base.resolve()), json.loads(rollback.stdout)["project"])
 
+    def test_korean_worker_ranking_uses_four_scope_terms_and_keeps_ties(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            moru = root / ".moru"
+            moru.mkdir()
+            scope = ["src/한글.ts", "İ", "ΟΣ", "  ", "무관"]
+            plan = {"workers": [{"id": "worker", "owned_scope": scope}]}
+            rows = [
+                {"id": "excluded", "summary": "무관"},
+                {"id": "first", "summary": "인증", "applies_when": "i\u0307", "source_path": "src/한글.ts"},
+                {"id": "second", "summary": "Σ ΟΣ", "source_path": "SRC/한글.ts"},
+                {"id": "archived", "status": "archived", "summary": "ΟΣ İ src/한글.ts"},
+                {"id": "old", "review_on": "2001-01-01", "summary": "ΟΣ İ src/한글.ts"},
+                {"id": "third", "summary": "ος"},
+                {"id": "wrong", "summary": "src 한글 ts"},
+            ]
+            (moru / "agent-delegation-plan.json").write_text(json.dumps(plan))
+            (moru / "project-memory.json").write_text(json.dumps(rows))
+            with patch("support.native_probe_transport.NativeProbe.request", return_value=None):
+                bundle = ContextBundleCompiler.compile(root, worker_id="worker")
+            self.assertEqual(["first", "second", "third"], [m["id"] for m in bundle["project_memory"]])
+
     def test_enforces_memory_item_and_char_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
