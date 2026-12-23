@@ -210,7 +210,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     approved_effect: str | None = None, command: str | None = None, approved_path: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None, effort: str | None = None,
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
-                    emit: Any = None) -> dict[str, Any]:
+                    emit: Any = None, approved_main_integration: bool = False) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
     instead of writing it (a delegation that starts at once carries it).
 
@@ -233,6 +233,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if requested_effect == "read" or approved_effect == "read" or command in ("review", "triage"):
         isolation = "readonly"
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
+    if approved_main_integration:
+        _require_main_delivery_approval(inbox_id, app_eff)
     from agent_cleanup_path import validate_path
     validate_path(approved_path, app_eff, command or "cleanup", isolation)
     lead = _read(_hq(project) / "lead.json") or {}
@@ -260,6 +262,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "targetRepo": target_repo,
                 "requestedEffect": req_eff,
                 "approvedEffect": app_eff,
+                "approvedMainIntegration": True if approved_main_integration else None,
                 "approvedPath": approved_path,
                 "moruCommand": _id_or_none(command),
                 "model": model, "effort": effort,
@@ -306,7 +309,7 @@ def _followup_runtime(status: dict, original: dict, runtime: str | None, last: s
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
                      wait_seconds: float = 10.0, poll: float = 0.2, requested_effect: str | None = None,
                      approved_effect: str | None = None, usage_budget: dict | None = None,
-                     runtime: str | None = None) -> dict[str, Any]:
+                     runtime: str | None = None, approved_main_integration: bool = False) -> dict[str, Any]:
     """Continue one chain. An explicit runtime requests a fresh worker in the same worktree."""
     environ = dict(os.environ) if environ is None else environ
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
@@ -336,6 +339,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         _sub_runs_for(project, inbox_id)
     req_eff, app_eff = _validate_request_effects(original.get("isolation") or "worktree", requested_effect,
                                                  approved_effect)
+    if approved_main_integration:
+        _require_main_delivery_approval(inbox_id, app_eff)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     from agent_context_budget import BRIEF_BYTES, bounded_context, measure
@@ -358,6 +363,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["requestedEffect"] = req_eff
     if app_eff is not None:
         request["approvedEffect"] = app_eff
+    if approved_main_integration:
+        request["approvedMainIntegration"] = True
     _close_decision(project, last)
     folder = _safe_dir(_hq(project) / "sub-requests")
     _write_atomic(folder / f"{req_id}.json", request)
@@ -1367,6 +1374,61 @@ UNFINISHED_CLOSEOUTS = ("not_finished", "unverified")
 OPEN_RUN_STATES = ("starting", "running", "paused", "permission_needed", "decision_needed")
 
 
+def _require_main_delivery_approval(inbox_id, approved_effect):
+    if not inbox_id or _EFFECT_RANK.get(approved_effect, -1) < _EFFECT_RANK["git_write"]:
+        raise ValueError("--approved-main-integration requires a linked inbox request and explicit git_write approval")
+
+
+def _inbox_deliveries(project, runs):
+    records = {row["runId"]: row for row in map(_read, _processed_requests(_hq(project) / "sub-requests"))
+               if row and _id_or_none(row.get("runId"))}
+    deliveries = []
+    for root, (chain, status) in runs.items():
+        if not chain:
+            pending = _read(_hq(project) / "sub-requests" / f"{root}.json") or {}
+            if pending.get("approvedMainIntegration") is True:
+                raise ValueError(f"main integration request {root} has not started yet")
+            continue
+        requests = [records[run] for run in chain if run in records]
+        if not requests:
+            continue
+        approval = next((row for row in reversed(requests) if row.get("approvedMainIntegration") is True), None)
+        status = status or {}
+        finished = status.get("state") == "done" and status.get("closeout") not in UNFINISHED_CLOSEOUTS
+        row = {"runId": chain[-1]}
+        if approval is not None:
+            row.update(_verified_main_delivery(project, approval, status, chain[-1]))
+        elif finished and requests[-1].get("isolation") != "readonly":
+            committed = any(_EFFECT_RANK.get(req.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
+                            for req in requests)
+            row["state"] = "commit-only" if committed else "uncommitted"
+        else:
+            continue
+        deliveries.append(row)
+    return deliveries
+
+
+def _verified_main_delivery(project, approval, status, run_id):
+    target = Path(approval.get("targetRepo") or project).resolve()
+    ref = "refs/heads/main"
+    tip = status.get("verifiedTip")
+    if (_EFFECT_RANK.get(approval.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
+            and status.get("state") == "done" and status.get("closeout") == "finished"
+            and (status.get("coreFinish") or {}).get("verified") is True
+            and not status.get("readOnly") and status.get("targetRepo") == str(target)
+            and isinstance(tip, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", tip)):
+        try:
+            main = _git(target, "rev-parse", "--verify", ref).decode().strip()
+            _git(target, "--no-replace-objects", "merge-base", "--is-ancestor", tip, main)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            pass
+        else:
+            return {"state": "main-integrated", "targetRepo": str(target), "reviewedSha": tip,
+                    "mainRef": ref, "mainSha": main}
+    raise ValueError(f"sub run {run_id} has no verified reviewed SHA on target local main; "
+                     "complete the approved integration and verify it before closing as done")
+
+
 def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, Any] | None]]) -> list[str]:
     """`<id> (<why>)` for each of `runs` that has not delivered: not started yet, still working or waiting, or a
     writing run that ended without a verified Moru finish (its `closeout`). A read-only run never runs finish, so
@@ -1499,6 +1561,7 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         raise ValueError(f"delegated projects have not finished yet: {', '.join(unfinished_projects)}; wait with "
                          f"`wait --for {item_id}`, or close it with --state failed")
     unfinished = _unfinished_runs(project, runs) if state == "done" else []
+    deliveries = _inbox_deliveries(project, runs) if state == "done" else []
     accepted = " ".join((accept_unfinished or "").split())[:300]
     if unfinished and not accepted:
         raise ValueError(f"sub runs of this request have not delivered yet: {', '.join(unfinished)}; send the remaining "
@@ -1518,6 +1581,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if len(summary) > MAX_SUMMARY_CHARS:
         summary = summary[:MAX_SUMMARY_CHARS - 1] + "\u2026"
     record: dict[str, Any] = {"schema": 1, "id": item_id, "state": state, "summary": summary, "doneAt": _now()}
+    if deliveries:
+        record["deliveries"] = deliveries
     if proof_file is not None:
         from agent_inbox_proof import read_proof
         linked = {run for chain, _ in runs.values() for run in chain}
@@ -1549,6 +1614,7 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["checkouts"] = cleanup
     _write_atomic(receipt_path, record, exclusive=True)
     return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
+            **({"deliveries": deliveries} if deliveries else {}),
             **({"delegation": record["delegation"]}
                                                              if "delegation" in record else {}),
             **({"direct": reason} if reason else {})}
@@ -1652,6 +1718,8 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start.add_argument("--target", type=Path, help="execution target repo path when distinct from --project")
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
+    start.add_argument("--approved-main-integration", action="store_true",
+                       help="record explicit owner approval and require a verified SHA on main at inbox-done")
     start.add_argument("--approved-path", help="one exact absolute directory for destructive cleanup")
     start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
     start.add_argument("--effort", choices=EFFORTS)
@@ -1699,6 +1767,8 @@ def _build_parser() -> argparse.ArgumentParser:
     follow.add_argument("--requested-effect", choices=EFFECTS,
                         help="effect ceiling for the follow-up, e.g. external_write for an owner-approved push")
     follow.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this follow-up only")
+    follow.add_argument("--approved-main-integration", action="store_true",
+                        help="record explicit owner approval and require a verified SHA on main at inbox-done")
     status = sub.add_parser("status", help="state of a sub run or request, including stalled queue reasons",
                             description="For a pending request, show its wait reason. System stalls default to "
                                         "3 minutes (MORU_HQ_SUB_RUN_STALL_MINUTES overrides the threshold).")
@@ -1836,6 +1906,7 @@ def main(argv: list[str] | None = None) -> int:
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, approved_path=args.approved_path,
+                                          approved_main_integration=args.approved_main_integration,
                                           command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
                                           model=args.model, effort=args.effort, madang_ticket=args.madang_ticket, usage_budget=args.budget)
             if args.terminal and args.wait is not None and result.get("runId"):
@@ -1855,6 +1926,7 @@ def main(argv: list[str] | None = None) -> int:
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait),
                                       requested_effect=args.requested_effect, approved_effect=args.approved_effect,
+                                      approved_main_integration=args.approved_main_integration,
                                       usage_budget=args.budget, runtime=args.runtime)
         elif args.action == "unstick":
             from agent_sub_run_recovery import unstick_request

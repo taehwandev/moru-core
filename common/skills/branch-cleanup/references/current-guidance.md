@@ -90,7 +90,13 @@ Use the same delivery cleanup command for each verified local pair in a sweep.
 It moves recognized, ignored Moru run records to
 `<project>/.moru/cleanup-archives/` before normal worktree removal. A failed
 archive or unexpected ignored files keep the checkout. Recognized regenerable
-build and tool output can be removed by Git with the checkout.
+build and tool output can be removed by Git with the checkout. For ignored
+directories, recognize Unity `.utmp/` beside tracked
+`ProjectSettings/ProjectVersion.txt`, SwiftPM `.build/` beside tracked
+`Package.swift`, and Gradle `build/` or `.gradle/` beside a tracked
+`build.gradle` or `build.gradle.kts`. A tracked `settings.gradle` or
+`settings.gradle.kts` also identifies a root `.gradle/` cache. Store evidence
+outside these generated directories, in run-owned paths that can be archived.
 
 ## Cleanup Archives
 

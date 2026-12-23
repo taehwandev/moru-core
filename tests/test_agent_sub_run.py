@@ -1577,6 +1577,60 @@ class SubRunTests(unittest.TestCase):
             {"runId": "hqrun-a", "runtime": "codex", "state": state, "origin": origin, "sessionId": session, **extra}))
         return folder
 
+    def test_inbox_done_requires_reviewed_tip_on_local_main_without_override(self):
+        self.inbox_item()
+        self.git(self.project, "init", "-q", "-b", "main")
+        commit = ("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m")
+        self.git(self.project, *commit, "base")
+        self.git(self.project, "checkout", "-qb", "worker")
+        self.git(self.project, *commit, "reviewed")
+        tip = self.git(self.project, "rev-parse", "HEAD").strip()
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", tip)
+        folder = self._finished_sub_run(closeout="finished", coreFinish={"verified": True},
+                                        verifiedTip=tip, targetRepo=str(self.project))
+        processed = folder / "subreq-first.processed.json"
+        request = json.loads(processed.read_text())
+        processed.write_text(json.dumps({**request, "approvedMainIntegration": True,
+                                         "approvedEffect": "git_write"}))
+        done_path = self.hq / "lead-inbox/leadreq-h.done.json"
+        with self.assertRaisesRegex(ValueError, "no verified reviewed SHA on target local main"):
+            sub.mark_inbox_done(self.project, "leadreq-h", accept_unfinished="already finished")
+        self.assertFalse(done_path.exists())
+
+        self.git(self.project, "checkout", "-q", "main")
+        self.git(self.project, "merge", "--ff-only", tip)
+        self.git(self.project, *commit, "subsequent main change")
+        main = self.git(self.project, "rev-parse", "HEAD").strip()
+        result = sub.mark_inbox_done(self.project, "leadreq-h", record_only=True)
+        expected = [{"runId": "hqrun-a", "state": "main-integrated", "targetRepo": str(self.project),
+                     "reviewedSha": tip, "mainRef": "refs/heads/main", "mainSha": main}]
+        self.assertEqual(expected, result["deliveries"])
+        self.assertEqual(expected, json.loads(done_path.read_text())["deliveries"])
+
+    def test_inbox_done_records_distinct_commit_and_uncommitted_delivery_scopes(self):
+        self.inbox_item()
+        folder = self._finished_sub_run(work_dir=None, closeout="finished")
+        processed = folder / "subreq-first.processed.json"
+        record = json.loads(processed.read_text())
+        record.update(reqId="subreq-second", runId="hqrun-b", approvedEffect="git_write")
+        self.write_json("sub-requests/subreq-second.processed.json", record)
+        self.write_json("runs/hqrun-b/status.json", {"runId": "hqrun-b", "state": "done", "closeout": "finished"})
+        result = sub.mark_inbox_done(self.project, "leadreq-h")
+        self.assertEqual([{"runId": "hqrun-a", "state": "uncommitted"},
+                          {"runId": "hqrun-b", "state": "commit-only"}], result["deliveries"])
+
+    def test_explicit_main_approval_is_recorded_and_pending_delivery_cannot_close(self):
+        self.inbox_item()
+        args = {"inbox_id": "leadreq-h", "wait_seconds": 0, "approved_main_integration": True}
+        with self.assertRaisesRegex(ValueError, "explicit git_write approval"):
+            sub.request_sub_run(self.project, "codex", "Deliver to main", **args)
+        run = sub.request_sub_run(self.project, "codex", "Deliver to main", requested_effect="git_write",
+                                  approved_effect="git_write", **args)
+        saved = self.hq / "sub-requests" / f"{run['reqId']}.json"
+        self.assertIs(json.loads(saved.read_text())["approvedMainIntegration"], True)
+        with self.assertRaisesRegex(ValueError, "main integration request .* has not started"):
+            sub.mark_inbox_done(self.project, "leadreq-h", accept_unfinished="still queued")
+
     def test_followup_writes_one_request_naming_the_earlier_run_and_its_inbox(self):
         self.inbox_item()
         folder = self._finished_sub_run()

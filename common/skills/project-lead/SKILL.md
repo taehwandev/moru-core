@@ -223,11 +223,16 @@ its sub run sessions stay open until they have been idle for an extended period.
 
 ## 4. Land and Close
 
-- For approved local main integration, tell the worker to check the full
+- For approved local main integration, record the owner's explicit approval
+  with `--approved-main-integration --requested-effect git_write --approved-effect git_write`
+  on `start --for` or on `followup` if approval arrives later. Tell the worker to check the full
   pending range, review and finish in its own session, commit approved edits
   and fast-forward a clean main to its exact reviewed HEAD. Have it verify
   main and report the SHA. A replacement worker can complete these steps too.
   Never ask the owner to run the merge on the worker's behalf.
+- For dependent follow-up work, reuse the predecessor's worktree with
+  `followup --run`, or wait until its reviewed SHA is verified on target
+  `main` before starting a new worktree.
 - For uncommitted delivery, bring the finished changes into the target repo (do
   not commit unless the request explicitly asks to commit):
   ```text
@@ -252,6 +257,10 @@ its sub run sessions stay open until they have been idle for an extended period.
   ```text
   $CLI inbox-done --id <REQUEST_ID> --record-only --summary "<what changed and how it was verified>"
   ```
+  - For a run marked for main integration, `done` requires the verified
+    worker SHA to be reachable from the target repository's local `main`.
+    The receipt records both SHAs. Commit-only and uncommitted deliveries
+    have separate receipt states based on their recorded approval scope.
   - When reporting screenshots or checks, append `--proof-file - <<'JSON'`
     to that command, then supply one JSON object and end with `JSON` on its own line.
     Keep the summary in `--summary`. Outside the restricted leader session,

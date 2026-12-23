@@ -74,6 +74,38 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.tip, self.git("rev-parse", self.branch))
         self.assertTrue(self.work.is_dir())
 
+    def test_retirement_allows_ignored_build_directories_only_with_tracked_project_markers(self):
+        markers = ("unity/ProjectSettings/ProjectVersion.txt", "swift/Package.swift",
+                   "gradle/settings.gradle.kts", "gradle/app/build.gradle.kts")
+        for name in markers:
+            marker = self.repo / name
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        (self.repo / ".gitignore").write_text(".moru/\n.utmp/\n.build/\n.gradle/\nbuild/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "project markers")
+        self.git("-C", str(self.work), "merge", "--ff-only", "main")
+        self.tip = self.git("rev-parse", "main")
+        for name in ("unity/.utmp", "swift/.build", "gradle/.gradle", "gradle/app/build"):
+            output = self.work / name
+            output.mkdir()
+            (output / "generated").touch()
+
+        unrelated = self.work / "private/build"
+        unrelated.mkdir(parents=True)
+        (unrelated / "keep").touch()
+        with self.assertRaisesRegex(ValueError, "ignored files require inspection"):
+            self.cleanup(local_only=True)
+        self.assertTrue((unrelated / "keep").exists())
+        unrelated.rename(self.repo.parent / "retained")
+        marker = self.work / markers[-1]
+        marker.write_text("tracked change")
+        with self.assertRaisesRegex(ValueError, "uncommitted or untracked changes"):
+            self.cleanup(local_only=True)
+        marker.write_text("")
+        self.cleanup(local_only=True)
+        self.assertFalse(self.work.exists())
+
     def test_merge_diagnostics_do_not_expose_stderr(self):
         for command, error, message in (
             ("merge", b"Unable to create '/private/.git/index.lock'", "could not acquire"),

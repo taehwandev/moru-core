@@ -21,6 +21,12 @@ _RUNTIME_ENTRIES = frozenset({
 })
 _TOOL_CACHES = {".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"}
 _BUILD_DIRS = {"macos/.build", "macos/Generated"}
+_BUILD_MARKERS = {
+    ".utmp": ("ProjectSettings/ProjectVersion.txt",),
+    ".build": ("Package.swift",),
+    "build": ("build.gradle", "build.gradle.kts"),
+    ".gradle": ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"),
+}
 # Which commit the archived records belong to; read by agent_retire_archives.
 PROVENANCE = "retired-checkout.json"
 
@@ -37,7 +43,7 @@ def checkout_leftovers(work, git):
         if record.startswith(b"!! "):
             if path.parts[0] == ".moru":
                 continue
-            if record.endswith(b"/") and (path.name in _TOOL_CACHES or path.as_posix() in _BUILD_DIRS):
+            if record.endswith(b"/") and _regenerable_directory(work, path, git):
                 continue
         leftovers.append(os.fsdecode(record))
     try:
@@ -45,6 +51,22 @@ def checkout_leftovers(work, git):
     except ValueError as error:
         leftovers.append(str(error))
     return leftovers
+
+
+def _regenerable_directory(work, path, git):
+    if path.name in _TOOL_CACHES or path.as_posix() in _BUILD_DIRS:
+        return True
+    markers = _BUILD_MARKERS.get(path.name)
+    if not markers:
+        return False
+    paths = [os.fsencode(path.parent / marker) for marker in markers]
+    entries = git(work, "--literal-pathspecs", "ls-files", "--stage", "-z", "--",
+                  *map(os.fsdecode, paths))
+    for entry in entries.split(b"\0"):
+        metadata, _, name = entry.partition(b"\t")
+        if name in paths and metadata.startswith((b"100644 ", b"100755 ")) and metadata.endswith(b" 0"):
+            return True
+    return False
 
 
 def _repair_receipts(directory):
