@@ -15,6 +15,13 @@ from native_mailbox_support import snapshot
 from native_pretool_support import PROJECT, environment, prepare, result
 
 
+BOUND_IDS = dict(CLAUDE_CODE_SESSION_ID="fixture-claude", CODEX_THREAD_ID="fixture-codex",
+                 ANTIGRAVITY_CONVERSATION_ID="fixture-agy", GROK_SESSION_ID="fixture-grok",
+                 MUSE_SESSION_ID="", MUSE_THREAD_ID="")
+BOUND_TOOLS = ((" claude ", "claude"), ("codex", "codex"), ("AGY", "antigravity"),
+               ("antigravity", "antigravity"), ("grok", "grok"))
+
+
 def result_packet(repository):
     return dict(schema_version=2, message_id="a"*32, repository_id=repository,
                 recipient="claude", sender="codex", kind="result", body="Synthetic fixture",
@@ -23,6 +30,35 @@ def result_packet(repository):
 
 
 class MailboxStatusOracleTests(unittest.TestCase):
+    def test_bound_tool_precedes_inherited_ids_and_explicit_runtime_wins(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "project"
+            env = {**environment(base), **BOUND_IDS}
+            subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            before = snapshot(base, project)
+            command = [sys.executable, str(PROJECT / "scripts/agent-mailbox.py"),
+                       "status", "--project", str(project), "--json"]
+            for tool, runtime in BOUND_TOOLS:
+                with self.subTest(tool=tool):
+                    output = subprocess.check_output(command, env={**env, "MORU_AI_TOOL": tool})
+                    self.assertEqual(json.loads(output)["runtime"], runtime)
+            output = subprocess.check_output([*command, "--runtime", "codex"], env={**env, "MORU_AI_TOOL": "grok"})
+            self.assertEqual(json.loads(output)["runtime"], "codex")
+            self.assertEqual(before, snapshot(base, project))
+
+    def test_project_option_does_not_consume_json_flag_even_when_directory_exists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            env = {**environment(base), **BOUND_IDS, "MORU_AI_TOOL": "codex"}
+            project = base / "--json"
+            subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            command = [sys.executable, str(PROJECT / "scripts/agent-mailbox.py"), "status"]
+            invalid = subprocess.run([*command, "--project", "--json"], cwd=base, env=env, capture_output=True)
+            self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
+            output = subprocess.check_output([*command, "--project=--json", "--json"], cwd=base, env=env)
+            self.assertEqual(json.loads(output)["runtime"], "codex")
+
     def test_reference_result_metadata_validation(self):
         from agent_mailbox_reference import _read_reference_packet
         with tempfile.TemporaryDirectory() as temp:
@@ -154,6 +190,33 @@ class NativeMailboxStatusTests(unittest.TestCase):
         self.assertEqual(3, self.parity(self.args("grok"))["acked"])
         self.assertEqual(3, self.parity(["status", "--runtime=grok", "--json",
                                         f"--project={self.project}"])["acked"])
+
+    def test_bound_status_selects_only_the_explicit_tools_mailbox(self):
+        counts = {"claude": 1, "codex": 2, "antigravity": 3, "grok": 4}
+        for runtime, count in counts.items():
+            self.receipts(self.store.root, count, runtime)
+        for tool, runtime in BOUND_TOOLS:
+            with self.subTest(tool=tool):
+                data = self.parity(["status", "--project", str(self.project), "--json"],
+                                   MORU_AI_TOOL=tool, **BOUND_IDS)
+                self.assertEqual((runtime, counts[runtime]), (data["runtime"], data["acked"]))
+        self.assertEqual(b"codex: pending=0 expired=0 acked=2 rejected=0\n",
+                         self.parity(["status"], MORU_AI_TOOL="codex", **BOUND_IDS))
+        self.assertEqual(1, self.parity(self.args("claude"), MORU_AI_TOOL="grok", **BOUND_IDS)["acked"])
+
+    def test_bound_status_defers_unpaired_tools_and_ambiguous_arguments(self):
+        args = ["status", "--json"]
+        for overrides in ({"MORU_AI_TOOL": "grok", "GROK_SESSION_ID": " "},
+                          {"MORU_AI_TOOL": "muse", "MUSE_SESSION_ID": "fixture"},
+                          {"MORU_AI_TOOL": "unknown"}, {"MORU_AI_TOOL": ""}):
+            self.fallback(args, **{**BOUND_IDS, **overrides})
+        self.fallback([*args, "--to-moru-session=x"], MORU_AI_TOOL="codex", **BOUND_IDS)
+        project = self.project / "--json"
+        subprocess.run(["git", "init", "-q", str(project)], check=True, env=self.env)
+        for options in ([], ["--runtime=codex"]):
+            done = self.fallback(["status", *options, "--project", "--json"], MORU_AI_TOOL="codex", **BOUND_IDS)
+            self.assertEqual(2, done.returncode)
+        self.parity(["status", "--project=--json", "--json"], MORU_AI_TOOL="codex", **BOUND_IDS)
 
     def test_ack_suffixes_directories_and_ignored_state_match_python(self):
         acked = self.receipts(self.store.root, 1)

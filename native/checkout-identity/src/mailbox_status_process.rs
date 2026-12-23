@@ -5,7 +5,7 @@
 use crate::{
     cards_identity::CardRepository, discovery_fs::DiscoveryFs as Fs,
     mailbox_status_state::MailboxStatusState as Status, pretool_guard::CallbackGuard,
-    statusline::Renderer,
+    runtime_identity::RuntimeIdentity, statusline::Renderer,
 };
 use std::{env, ffi::OsString, io::Write, path::PathBuf};
 
@@ -31,7 +31,14 @@ fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, bool)> {
     let (mut project, mut runtime, mut json) = (None, None, false);
     while let Some(word) = words.next() {
         match word? {
-            "--project" if project.is_none() => project = Some(PathBuf::from(words.next()??)),
+            "--project" if project.is_none() => {
+                let path = words.next()??;
+                // Let argparse decide ambiguous option-looking values. Inline paths are explicit.
+                if path.is_empty() || path.starts_with('-') {
+                    return None;
+                }
+                project = Some(PathBuf::from(path));
+            }
             "--runtime" if runtime.is_none() => runtime = Some(words.next()??),
             "--json" if !json => json = true,
             arg if project.is_none() && arg.starts_with("--project=") => {
@@ -47,7 +54,12 @@ fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, bool)> {
             _ => return None,
         }
     }
-    let runtime = match runtime? {
+    // Only an explicitly bound tool and its own ID can avoid Python's ancestry lookup.
+    let selected = match runtime {
+        Some(value) => value,
+        None => RuntimeIdentity::explicit_bound()?.0,
+    };
+    let runtime = match selected {
         "agy" | "antigravity" => "antigravity",
         value @ ("claude" | "codex" | "grok") => value,
         _ => return None,
@@ -115,4 +127,11 @@ fn explicit_status_options_preserve_runtime_and_project_boundaries() {
         assert!(status_options(&invalid).is_none());
     }
     assert!(status_options(&["receive", "--runtime=grok"].map(OsString::from)).is_none());
+    let ambiguous = ["status", "--runtime=codex", "--project", "--json"].map(OsString::from);
+    assert!(status_options(&ambiguous).is_none());
+    let inline = ["status", "--runtime=codex", "--project=--json"].map(OsString::from);
+    assert_eq!(
+        status_options(&inline),
+        Some((Some(PathBuf::from("--json")), "codex", false))
+    );
 }
