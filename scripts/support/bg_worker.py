@@ -96,17 +96,31 @@ def is_bg_run(run_id: str, environ: dict[str, str] | None = None) -> bool:
     return run_id.startswith(BG_PREFIX) or (run_dir(run_id, environ) / "status.json").is_file()
 
 
-def _spawn_runner(run_id: str, environ: dict[str, str] | None = None) -> None:
+def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, starting: dict | None = None) -> None:
     env = dict(os.environ if environ is None else environ)
     env["MORU_LAB_WORKER_HOME"] = str(worker_home(env))
-    runner = subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), run_id],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        env=env,
-    )
+    command = [sys.executable, str(Path(__file__).resolve()), run_id]
+    try:
+        runner = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Only settle the exact attempt we published, never a newer turn or a live runner.
+        path = run_dir(run_id, env) / "status.json"
+        if (starting is not None and starting.get("runId") == run_id
+                and starting.get("state") == "starting" and starting.get("pid") is None
+                and _read_json(path) == starting):
+            finished = _now_iso()
+            _write_json_atomic(path, {
+                **starting, "state": "failed", "summary": "Unable to start background worker runner",
+                "lastStep": "Failed to start", "updatedAt": finished, "finishedAt": finished,
+            })
+        raise
     # Keep the handle alive and reap this child without delaying CLI exit.
     try:
         threading.Thread(target=runner.wait, name="moru-bg-reaper", daemon=True).start()
@@ -133,16 +147,17 @@ def start(
     folder_path = run_dir(run_id, environ)
     folder_path.mkdir(parents=True, exist_ok=True)
     now = _now_iso()
-    _write_json_atomic(folder_path / "status.json", {
+    starting = {
         "schema": 1, "runId": run_id, "runtime": runtime, "mode": "background", "state": "starting",
         "conversationId": None, "sessionId": None, "folder": place, "model": model, "once": bool(once),
         "turn": 1, "pid": None, "lastStep": "Starting", "summary": "",
         "startedAt": now, "updatedAt": now, "finishedAt": None,
-    })
+    }
+    _write_json_atomic(folder_path / "status.json", starting)
     prompt_path = folder_path / "prompt.txt"
     prompt_path.write_text(prompt, encoding="utf-8")
     os.chmod(prompt_path, 0o600)
-    _spawn_runner(run_id, environ)
+    _spawn_runner(run_id, environ, starting=starting)
     return run_id
 
 
@@ -169,7 +184,7 @@ def send(run_id: str, prompt: str, *, environ: dict[str, str] | None = None) -> 
     prompt_path = folder_path / "prompt.txt"
     prompt_path.write_text(prompt, encoding="utf-8")
     os.chmod(prompt_path, 0o600)
-    _spawn_runner(run_id, environ)
+    _spawn_runner(run_id, environ, starting=updated)
     return run_id
 
 

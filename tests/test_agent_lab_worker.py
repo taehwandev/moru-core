@@ -683,6 +683,62 @@ class LabWorkerTests(unittest.TestCase):
             self.assertEqual(before, (status.read_bytes(), final.read_bytes()))
             self.assertFalse(self.state.exists())
 
+    def test_background_runner_spawn_failure_finishes_start_without_leaking_error(self) -> None:
+        bg = worker.bg_worker
+        error = OSError("private launch detail")
+        with patch.object(bg.subprocess, "Popen", side_effect=error) as spawn:
+            with self.assertRaises(OSError) as caught:
+                bg.start("claude", "inspect")
+        self.assertIs(caught.exception, error)
+        spawn.assert_called_once()
+        run = spawn.call_args.args[0][-1]
+        row = bg.status(run)
+        self.assertEqual(("failed", 1, None), (row["state"], row["turn"], row["pid"]))
+        self.assertTrue(row["finishedAt"])
+        self.assertEqual(row["finishedAt"], row["updatedAt"])
+        self.assertNotIn(str(error), json.dumps(row))
+        with self.assertRaisesRegex(ValueError, "Unable to start background worker runner"):
+            bg.wait(run, 1, sleep=lambda _: self.fail("failed launch should not poll"))
+
+    def test_background_runner_spawn_failure_allows_followup_retry(self) -> None:
+        bg = worker.bg_worker
+        run = "bgw-abcdef012345"
+        folder = bg.run_dir(run)
+        bg._write_json_atomic(folder / "status.json", {
+            "runId": run, "turn": 1, "state": "done", "conversationId": "session", "pid": 123,
+        })
+        bg._write_json_atomic(folder / "final.json", {"answer": "old reply"})
+        with patch.object(bg.subprocess, "Popen", side_effect=OSError("spawn failed")):
+            with self.assertRaises(OSError):
+                bg.send(run, "resume")
+        failed = bg.status(run)
+        self.assertEqual(("failed", 2, None), (failed["state"], failed["turn"], failed["pid"]))
+        self.assertNotIn("reply", failed)
+        with patch.object(bg.subprocess, "Popen") as spawn:
+            self.assertEqual(run, bg.send(run, "retry"))
+            spawn.assert_called_once()
+        retried = bg.status(run)
+        self.assertEqual(("starting", 3, "session"), (retried["state"], retried["turn"], retried["conversationId"]))
+        self.assertIsNone(retried["finishedAt"])
+
+    def test_background_runner_spawn_failure_preserves_replaced_attempt(self) -> None:
+        bg = worker.bg_worker
+        for change in ({"turn": 2}, {"pid": 42}, {"state": "running"}, {"updatedAt": "newer"}):
+            with self.subTest(change=change):
+                replacement = {}
+
+                def replace_then_fail(command, **kwargs):
+                    path = bg.run_dir(command[-1]) / "status.json"
+                    replacement.update(json.loads(path.read_text()), **change)
+                    bg._write_json_atomic(path, replacement)
+                    raise OSError("spawn failed")
+
+                with patch.object(bg.subprocess, "Popen", side_effect=replace_then_fail):
+                    with self.assertRaises(OSError):
+                        bg.start("claude", "inspect")
+                path = bg.run_dir(replacement["runId"]) / "status.json"
+                self.assertEqual(replacement, json.loads(path.read_text()))
+
     def test_background_runner_reaps_without_blocking_the_caller(self) -> None:
         started = threading.Event()
         release = threading.Event()
