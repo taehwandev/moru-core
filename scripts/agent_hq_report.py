@@ -413,7 +413,7 @@ def emit_hq_decision_report(
     """
 
     environ = os.environ if env is None else env
-    run_id = hq_run_id_from_env(environ)
+    run_id = finish_hq_run_id({}, environ)
     question = _one_line(question)
     if not run_id or not question:
         return None
@@ -527,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"decision report failed: {error}", file=sys.stderr)
         return 1
     if path is None:
-        print("not an HQ-dispatched run (MORU_HQ_RUN_ID unset or invalid) or empty question; "
+        print("not an HQ-dispatched run (HQ run or attempt ID unset or invalid) or empty question; "
               "record the blocker in the Moru checkpoint and ask the user instead", file=sys.stderr)
         return 2
     print(f"HQ decision report: {path}")

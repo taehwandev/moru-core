@@ -14,7 +14,7 @@ use std::{
 #[path = "hq_decision_messages.rs"]
 mod messages;
 
-const DENIED: &str = "not an HQ-dispatched run (MORU_HQ_RUN_ID unset or invalid) or empty question; record the blocker in the Moru checkpoint and ask the user instead\n";
+const DENIED: &str = "not an HQ-dispatched run (HQ run or attempt ID unset or invalid) or empty question; record the blocker in the Moru checkpoint and ask the user instead\n";
 
 #[derive(Default)]
 struct Args<'a> {
@@ -135,8 +135,14 @@ pub(super) fn run(request: &Value) -> Option<io::Result<Value>> {
             )))
         }
     }
+    // Sub-run dispatch may bind only the attempt. A malformed nonblank
+    // legacy ID must still be rejected, even when a valid attempt exists.
+    let mut id = variable("MORU_HQ_RUN_ID")?;
+    if Text::py_strip(&id).is_empty() {
+        id = variable("MORU_HQ_ATTEMPT_RUN_ID")?;
+    }
     let selected = HqReportRunId::resolve(
-        &json!({"env_id":variable("MORU_HQ_RUN_ID")?, "preflight_id":null,"origin":null,"agent_id":null}),
+        &json!({"env_id":id, "preflight_id":null,"origin":null,"agent_id":null}),
     )?;
     let run = selected["run_id"].as_str()?;
     if run.is_empty() || Text::py_strip(question).is_empty() {

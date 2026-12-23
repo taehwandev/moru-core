@@ -200,7 +200,8 @@ def _process_environment(protocol, operation):
             return None
         allowed = python_env | {"HOME", "MORU_HOME", "MORU_STATE_HOME", "CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR"}
         if hq_decision_cli:
-            allowed.update(("MORU_HQ_RUN_ID", "MORU_HQ_PROJECT_ID", "MORU_HQ_TASK_ID", "MORU_HQ_OPERATOR_LABEL"))
+            allowed.update(("MORU_HQ_RUN_ID", "MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_PROJECT_ID",
+                            "MORU_HQ_TASK_ID", "MORU_HQ_OPERATOR_LABEL"))
         return {key: value for key, value in env.items() if key in allowed}
     if protocol == "--decision-cache-probe":
         env.pop("OPENROUTER_API_KEY", None)

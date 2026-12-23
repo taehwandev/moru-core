@@ -60,6 +60,17 @@ class AgentHqReportTests(unittest.TestCase):
             self.assertEqual(127, run(malformed, PATH=str(empty)).returncode)
             self.assertFalse(report.parent.exists())
 
+            for legacy, attempt_id in (("../invalid", "alias-run"), (" ", "../invalid")):
+                invalid = run(args, PATH=str(empty), MORU_HQ_RUN_ID=legacy,
+                              MORU_HQ_ATTEMPT_RUN_ID=attempt_id)
+                self.assertEqual(2, invalid.returncode)
+                self.assertFalse(report.parent.exists())
+
+            attempt = run(args, PATH=str(empty), MORU_HQ_RUN_ID="", MORU_HQ_ATTEMPT_RUN_ID="alias-run")
+            self.assertEqual(0, attempt.returncode, attempt.stderr)
+            self.assertEqual("alias-run", json.loads(report.read_bytes())["runId"])
+            report.unlink()
+
             reference = run(args, MORU_LAUNCHER_BACKEND="python")
             self.assertEqual((0, b""), (reference.returncode, reference.stderr))
             expected = report.read_bytes()
@@ -429,6 +440,37 @@ class AgentHqReportTests(unittest.TestCase):
             self.assertTrue(payload["result"].endswith("\u2026"))
             self.assertTrue(payload["evidence"].endswith("\u2026"))
             self.assertEqual("bounded-app", payload["projectId"])
+
+    def test_decision_and_finish_agree_on_attempt_binding(self):
+        for legacy, attempt, expected in (
+            (None, "attempt-a", "attempt-a"), (" \t", "attempt-b", "attempt-b"),
+            ("legacy", "attempt-c", "legacy"), ("../bad", "safe", None),
+            ("", "../unsafe", None), ("", "", None),
+        ):
+            env = {"MORU_HQ_ATTEMPT_RUN_ID": attempt}
+            if legacy is not None:
+                env["MORU_HQ_RUN_ID"] = legacy
+            with self.subTest(legacy=legacy, attempt=attempt), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+                root = Path(tmp)
+                self.assertEqual(expected, hq.finish_hq_run_id({}, env))
+                path = hq.emit_hq_decision_report(project=root, question="어느 쪽?", evidence="검토",
+                                                  options=[], env=env)
+                if expected is None:
+                    self.assertIsNone(path)
+                    self.assertEqual([], list(root.iterdir()))
+                else:
+                    self.assertEqual(expected, json.loads(path.read_bytes())["runId"])
+                    self.assertEqual(expected + ".json", path.name)
+
+    def test_attempt_id_is_scoped_to_decision_probe(self):
+        from support.native_probe_transport import _process_environment
+        key = "MORU_HQ_ATTEMPT_RUN_ID"
+        with patch.dict(os.environ, {key: "attempt", "UNRELATED": "unrelated"}, clear=True):
+            selected = _process_environment("--completion-probe", "hq-decision-cli")
+            self.assertEqual("attempt", selected[key])
+            self.assertNotIn("UNRELATED", selected)
+            self.assertNotIn(key, _process_environment("--completion-probe", "finish-status-read"))
 
     def test_korean_decision_keeps_ids_and_question_within_the_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):

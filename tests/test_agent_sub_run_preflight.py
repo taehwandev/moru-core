@@ -255,6 +255,16 @@ class SubRunPreflightTests(unittest.TestCase):
             cwd=self.target, check=True, capture_output=True,
         )
 
+    def test_start_does_not_inherit_a_parent_report_destination(self):
+        parent = {"MORU_HQ_RUN_ID": "parent", "MORU_HQ_ATTEMPT_RUN_ID": "prior",
+                  "MORU_HQ_SUB_REQUEST_ID": "prior-request"}
+        unbound = preflight._clean_start_env("codex", "new", None, None, parent)
+        self.assertFalse(parent.keys() & unbound.keys())
+        bound = preflight._clean_start_env("codex", "new", "child", "request", parent)
+        self.assertNotIn("MORU_HQ_RUN_ID", bound)
+        self.assertEqual("child", bound["MORU_HQ_ATTEMPT_RUN_ID"])
+        self.assertEqual("request", bound["MORU_HQ_SUB_REQUEST_ID"])
+
     def test_prepare_sub_run_preflight_binds_session_target_and_strips_inherited_env(self):
         brief = "Add unit test coverage for target preflight.\nKeep this within the target checkout."
         poisoned_env = dict(os.environ)
