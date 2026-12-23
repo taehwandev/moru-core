@@ -699,6 +699,14 @@ class LabWorkerTests(unittest.TestCase):
         self.assertNotIn(str(error), json.dumps(row))
         with self.assertRaisesRegex(ValueError, "Unable to start background worker runner"):
             bg.wait(run, 1, sleep=lambda _: self.fail("failed launch should not poll"))
+        status = bg.run_dir(run) / "status.json"
+        before = status.read_bytes()
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            code = worker.main(["wait", "--run", run])
+        self.assertEqual((1, "", "moru-hook worker: Unable to start background worker runner\n"),
+                         (code, out.getvalue(), err.getvalue()))
+        self.assertEqual(before, status.read_bytes())
+        self.assertFalse((status.parent / "final.json").exists())
 
     def test_background_runner_spawn_failure_allows_followup_retry(self) -> None:
         bg = worker.bg_worker

@@ -1005,7 +1005,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "worker; direct Python CLI",
-      "remaining": "Rust selects bounded continuation tasks. Rust also reads completed background status. Python checks reuse and numbering, handles fallback and owns session start, wait, send, live status and timeout behavior. Verify installed app integration.",
+      "remaining": "Rust selects bounded continuation tasks. Rust also handles bounded terminal background status, open and wait reports. Python checks reuse and numbering, handles fallback and owns session start, live waits, send, live status and timeouts. Verify installed app integration.",
       "verification": {}
     },
     {
@@ -1059,7 +1059,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust reads bounded completed background status receipts and returns successful wait replies with denial notices and bounded worker open instructions. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
+      "remaining": "Rust reads bounded terminal background receipts including settled launch failures, renders worker open instructions and returns successful wait replies with denial notices or failure summaries on stderr. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
       "verification": {}
     },
     {

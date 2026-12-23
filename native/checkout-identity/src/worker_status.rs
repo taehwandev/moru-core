@@ -47,6 +47,13 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         return None;
     }
     let row = completed(&home.join("bg").join(id), id)?;
+    if action == "wait" && row.get("state")?.as_str()? == "failed" {
+        // Python reports only the failure summary, never an answer or denial notice.
+        let summary = row.get("summary")?.as_str().filter(|s| !s.is_empty())?;
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "moru-hook worker: {summary}").and_then(|_| stderr.flush());
+        return Some(1);
+    }
     let mut output = if action == "wait" {
         wait_answer(&row)?
     } else if action == "open" {
@@ -179,15 +186,26 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
     }
     let final_path = folder.join("final.json");
     let absent = || matches!(fs::symlink_metadata(&final_path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    let failed = row.get("state")?.as_str()? == "failed";
+    let spawn_summary = "Unable to start background worker runner";
     if absent() {
-        // The runner omits final.json for an empty answer. Never synthesize a reply
-        // or interpret an unreadable receipt or dangling symlink as that case.
+        // Only an empty completion or an unstarted runner proves an absent answer.
+        let summary = row.get("summary")?.as_str()?;
+        let step = row.get("lastStep")?.as_str()?;
+        if failed {
+            if summary != spawn_summary
+                || step != "Failed to start"
+                || !matches!(row.get("pid")?, Value::Null)
+                || !matches!(row.get("turn")?, Value::Number(Number::Integer(n)) if n.parse::<u64>().ok()? > 0)
+            {
+                return None;
+            }
+        } else if summary != "Finished" || step != "Finished" {
+            return None;
+        }
         let finished = row.get("finishedAt")?.as_str()?;
-        if row.get("state")?.as_str()? != "done"
-            || row.get("summary")?.as_str()? != "Finished"
-            || finished.trim().is_empty()
+        if finished.trim().is_empty()
             || row.get("updatedAt")?.as_str()? != finished
-            || row.get("lastStep")?.as_str()? != "Finished"
             || row.contains_key("reply")
             || read(&status)? != before
             || !absent()
@@ -195,6 +213,13 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
             return None;
         }
         return Some(Value::Object(row));
+    }
+    // A runner that never started cannot have produced a final for this turn.
+    if failed
+        && (row.get("summary").and_then(Value::as_str) == Some(spawn_summary)
+            || row.get("lastStep").and_then(Value::as_str) == Some("Failed to start"))
+    {
+        return None;
     }
     let result = parse(&read(&final_path)?)?;
     let answer = result.get("answer")?.as_str()?;
@@ -207,7 +232,6 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
 }
 
 fn wait_answer(row: &Value) -> Option<String> {
-    // Failed turns use the Python CLI's stderr and exit code, never the stored reply.
     if row.get("state")?.as_str()? != "done" {
         return None;
     }

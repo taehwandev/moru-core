@@ -98,6 +98,40 @@ class NativeStableLauncherTests(unittest.TestCase):
             self.assertEqual((0, b""), (expected.returncode, expected.stderr))
             self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
 
+    def test_failed_worker_reports_match_python_without_replaying_answers(self):
+        empty = self.base / "empty"
+        empty.mkdir()
+        run = "bgw-012345abcdef"
+        folder = self.home / ".moru/lab-workers/bg" / run
+        folder.mkdir(parents=True)
+        status = folder / "status.json"
+        final = folder / "final.json"
+        finished = "2026-12-23T03:00:00Z"
+        row = {"schema": 1, "mode": "background", "runId": run, "runtime": "codex",
+               "state": "failed", "summary": "Unable to start background worker runner",
+               "lastStep": "Failed to start", "turn": 1, "pid": None,
+               "updatedAt": finished, "finishedAt": finished, "denials": [{"tool_name": "Write"}]}
+        for changes in ({}, {"conversationId": "saved", "turn": 2},
+                        {"lastStep": "Failure", "summary": "오류\n다시 시도", "pid": 42}):
+            record = {**row, **changes}
+            status.write_text(json.dumps(record))
+            if record["pid"]:
+                final.write_text(json.dumps({"answer": "private"}))
+            before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()}
+            with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+                for action in (("wait",) if record["pid"] else ("status", "wait", "open")):
+                    args = ("worker", action, "--run", run)
+                    expected = self.run_cli(*args, backend="python", MORU_CLI_BIN=str(self.launcher))
+                    actual = self.run_cli(*args, path=empty, MORU_CLI_BIN=str(self.launcher))
+                    if action == "wait":
+                        self.assertEqual((1, b"", f"moru-hook worker: {record['summary']}\n".encode()),
+                                         (expected.returncode, expected.stdout, expected.stderr))
+                    else:
+                        self.assertEqual((0, b""), (expected.returncode, expected.stderr))
+                    self.assertEqual((expected.returncode, expected.stdout, expected.stderr),
+                                     (actual.returncode, actual.stdout, actual.stderr))
+            self.assertEqual(before, {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()})
+
     def test_completed_worker_open_matches_python_with_current_launcher_and_quoted_ids(self):
         run = "bgw-012345abcdef"
         args = ("worker", "open", "--run", run)
@@ -190,6 +224,17 @@ class NativeStableLauncherTests(unittest.TestCase):
             final.symlink_to("missing")
             deferred(*args)
             final.unlink()
+            spawn = {**no_answer, "state": "failed", "summary": "Unable to start background worker runner",
+                     "lastStep": "Failed to start", "pid": None, "turn": 2}
+            for changes in ({"pid": 9}, {"turn": 0}, {"turn": True}, {"lastStep": "Resuming"},
+                            {"state": "starting"}, {"summary": "other"}, {"updatedAt": "changed"}, {"reply": None}):
+                status.write_text(json.dumps({**spawn, **changes}))
+                deferred("wait", "--run", run)
+            status.write_text(json.dumps(spawn))
+            final.write_text('{"answer":"stale"}')
+            for action in ("wait", "status", "open"):
+                deferred(action, "--run", run)
+            status.write_text(json.dumps(no_answer))
             for raw in (b"{", b'{"answer":null}', b"\xff", b'{"answer":"x"}'.ljust((1 << 20) + 1)):
                 final.write_bytes(raw)
                 deferred(*args)
