@@ -50,6 +50,21 @@ class NamedTests(unittest.TestCase):
         self.assertEqual(0, self.run_hook())
         self.assertFalse(marker.exists())
 
+    def test_unicode_named_selector_keeps_canonical_receipt_and_runs_once(self):
+        self.write('test_검증', '    def test_한글(self): self.assertTrue(True)\n')
+        name = 'test_검증.Case.test_한글'
+        directory = self.project / 'tests'
+        self.assertEqual(
+            r'@selectors:["test_\uac80\uc99d.Case.test_\ud55c\uae00"]',
+            UnittestSelection.encode(directory, [name, name]),
+        )
+        self.args.test_selector = [name, name]
+        self.assertEqual(0, self.run_hook())
+        self.assertIn('tests=1', self.entries()[-1]['fields']['result'])
+        (directory / 'test_검증.pyc').touch()
+        with self.assertRaisesRegex(ValueError, 'unambiguous Python source'):
+            UnittestSelection.encode(directory, [name])
+
     def test_fail_missing_method_and_skip_only_never_pass(self):
         for name, body, selector in (
                 ('test_fail', '    def test_bad(self): self.fail("actual failure")\n', 'test_fail'),

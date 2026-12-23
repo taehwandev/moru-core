@@ -1,9 +1,10 @@
 //! owner: full bounded named unittest selector validation and canonical encoding (flat and package trees).
-//! allowed imports: serde_json and read-only standard filesystem/path checks.
+//! allowed imports: serde_json, VerificationSelectors, PythonText and read-only standard filesystem/path checks.
 //! forbidden imports: importing Python modules, executing tests, writes, and authority grants.
 //! callers/tests: agent_unittest_selection, agent_verification_hook, test_agent_unittest_selection.
 //! verification: exact directory casing, symlink containment, module/package ambiguity, and deduplicated encoding.
 
+use crate::{next_verification::VerificationSelectors, python_text::PythonText};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -34,11 +35,18 @@ pub(super) fn encode(payload: &Value) -> Option<Value> {
         let Some(name) = item.as_str() else {
             return Some(json!({"error": "test selectors must be dotted Python identifiers"}));
         };
-        if !name.is_ascii() {
+        // Python caps characters, not UTF-8 bytes. Leave unusually wide
+        // names to its filesystem checks rather than rejecting them here.
+        if name.len() > 240 && !name.is_ascii() {
             return None;
         }
-        if name.len() > 240 || !name.split('.').all(ascii_identifier) {
+        if name.len() > 240 {
             return Some(json!({"error": "test selectors must be dotted Python identifiers"}));
+        }
+        for part in name.split('.') {
+            if !VerificationSelectors::supported_identifier(part)? {
+                return Some(json!({"error": "test selectors must be dotted Python identifiers"}));
+            }
         }
         names.push(name);
     }
@@ -71,7 +79,8 @@ pub(super) fn encode(payload: &Value) -> Option<Value> {
 
     let mut seen = HashSet::new();
     let deduped: Vec<&str> = names.into_iter().filter(|n| seen.insert(*n)).collect();
-    let encoded = format!("{PREFIX}{}", serde_json::to_string(&deduped).ok()?);
+    let compact = serde_json::to_string(&deduped).ok()?;
+    let encoded = format!("{PREFIX}{}", PythonText::escape_json_unicode(&compact));
     Some(json!({"encoded": encoded}))
 }
 
@@ -162,14 +171,6 @@ fn suffixes(value: &Value) -> Option<Vec<&str>> {
         .collect()
 }
 
-fn ascii_identifier(part: &str) -> bool {
-    let mut bytes = part.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
-        && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,9 +196,23 @@ mod tests {
             json!({"encoded": "@selectors:[\"ns.test_case\"]"})
         );
         assert!(req(json!(["ns.test_case.A.one", "ns.test_case.A.two"]))["encoded"].is_string());
+        let name = "ns.test_case.사례.test_한글";
+        assert_eq!(
+            req(json!([name, "ns.test_case", name]))["encoded"],
+            r#"@selectors:["ns.test_case.\uc0ac\ub840.test_\ud55c\uae00","ns.test_case"]"#
+        );
+        assert!(req(json!(["ns.test_case.2한글"]))["error"].is_string());
+        for uncertain in ["ns.test_case.é".to_owned(), "한".repeat(81)] {
+            assert!(encode(&json!({
+                "directory": dir, "names": [uncertain],
+                "source_suffixes": [".py"], "other_suffixes": [".pyc"]
+            }))
+            .is_none());
+        }
         assert!(req(json!(["ns.test_case.A.one", "ns.absent"]))["error"].is_string());
         assert!(req(json!(["NS.test_case"]))["error"].is_string());
         fs::write(pkg.join("__init__.pyc"), "x").unwrap();
+        assert!(req(json!([name]))["error"].is_string());
         assert_eq!(
             req(json!(["ns.test_case"]))["error"],
             "named test selection requires unambiguous Python source"
