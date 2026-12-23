@@ -40,7 +40,12 @@ also selects Python, preserving prompt-boundary pause/reset effects. An absent
 or empty task directory is eligible; paused historical records are deliberately
 still on compatibility. Acknowledgement does not pause tasks or refresh guidance.
 
-Conservative replay also covers unusual argument order, payload types, Unicode
+For an empty mailbox, `ack` also supports Grok and Antigravity with their
+canonical runtime names. It accepts `--runtime NAME` and `--runtime=NAME` before
+or after `ack`. Any lease still requires Python, including orphan cleanup.
+The delivery command keeps its original argument order and runtime set.
+
+Conservative replay also covers unsupported argument forms, payload types, Unicode
 session identifiers, source drift and unsupported environment overrides. The
 bounded fast path accepts a nonempty printable ASCII session up to 128 bytes,
 an absolute existing cwd and at most 64 KiB input. These are eligibility limits,

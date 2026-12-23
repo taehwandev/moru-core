@@ -11,15 +11,12 @@ pub(crate) struct MailboxProcess;
 
 impl MailboxProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        if args.len() != 4
-            || args[2] != "--runtime"
-            || !matches!(args[1].to_str(), Some("deliver" | "ack"))
-            || !matches!(args[3].to_str(), Some("claude" | "codex"))
-        {
+        let Some((action, runtime)) = Self::callback(&args[1..]) else {
             crate::exec_python(launcher, args);
-        }
+        };
         let mut raw = Vec::new();
-        if io::stdin().read_to_end(&mut raw).is_ok() && Self::quiet(launcher, args, &raw).is_some()
+        if io::stdin().read_to_end(&mut raw).is_ok()
+            && Self::quiet(launcher, action, runtime, &raw).is_some()
         {
             0
         } else {
@@ -27,7 +24,24 @@ impl MailboxProcess {
         }
     }
 
-    fn quiet(launcher: &OsString, args: &[OsString], raw: &[u8]) -> Option<()> {
+    fn callback(args: &[OsString]) -> Option<(&str, &str)> {
+        // Only ack has no prompt guidance or task reset. Preserve the narrower
+        // delivery grammar and replay the original argv for any real work.
+        let runtime = match args {
+            [action, flag, value] if action == "deliver" && flag == "--runtime" => {
+                let runtime = value.to_str()?;
+                return matches!(runtime, "claude" | "codex").then_some(("deliver", runtime));
+            }
+            [action, flag, value] if action == "ack" && flag == "--runtime" => value.to_str()?,
+            [flag, value, action] if action == "ack" && flag == "--runtime" => value.to_str()?,
+            [action, flag] if action == "ack" => flag.to_str()?.strip_prefix("--runtime=")?,
+            [flag, action] if action == "ack" => flag.to_str()?.strip_prefix("--runtime=")?,
+            _ => return None,
+        };
+        matches!(runtime, "claude" | "codex" | "antigravity" | "grok").then_some(("ack", runtime))
+    }
+
+    fn quiet(launcher: &OsString, action: &str, runtime: &str, raw: &[u8]) -> Option<()> {
         if raw.len() > 65536 {
             return None;
         }
@@ -50,11 +64,41 @@ impl MailboxProcess {
         }
         let project = cwd.ancestors().find(|p| p.join(".git").exists())?;
         let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
-        let runtime = args[3].to_str()?;
         let mailboxes = Mailboxes::quiet(project, runtime)?;
-        if args[1] == "deliver" {
+        if action == "deliver" {
             mailboxes.prompt_ready(&root, runtime, session)?;
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ack_accepts_only_an_exact_runtime_and_one_action() {
+        for args in [
+            "ack --runtime grok",
+            "--runtime grok ack",
+            "ack --runtime=grok",
+            "--runtime=grok ack",
+        ] {
+            let words: Vec<_> = args.split_whitespace().map(OsString::from).collect();
+            assert_eq!(MailboxProcess::callback(&words), Some(("ack", "grok")));
+        }
+        for args in [
+            "ack --runtime=agy",
+            "ack --runtime=GROK",
+            "ack --runtime=",
+            "ack --runtime=codex --runtime=grok",
+            "deliver --runtime grok",
+            "pause-tasks --runtime codex",
+            "--runtime codex deliver",
+            "ack --runtime",
+        ] {
+            let words: Vec<_> = args.split_whitespace().map(OsString::from).collect();
+            assert_eq!(MailboxProcess::callback(&words), None, "{args}");
+        }
     }
 }

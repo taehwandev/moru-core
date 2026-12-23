@@ -61,6 +61,23 @@ class NativeMailboxTests(unittest.TestCase):
                 self.parity(runtime=runtime, action=action, payload=payload)
         self.assertEqual(before, snapshot(self.base, self.project))
 
+    def test_ack_runtime_forms_are_native_only_for_empty_queues(self):
+        for runtime in ("grok", "antigravity", "claude", "codex"):
+            before = snapshot(self.base, self.project)
+            for form in (["ack", "--runtime", runtime], ["--runtime", runtime, "ack"],
+                         ["ack", f"--runtime={runtime}"], [f"--runtime={runtime}", "ack"]):
+                with self.subTest(form=form):
+                    args = ["mailbox-hook", *form]
+                    self.assertEqual((0, b"", b""), result(self.run_hook(args=args, PATH=str(self.bin))))
+                    self.parity(args=args)
+                    self.assertEqual(before, snapshot(self.base, self.project))
+            leases = self.store.root / "leases" / runtime
+            leases.mkdir(parents=True, exist_ok=True)
+            orphan = leases / "orphan.json"
+            orphan.write_text("{}")
+            self.fallback(args=["mailbox-hook", f"--runtime={runtime}", "ack"])
+            self.assertFalse(orphan.exists())
+
     def test_missing_changed_and_malformed_guidance_use_python(self):
         for runtime in ("claude", "codex"):
             identity = hashlib.sha256((runtime + ":synthetic-mailbox").encode()).hexdigest()
