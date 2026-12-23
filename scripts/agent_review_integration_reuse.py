@@ -9,28 +9,32 @@ from support.native_probe_transport import NativeProbe
 
 
 def _parse_worktree_roots(listing: bytes) -> list[Path] | None:
-    porcelain = listing.decode()
-    if NativeProbe.available() and len(porcelain) <= 256 * 1024:
-        reply = NativeProbe.request("--completion-probe", "review-integration-reuse-match", {
-            "mode": "parse-worktrees",
-            "porcelain": porcelain,
-        })
-        if (
-            type(reply) is dict
-            and set(reply) == {"too_many", "roots"}
-            and type(reply["too_many"]) is bool
-            and type(reply["roots"]) is list
-            and all(type(item) is str for item in reply["roots"])
-        ):
-            if reply["too_many"]:
+    # Only Git can select source worktrees. Bound the list before resolving any path.
+    roots = []
+    for part in listing.split(b'\0'):
+        if part.startswith(b'worktree '):
+            root = Path(part[9:].decode())
+            if len(roots) == 64 or not root.is_absolute() or '..' in root.parts:
                 return None
-            return [Path(item).resolve() for item in reply["roots"]]
-    roots = [Path(part[9:].decode()).resolve() for part in listing.split(b'\0') if part.startswith(b'worktree ')]
-    return None if len(roots) > 64 else roots
+            roots.append(root)
+    return [root.resolve() for root in roots if not root.is_symlink()]
+
+
+def _same_inputs(left, right) -> bool:
+    # JSON booleans must not match integer limits or permission bits.
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_inputs(value, right[key]) for key, value in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_inputs(a, b) for a, b in zip(left, right))
+    return left == right
 
 
 def _matching_candidate_indices(current: dict, entries: list[tuple[Path, Path, dict]]) -> list[int]:
-    if NativeProbe.available() and entries and len(entries) <= 64:
+    # Native matching can narrow a batch, never authorize reuse on its own.
+    indices = list(range(len(entries)))
+    if 2 <= len(entries) <= 64 and NativeProbe.available():
         reply = NativeProbe.request("--completion-probe", "review-integration-reuse-match", {
             "mode": "match-snapshots",
             "current": current,
@@ -43,19 +47,26 @@ def _matching_candidate_indices(current: dict, entries: list[tuple[Path, Path, d
             and all(type(i) is int and 0 <= i < len(entries) for i in reply["matched_indices"])
             and reply["matched_indices"] == sorted(set(reply["matched_indices"]))
         ):
-            return reply["matched_indices"]
+            indices = reply["matched_indices"]
     ignored = {'project', 'head', 'scope', 'paths', 'base'}
+    if not isinstance(current.get('base'), str) or not current['base'] or not isinstance(current.get('files'), dict):
+        return []
+    expected = {k: v for k, v in current.items() if k not in ignored}
     matched: list[int] = []
-    for index, (root, _path, snapshot) in enumerate(entries):
+    for index in indices:
+        root, _path, snapshot = entries[index]
         if snapshot.get('project') != str(root) or snapshot.get('scope') != 'working-tree':
             continue
         if snapshot.get('head') != current['base']:
             continue
         # Empty paths means the whole diff; partial reviews cannot
         # authorize omitted files just because their bytes were hashed.
-        if snapshot.get('paths') and sorted(snapshot['paths']) != sorted(current['files']):
+        paths = snapshot.get('paths')
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
             continue
-        if {k: v for k, v in snapshot.items() if k not in ignored} != {k: v for k, v in current.items() if k not in ignored}:
+        if paths and sorted(paths) != sorted(current['files']):
+            continue
+        if not _same_inputs({k: v for k, v in snapshot.items() if k not in ignored}, expected):
             continue
         matched.append(index)
     return matched
@@ -79,6 +90,8 @@ def reuse_committed_review(reuse, validate):
         for root in roots:
             try:
                 path = project_state_dir_target(root) / 'review-checks-latest.json'
+                if path.parent.is_symlink() or path.is_symlink():
+                    continue
                 cached = reuse.read(path)
                 snapshot = cached['snapshot']
                 if isinstance(snapshot, dict):

@@ -126,12 +126,23 @@ class ReviewReuseTests(unittest.TestCase):
         self.assertEqual(target.reused['attestation_id'], receipt['review_checks']['source_attestation'])
 
     def test_integration_rejects_amended_bytes_even_with_same_parent(self):
-        _, target = self.integration()
+        from support.native_probe_transport import NativeProbe
+
+        source, target = self.integration()
         (self.project / 'source.py').write_text('value = 3\n')
         self.git('add', 'source.py')
         self.git('commit', '--amend', '--no-edit', '-q')
         target.subject['head_sha'] = self.git('rev-parse', 'HEAD').decode().strip()
-        self.assertIsNone(ReviewReuse(target.args, target.paths, target.subject).load())
+        amended = ReviewReuse(target.args, target.paths, target.subject)
+        self.assertIsNotNone(amended.before)
+        self.assertIsNone(amended.load())
+        # Force a batch containing an authentic attestation for the old bytes.
+        amended.path.write_bytes(source.path.read_bytes())
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"matched_indices": [0, 1]}) as probe:
+            self.assertIsNone(amended.load())
+            self.assertIsNone(amended.reused)
+            self.assertEqual(["match-snapshots"], [call.args[2]["mode"] for call in probe.call_args_list])
 
     def test_integration_rejects_dirty_target_changed_limits_and_tampered_receipt(self):
         source, target = self.integration()

@@ -151,8 +151,9 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root_a = (Path(tmp) / "a").resolve()
             root_b = (Path(tmp) / "b").resolve()
-            snap_b = {"project": str(root_b), "scope": "working-tree", "head": "base1", "paths": ["x.py"], "rules_sha256": "r1"}
             current = {"base": "base1", "files": {"x.py": {"sha256": "1" * 64}}, "rules_sha256": "r1"}
+            snap_b = {"project": str(root_b), "scope": "working-tree", "head": "base1", "paths": ["x.py"],
+                      "rules_sha256": "r1", "files": current["files"]}
             reuse = SimpleNamespace(
                 project=root_a,
                 before=current,
@@ -168,17 +169,59 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
                 return {"structure_review": {}}
 
             with patch.object(NativeProbe, "available", return_value=True), patch.object(
-                NativeProbe, "request",
-                side_effect=[
-                    {"too_many": False, "roots": [str(root_a), str(root_b)]},
-                    {"matched_indices": [1]},
-                ],
+                NativeProbe, "request", return_value={"matched_indices": [0, 1]},
             ) as probe:
                 checks = int_reuse.reuse_committed_review(reuse, validate)
             self.assertEqual({"structure_review": {}}, checks)
             self.assertEqual({"attestation_id": "att-1"}, reuse.reused)
             self.assertEqual([(root_b, False, False)], seen_candidates)
-            self.assertEqual(2, probe.call_count)
+            self.assertEqual(1, probe.call_count)
+            self.assertEqual("match-snapshots", probe.call_args.args[2]["mode"])
+
+    def test_integration_reuse_only_reads_bounded_git_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "registered 한글\nroot"
+            foreign = base / "foreign"
+            reads = []
+
+            def read(path):
+                reads.append(path)
+                return {"snapshot": {}}
+
+            listing = f"worktree {root}\0HEAD ref\0\0".encode()
+            reuse = SimpleNamespace(project=root, before={}, git=lambda *_: listing, read=read)
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value={"too_many": False, "roots": [str(foreign)]}
+            ) as probe:
+                self.assertIsNone(int_reuse.reuse_committed_review(reuse, self.fail))
+                self.assertEqual(reads, [root / ".moru/review-checks-latest.json"])
+                self.assertEqual([root] * 64, int_reuse._parse_worktree_roots(listing * 64))
+                self.assertIsNone(int_reuse._parse_worktree_roots(listing * 65))
+                self.assertIsNone(int_reuse._parse_worktree_roots(b"worktree relative\0"))
+                root.mkdir()
+                foreign.mkdir()
+                (root / ".moru").symlink_to(foreign, target_is_directory=True)
+                self.assertIsNone(int_reuse.reuse_committed_review(reuse, self.fail))
+                self.assertEqual(1, len(reads))
+                probe.assert_not_called()
+
+    def test_integration_reuse_rechecks_native_positives_against_target(self) -> None:
+        roots = [Path("/source"), Path("/other")]
+        files = {"x.py": {"sha256": "1" * 64}, "y.py": None}
+        current = {"base": "abc", "files": files, "limits": {"max_added_lines": 1}}
+        snapshot = {"project": str(roots[0]), "scope": "working-tree", "head": "abc",
+                    "paths": [], "files": files, "limits": current["limits"]}
+        for change in ({"files": {}}, {"files": {"x.py": {"sha256": "2" * 64}, "y.py": None}},
+                       {"head": "wrong"}, {"scope": "pathspec"}, {"project": str(roots[1])},
+                       {"paths": ["x.py"]}, {"paths": {}}, {"limits": {"max_added_lines": True}}):
+            bad = {**snapshot, **change}
+            entries = [(roots[0], roots[0], bad), (roots[1], roots[1], {})]
+            with self.subTest(change=change), patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value={"matched_indices": [0]}):
+                self.assertEqual([], int_reuse._matching_candidate_indices(current, entries))
+        del snapshot["files"]
+        self.assertEqual([], int_reuse._matching_candidate_indices(current, [(roots[0], roots[0], snapshot)]))
 
 
 if __name__ == "__main__":
