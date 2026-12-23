@@ -1102,9 +1102,9 @@
       "id": "scripts/agent_retire_archives.py",
       "inventory_id": 82,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Check integration or explicit discard authority before retiring recovery archives.",
+      "remaining": "Rust checks bounded multi-file tree membership for archive previews after batched Git hashing. Python retains actual retirement, owner and integration checks, runtime records and fallback. Verify native preview parity.",
       "verification": {}
     },
     {

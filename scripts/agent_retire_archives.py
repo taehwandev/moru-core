@@ -1,12 +1,14 @@
 """Retire cleanup archives whose content is proven integrated or discarded by the owner.
 
-Owner: archive and recovery retirement; allowed imports: stdlib and checkout readers;
+Owner: archive and recovery retirement; allowed imports: stdlib, checkout readers and native transport;
 forbidden imports: lifecycle writes and branch or worktree mutation; callers/tests:
 HQ closeout and tick, cleanup runs, test_agent_retire_archives; verification: real
 repositories with a bare origin and preservation negative controls.
 """
 import argparse
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,7 @@ from agent_checkout_archive import _RUNTIME_ENTRIES, PROVENANCE
 from agent_checkout_judgment import (_read_git, _request_names_target, default_integration_ref,
                                      integration_evidence)
 from agent_checkout_retirement import record_removal_attempt
+from support.native_probe_transport import NativeProbe
 
 _RECEIPTS = ("moru-checkout-retirement", "checkout-replacement.json")
 # Removal reasons whose writer had already proven integration or a named discard.
@@ -77,18 +80,50 @@ def _runtime_proof(root, item, base):
     return f"retirement log: {reason}" if reason in _PROVEN_REASONS else ""
 
 
-def _content_proof(root, files, base):
+def _preview_hashes(root, files):
+    """Read bounded argument lists directly so tabs and newlines remain literal."""
+    if not 4 <= len(files) <= 128 or sum(len(os.fsencode(path)) + 1 for path in files) > 65536:
+        return None
+    output = _read_git(root, "hash-object", "--no-filters", "--", *map(str, files))
+    oids = output.split("\n") if output else []
+    if len(oids) != len(files) or len(oids[0]) not in (40, 64):
+        return None
+    if all(len(oid) == len(oids[0]) and re.fullmatch("[0-9a-f]+", oid) for oid in oids):
+        return oids
+    return None
+
+
+def _preview_matches(tree, oids):
+    if len(tree) > 1024 * 1024:
+        return None
+    result = NativeProbe.request("--completion-probe", "checkout-retirement",
+                                 {"archive_tree": tree, "oids": oids})
+    if not isinstance(result, dict) or set(result) != {"oids", "matches"} or result["oids"] != oids:
+        return None
+    matches = result["matches"]
+    if isinstance(matches, list) and len(matches) == len(oids) and all(type(v) is bool for v in matches):
+        return all(matches)
+    return None
+
+
+def _content_proof(root, files, base, *, dry_run=False):
     tree = _read_git(root, "ls-tree", "-r", "-z", base)
     if tree is None:
         return ""
+    oids = _preview_hashes(root, files) if dry_run else None
+    if oids is not None:
+        matches = _preview_matches(tree, oids)
+        if matches is not None:
+            return f"every file is on {base}" if matches else ""
     blobs = {row.split("\t", 1)[0].split()[2] for row in tree.split("\0") if row}
-    if all(_read_git(root, "hash-object", "--no-filters", "--", str(path)) in blobs
-           for path in files):
+    if oids is None:
+        oids = (_read_git(root, "hash-object", "--no-filters", "--", str(path)) for path in files)
+    if all(oid in blobs for oid in oids):
         return f"every file is on {base}"
     return ""
 
 
-def _judge(root, item, base, minimum_age, discard):
+def _judge(root, item, base, minimum_age, discard, *, dry_run=False):
     """Return (removal reason, kept reason); exactly one is non-empty."""
     if item.resolve() != item:
         return "", "unsafe path"
@@ -106,7 +141,7 @@ def _judge(root, item, base, minimum_age, discard):
     known = _RUNTIME_ENTRIES | {".vibeguard", PROVENANCE}
     runtime = item.is_dir() and any(item.iterdir()) and all(e.name in known for e in item.iterdir())
     proof = (_runtime_proof(root, item, base) if runtime
-             else _content_proof(root, files, base))
+             else _content_proof(root, files, base, dry_run=dry_run))
     return (proof, "") if proof else ("", "integration not proven")
 
 
@@ -123,7 +158,7 @@ def retire_archives(project, *, minimum_age=86400, discard=(), dry_run=False):
     rows = []
     for item in sorted(items):
         try:
-            reason, kept = _judge(root, item, base, minimum_age, set(discard))
+            reason, kept = _judge(root, item, base, minimum_age, set(discard), dry_run=dry_run)
             if reason and not dry_run:
                 record_removal_attempt(root, item, "archive retired: " + reason, _git)
                 if item.is_dir():

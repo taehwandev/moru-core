@@ -5,9 +5,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import agent_retire_archives as archives  # noqa: E402
 from agent_checkout_judgment import retirement_allowed, retirement_evidence  # noqa: E402
 from agent_retire_archives import retire_archives  # noqa: E402
 from claude_pretool_checkout_removal import checkout_removal_denial  # noqa: E402
@@ -117,6 +119,52 @@ class ArchiveTests(Repo):
 
     def sweep(self, **kwargs):
         return retire_archives(self.root, **{"minimum_age": 0, **kwargs})
+
+    def test_preview_batches_duplicate_and_unusual_file_names_only_in_dry_run(self):
+        item = self.archive("copies", {name: "base" for name in ("a", "b", "c\td", "e\nf")})
+        oid = self.git("rev-parse", "HEAD:base.txt")
+        response = {"oids": [oid] * 4, "matches": [True] * 4}
+        with patch.object(archives.NativeProbe, "request", return_value=response) as probe, \
+                patch.object(archives, "_read_git", wraps=archives._read_git) as read:
+            row, = self.sweep(dry_run=True)
+            self.assertEqual(row["proof"], f"every file is on {BASE}")
+            self.assertFalse(row["removed"])
+            self.assertTrue(item.exists())
+            self.assertEqual([c.args[1] for c in read.call_args_list], ["ls-tree", "hash-object"])
+            self.assertCountEqual(read.call_args.args[4:], map(str, item.iterdir()))
+            probe.assert_called_once_with("--completion-probe", "checkout-retirement", {
+                "archive_tree": self.git("ls-tree", "-r", "-z", BASE), "oids": [oid] * 4})
+            read.reset_mock()
+            probe.reset_mock()
+            row, = self.sweep()
+            self.assertTrue(row["removed"])
+            self.assertEqual(sum(c.args[1] == "hash-object" for c in read.call_args_list), 4)
+            probe.assert_not_called()
+
+    def test_preview_reuses_git_batch_when_probe_declines_or_is_malformed(self):
+        item = self.archive("copies", {"a": "base", "b": "base", "c": "base", "d": "unpublished"})
+        files = sorted(item.iterdir())
+        oids = self.git("hash-object", "--no-filters", "--", *map(str, files)).splitlines()
+        for reply in (None, {}, {"oids": oids[::-1], "matches": [True] * 4},
+                      {"oids": oids, "matches": [True] * 3}, {"oids": oids, "matches": [1] * 4},
+                      {"oids": oids, "matches": [True] * 4, "unexpected": True}):
+            with self.subTest(reply=reply), patch.object(archives.NativeProbe, "request", return_value=reply), \
+                    patch.object(archives, "_read_git", wraps=archives._read_git) as read:
+                self.assertEqual("", archives._content_proof(self.root, files, BASE, dry_run=True))
+                self.assertEqual([c.args[1] for c in read.call_args_list], ["ls-tree", "hash-object"])
+
+    def test_preview_partial_git_result_retries_individually_and_respects_bounds(self):
+        oid = "a" * 40
+        tree = f"100644 blob {oid}\tfile\0"
+        for count in (1, 4, 129):
+            files = [self.root / str(index) for index in range(count)]
+            replies = [tree] + ([oid] if count == 4 else []) + [oid] * count
+            with self.subTest(count=count), patch.object(archives.NativeProbe, "request") as probe, \
+                    patch.object(archives, "_read_git", side_effect=replies) as read:
+                proof = archives._content_proof(self.root, files, BASE, dry_run=True)
+                self.assertEqual(proof, f"every file is on {BASE}")
+                self.assertEqual(read.call_count, len(replies))
+                probe.assert_not_called()
 
     def test_integrated_records_and_published_copies_are_removed(self):
         done = self.runtime("task-abcdefgh", self.git("rev-parse", "HEAD"))
