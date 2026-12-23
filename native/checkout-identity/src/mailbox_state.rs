@@ -148,6 +148,12 @@ impl Mailboxes {
             &core.join("common/skills/agent-operating-skill/SKILL.md"),
             32768,
         )?;
+        // Python reads the skill as text before section matching and hashing.
+        let source = if source.contains('\r') {
+            crate::text::Text::universal_newlines(&source)
+        } else {
+            source
+        };
         let text = source
             .split_once("## Live Session Continuity\n")?
             .1
@@ -169,5 +175,45 @@ impl Mailboxes {
         let seen: Value = serde_json::from_str(&State::read(&path, 4096)?).ok()?;
         let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
         (seen.is_object() && seen.get("sha256")?.as_str()? == digest).then_some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guidance_receipt_uses_normalized_body() {
+        let root = env::temp_dir().join(format!("moru-guidance-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("common/skills/agent-operating-skill");
+        fs::create_dir_all(&dir).unwrap();
+        let guidance = root.join("guidance");
+        fs::create_dir(&guidance).unwrap();
+        let identity = format!("{:x}", Sha256::digest(b"claude:s1"));
+        let digest = format!("{:x}", Sha256::digest("첫 줄\n둘째 줄".as_bytes()));
+        fs::write(
+            guidance.join(format!("{identity}.json")),
+            serde_json::json!({"sha256":digest}).to_string(),
+        )
+        .unwrap();
+        let state = Mailboxes {
+            project: root.clone(),
+            reference: root.clone(),
+            locks: Vec::new(),
+        };
+        let path = dir.join("SKILL.md");
+        for ending in ["\n", "\r\n", "\r"] {
+            fs::write(
+                &path,
+                "## Live Session Continuity\n\n첫 줄\n둘째 줄\n\n## Other\n".replace('\n', ending),
+            )
+            .unwrap();
+            assert_eq!(state.guidance_ready(&root, "claude", "s1"), Some(()));
+            assert_eq!(state.guidance_ready(&root, "claude", "s2"), None);
+        }
+        fs::write(&path, "## Live Session Continuity\r\n첫 줄\r변경").unwrap();
+        assert_eq!(state.guidance_ready(&root, "claude", "s1"), None);
+        fs::remove_dir_all(root).unwrap();
     }
 }

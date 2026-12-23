@@ -292,6 +292,17 @@ class SessionDeliveryTests(unittest.TestCase):
         self.assertIn("Keep passed checks.", output["additionalContext"])
         self.assertEqual("", self._deliver("s1"))
 
+    def test_guidance_line_endings_share_one_receipt(self):
+        text = "## Live Session Continuity\n\n첫 줄\n둘째 줄\n\n## Other\n"
+        self.guidance.write_bytes(text.encode())
+        context = json.loads(self._deliver("s1"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("첫 줄\n둘째 줄", context)
+        for newline in ("\r\n", "\r"):
+            self.guidance.write_bytes(text.replace("\n", newline).encode())
+            self.assertEqual("", self._deliver("s1"))
+        self.guidance.write_bytes(text.replace("둘째 줄", "변경").replace("\n", "\r").encode())
+        self.assertIn("변경", json.loads(self._deliver("s1"))["hookSpecificOutput"]["additionalContext"])
+
     def test_an_existing_session_receives_changed_guidance_without_a_new_task(self):
         self._deliver("s1")
         self.guidance.write_text("## Live Session Continuity\n\nDo not restart checks.\n\n## Other\n")
