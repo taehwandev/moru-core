@@ -38,7 +38,10 @@ its exact hash must match the session's guidance receipt. A first prompt or
 changed/malformed/missing receipt uses Python. Any task record or turn budget
 also selects Python, preserving prompt-boundary pause/reset effects. An absent
 or empty task directory is eligible; paused historical records are deliberately
-still on compatibility. Acknowledgement does not pause tasks or refresh guidance.
+still on compatibility for prompts. Stop alone may skip up to 64 regular,
+bounded task records under the existing lock when all are paused, continued or
+completed. An armed task, budget file, unreadable record or unknown status
+returns to Python. Acknowledgement does not pause tasks or refresh guidance.
 
 For an empty mailbox, `ack` also supports Grok and Antigravity with their
 canonical runtime names. It accepts `--runtime NAME` and `--runtime=NAME` before

@@ -75,6 +75,43 @@ class NativeStopTests(unittest.TestCase):
         warm(self.launcher, self.base, run.project, runtime)
         return run
 
+    def test_stop_only_skips_inactive_history_under_lock(self):
+        directory = self.project / ".moru/agent-mailbox/task-continuation"
+        directory.mkdir(exist_ok=True)
+        lock = directory / ".tasks.lock"
+        lock.touch()
+        key = "a" * 32
+        path = directory / (key + ".json")
+        for runtime in ("claude", "codex"):
+            record = {"identity": {"runtime": runtime, "session_id": "synthetic-stop"},
+                      "packet": {"message_id": key, "recipient": runtime, "kind": "task"},
+                      "binding": {"evidence": "runs/example/preflight.json",
+                                  "request": "b" * 64, "capsule": "c" * 64}}
+            for status in ("paused", "continued", "completed"):
+                path.write_text(json.dumps(dict(record, status=status)))
+                before = snapshot(self.base, self.project)
+                self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(self.bin))))
+                self.assertEqual(before, snapshot(self.base, self.project))
+                self.parity(runtime)
+            for status in ("armed", "unknown"):
+                path.write_text(json.dumps(dict(record, status=status)))
+                self.fallback(runtime)
+        path.write_text("{")
+        self.fallback()
+        path.write_text(json.dumps(dict(record, status="paused")))
+        budget = directory / ("d" * 64 + ".budget")
+        budget.touch()
+        self.fallback()
+        budget.unlink()
+        with lock.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(127, self.hook(PATH=str(self.bin)).returncode)
+        for number in range(64):
+            message = f"{number:032x}"
+            record["packet"]["message_id"] = message
+            (directory / (message + ".json")).write_text(json.dumps(dict(record, status="completed")))
+        self.fallback()
+
     def test_targeted_stop_checks_workspace_siblings(self):
         from native_mailbox_support import reference
         sibling = self.base / "sibling"

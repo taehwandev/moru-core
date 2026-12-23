@@ -69,7 +69,7 @@ impl StopProcess {
         if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {
             Mailboxes::no_workspace_groups()?;
         }
-        mailbox.tasks_empty()?;
+        mailbox.stop_tasks_idle()?;
         let state = env::var("MORU_STATE_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())

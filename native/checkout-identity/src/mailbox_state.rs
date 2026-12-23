@@ -79,24 +79,55 @@ impl Mailboxes {
     }
 
     pub(crate) fn prompt_ready(mut self, core: &Path, runtime: &str, session: &str) -> Option<()> {
-        self.tasks_empty()?;
+        self.check_tasks(false)?;
         self.guidance_ready(core, runtime, session)
     }
 
-    pub(crate) fn tasks_empty(&mut self) -> Option<()> {
+    pub(crate) fn stop_tasks_idle(&mut self) -> Option<()> {
+        self.check_tasks(true)
+    }
+
+    fn check_tasks(&mut self, allow_history: bool) -> Option<()> {
         let tasks = self.project.join(".moru/agent-mailbox/task-continuation");
         State::safe_path(&self.project, &tasks)?;
         if !State::absent_dir(&tasks)? {
             self.locks.push(State::lock(&tasks.join(".tasks.lock"))?);
-            // Any record or budget can have prompt-boundary effects: replay it.
+            let mut count = 0;
             for entry in fs::read_dir(&tasks).ok()? {
                 let entry = entry.ok()?;
-                if entry.file_name() != ".tasks.lock" {
+                if entry.file_name() == ".tasks.lock" {
+                    continue;
+                }
+                count += 1;
+                if !allow_history || count > 64 || !entry.file_type().ok()?.is_file() {
                     return None;
                 }
+                Self::inactive_record(&entry.path())?;
             }
         }
         Some(())
+    }
+
+    // Only Stop can ignore history. Prompt delivery still pauses tasks and resets budgets.
+    fn inactive_record(path: &Path) -> Option<()> {
+        let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
+        if name.len() != 32 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        let record: Value = serde_json::from_str(&State::read(path, 64 * 1024)?).ok()?;
+        let identity = record.get("identity")?;
+        let packet = record.get("packet")?;
+        let runtime = identity.get("runtime")?.as_str()?;
+        (matches!(
+            record.get("status")?.as_str()?,
+            "paused" | "continued" | "completed"
+        ) && matches!(runtime, "claude" | "codex")
+            && !identity.get("session_id")?.as_str()?.is_empty()
+            && record.get("binding")?.is_object()
+            && packet.get("message_id")?.as_str()? == name
+            && packet.get("recipient")?.as_str()? == runtime
+            && packet.get("kind")?.as_str()? == "task")
+            .then_some(())
     }
 
     fn guidance_ready(&self, core: &Path, runtime: &str, session: &str) -> Option<()> {
