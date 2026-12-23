@@ -20,7 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 
 import agent_build_memory as memory
-from agent_build_queue import admission, heavy
+from agent_build_queue import admission, lane
 from agent_state_lock import state_lock
 from agent_sub_run import _now, _read, _safe_dir, _write_atomic
 
@@ -74,22 +74,24 @@ def execute(args, path, log):
     if _stop_requested(control_path):
         return "stopped", 130
     env = {**os.environ, "MORU_SHELL_RUN_DIR": str(path.parent)}
-    if getattr(args, "heavy", False) or heavy(args.command):
+    kind = lane(args.command, getattr(args, "heavy", False))
+    if kind:
         heartbeat = 0
 
         def waiting(position, limit):
             nonlocal heartbeat
             if time.monotonic() >= heartbeat:
-                phase = f"Waiting for build slot ({limit} active, queue #{position - limit})"
+                reason = f"queue #{position - limit}" if position > limit else "low memory"
+                phase = f"Waiting for {kind} slot ({reason})"
                 update(path, phase=phase)
                 print(phase, file=sys.stderr, flush=True)
                 heartbeat = time.monotonic() + HEARTBEAT_SECONDS
             return not _stop_requested(control_path)
 
-        with admission(waiting) as token:
+        with admission(waiting, check=kind == "check") as token:
             if token is None or _stop_requested(control_path):
                 return "stopped", 130
-            env["MORU_BUILD_TICKET"] = token
+            env["MORU_CHECK_TICKET" if kind == "check" else "MORU_BUILD_TICKET"] = token
             update(path, phase="Running build or tests")
             return _launch(args, path, log, env)
     return _launch(args, path, log, env)
@@ -97,7 +99,7 @@ def execute(args, path, log):
 
 def _launch(args, path, log, env):
     control_path = path.with_name("control.json")
-    limit = memory.limit_bytes() if getattr(args, "heavy", False) or heavy(args.command) else 0
+    limit = memory.limit_bytes() if getattr(args, "heavy", False) or lane(args.command, False) else 0
     next_sample = time.monotonic() + memory.SAMPLE_SECONDS
     deadline = time.monotonic() + args.timeout if args.timeout else None
     try:
@@ -264,7 +266,7 @@ def main():
     start = commands.add_parser("run", aliases=["start"], help="run in the foreground, or use start to detach")
     start.add_argument("--project", type=Path, default=Path.cwd(), help="project status directory root")
     start.add_argument("--name", required=True, type=label, help="short public display name, free of secrets")
-    start.add_argument("--heavy", action="store_true", help="queue a custom build or test script")
+    start.add_argument("--heavy", action="store_true", help="queue builds and suites; unknown scripts use check slots; trivial probes skip both")
     start.add_argument("--timeout", type=int, metavar="SECONDS")
     start.add_argument("--quota-exit-code", type=int, metavar="CODE", help="child-specific quota stop code (1..255)")
     start.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARG ...]")
@@ -295,7 +297,7 @@ def main():
             parser.error("provide a command and a positive timeout if used")
         if args.quota_exit_code is not None and not 1 <= args.quota_exit_code <= 255:
             parser.error("quota exit code must be in 1..255")
-        if not (args.heavy or heavy(args.command)) and args.project.is_dir() and (args.timeout or 0) <= 0xffffffff:
+        if not args.heavy and not lane(args.command, False) and args.project.is_dir() and (args.timeout or 0) <= 0xffffffff:
             if not os.environ.get("MORU_HQ_ATTEMPT_RUN_ID"):
                 execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
                                 str(args.quota_exit_code or 0), *args.command])

@@ -55,7 +55,7 @@ def heavy(command):
     if tool in {"gradle", "gradlew"}:
         return any(re.search(r"build|assemble|bundle|check|test|compile", a, re.I)
                    for a in args if not a.startswith("-"))
-    if tool in {"python", "python3"}:
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", tool):
         script = next((a for a in args if not a.startswith("-")), "")
         return (args[:2] in (["-m", "pytest"], ["-m", "unittest"])
                 or bool(re.match(r"(build|package)-.*\.py$", Path(script).name)))
@@ -84,9 +84,59 @@ def heavy(command):
     return False
 
 
-def capacity():
+def lane(command, requested):
+    """Keep auto-detection for unflagged runs. A flag alone says nothing about cost."""
+    tool, args = Path(command[0]).name, command[1:]
+    if tool in {"sh", "bash", "zsh"} and len(args) == 2 and args[0] in {"-c", "-lc"}:
+        if not any(c in args[1] for c in ";&|()<>$`\n"):
+            try:
+                parts = shlex.split(args[1])
+            except ValueError:
+                parts = []
+            if parts:
+                return lane(parts, requested)
+    if tool == "env":
+        for i, arg in enumerate(args):
+            if "=" not in arg and not arg.startswith("-"):
+                return lane(args[i:], requested)
+    if (tool in {"diff", "cmp"} or args == ["--version"]
+            or (args == ["-v"] and tool in {"node", "npm", "tsc", "pnpm", "yarn"})
+            or (args == ["-V"] and tool.startswith("python"))
+            or (tool == "node" and args[:1] in (["--check"], ["-c"]))
+            or (tool in {"sh", "bash", "zsh"} and args[:1] == ["-n"])
+            or (tool.startswith("python") and args[:2] == ["-m", "py_compile"])):
+        return None
+    if tool in {"node", "tsx"} and "--test" in args and heavy(command):
+        targets = [a for a in args[args.index("--test")+1:] if not a.startswith("-")]
+        if len(targets) == 1 and re.fullmatch(r"[^*?\[\]{}]+\.[cm]?[jt]sx?", targets[0]):
+            return "check"
+    if tool.startswith("python") and args[:2] == ["-m", "unittest"]:
+        targets = [a for a in args[2:] if not a.startswith("-")]
+        return "check" if len(targets) == 1 and targets != ["discover"] else "build"
+    if tool in {"swiftc", "swift-frontend"} or heavy(command) or re.match(r"(build|test|package)s?\b", tool):
+        return "build"
+    return "check" if requested else None
+
+
+def memory_low():
+    """Reserve the last 10% for the OS and running jobs. Unknown means slots alone."""
+    try:
+        if sys.platform == "darwin":
+            result = subprocess.run(["/usr/bin/memory_pressure", "-Q"], capture_output=True,
+                                    timeout=1, text=True)
+            match = re.search(r"System-wide memory free percentage:\s*(\d+)%", result.stdout)
+            return bool(match and int(match[1]) < 10)
+        if sys.platform.startswith("linux"):
+            info = dict(re.findall(r"^(MemTotal|MemAvailable):\s*(\d+)", Path("/proc/meminfo").read_text(), re.M))
+            return int(info["MemAvailable"]) * 10 < int(info["MemTotal"])
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def capacity(check=False):
     with_value = os.getenv("MORU_BUILD_SLOTS", "")
-    if re.fullmatch("[1-9][0-9]{0,2}", with_value):
+    if not check and re.fullmatch("[1-9][0-9]{0,2}", with_value):
         return int(with_value)
     try:
         if sys.platform == "darwin":
@@ -95,6 +145,8 @@ def capacity():
         else:
             cores = os.cpu_count() or 1
             memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        if check:
+            return max(1, min(cores // 2, memory // (2 << 30)))
         return max(1, min(cores // 6, memory // (12 << 30)))
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
@@ -110,8 +162,10 @@ def live_tickets(root):
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 live.append(path)
+            # Leave unlocked legacy files to their original owner.
             else:
-                path.unlink()
+                if root.name == "checks":
+                    path.unlink()
     return live
 
 
@@ -122,16 +176,23 @@ def overdue(ticket):
 
 
 @contextmanager
-def admission(waiting):
-    root = Path.home() / ".moru/build-queue"
+def admission(waiting, check=False):
+    builds = Path.home() / ".moru/build-queue"
+    root = builds / "checks" if check else builds
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    limit = capacity()
-    inherited = os.getenv("MORU_BUILD_TICKET")
+    limit = capacity(check)
+    inherited = os.getenv("MORU_CHECK_TICKET" if check else "MORU_BUILD_TICKET")
     ticket = None
     try:
         while True:
-            with (root / "mutex").open("a") as mutex:
+            with (builds / "mutex").open("a") as mutex:
                 fcntl.flock(mutex, fcntl.LOCK_EX)
+                # A nested check under a build must never wait for a check
+                # that is itself waiting for a build. Keep both tokens in env.
+                parent = os.getenv("MORU_BUILD_TICKET")
+                if check and parent and any(p.name == parent for p in live_tickets(builds)):
+                    inherited = parent
+                    break
                 live = live_tickets(root)
                 if ticket is None:
                     if any(p.name == inherited for p in live):
@@ -142,7 +203,7 @@ def admission(waiting):
                     fcntl.flock(ticket, fcntl.LOCK_EX)
                     live.append(path)
                 position = sum(not overdue(other) for other in live[:live.index(path)])
-                if position < limit:
+                if position < limit and not memory_low():
                     ticket.write(b"1")
                     ticket.flush()
                     inherited = path.name
@@ -154,7 +215,7 @@ def admission(waiting):
         yield inherited
     finally:
         if ticket is not None:
-            with (root / "mutex").open("a") as mutex:
+            with (builds / "mutex").open("a") as mutex:
                 fcntl.flock(mutex, fcntl.LOCK_EX)
                 ticket.close()
                 path.unlink(missing_ok=True)

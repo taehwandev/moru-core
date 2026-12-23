@@ -11,6 +11,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from agent_build_queue import LEASE_SECONDS, heavy
+import agent_build_queue as queue
 import agent_build_memory as memory
 import agent_shell_run as runner
 
@@ -26,6 +27,7 @@ class QueueTests(unittest.TestCase):
     def start(self, name, command, *flags):
         project = self.home / name
         project.mkdir()
+        (project / "build.sh").write_text('exec "$@"\n')
         child = subprocess.Popen([*RUN, *flags, "--", *command], cwd=project,
                                  env=dict(os.environ, HOME=str(self.home), MORU_BUILD_SLOTS="1"),
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -33,6 +35,20 @@ class QueueTests(unittest.TestCase):
         receipt = child.stdout.readline()
         self.assertTrue(receipt)
         return child, Path(receipt.split(" · ")[1].strip())
+
+    def test_lanes(self):
+        self.assertIsNone(queue.lane(["sh", "-c", "node -v"], True))
+        self.assertEqual("build", queue.lane(["sh", "-c", "node -v && swift build"], True))
+        self.assertEqual("check", queue.lane(["bash", "-lc", "node --test x.js"], True))
+        for cmd in ("node -v", "python3 --version", "diff -qr a b", "node --check a.js",
+                    "bash -n script.sh", "python3 -m py_compile a.py"):
+            self.assertIsNone(queue.lane(cmd.split(), True), cmd)
+        for cmd in ("node --test a.js", "python3 -m unittest tests.one", "capture.sh"):
+            self.assertEqual("check", queue.lane(cmd.split(), True), cmd)
+        for cmd in ("swift test", "xcodebuild", "./gradlew assemble", "next build",
+                    "node --test", "node --test a.js b.js", "python3 -m unittest discover",
+                    "python3 -m unittest a b", "./build.sh"):
+            self.assertEqual("build", queue.lane(cmd.split(), True), cmd)
 
     def test_detection(self):
         for command in ("swift test", "swift build", "npm run build", "next build",
@@ -102,8 +118,13 @@ class QueueTests(unittest.TestCase):
             self.assertTrue(sample.called)
 
     def test_fifo_crash_timeout_and_output(self):
-        script = ("from agent_build_queue import admission\n"
-                  "with admission(lambda *_: True):\n"
+        # Original layout and lock protocol, independent of the new implementation.
+        script = ("import fcntl, pathlib\n"
+                  "root = pathlib.Path.home() / '.moru/build-queue'\n"
+                  "root.mkdir(parents=True)\n"
+                  "with (root / '00000000000000000001-old.ticket').open('wb') as ticket:\n"
+                  "    fcntl.flock(ticket, fcntl.LOCK_EX)\n"
+                  "    ticket.write(b'1'); ticket.flush()\n"
                   "    print('ready', flush=True)\n"
                   "    input()")
         holder = subprocess.Popen([sys.executable, "-c", script], cwd=SCRIPTS,
@@ -111,10 +132,14 @@ class QueueTests(unittest.TestCase):
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.communicate, timeout=30)
         self.assertEqual("ready", holder.stdout.readline().strip())
-        second, folder = self.start("b", ["/bin/sh", "-c", "echo ok; exit 17"], "--timeout", "3")
+        second, folder = self.start("b", ["sh", "build.sh", "/bin/sh", "-c", "echo ok; exit 17"], "--timeout", "3")
         self.assertIn("queue #1", second.stderr.readline())
-        third, _ = self.start("c", ["/usr/bin/true"])
+        third, _ = self.start("c", ["sh", "build.sh", "/usr/bin/true"])
         self.assertIn("queue #2", third.stderr.readline())
+        check, _ = self.start("check", [sys.executable, "-c", "exit(9)"])
+        self.assertEqual(9, check.wait(timeout=5))
+        probe, _ = self.start("probe", [sys.executable, "--version"])
+        self.assertEqual(0, probe.wait(timeout=5))
         time.sleep(3.1)
         self.assertEqual("starting", json.loads((folder / "status.json").read_text())["state"])
         holder.kill()
@@ -122,14 +147,45 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(17, second.wait(timeout=30))
         self.assertEqual("ok\n", (folder / "output.log").read_text())
         self.assertEqual(0, third.wait(timeout=30))
+        self.assertTrue(list((self.home / ".moru/build-queue").glob("*-old.ticket")))
+
+    def test_pressure_recovery_and_missing_measurement(self):
+        with patch.dict(os.environ, HOME=str(self.home)), patch.object(sys, "platform", "darwin"), \
+                patch.object(subprocess, "check_output", return_value=b"12 25769803776"), \
+                patch.object(subprocess, "run") as query:
+            self.assertEqual(6, queue.capacity(True))
+            for check in (True, False):
+                query.return_value.stdout = "System-wide memory free percentage: 4%"
+                with queue.admission(lambda *_: False, check) as token:
+                    self.assertIsNone(token)
+                query.return_value.stdout = "System-wide memory free percentage: 20%"
+                with queue.admission(lambda *_: False, check) as token:
+                    self.assertTrue(token)
+            query.side_effect = OSError
+            with queue.admission(lambda *_: False, True) as token:
+                self.assertTrue(token)
+
+    def test_concurrent_check_limit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        ready = Barrier(6)
+        def submit(_):
+            with queue.admission(lambda *_: False, True) as token:
+                ready.wait(timeout=5)
+                return bool(token)
+
+        with patch.dict(os.environ, HOME=str(self.home)), patch.object(queue, "capacity", return_value=2), \
+                patch.object(queue, "memory_low", return_value=False), ThreadPoolExecutor(6) as pool:
+            self.assertEqual(2, sum(pool.map(submit, range(6))))
 
     def test_a_job_past_its_lease_keeps_running_but_frees_its_slot(self):
-        first, folder = self.start("stuck", [sys.executable, "-c", "import time; time.sleep(15)"])
+        first, folder = self.start("stuck", ["sh", "build.sh", sys.executable, "-c", "import time; time.sleep(15)"])
         status = folder / "status.json"
         deadline = time.monotonic() + 10
         while json.loads(status.read_text())["state"] != "running" and time.monotonic() < deadline:
             time.sleep(0.05)
-        second, _ = self.start("next", ["/usr/bin/true"])
+        second, _ = self.start("next", ["sh", "build.sh", "/usr/bin/true"])
         self.assertIn("queue #1", second.stderr.readline())
         ticket = min((self.home / ".moru/build-queue").glob("*.ticket"))
         started = time.time() - LEASE_SECONDS
