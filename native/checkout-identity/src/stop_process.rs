@@ -51,6 +51,13 @@ impl StopProcess {
         }
         let project = cwd.ancestors().find(|p| p.join(".git").exists())?;
         let (runtime, gate) = if args[0] == "claude-stop-gate" {
+            // Python adapters may route this gate to another runtime's mailbox.
+            if let Some(value) = env::var_os("MORU_STOP_RUNTIME") {
+                let name = crate::statusline::Renderer::strip(value.to_str()?);
+                if !name.is_empty() && !name.eq_ignore_ascii_case("claude") {
+                    return None;
+                }
+            }
             ("claude", "MORU_CLAUDE_STOP_GATE")
         } else {
             ("codex", "MORU_CODEX_STOP_GATE")
@@ -70,7 +77,7 @@ impl StopProcess {
         if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {
             Mailboxes::no_workspace_groups()?;
         }
-        mailbox.stop_tasks_idle()?;
+        mailbox.stop_tasks_idle(runtime, session)?;
         let state = env::var("MORU_STATE_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())

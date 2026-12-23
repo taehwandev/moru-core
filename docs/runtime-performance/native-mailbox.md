@@ -38,10 +38,12 @@ its exact hash must match the session's guidance receipt. A first prompt or
 changed/malformed/missing receipt uses Python. Any task record or turn budget
 also selects Python, preserving prompt-boundary pause/reset effects. An absent
 or empty task directory is eligible; paused historical records are deliberately
-still on compatibility for prompts. Stop alone may skip up to 64 regular,
-bounded task records under the existing lock when all are paused, continued or
-completed. An armed task, budget file, unreadable record or unknown status
-returns to Python. Acknowledgement does not pause tasks or refresh guidance.
+still on compatibility for prompts. Stop alone may inspect up to 64 regular
+files under the existing lock. Task records must be paused, continued or
+completed. The count includes at most one spent turn budget, paired with
+a continued or completed record for that Stop session and runtime.
+An armed task, unmatched budget, unreadable record or unknown status returns
+to Python. Acknowledgement does not pause tasks or refresh guidance.
 
 Both commands accept one `--runtime NAME` or `--runtime=NAME` before or after
 the action. Delivery supports Claude and Codex. Acknowledgement also supports

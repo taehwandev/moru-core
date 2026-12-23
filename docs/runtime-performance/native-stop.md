@@ -19,9 +19,18 @@ Native requires a valid source/environment snapshot, a canonical Git project,
 quiet project/reference mailbox state and existing nonblocking locks. Shared
 `LocalState` owns bounded regular-file reads, symlink rejection and compatible
 locks for mailbox and Stop consumers. No files or locks are created natively.
-Any queued message/lease, armed task, turn budget, missing or busy lock, source drift,
+Any queued message/lease, armed task, unmatched budget, missing or busy lock, source drift,
 unknown state or uncertain path replays raw input once to Python. Even a disabled
-Stop gate must acknowledge shown messages; mailbox eligibility is checked first.
+Stop gate must acknowledge shown messages. A Claude gate with a different
+`MORU_STOP_RUNTIME` replays through Python to select the correct mailbox.
+
+Stop can recognize one spent turn budget under the task lock. Its filename
+must match the SHA-256 of the Python session identity serialized with sorted
+keys and default JSON spacing. The budget must be a regular file of at most
+1 KiB containing only a message ID. Its matching task must be continued or
+completed for this exact session and runtime. The existing 64-file limit
+includes the budget. A budget written before the corresponding task update
+cannot satisfy this check. Only Python resets the budget on the next prompt.
 
 Claude mailbox and Stop callbacks with a desktop session and a possible HQ owner
 defer to Python even when no message is waiting. A rejection can set a leader

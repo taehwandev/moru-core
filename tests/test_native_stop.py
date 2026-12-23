@@ -113,6 +113,70 @@ class NativeStopTests(unittest.TestCase):
             (directory / (message + ".json")).write_text(json.dumps(dict(record, status="completed")))
         self.fallback()
 
+    def test_spent_budget_is_idle_only_for_stop_and_reset_by_the_next_prompt(self):
+        from agent_execution_capsule_state import atomic_write_json
+        from agent_mailbox_task import TaskContinuation
+        from native_mailbox_support import invoke as mailbox
+
+        key = "b" * 32
+        for runtime in ("claude", "codex"):
+            identity = {"runtime": runtime, "session_id": "synthetic-stop"}
+            tasks = TaskContinuation(self.project, identity)
+            tasks.root.mkdir(exist_ok=True)
+            (tasks.root / ".tasks.lock").touch()
+            payload = {"session_id": identity["session_id"], "cwd": str(self.project)}
+            mailbox(self.launcher, self.base, self.project, runtime, payload=payload, backend="python")
+            atomic_write_json(tasks.budget, {"message_id": key})
+            for status in ("continued", "completed"):
+                atomic_write_json(tasks.path(key), {"identity": identity, "status": status, "binding": {},
+                                  "packet": {"message_id": key, "recipient": runtime, "kind": "task"}})
+                before = snapshot(self.base, self.project)
+                self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(self.bin))))
+                self.assertEqual(before, snapshot(self.base, self.project))
+                self.parity(runtime)
+            self.assertEqual(127, mailbox(self.launcher, self.base, self.project, runtime,
+                                          payload=payload, PATH=str(self.bin)).returncode)
+            self.assertTrue(tasks.budget.exists())
+            self.assertEqual((0, b"", b""), result(mailbox(self.launcher, self.base, self.project,
+                                                          runtime, payload=payload)))
+            self.assertFalse(tasks.budget.exists())
+
+    def test_spent_budget_requires_exact_owner_record_and_regular_file(self):
+        from agent_mailbox_task import TaskContinuation
+
+        identity = {"runtime": "claude", "session_id": "synthetic-stop"}
+        tasks = TaskContinuation(self.project, identity)
+        tasks.root.mkdir(exist_ok=True)
+        (tasks.root / ".tasks.lock").touch()
+        key = "b" * 32
+        record = {"identity": identity, "status": "continued", "binding": {},
+                  "packet": {"message_id": key, "recipient": "claude", "kind": "task"}}
+        budget = json.dumps({"message_id": key})
+        tasks.budget.write_text(budget)
+        self.fallback()  # No record yet.
+        for change in ({"status": "paused"}, {"status": "armed"},
+                       {"identity": dict(identity, session_id="other")}, {"identity": dict(identity, extra=1)}):
+            tasks.path(key).write_text(json.dumps({**record, **change}))
+            self.assertEqual(127, self.hook(PATH=str(self.bin)).returncode)
+        tasks.path(key).write_text(json.dumps(record))
+        for invalid in (json.dumps({"message_id": "c" * 32}), json.dumps({"message_id": key, "extra": 1}),
+                        json.dumps([key]), " " * 1024 + budget, "{"):
+            tasks.budget.write_text(invalid)
+            self.assertEqual(127, self.hook(PATH=str(self.bin)).returncode)
+        tasks.budget.write_text(budget)
+        other = TaskContinuation(self.project, dict(identity, session_id="other")).budget
+        tasks.budget.rename(other)
+        self.fallback()
+        outside = self.base / "budget"
+        other.rename(outside)
+        tasks.budget.symlink_to(outside)
+        self.assertEqual(127, self.hook(PATH=str(self.bin)).returncode)
+
+    def test_claude_runtime_override_cannot_silence_another_mailbox(self):
+        for override in ("agy", "codex", "unknown"):
+            self.fallback(MORU_STOP_RUNTIME=override, MORU_CLAUDE_STOP_GATE="0")
+        self.assertEqual((0, b"", b""), result(self.hook(PATH=str(self.bin), MORU_STOP_RUNTIME=" Claude ")))
+
     def test_checkout_rejection_skips_git_and_rechecks_after_mailbox_lookup(self):
         wrapper = self.base / "observed-bin"
         wrapper.mkdir()

@@ -92,37 +92,76 @@ impl Mailboxes {
     }
 
     pub(crate) fn prompt_ready(mut self, core: &Path, runtime: &str, session: &str) -> Option<()> {
-        self.check_tasks(false)?;
+        self.check_tasks(None)?;
         self.guidance_ready(core, runtime, session)
     }
 
-    pub(crate) fn stop_tasks_idle(&mut self) -> Option<()> {
-        self.check_tasks(true)
+    pub(crate) fn stop_tasks_idle(&mut self, runtime: &str, session: &str) -> Option<()> {
+        self.check_tasks(Some((runtime, session)))
     }
 
-    fn check_tasks(&mut self, allow_history: bool) -> Option<()> {
+    fn check_tasks(&mut self, stop_owner: Option<(&str, &str)>) -> Option<()> {
         let tasks = self.project.join(".moru/agent-mailbox/task-continuation");
         State::safe_path(&self.project, &tasks)?;
         if !State::absent_dir(&tasks)? {
             self.locks.push(State::lock(&tasks.join(".tasks.lock"))?);
             let mut count = 0;
+            let mut budget = None;
+            let mut spent = Vec::new();
             for entry in fs::read_dir(&tasks).ok()? {
                 let entry = entry.ok()?;
                 if entry.file_name() == ".tasks.lock" {
                     continue;
                 }
                 count += 1;
-                if !allow_history || count > 64 || !entry.file_type().ok()?.is_file() {
+                let owner = stop_owner?;
+                if count > 64 || !entry.file_type().ok()?.is_file() {
                     return None;
                 }
-                Self::inactive_record(&entry.path())?;
+                let path = entry.path();
+                if path.extension()? == "budget" {
+                    if budget.is_some() {
+                        return None;
+                    }
+                    budget = Some(Self::spent_budget(&path, owner)?);
+                } else if Self::inactive_record(&path, owner)? {
+                    spent.push(entry.file_name());
+                }
+            }
+            if let Some(message) = budget {
+                let expected = format!("{message}.json");
+                if !spent.iter().any(|name| name == expected.as_str()) {
+                    return None;
+                }
             }
         }
         Some(())
     }
 
-    // Only Stop can ignore history. Prompt delivery still pauses tasks and resets budgets.
-    fn inactive_record(path: &Path) -> Option<()> {
+    fn spent_budget(path: &Path, (runtime, session): (&str, &str)) -> Option<String> {
+        // Stop accepts only ASCII identifiers. Preserve json.dumps(sort_keys=True) spacing.
+        let identity = format!(r#"{{"runtime": "{runtime}", "session_id": "{session}"}}"#);
+        let filename = format!("{:x}.budget", Sha256::digest(identity.as_bytes()));
+        if path.file_name()?.to_str()? != filename {
+            return None;
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Budget {
+            message_id: String,
+        }
+        let raw = State::read(path, 1024)?;
+        // A derived struct also accepts positional arrays; the writer emits only objects.
+        if !raw.trim_start().starts_with('{') {
+            return None;
+        }
+        let budget: Budget = serde_json::from_str(&raw).ok()?;
+        // Match the exact validated lowercase message filename after scanning all entries.
+        (budget.message_id.len() == 32).then_some(budget.message_id)
+    }
+
+    // None requires replay. Only a continued or completed record from this Stop may pair with a budget.
+    fn inactive_record(path: &Path, owner: (&str, &str)) -> Option<bool> {
         let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
         if name.len() != 32 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
@@ -131,16 +170,20 @@ impl Mailboxes {
         let identity = record.get("identity")?;
         let packet = record.get("packet")?;
         let runtime = identity.get("runtime")?.as_str()?;
-        (matches!(
-            record.get("status")?.as_str()?,
-            "paused" | "continued" | "completed"
-        ) && matches!(runtime, "claude" | "codex")
-            && !identity.get("session_id")?.as_str()?.is_empty()
+        let session = identity.get("session_id")?.as_str()?;
+        let status = record.get("status")?.as_str()?;
+        (matches!(status, "paused" | "continued" | "completed")
+            && matches!(runtime, "claude" | "codex")
+            && !session.is_empty()
             && record.get("binding")?.is_object()
             && packet.get("message_id")?.as_str()? == name
             && packet.get("recipient")?.as_str()? == runtime
             && packet.get("kind")?.as_str()? == "task")
-            .then_some(())
+            .then_some(
+                status != "paused"
+                    && owner == (runtime, session)
+                    && identity.as_object()?.len() == 2,
+            )
     }
 
     fn guidance_ready(&self, core: &Path, runtime: &str, session: &str) -> Option<()> {
