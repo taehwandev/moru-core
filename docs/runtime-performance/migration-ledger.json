@@ -1066,9 +1066,9 @@
       "id": "scripts/agent_aux_worktrees.py",
       "inventory_id": 78,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Create and reclaim detached worktrees with ownership, liveness and integration checks.",
+      "remaining": "Rust inspects modification times for large detached checkouts without an owner during dry-run previews. Python retains small and unsupported scans, creation, ownership, integration, liveness and all actual removal checks. Verify large-tree preview parity.",
       "verification": {}
     },
     {

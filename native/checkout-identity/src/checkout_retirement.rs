@@ -1,10 +1,13 @@
-//! owner: local checkout retirement readback and archive previews; allowed imports: serde_json, std;
+//! owner: local checkout retirement readback and previews; allowed imports: serde_json, std;
 //! forbidden imports: Git writes, process control; callers/tests: completion probe, retirement tests;
 //! verification: exact path, local ref and locked checkout fixtures.
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{collections::HashSet, fs, os::unix::fs::MetadataExt, path::Path};
 
 pub(super) fn inspect(input: &Value) -> Option<Value> {
+    if input.get("preview_mtime_root").is_some() {
+        return preview_mtime(input);
+    }
     if input.get("archive_tree").is_some() {
         return archive_matches(input);
     }
@@ -45,6 +48,49 @@ pub(super) fn inspect(input: &Value) -> Option<Value> {
         }
     }
     Some(json!({"value": state}))
+}
+
+// Only return filesystem observations. Python owns the cutoff and all removal checks.
+fn preview_mtime(input: &Value) -> Option<Value> {
+    let root = Path::new(input.get("preview_mtime_root")?.as_str()?);
+    if input.as_object()?.len() != 1
+        || !root.is_absolute()
+        || !root.parent()?.ends_with(".moru/worktrees")
+        || root.canonicalize().ok()?.as_os_str() != root.as_os_str()
+    {
+        return None;
+    }
+    let meta = fs::symlink_metadata(root).ok()?;
+    let mut remaining = 65_536;
+    let (seconds, nanoseconds) = latest_mtime(root, &meta, 0, &mut remaining)?;
+    Some(json!({"root": root, "seconds": seconds, "nanoseconds": nanoseconds}))
+}
+
+fn latest_mtime(
+    directory: &Path,
+    before: &fs::Metadata,
+    depth: usize,
+    remaining: &mut usize,
+) -> Option<(i64, i64)> {
+    if depth > 64 || !before.is_dir() {
+        return None;
+    }
+    let mut latest = (before.mtime(), before.mtime_nsec());
+    for entry in fs::read_dir(directory).ok()? {
+        *remaining = remaining.checked_sub(1)?;
+        let path = entry.ok()?.path();
+        // Like os.walk(followlinks=False) + lstat, include the link itself, never its target.
+        let meta = fs::symlink_metadata(&path).ok()?;
+        let stamp = if meta.is_dir() {
+            latest_mtime(&path, &meta, depth + 1, remaining)?
+        } else {
+            (meta.mtime(), meta.mtime_nsec())
+        };
+        latest = latest.max(stamp);
+    }
+    let after = fs::symlink_metadata(directory).ok()?;
+    let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec());
+    (identity(before) == identity(&after)).then_some(latest)
 }
 
 // Compare Git's existing object IDs only. The caller owns the dry-run verdict.
@@ -93,6 +139,47 @@ fn archive_matches(input: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_uses_link_metadata_and_includes_root_and_nested_entries() {
+        use std::{
+            os::unix::fs::symlink,
+            time::{Duration, UNIX_EPOCH},
+        };
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("moru-aux-preview-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let root = base.join(".moru/worktrees/old");
+        let nested = root.join("src");
+        fs::create_dir_all(&nested).unwrap();
+        let leaf = fs::File::create(nested.join("file")).unwrap();
+        symlink(&root, nested.join("loop")).unwrap();
+        let alias = root.with_file_name("alias");
+        symlink(&root, &alias).unwrap();
+        let input = json!({"preview_mtime_root":root});
+        assert!(inspect(&json!({"preview_mtime_root":alias})).is_none());
+        assert!(inspect(&json!({"preview_mtime_root":nested})).is_none());
+        let meta = fs::symlink_metadata(&root).unwrap();
+        assert!(latest_mtime(&root, &meta, 0, &mut 1).is_none());
+        assert!(latest_mtime(&root, &meta, 64, &mut 10).is_none());
+        let future = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let stamp =
+            |seconds| fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds));
+        leaf.set_times(stamp(future)).unwrap();
+        assert_eq!(inspect(&input).unwrap()["seconds"], future);
+        fs::File::open(&root)
+            .unwrap()
+            .set_times(stamp(future + 1))
+            .unwrap();
+        assert_eq!(inspect(&input).unwrap()["seconds"], future + 1);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn preview_matches_in_request_order_including_duplicates_and_unusual_paths() {

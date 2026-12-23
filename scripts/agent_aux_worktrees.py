@@ -15,6 +15,9 @@ from agent_checkout_judgment import default_integration_ref, integration_evidenc
 from agent_checkout_retirement import record_removal_attempt
 from agent_repository_checkouts import checkout_removal_hazard
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
+
+_PREVIEW_THRESHOLD = 512
 
 
 def _git(root, *args):
@@ -47,11 +50,30 @@ def _walk_error(exc):
     raise exc
 
 
-def _recent(work, cutoff):
+def _preview_mtime(work):
+    result = NativeProbe.request("--completion-probe", "checkout-retirement", {"preview_mtime_root": str(work)})
+    if not isinstance(result, dict) or set(result) != {"root", "seconds", "nanoseconds"}:
+        return None
+    seconds, ns = result["seconds"], result["nanoseconds"]
+    if (result["root"] != str(work) or type(seconds) is not int or not -(1 << 63) <= seconds < (1 << 63)
+            or type(ns) is not int or not 0 <= ns < 1_000_000_000):
+        return None
+    return seconds + ns * 1e-9
+
+
+def _recent(work, cutoff, *, dry_run=False):
+    # Avoid starting a probe for small trees or when Python already found a recent entry.
+    remaining = _PREVIEW_THRESHOLD if dry_run is True else 0
     for root, dirs, files in os.walk(work, followlinks=False, onerror=_walk_error):
         for name in [*dirs, *files]:
             if (Path(root) / name).lstat().st_mtime > cutoff:
                 return True
+            if remaining:
+                remaining -= 1
+                if not remaining:
+                    latest = _preview_mtime(work)
+                    if latest is not None:
+                        return latest > cutoff
     return work.stat().st_mtime > cutoff
 
 
@@ -63,7 +85,7 @@ def _cwd_paths():
     return [Path(line[1:]).resolve() for line in result.stdout.splitlines() if line.startswith('n/')]
 
 
-def _reason(work, minimum_age):
+def _reason(work, minimum_age, *, dry_run=False):
     if _git(work, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
         return 'dirty or ignored files'
     if checkout_removal_hazard(work):
@@ -73,7 +95,7 @@ def _reason(work, minimum_age):
     owner_finished = _owner_finished(work)
     if owner_finished is False:
         return 'owning run is unsettled'
-    if owner_finished is None and _recent(work, time.time() - minimum_age):
+    if owner_finished is None and _recent(work, time.time() - minimum_age, dry_run=dry_run):
         return 'recent modification'
     if any(path == work or path.is_relative_to(work) for path in _cwd_paths()):
         return 'process cwd in use'
@@ -101,7 +123,7 @@ def reclaim(project, minimum_age=7200, *, dry_run=False):
             ):
                 reason = 'locked, missing or unsafe path'
             else:
-                reason = _reason(work, minimum_age)
+                reason = _reason(work, minimum_age, dry_run=dry_run)
             if not reason and not dry_run:
                 record_removal_attempt(project, work, "unused integrated detached checkout", _git)
                 _git(project, 'worktree', 'remove', str(work))
