@@ -286,6 +286,20 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
         with self.assertRaises(OverflowError):
             _utc_iso("0001-01-01T00:00:00+01:00")
 
+    def test_spill_short_fraction_matches_interpreter_grammar(self):
+        from datetime import datetime
+        from agent_observability import _utc_iso
+
+        raw = "2026-10-05T10:01:00.1Z"
+        try:
+            datetime.fromisoformat("20000229T123456.1")  # Same profile check as build.rs.
+        except ValueError:
+            self.assertEqual(raw, _utc_iso(raw))
+        else:
+            self.assertEqual("2026-10-05T10:01:00.100000+00:00", _utc_iso(raw))
+        invalid = "2024-13-41T12:00:00.123"
+        self.assertEqual(invalid, _utc_iso(invalid))
+
     def test_unmatched_rows_contribute_only_to_coverage(self):
         from agent_observability import _trend_report_reference
 
@@ -673,21 +687,37 @@ class AgentObservabilityTests(unittest.TestCase):
                 json.dumps(actual_report["captured_at"]).encode(), 1,
             ))
 
-            # Fraction lengths outside the shared Python profile must defer.
-            from support.native_probe_transport import NativeProbe
             with patch.dict(os.environ, env, clear=True):
                 native_sources = NativeProbe.request("--completion-probe", "status-trend-run-files", {
                     "state_dir": str(project / ".moru"),
                 })
             self.assertEqual(4, len(native_sources["runs"]))
             self.assertNotIn("secret_prompt_fingerprint_should_never_leak", json.dumps(native_sources))
+            self._check_spill_fraction_rows(env, spill_db, codex_spill_id)
+
+    def _check_spill_fraction_rows(self, env, spill_db, run_id):
+        from agent_observability import _utc_iso
+
+        def probe(raw):
             with sqlite3.connect(spill_db) as conn:
-                conn.execute("UPDATE token_usage_events SET created_at = ? WHERE run_id = ?",
-                             ("2026-10-05T10:01:00.1Z", codex_spill_id))
+                conn.execute("UPDATE token_usage_events SET created_at = ? WHERE run_id = ?", (raw, run_id))
             with patch.dict(os.environ, env, clear=True):
-                self.assertIsNone(NativeProbe.request("--completion-probe", "status-trend-db-utc", {
-                    "dataset": "spill", "path": str(spill_db), "ids": [codex_spill_id],
-                }))
+                return NativeProbe.request("--completion-probe", "status-trend-db-utc", {
+                    "dataset": "spill", "path": str(spill_db), "ids": [run_id],
+                })
+
+        raw = "2026-10-05T10:01:00.1Z"
+        stamp = _utc_iso(raw)
+        if stamp == raw:
+            self.assertIsNone(probe(raw))
+        else:
+            self.assertEqual({"rows": [
+                [run_id, stamp, "gpt-6.1-sol", 1099998.0, 1099998, 9999],
+                [run_id, stamp, "gpt-6.1-sol", 160000.0, 610000, 4000],
+                [run_id, stamp, "gpt-6.1-sol", 160000.0, 610000, 4000],
+                [run_id, stamp, "gpt-6.1-sol", 75000.0, 255000, 1500],
+            ]}, probe(raw))
+        self.assertIsNone(probe("2024-13-41T12:00:00.123"))
 
     def test_native_trend_ties_keep_report_order_and_even_percentile_rank(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

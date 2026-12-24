@@ -80,6 +80,10 @@ mod tests {
     #[test]
     fn fractional_offsets_and_profile_specific_forms() {
         assert_eq!(
+            utc("2026-10-05T10:01:00.1Z").as_deref(),
+            (env!("MORU_ISO_GRAMMAR") == "expanded").then_some("2026-10-05T10:01:00.100000+00:00")
+        );
+        assert_eq!(
             utc("2024-03-01T00:00:00.000001+00:00:01.000002").as_deref(),
             Some("2024-02-29T23:59:58.999999+00:00")
         );
