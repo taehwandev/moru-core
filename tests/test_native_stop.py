@@ -320,6 +320,69 @@ class NativeStopTests(unittest.TestCase):
         os.utime(directory / "synthetic-stop.edited", ns=(300000000000, 300000000000))
         self.assertEqual("block", json.loads(self.fallback().stdout)["decision"])
 
+    def test_only_exact_repeated_claude_stop_skips_unreported_legacy_edits(self):
+        markers(self.project, closed=False)
+        base = {"cwd": str(self.project), "session_id": "synthetic-stop"}
+        repeat = dict(base, hook_event_name="Stop", stop_hook_active=True)
+        before = snapshot(self.base, self.project)
+        self.assertEqual((0, b"", b""), result(self.hook(payload=repeat, PATH=str(self.bin))))
+        self.assertEqual(before, snapshot(self.base, self.project))
+        self.parity(payload=repeat)
+        for payload in (dict(base, stop_hook_active=True), dict(repeat, hook_event_name="StopFailure"),
+                        dict(repeat, hook_event_name="stop"), dict(repeat, stop_hook_active=1),
+                        dict(repeat, stop_hook_active="true")):
+            with self.subTest(payload=payload):
+                self.assertEqual(127, self.hook(payload=payload, PATH=str(self.bin)).returncode)
+        self.assertEqual(127, self.hook(payload=repeat, MORU_STOP_RUNTIME="codex", PATH=str(self.bin)).returncode)
+        blocked = self.project / ".moru/claude-pretool-gate/synthetic-stop.stop-blocked"
+        self.assertFalse(blocked.exists())
+        done = self.fallback(payload=dict(repeat, stop_hook_active=False))
+        self.assertEqual("block", json.loads(done.stdout)["decision"])
+        self.assertTrue(blocked.is_file())
+
+    def test_repeat_stop_still_checks_markers_delivery_and_acknowledgement(self):
+        from agent_mailbox_delivery import SessionDelivery
+
+        markers(self.project, closed=False)
+        payload = {"cwd": str(self.project), "session_id": "synthetic-stop",
+                   "hook_event_name": "Stop", "stop_hook_active": True}
+        linked = self.project / ".moru/claude-pretool-gate/synthetic-stop.finished"
+        linked.symlink_to(self.base / "absent")
+        self.assertEqual(127, self.hook(payload=payload, PATH=str(self.bin)).returncode)
+        linked.unlink()
+        evidence = self.project / ".moru/preflight.json"
+        evidence.write_text(json.dumps({"runtime_session": {"runtime": "claude", "session_id": "synthetic-stop"}}))
+        self.assertEqual(127, self.hook(payload=payload, PATH=str(self.bin)).returncode)
+        evidence.unlink()
+        self.assertEqual(0, self.hook(payload=payload, PATH=str(self.bin)).returncode)
+        store = reference(self.base, self.project)
+        packet = store.enqueue(sender="codex", recipient="claude", kind="task", body="Shown task", ttl_seconds=3600)
+        delivery = SessionDelivery(self.project, "claude", "synthetic-stop")
+        delivery.claim()
+        delivery.mark_delivered([packet["message_id"]])
+        self.fallback(payload=payload)
+        self.assertTrue((store.root / "acked/claude" / (packet["message_id"] + ".json")).is_file())
+
+    def test_repeat_stop_acknowledges_delivered_reference_under_payload_casing(self):
+        from agent_mailbox_delivery import SessionDelivery
+
+        alias = self.project.with_name(self.project.name.swapcase())
+        if not alias.is_dir() or not alias.samefile(self.project):
+            self.skipTest("filesystem is case sensitive")
+        markers(self.project, closed=False)
+        payload = {"cwd": str(alias), "session_id": "synthetic-stop",
+                   "hook_event_name": "Stop", "stop_hook_active": True}
+        store = reference(self.base, alias)
+        self.assertNotEqual(reference(self.base, self.project).root, store.root)
+        self.assertEqual(0, self.hook(payload=payload, PATH=str(self.bin)).returncode)
+        packet = store.enqueue(sender="codex", recipient="claude", kind="task",
+                               body="Shown using the supplied spelling", ttl_seconds=3600)
+        delivery = SessionDelivery(alias, "claude", "synthetic-stop")
+        delivery.claim()
+        delivery.mark_delivered([packet["message_id"]])
+        self.fallback(payload=payload)
+        self.assertTrue((store.root / "acked/claude" / (packet["message_id"] + ".json")).is_file())
+
     def test_active_remaining_work_keeps_current_continuation_for_both_runtimes(self):
         for runtime in ("claude", "codex"):
             run = self.fixture(runtime)
@@ -332,7 +395,8 @@ class NativeStopTests(unittest.TestCase):
     def test_approval_stop_flags_and_global_blockers_preserve_interruption(self):
         for runtime in ("claude", "codex"):
             for flags in ({"approval_pending": True}, {"user_interrupted": True},
-                          {"stop_hook_active": True}, {"stop_reason": "cancelled"}):
+                          {"stop_hook_active": True}, {"stop_hook_active": True, "hook_event_name": "Stop"},
+                          {"stop_reason": "cancelled"}):
                 run = self.fixture(runtime)
                 done = self.fallback(runtime, run.project,
                     payload={"cwd": str(run.project), "session_id": "bound-session", **flags})

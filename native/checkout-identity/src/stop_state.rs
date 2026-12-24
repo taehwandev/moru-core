@@ -63,7 +63,13 @@ impl StopState {
         State::empty(&git.join("worktrees"))
     }
 
-    pub(crate) fn quiet(project: &Path, state: &Path, runtime: &str, session: &str) -> Option<()> {
+    pub(crate) fn quiet(
+        project: &Path,
+        state: &Path,
+        runtime: &str,
+        session: &str,
+        repeated_claude_stop: bool,
+    ) -> Option<()> {
         let local = project.join(".moru");
         // Prove the nearest Git root is also Claude's opt-in root.
         State::safe_path(project, &local)?;
@@ -113,7 +119,9 @@ impl StopState {
             let _registry_lock = State::lock(&local.join(".run-registry.json.lock"))?;
             Self::standalone_checkout(&root)?;
             Self::candidate(&root, Some(session))?;
-            if runtime == "claude" && !legacy_quiet(&root, session)? {
+            // Claude suppresses a second legacy reminder. Still validate the
+            // markers before applying this exception and check every root.
+            if runtime == "claude" && !legacy_quiet(&root, session)? && !repeated_claude_stop {
                 return None;
             }
         }

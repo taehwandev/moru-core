@@ -1,7 +1,7 @@
 //! Native Stop only proves a silent no-op; current Python owns every transition.
 use crate::{
-    callback_replay::CallbackReplay, mailbox_state::Mailboxes, pretool_guard::CallbackGuard,
-    stop_state::StopState,
+    callback_replay::CallbackReplay, discovery_fs::DiscoveryFs, mailbox_state::Mailboxes,
+    pretool_guard::CallbackGuard, stop_state::StopState,
 };
 use serde_json::Value;
 use std::{
@@ -45,7 +45,9 @@ impl StopProcess {
         if !cwd.is_absolute() {
             return None;
         }
-        let cwd = cwd.canonicalize().ok()?;
+        // The reference mailbox hashes Python's resolved spelling. Darwin
+        // realpath can fold case to a different, apparently empty mailbox.
+        let cwd = DiscoveryFs::resolve(cwd)?;
         if !cwd.is_dir() {
             return None;
         }
@@ -83,6 +85,9 @@ impl StopProcess {
             .filter(|s| !s.trim().is_empty())
             .map(|s| PathBuf::from(crate::statusline::Renderer::strip(&s)))
             .unwrap_or(PathBuf::from(env::var_os("HOME")?).join(".moru"));
-        StopState::quiet(project, &state, runtime, session)
+        let repeated_claude_stop = runtime == "claude"
+            && payload.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
+            && payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
+        StopState::quiet(project, &state, runtime, session, repeated_claude_stop)
     }
 }

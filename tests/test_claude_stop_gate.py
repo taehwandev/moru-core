@@ -321,6 +321,43 @@ class ClaudeStopGateTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual("", out)
 
+    def test_repeat_stop_leaves_edits_unreported_for_the_next_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            _record_edit(project, "s1")
+            payload = _payload(project, "s1", hook_event_name="Stop")
+            self.assertEqual((0, ""), _decide({**payload, "stop_hook_active": True}))
+            self.assertFalse(gate.blocked_marker(project, "s1").exists())
+            self.assertTrue(_blocked(_decide({**payload, "stop_hook_active": False})[1]))
+            self.assertTrue(gate.blocked_marker(project, "s1").is_file())
+
+    def test_repeat_stop_acknowledges_the_supplied_repository_spelling(self) -> None:
+        from agent_mailbox_delivery import SessionDelivery
+        from agent_mailbox_reference import ReferenceMailboxStore
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, {"MORU_STATE_HOME": str(Path(tmp) / "state"), "MORU_SESSION_ID": "",
+                         "MORU_STOP_RUNTIME": "claude"}
+        ):
+            project = _opt_in_project(Path(tmp).resolve())
+            alias = project.with_name(project.name.upper())
+            if not alias.is_dir() or not alias.samefile(project):
+                self.skipTest("filesystem is case sensitive")
+            (project / ".git/objects").mkdir(parents=True)
+            (project / ".git/HEAD").write_text("ref: refs/heads/main\n")
+            _record_edit(project, "s1")
+            store = ReferenceMailboxStore(alias)
+            self.assertNotEqual(ReferenceMailboxStore(project).root, store.root)
+            packet = store.enqueue(sender="codex", recipient="claude", kind="task", body="Shown", ttl_seconds=3600)
+            delivery = SessionDelivery(alias, "claude", "s1")
+            delivery.claim()
+            delivery.mark_delivered([packet["message_id"]])
+            payload = _payload(alias, "s1", hook_event_name="Stop", stop_hook_active=True)
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(payload))):
+                self.assertEqual(0, gate.main())
+            self.assertEqual(1, store.status("claude")["acked"])
+            self.assertFalse(gate.blocked_marker(project, "s1").exists())
+
     def test_env_kill_switch_disables_the_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = _opt_in_project(Path(tmp))
