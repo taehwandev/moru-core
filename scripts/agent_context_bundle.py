@@ -31,10 +31,21 @@ def _native_read(operation: str, path: Path, **fields: Any) -> dict | None:
         return None
 
 
-def _memory_reply(reply: Any) -> bool:
-    return (type(reply) is dict and set(reply) == {"items"} and type(reply["items"]) is list
-            and all(type(item) is dict and set(item) == {"id", "review_on", "source_path", "summary"}
-                    and type(item["summary"]) is str for item in reply["items"]))
+def _memory_reply(reply: Any, today: str) -> bool:
+    if (type(reply) is not dict or set(reply) != {"items"} or type(reply["items"]) is not list
+            or len(reply["items"]) > MAX_MEMORY_ITEMS):
+        return False
+    remaining = MAX_MEMORY_CHARS
+    for item in reply["items"]:
+        if type(item) is not dict or set(item) != {"id", "review_on", "source_path", "summary"}:
+            return False
+        summary, review = item["summary"], item["review_on"]
+        if type(summary) is not str or len(summary) > remaining or not summary.strip():
+            return False
+        if isinstance(review, str) and len(review) >= 10 and review[:10] < today:
+            return False
+        remaining -= len(summary)
+    return True
 
 
 def _native_memory(path: Path, terms: list[str], today: str | None) -> dict | None:
@@ -45,14 +56,14 @@ def _native_memory(path: Path, terms: list[str], today: str | None) -> dict | No
                         today=today or date.today().isoformat())
 
 
-def _worker_reply(reply: Any, worker_id: str) -> bool:
+def _worker_reply(reply: Any, worker_id: str | None) -> bool:
     if type(reply) is not dict or set(reply) != {"worker"}:
         return False
     worker = reply["worker"]
     if worker is None:
         return True
     sequences = ("owned_scope", "forbidden_scope", "acceptance", "verification")
-    return (type(worker) is dict and worker.get("id") == worker_id
+    return (bool(worker_id) and type(worker) is dict and worker.get("id") == worker_id
             and set(worker) == {"id", "role", "isolation", "contract", *sequences}
             and all(type(worker[key]) is list for key in sequences))
 
@@ -63,16 +74,23 @@ def _native_bundle(root, route, required_docs, query, worker_id):
             and (worker_id is None or type(worker_id) is str)
             and (required_docs is None or (type(required_docs) is list
                  and all(type(doc) is str for doc in required_docs)))):
+        today = date.today().isoformat()
         reply = _native_read("bundle-compile", root, route=route, query=query,
                              worker_id=worker_id, required_docs=required_docs or [],
-                             today=date.today().isoformat())
+                             today=today)
         if (type(reply) is dict and set(reply) == {"bundle"}
                 and type(reply["bundle"]) is dict):
             bundle = reply["bundle"]
+            limits = bundle.get("memory_limits")
             if (set(bundle) == {"schema_version", "stage", "project", "route", "required_docs",
                                 "project_memory", "memory_limits", "worker_slice"}
-                    and bundle["schema_version"] == 1
-                    and _memory_reply({"items": bundle["project_memory"]})
+                    and type(bundle["schema_version"]) is int and bundle["schema_version"] == 1
+                    and bundle["stage"] == ("subagent_slice" if worker_id else "lead_pre_execution")
+                    and bundle["project"] == str(root) and bundle["route"] == route
+                    and bundle["required_docs"] == (required_docs or [])
+                    and limits == {"max_items": MAX_MEMORY_ITEMS, "max_chars": MAX_MEMORY_CHARS}
+                    and all(type(value) is int for value in limits.values())
+                    and _memory_reply({"items": bundle["project_memory"]}, today)
                     and _worker_reply({"worker": bundle["worker_slice"]}, worker_id)):
                 return bundle
     return None
@@ -98,14 +116,14 @@ class ContextBundleCompiler:
         today_iso: str | None = None,
     ) -> list[dict[str, Any]]:
         mem_path = memory_file if memory_file is not None else (project_root / ".moru" / "project-memory.json")
-        native = _native_memory(mem_path, query_terms, today_iso) if cls is ContextBundleCompiler else None
-        if _memory_reply(native):
+        cutoff = today_iso or date.today().isoformat()
+        native = _native_memory(mem_path, query_terms, cutoff) if cls is ContextBundleCompiler else None
+        if _memory_reply(native, cutoff):
             return native["items"]
         raw = cls._load_json(mem_path)
         records = raw.get("records") if isinstance(raw, dict) else raw
         if not isinstance(records, list):
             return []
-        cutoff = today_iso or date.today().isoformat()
         scored: list[tuple[int, dict[str, Any]]] = []
         lowered_terms = [t.lower() for t in query_terms if t.strip()]
         for rec in records:

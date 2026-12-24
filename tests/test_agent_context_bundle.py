@@ -192,6 +192,63 @@ class TestAgentContextBundle(unittest.TestCase):
             request.assert_called_once()
             self.assertEqual(("--memory-probe", "bundle-compile"), request.call_args.args[:2])
 
+    def test_native_bundle_must_match_the_requested_worker_and_documents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            moru = root / ".moru"
+            moru.mkdir()
+            (moru / "agent-delegation-plan.json").write_text(json.dumps({
+                "workers": [{"id": "me", "owned_scope": ["src"], "acceptance": False}],
+            }))
+            args = dict(route="feature", worker_id="me", required_docs=["a", "a", "b"])
+            probe = "support.native_probe_transport.NativeProbe.request"
+            with patch(probe, return_value=None):
+                expected = ContextBundleCompiler.compile(root, **args)
+                lead = ContextBundleCompiler.compile(root)
+            with patch(probe, return_value={"bundle": expected}) as request:
+                self.assertIs(ContextBundleCompiler.compile(root, **args), expected)
+                request.assert_called_once()
+            for change in [
+                {"schema_version": True}, {"stage": "lead_pre_execution"},
+                {"project": str(root / "elsewhere")}, {"route": "test"},
+                {"required_docs": ["a", "b"]}, {"required_docs": ["a", "b", "a"]},
+                {"worker_slice": dict(expected["worker_slice"], id="another")},
+                {"memory_limits": {"max_items": 3.0, "max_chars": 1200}},
+            ]:
+                with self.subTest(change=change), patch(
+                    probe, side_effect=[{"bundle": {**expected, **change}}, None, None],
+                ) as request:
+                    self.assertEqual(ContextBundleCompiler.compile(root, **args), expected)
+                    self.assertEqual(request.call_count, 3)
+            stray = dict(expected["worker_slice"], id=None)
+            with patch(probe, side_effect=[{"bundle": dict(lead, worker_slice=stray)}, None]):
+                self.assertEqual(ContextBundleCompiler.compile(root), lead)
+
+    def test_memory_limits_apply_to_full_and_individual_replies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            moru = root / ".moru"
+            moru.mkdir()
+            (moru / "project-memory.json").write_text(json.dumps([
+                {"summary": False, "lesson": ["한글", None], "applies_when": {"ready": True}},
+            ]))
+            probe = "support.native_probe_transport.NativeProbe.request"
+            with patch(probe, return_value=None):
+                expected = ContextBundleCompiler.compile(root, query="ready")
+            item, = expected["project_memory"]
+            self.assertEqual(item["summary"], "['한글', None]")
+            for rows in [
+                [item] * 4, [dict(item, summary="한" * 601)] * 2, [dict(item, summary="  ")],
+                [dict(item, review_on="2000-01-01T12:00:00")],
+            ]:
+                replies = [{"bundle": dict(expected, project_memory=rows)}, {"items": rows}]
+                with patch(probe, side_effect=replies) as request:
+                    self.assertEqual(ContextBundleCompiler.compile(root, query="ready"), expected)
+                    self.assertEqual(request.call_count, 2)
+            rows = [dict(item, summary="한" * 400, review_on="2026-12-24")] * 3
+            with patch(probe, return_value={"items": rows}):
+                self.assertIs(ContextBundleCompiler._select_memory(root, [], today_iso="2026-12-24"), rows)
+
     def test_moru_hook_context_bundle_subcommand_passes_arguments_to_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

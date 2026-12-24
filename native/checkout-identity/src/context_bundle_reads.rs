@@ -3,8 +3,8 @@
 //! callers/tests: private memory probe and test_agent_context_bundle;
 //! verification: real-file context-bundle tests and Python compatibility fallback.
 use crate::{
-    memory_json::MemoryJson,
     python_input_file::{FileRead, PythonInputFile},
+    python_json::{ParseOutcome, PythonJson, Value as PyValue},
     python_text::PythonText,
 };
 use serde_json::{json, Value};
@@ -15,10 +15,13 @@ pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     let document = match PythonInputFile::read(path.as_os_str(), 1024 * 1024, false)? {
         FileRead::Bytes(bytes) => {
             // Python propagates decoding errors, but treats invalid JSON as absent.
-            std::str::from_utf8(&bytes).ok()?;
-            MemoryJson::decode(&bytes)?.unwrap_or(Value::Null)
+            match PythonJson::parse_outcome(std::str::from_utf8(&bytes).ok()?) {
+                ParseOutcome::Value(document) => document,
+                ParseOutcome::Invalid => PyValue::Null,
+                ParseOutcome::Unsupported => return None,
+            }
         }
-        FileRead::Error(_) => Value::Null,
+        FileRead::Error(_) => PyValue::Null,
         FileRead::TooLarge => return None,
     };
     match operation {
@@ -30,27 +33,30 @@ pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     }
 }
 
-fn worker(document: &Value, id: &str) -> Option<Value> {
+fn worker(document: &PyValue, id: &str) -> Option<Value> {
     let Some(row) = document["workers"]
         .as_array()
         .and_then(|workers| workers.iter().find(|row| row["id"].as_str() == Some(id)))
     else {
         return Some(Value::Null);
     };
+    // Only project fields from the requested worker. An unrelated worker's
+    // number may be valid in Python while unrepresentable by the wire format.
     let sequence = |field: &str| match &row[field] {
-        Value::Null => Some(json!([])),
-        values @ Value::Array(_) => Some(values.clone()),
+        value if !PythonJson::truthy(value) => Some(json!([])),
+        values @ PyValue::Array(_) => PythonJson::into_wire(values.clone()),
         _ => None, // Retain Python list() semantics for other iterables.
     };
     Some(json!({
-        "id": row["id"], "role": row["role"],
+        "id": id, "role": PythonJson::into_wire(row["role"].clone())?,
         "owned_scope": sequence("owned_scope")?, "forbidden_scope": sequence("forbidden_scope")?,
-        "isolation": row["isolation"], "contract": row["contract"],
+        "isolation": PythonJson::into_wire(row["isolation"].clone())?,
+        "contract": PythonJson::into_wire(row["contract"].clone())?,
         "acceptance": sequence("acceptance")?, "verification": sequence("verification")?
     }))
 }
 
-fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> {
+fn memory(document: &PyValue, terms: &[Value], today: &str) -> Option<Vec<Value>> {
     let mut lowered = Vec::with_capacity(terms.len());
     for term in terms {
         let term = term.as_str()?;
@@ -63,9 +69,9 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
         .as_array()
         .or_else(|| document["records"].as_array());
     const LIMIT: usize = 3;
-    let mut ranked: Vec<(usize, &Value, &str)> = Vec::with_capacity(LIMIT);
+    let mut ranked: Vec<(usize, &PyValue, String)> = Vec::with_capacity(LIMIT);
     for row in rows.into_iter().flatten() {
-        if !row.is_object() || row["status"] == "archived" {
+        if !row.is_object() || row["status"].as_str() == Some("archived") {
             continue;
         }
         if let Some(review) = row["review_on"].as_str() {
@@ -74,7 +80,8 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
                 continue;
             }
         }
-        let body = body(row)?.trim_matches(PythonText::whitespace);
+        let text = body(row);
+        let body = text.trim_matches(PythonText::whitespace);
         if body.is_empty() {
             continue;
         }
@@ -82,15 +89,10 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
             1
         } else {
             // Python interpolates an explicit None but defaults missing keys to "".
-            let search_field = |field: &str| match row.get(field) {
-                None => Some(""),
-                Some(Value::Null) => Some("None"),
-                Some(Value::Bool(true)) => Some("True"),
-                Some(Value::Bool(false)) => Some("False"),
-                Some(value) => value.as_str(),
-            };
-            let applies = search_field("applies_when")?;
-            let source = search_field("source_path")?;
+            let search_field =
+                |field: &str| row.get(field).map(PythonJson::string).unwrap_or_default();
+            let applies = search_field("applies_when");
+            let source = search_field("source_path");
             let haystack = PythonText::lowercase(&format!("{body} {applies} {source}"));
             terms
                 .iter()
@@ -104,7 +106,7 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
                 if ranked.len() == LIMIT {
                     ranked.pop();
                 }
-                ranked.insert(index, (score, row, body));
+                ranked.insert(index, (score, row, body.to_owned()));
             }
         }
     }
@@ -114,7 +116,7 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
         let count = body.chars().count();
         let summary = if count <= remaining {
             remaining -= count;
-            body.to_owned()
+            body
         } else if remaining >= 40 {
             let shortened: String = body.chars().take(remaining - 3).collect();
             remaining = 0;
@@ -123,23 +125,27 @@ fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> 
             break;
         };
         items.push(json!({
-            "id":row["id"], "review_on":row["review_on"], "source_path":row["source_path"],
+            "id": PythonJson::into_wire(row["id"].clone())?,
+            "review_on": PythonJson::into_wire(row["review_on"].clone())?,
+            "source_path": PythonJson::into_wire(row["source_path"].clone())?,
             "summary":summary
         }));
     }
     Some(items)
 }
 
-fn body(row: &Value) -> Option<&str> {
+fn body(row: &PyValue) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
     for field in ["summary", "lesson", "content"] {
-        match &row[field] {
-            Value::Null => {}
-            Value::String(text) if text.is_empty() => {}
-            Value::String(text) => return Some(text),
-            _ => return None, // Python truthiness and string conversion remain on fallback.
+        let value = &row[field];
+        if PythonJson::truthy(value) {
+            return match value {
+                PyValue::String(text) => Cow::Borrowed(text),
+                _ => Cow::Owned(PythonJson::string(value)),
+            };
         }
     }
-    Some("")
+    Cow::Borrowed("")
 }
 
 #[cfg(test)]
@@ -152,7 +158,7 @@ mod tests {
             {"id":"build","owned_scope":["src/"],"role":"builder"},
             {"id":"build","owned_scope":["other/"]}
         ]});
-        let slice = worker(&plan, "build").unwrap();
+        let slice = worker(&PyValue::from(plan), "build").unwrap();
         assert_eq!(slice["owned_scope"], json!(["src/"]));
         assert_eq!(slice["forbidden_scope"], json!([]));
         assert_eq!(
@@ -174,7 +180,7 @@ mod tests {
             ]
         );
         assert!(worker(
-            &json!({"workers":[{"id":"build","owned_scope":"src/"}]}),
+            &PyValue::from(json!({"workers":[{"id":"build","owned_scope":"src/"}]})),
             "build"
         )
         .is_none());
@@ -182,12 +188,12 @@ mod tests {
 
     #[test]
     fn search_distinguishes_null_bool_and_missing_metadata() {
-        let rows = json!([
+        let rows = PyValue::from(json!([
             {"id":"missing", "summary":"기록"},
             {"id":"applies", "summary":"기록", "applies_when":null},
             {"id":"source", "summary":"기록", "source_path":null},
             {"id":"flag", "summary":"기록", "applies_when":false}
-        ]);
+        ]));
         let items = memory(&rows, &[json!("NONE")], "2026-12-23").unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["id"], "applies");
@@ -197,8 +203,37 @@ mod tests {
             memory(&rows, &[json!("false")], "2026-12-23").unwrap()[0]["id"],
             "flag"
         );
-        let complex = json!([{"summary":"기록", "source_path":["x"]}]);
-        assert!(memory(&complex, &[json!("기록")], "2026-12-23").is_none());
+        let complex = PyValue::from(json!([{"summary":"기록","source_path":["x"]}]));
+        let rows = memory(&complex, &[json!("['x']")], "2026-12-23").unwrap();
+        assert_eq!(rows[0]["source_path"], json!(["x"]));
+    }
+
+    #[test]
+    fn projects_only_chosen_values_and_uses_python_interpolation() {
+        let doc = PythonJson::parse(
+            r#"[
+            {"summary":"skip","id":1234567890123456789012345},
+            {"summary":false,"lesson":["한글",null],"applies_when":{"ready":true}},
+            {"summary":"   ","lesson":"never"}
+        ]"#,
+        )
+        .unwrap();
+        let rows = memory(&doc, &[json!("'ready': True")], "2026-12-24").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["summary"], "['한글', None]");
+        assert!(memory(&doc, &[json!("never")], "2026-12-24")
+            .unwrap()
+            .is_empty());
+        assert!(memory(&doc, &[json!("skip")], "2026-12-24").is_none());
+        let plan = PythonJson::parse(
+            r#"{"workers":[
+            {"id":"other","contract":1234567890123456789012345},
+            {"id":"me","owned_scope":["src"],"acceptance":false}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(worker(&plan, "me").unwrap()["acceptance"], json!([]));
+        assert!(worker(&plan, "other").is_none());
     }
 
     #[test]
@@ -212,7 +247,7 @@ mod tests {
         {
             rows.push(json!({"id":256+id, "summary":summary}));
         }
-        let doc = Value::Array(rows);
+        let doc = PyValue::from(Value::Array(rows));
         let terms = [json!("alpha"), json!("beta"), json!("gamma")];
         for (query, expected) in [
             (&terms[..], json!([258, 256, 257])),
@@ -235,7 +270,7 @@ mod tests {
             {"id":"wrong","summary":"src 한글 ts"}
         ]);
         let selected = memory(
-            &records,
+            &PyValue::from(records),
             &[json!("src/한글.ts"), json!("İ"), json!("ΟΣ"), json!("  ")],
             "2026-12-23",
         )
@@ -256,7 +291,12 @@ mod tests {
             {"id":"first","summary":"auth cache ".to_owned()+&"x".repeat(670)},
             {"id":"second","lesson":"auth cache ".to_owned()+&"x".repeat(670)}
         ]});
-        let items = memory(&records, &[json!("Auth"), json!("cache")], "2026-12-03").unwrap();
+        let items = memory(
+            &PyValue::from(records),
+            &[json!("Auth"), json!("cache")],
+            "2026-12-03",
+        )
+        .unwrap();
         assert_eq!(
             items
                 .iter()
