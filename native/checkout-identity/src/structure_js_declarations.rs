@@ -52,6 +52,15 @@ impl StructureJsDeclarations {
         {
             return Some(None);
         }
+        if !typescript
+            && (matches!(
+                tail.trim_end_matches(Text::is_py_space),
+                "'use strict';" | "'use strict'" | "\"use strict\";" | "\"use strict\""
+            ) || Self::commonjs_assignment(tail))
+        {
+            // Neither is a declaration. The caller still counts raw braces.
+            return Some(None);
+        }
         let exported = Self::after(tail, "export");
         if let Some(rest) = exported {
             tail = rest;
@@ -98,6 +107,23 @@ impl StructureJsDeclarations {
             return Some(None);
         }
         None
+    }
+
+    fn commonjs_assignment(text: &str) -> bool {
+        let rest = if let Some(rest) = text.strip_prefix("module.exports") {
+            rest
+        } else if let Some(property) = text.strip_prefix("exports.") {
+            let Some((_, rest)) = Self::name(property, false) else {
+                return false;
+            };
+            rest
+        } else {
+            return false;
+        };
+        rest.trim_start_matches(Text::is_py_space)
+            .strip_prefix('=')
+            .map(|rhs| rhs.trim_start_matches(Text::is_py_space))
+            .is_some_and(|rhs| !rhs.is_empty() && !rhs.starts_with(['=', '>', ';']))
     }
 
     fn name(text: &str, unicode_tail: bool) -> Option<(&str, &str)> {

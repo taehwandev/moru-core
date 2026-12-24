@@ -148,6 +148,57 @@ class StructureDeclarationBatchTests(unittest.TestCase):
         self.collect(None)
         self.assertEqual(["structure-declaration-records"], self.calls)
 
+    def test_module_declarations_batch_both_revisions_without_changing_export_rules(self):
+        module, common = Path("src/route.MJS"), Path("src/cart.CJS")
+        self.source = {
+            module: (["export const config = 42;", "export default class Cart {}",
+                      "export const compute = x => x;", "export async function submit() {}"], False),
+            common: (["'use strict';", "module.exports = {", "  create() {", "    class Nested {}",
+                      "  }", "};", "exports.setup = function () {", "  function Hidden() {}",
+                      "};", "class CartStore {}", "exports.cart=CartStore;"], False),
+        }
+        self.baselines = {module: "export default class Cart {}\r\n",
+                          common: "module.exports = {};\nfunction Factory() {}\n"}
+        self.files = [{"suffix": path.suffix.lower(), "lines": lines}
+                      for path in self.source
+                      for lines in (self.source[path][0], self.baselines[path].splitlines())]
+        expected = self.collect(None)
+        self.assertEqual(4, self.calls.count("structure-declaration-records"))
+        owners, _ = expected
+        self.assertTrue(all(not row["default_export"] and "javascript" not in row for row in owners))
+        self.assertEqual([("Cart", "class"), ("compute", "type"), ("submit", "function")],
+                         [(row["name"], row["kind"]) for row in owners[0]["declarations"]])
+        self.assertTrue(all(row["exported"] for row in owners[0]["declarations"]))
+        self.assertTrue(purpose._owner_input_findings(owners[0]))
+        self.assertEqual([("CartStore", 10, False)], [(row["name"], row["line"], row["exported"])
+                                                    for row in owners[1]["declarations"]])
+        self.assertEqual("Factory", owners[1]["previous_declarations"][0]["name"])
+        rows = self.records()
+        self.calls.clear()
+        with patch.object(purpose, "type_declaration", side_effect=AssertionError("Python rebuilt owners")):
+            self.assertEqual(expected, self.collect({"rows": rows}))
+        self.assertEqual(["structure-declaration-batch"], self.calls)
+        rows[3] = None
+        self.calls.clear()
+        self.assertEqual(expected, self.collect({"rows": rows}))
+        self.assertEqual(["structure-declaration-batch", "structure-declaration-records",
+                          "structure-declaration-roles"], self.calls)
+
+    def test_module_single_scan_keeps_suffix_and_recovers_from_an_old_or_invalid_reply(self):
+        for suffix in (".mjs", ".cjs"):
+            path = Path("src/cart" + suffix)
+            lines = ["class First {}", "class Second {}"]
+            with patch.object(structure.NativeProbe, "request", return_value=None):
+                records = top_level_type_declarations(path, lines)
+            with patch.object(structure.NativeProbe, "request", return_value={"records": records}) as probe:
+                self.assertEqual(records, top_level_type_declarations(path, lines))
+                probe.assert_called_once()
+                self.assertEqual("structure-declaration-records", probe.call_args.args[1])
+                self.assertEqual(suffix, probe.call_args.args[2]["suffix"])
+            for reply in (None, {"records": [dict(records[0], line=True)]}):
+                with patch.object(structure.NativeProbe, "request", return_value=reply):
+                    self.assertEqual(records, top_level_type_declarations(path, lines))
+
     def test_java_and_csharp_scan_current_and_previous_declarations_together(self):
         java, cs = Path("src/Checkout.JAVA"), Path("src/Cart.CS")
         self.source = {

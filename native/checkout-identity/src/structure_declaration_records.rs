@@ -51,7 +51,7 @@ impl StructureDeclarationRecords {
         let kotlin = matches!(suffix, ".kt" | ".kts");
         let scan = match suffix {
             ".ts" | ".tsx" => StructureTsText::process(input),
-            ".js" | ".jsx" => StructureJsDeclarations::request(input),
+            ".js" | ".jsx" | ".mjs" | ".cjs" => StructureJsDeclarations::request(input),
             ".kt" | ".kts" => StructureKotlinDeclarations::scan(input),
             ".rs" => StructureRustDeclarations::scan(input),
             ".swift" | ".dart" | ".java" | ".cs" => StructureBraceDeclarations::scan(input),
@@ -204,6 +204,47 @@ impl StructureDeclarationRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_declarations_keep_raw_depth_and_decline_uncertain_sources_individually() {
+        let batch = StructureDeclarationRecords::batch(json!({
+            "mode": "declarations", "unicode": "ascii-only",
+            "rules": [["state", ["store"]]], "function_excluded": [],
+            "files": [
+                {"suffix": ".mjs", "lines": [
+                    "export const config = 42;", "export default class Cart {}",
+                    "export const compute = x => x;", "export async function submit() {}"
+                ]},
+                {"suffix": ".cjs", "lines": [
+                    "'use strict';", "module.exports = {", "  create() {",
+                    "    class Nested {}", "  }", "};", "exports.setup = function () {",
+                    "  function Hidden() {}", "};", "class CartStore {}", "exports.cart=CartStore;"
+                ]},
+                {"suffix": ".mjs", "lines": ["@decorator class Legacy {}"]},
+                {"suffix": ".cjs", "lines": ["exports[key] = handler;"]},
+                {"suffix": ".cjs", "lines": ["module.exports === value;"]},
+                {"suffix": ".cjs", "lines": ["exports.foo => value"]},
+                {"suffix": ".cjs", "lines": ["module.exports = {};", "function Factory() {}"]}
+            ]
+        }))
+        .unwrap();
+        let rows = batch["rows"].as_array().unwrap();
+        let modules = rows[0]["records"].as_array().unwrap();
+        assert_eq!(modules.len(), 3);
+        assert_eq!(modules[0]["name"], "Cart");
+        assert_eq!(modules[1]["kind"], "type");
+        assert_eq!(modules[1]["name"], "compute");
+        assert_eq!(modules[2]["name"], "submit");
+        assert!(modules.iter().all(|row| row["exported"] == true));
+        let common = rows[1]["records"].as_array().unwrap();
+        assert_eq!(common.len(), 1);
+        assert_eq!(common[0]["name"], "CartStore");
+        assert_eq!(common[0]["line"], 10);
+        assert_eq!(common[0]["role"], "state");
+        assert_eq!(common[0]["exported"], false);
+        assert!(rows[2..6].iter().all(Value::is_null));
+        assert_eq!(rows[6]["records"][0]["name"], "Factory");
+    }
 
     #[test]
     fn java_and_csharp_keep_raw_depth_visibility_and_row_fallback() {
