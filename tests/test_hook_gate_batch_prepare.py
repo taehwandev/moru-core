@@ -63,6 +63,24 @@ class ManualBatchTests(unittest.TestCase):
                                  [("investigate", "SUCCESS"), ("report", "FAIL")])
                 self.assertEqual(self.args.ignored_hook_owned_gates, 1)
 
+    def test_native_errors_cannot_drop_valid_failures_or_mask_invalid_input(self):
+        review = dict(self.review, gate="\x1creview hook\x1d")
+        failure = dict(self.report, gate="\x1ereport", status="\x1cFAIL\x1f")
+        for kind in ("value", "json"):
+            reply = {"ok": False, "error_kind": kind, "error": "stale"}
+            with self.subTest(kind=kind):
+                result = self._invoke([[review, failure]], reply)
+                self.assertEqual([("report", "FAIL")], [(row["gate"], row["status"])
+                                                       for row in result["gate_evidence"]])
+                self.assertEqual(self.args.ignored_hook_owned_gates, 1)
+                result = self._invoke([dict(review, status="bad")], reply, 1)
+                self.assertIn("invalid status", str(result["details"]))
+                self.args.gate_record = ["["]
+                with patch.object(hooks.NativeProbe, "request", return_value=reply) as request:
+                    with self.assertRaises(json.JSONDecodeError):
+                        hooks._gate_records_from_args(self.args)
+                request.assert_called_once()
+
     def test_ignored_records_require_preflight_and_do_not_count_as_empty_input(self):
         reply = {"kept": [], "ignored_hook_owned_gates": 1}
         ignored = self._invoke([self.review], reply)

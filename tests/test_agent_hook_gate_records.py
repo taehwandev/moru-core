@@ -590,8 +590,7 @@ class HookGateRecordsNativeCallersTest(unittest.TestCase):
             self.assertEqual("prepare_batch", probe.call_args.args[2]["kind"])
 
         with patch.object(NativeProbe, "request", return_value={"ok": False, "error_kind": "value", "error": "bad json"}):
-            with self.assertRaisesRegex(ValueError, "bad json"):
-                _native_prepare_gate_records_batch(["{}"])
+            self.assertEqual({}, _native_prepare_gate_records_batch(["{}"]))
 
         with patch.object(NativeProbe, "request", return_value={"kept": [native_record], "ignored_hook_owned_gates": 1}) as probe:
             self.assertEqual(([native_record], 1), _filter_hook_owned_records([native_record, {"gate": "review hook"}]))

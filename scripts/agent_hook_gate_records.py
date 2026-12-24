@@ -521,12 +521,9 @@ def _native_prepare_gate_records_batch(raw_items: list[str]) -> dict:
     reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
         "kind": "prepare_batch", "raw_records": raw_items,
     })
-    if not isinstance(reply, dict):
-        return {}
-    if (set(reply) == {"ok", "error_kind", "error"} and reply["ok"] is False
-            and reply["error_kind"] in ("json", "value") and isinstance(reply["error"], str)):
-        raise ValueError(reply["error"])
-    return reply
+    # Older native parsers can reject valid Python whitespace and other
+    # supported input. The local parse of the originals owns diagnostics.
+    return reply if isinstance(reply, dict) and set(reply) == {"kept", "ignored_hook_owned_gates"} else {}
 
 
 def _parse_gate_records(raw: str) -> list[dict[str, Any]]:

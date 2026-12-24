@@ -1,9 +1,10 @@
 //! Owner: hook gate-record parsing, normalization, hook-owned filtering, and progress/summary decisions.
-//! Allowed imports: serde_json and std collections.
+//! Allowed imports: serde_json, std collections and Python whitespace helpers.
 //! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
 //! Callers/tests: agent_hook_gate_records; test_agent_hook_gate_records.
 //! Verification: focused Python adapter/parity tests and rustfmt --check.
 
+use crate::text::Text;
 use serde_json::{json, Map, Value};
 
 const IGNORED_HOOK_OWNED: &str = "review hook record ignored: the review hook records its own gate; no separate record is needed";
@@ -134,10 +135,7 @@ impl HookGateRecords {
 
 fn hook_owned(record: &Value) -> Option<bool> {
     let gate = record.as_object()?.get("gate").and_then(Value::as_str);
-    Some(gate.is_some_and(|s| {
-        s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-            == "review hook"
-    }))
+    Some(gate.is_some_and(|s| Text::py_strip(s) == "review hook"))
 }
 
 fn filtered_batch(kept: Vec<Value>, ignored: usize) -> Value {
@@ -153,7 +151,7 @@ fn normalize_gate_record(payload: &Value) -> Result<Value, String> {
     let gate = first_truthy(obj.get("gate"), obj.get("gate_name"))
         .map(py_str)
         .unwrap_or_default()
-        .trim()
+        .trim_matches(Text::is_py_space)
         .to_string();
     if gate.is_empty() {
         return Err("gate record JSON requires gate".to_string());
@@ -171,7 +169,7 @@ fn normalize_gate_record(payload: &Value) -> Result<Value, String> {
         .get("status")
         .map(py_str)
         .unwrap_or_else(|| "SUCCESS".to_string());
-    let trimmed = raw.trim();
+    let trimmed = Text::py_strip(&raw);
     let status = if matches!(
         trimmed.to_ascii_lowercase().as_str(),
         "pass" | "passed" | "ok"
@@ -311,6 +309,24 @@ fn py_str(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepare_uses_python_whitespace_for_status_gate_and_reuse() {
+        let rows = json!([
+            {"gate":"\u{1c}report\u{1d}", "status":"\u{1e}FAIL\u{1f}"},
+            {"gate":"\u{1c}review hook\u{1f}", "reuse_from":"other"}
+        ]);
+        let request = json!({"kind":"prepare_batch", "raw_records":[rows.to_string()]});
+        let result = HookGateRecords::probe(&request).unwrap();
+        assert_eq!(result["ignored_hook_owned_gates"], json!(1));
+        assert_eq!(
+            result["kept"],
+            json!([{"gate":"report","status":"FAIL","source":"manual","evidence":"","fields":{}}])
+        );
+        for status in ["\u{1c}", "FA\u{1d}IL", "unknown"] {
+            assert!(normalize_gate_record(&json!({"gate":"report","status":status})).is_err());
+        }
+    }
 
     #[test]
     fn prepare_matches_parse_then_filter_and_validates_even_ignored_records() {
