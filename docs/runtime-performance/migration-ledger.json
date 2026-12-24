@@ -1134,6 +1134,7 @@
     "scripts/agent_hq_archive.py",
     "scripts/agent_inbox_proof.py",
     "scripts/agent_land_commit.py",
+    "scripts/agent_lead_worktree.py",
     "scripts/agent_leader_quota.py",
     "scripts/agent_owner_wait.py",
     "scripts/agent_published_checkout.py",

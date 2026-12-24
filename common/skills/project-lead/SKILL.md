@@ -117,6 +117,8 @@ Choose the right target for each unit of work. Pass every brief on stdin with
     route, which needs no tests. Always pass `--target <TARGET_REPO>` naming the repo whose items it removes.
     For worktrees whose uncommitted drafts the owner approved discarding, add one `--approved-discard
     <PATH_OR_WORKTREE>` each. Worktrees in use and branches with unmerged commits are still kept.
+  - Clean up one idle worktree yourself, without a sub run: `$CLI retire-worktree --target <TARGET_REPO> --worktree <NAME_OR_PATH>`
+    removes it and its merged branch. Add `--discard` only for the exact worktree the owner approved discarding; a branch with unmerged commits stays.
   - A run whose finish names an exhaustive manifest resolves each listed item with the command that failure
     prints (items outside the request are marked `--remaining preserved --reason "..."`).
   - Pass `--target <TARGET_REPO>` for work in a registered member repository, including research.

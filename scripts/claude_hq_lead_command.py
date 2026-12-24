@@ -12,7 +12,7 @@ classification, project registry reader, leader identity reader, worktree
 repository identity. Forbidden imports: HQ writers, Git
 operations and runtime execution.
 Callers/tests: claude_pretool_gate, tests/test_claude_pretool_target_protection.py,
-tests/test_claude_pretool_worktree_hq.py.
+tests/test_claude_pretool_worktree_hq.py, tests/test_agent_lead_worktree.py.
 Verification: python3 -m unittest tests.test_claude_pretool_target_protection tests.test_claude_pretool_worktree_hq.
 """
 
@@ -112,6 +112,40 @@ def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
     return None
 
 
+def _names_task_worktree(args: list[str]) -> bool:
+    """Exactly one task worktree directly under one absolute target; the CLI proves merge state, idleness and links."""
+    if not allowlisted_cli_args(args, flags=frozenset({"--discard"}), valued=frozenset({"--target", "--worktree"}),
+                                choices={}):
+        return False
+    named: dict[str, list[str]] = {"--target": [], "--worktree": []}
+    for index, arg in enumerate(args):
+        option, equals, value = arg.partition("=")
+        if option in named:
+            named[option].append(value if equals else args[index + 1])
+    if any(len(values) != 1 for values in named.values()):
+        return False
+    target, worktree = named["--target"][0], named["--worktree"][0]
+    if not Path(target).is_absolute() or ".." in Path(target).parts:
+        return False
+    name = worktree.removeprefix(f"{target.rstrip('/')}/.moru/worktrees/")
+    return re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name) is not None
+
+
+def unproven_worktree_retirement(tokens: list[str]) -> str:
+    """Why a `retire-worktree` call that `hq_lead_effect` did not prove is refused; "" for every other command."""
+    for index, token in enumerate(tokens[1:]):
+        if Path(token).name != "agent_sub_run.py" or not _is_hq_lead_cli(tokens[index:index + 2]):
+            continue
+        rest = tokens[index + 2:]
+        rest = rest[2:] if rest[:1] == ["--project"] else rest[1:] if rest[:1] and rest[0].startswith("--project=") else rest
+        if rest[:1] == ["retire-worktree"] and rest[1:] not in (["--help"], ["-h"]):
+            return ("`retire-worktree` runs only as one literal command of the project's running HQ leader: "
+                    "`python3 <moru-core>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> retire-worktree "
+                    "--target <TARGET_REPO> --worktree <NAME_OR_PATH> [--discard]`, naming one worktree directly "
+                    "under `<TARGET_REPO>/.moru/worktrees/`. Any other session asks its leader.")
+    return ""
+
+
 def _effect(action: str, args: list[str]) -> str | None:
     flags: set[str] = set()
     choices: dict[str, frozenset[str]] = {}
@@ -156,6 +190,8 @@ def _effect(action: str, args: list[str]) -> str | None:
                 and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}", args[1])):
             return HQ_LEAD_CONTROL
         return None
+    elif action == "retire-worktree":
+        return HQ_LEAD_CONTROL if _names_task_worktree(args) else None
     elif action == "inbox-done":
         # The legacy command can retire worktrees. Only an explicit
         # record-only invocation can be admitted as a receipt write.

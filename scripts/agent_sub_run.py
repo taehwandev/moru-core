@@ -1917,6 +1917,18 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
                        help="owner-approved per-request exception allowing raw agent CLIs inside this sub run")
 
 
+def _add_retire_parsers(sub) -> None:
+    retire = sub.add_parser("retire", help="remove a finished sub run's worktree and branch when nothing is lost")
+    retire.add_argument("--run-id", "--run", required=True)
+    retire.add_argument("--replacement-commit", help="full published SHA for an explicitly identified legacy replacement")
+    direct = sub.add_parser("retire-worktree",
+                            help="leader only: remove one idle, merged or owner-discarded task worktree")
+    direct.add_argument("--target", required=True, help="absolute primary checkout that owns the worktree")
+    direct.add_argument("--worktree", required=True, help="its name or path directly under <target>/.moru/worktrees")
+    direct.add_argument("--discard", action="store_true",
+                        help="the owner approved discarding this worktree's uncommitted files (unmerged commits stay)")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     from agent_context_budget import parse_usage_budget
 
@@ -1971,9 +1983,7 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="for a git_write-approved request: commit onto the default branch (never pushes)")
     land.add_argument("--message", help="with --commit: message for changes the sub run left uncommitted")
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
-    retire = sub.add_parser("retire", help="remove a finished sub run's worktree and branch when nothing is lost")
-    retire.add_argument("--run-id", "--run", required=True)
-    retire.add_argument("--replacement-commit", help="full published SHA for an explicitly identified legacy replacement")
+    _add_retire_parsers(sub)
     hand = sub.add_parser("hand", help="send a part of a request to another open session; it reports back")
     hand.add_argument("--for", dest="inbox_id", required=True)
     hand.add_argument("--session", required=True)
@@ -2159,6 +2169,9 @@ def main(argv: list[str] | None = None) -> int:
             result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
             if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):
                 result.update(kept=kept, keepReason=kept)
+        elif args.action == "retire-worktree":
+            from agent_lead_worktree import retire_worktree
+            result = retire_worktree(project, args.target, args.worktree, discard=args.discard)
         elif args.action == "stop":
             result = (stop_shell_run(project, args.run_id, args.shell_run) if args.shell_run is not None
                       else stop_run(project, args.run_id))

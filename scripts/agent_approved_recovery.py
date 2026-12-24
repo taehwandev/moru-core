@@ -7,7 +7,7 @@ the owner named with `--approved-discard`, whatever they hold uncommitted.
 Allowed imports: stdlib, checkout readers and agent_cleanup_path's Git reader.
 Forbidden imports: claude_pretool_gate, mutation and lifecycle writers.
 Callers/tests: claude_pretool_gate (_cleanup_verdict, _removal_verdict),
-agent_sub_run and agent_sub_run_preflight (approved_worktrees);
+agent_sub_run and agent_sub_run_preflight (approved_worktrees), agent_lead_worktree;
 tests/test_agent_approved_recovery.py.
 Verification: that test module.
 

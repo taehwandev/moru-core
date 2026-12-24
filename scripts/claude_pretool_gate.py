@@ -77,7 +77,7 @@ try:  # The gate must never fail to load; the import is only used for a message.
         protected_checkout_verdict,
     )
     from claude_command_effect import INTERPRETER_REASON, command_effect, unknown_recovery
-    from claude_hq_lead_command import HQ_RECEIPT_KINDS, hq_lead_effect
+    from claude_hq_lead_command import HQ_RECEIPT_KINDS, hq_lead_effect, unproven_worktree_retirement
     from claude_scratch_checkout import scratch_command, scratch_script_command, throwaway_checkout
     from agent_checkout_discard import discard_denial
     from claude_pretool_checkout_removal import (
@@ -3401,6 +3401,9 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
 def _removal_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
     """Refuse a removal that loses work unless the owner approved that exact worktree."""
     tokens = scope.tokens
+    if not _BROKEN_INSTALL and scope.bash_kind not in HQ_RECEIPT_KINDS and (
+            reason := unproven_worktree_retirement(tokens)):
+        return deny(reason, code="lead_worktree_retirement")
     removal = checkout_removal_denial(tokens, scope.effective_cwd, run_cwd=cwd, session={
         "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")})
     if not _BROKEN_INSTALL and (("worktree" in tokens and "remove" in tokens)
