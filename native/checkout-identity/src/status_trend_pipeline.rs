@@ -14,7 +14,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn database_rows(dataset: &str, path: &Path, ids: HashSet<&str>) -> Option<Vec<Value>> {
+fn database_rows(
+    path: &Path,
+    ids: HashSet<&str>,
+    read: impl FnOnce(&str, &HashSet<&str>) -> Option<Vec<Value>>,
+) -> Option<Vec<Value>> {
     if ids.is_empty() {
         return Some(Vec::new());
     }
@@ -31,7 +35,7 @@ fn database_rows(dataset: &str, path: &Path, ids: HashSet<&str>) -> Option<Vec<V
         }
         Err(_) => return None,
     }
-    TrendSqlite::rows(dataset, path.to_str()?, &ids)
+    read(path.to_str()?, &ids)
 }
 
 fn keyed_row(row: Value, width: usize) -> Option<(String, Vec<Value>)> {
@@ -88,6 +92,25 @@ fn spill_events(rows: Vec<Value>) -> Option<HashMap<String, Vec<Value>>> {
     Some(events)
 }
 
+fn monthly_sessions<'a>(runs: &'a [Value], month: &str) -> Option<HashSet<&'a str>> {
+    if month.is_empty() {
+        return None;
+    }
+    // Normalization derives the same Spill ID for every run in a session.
+    // Keep all events for those IDs, even across a month boundary, and all
+    // run starts so the first run next month still limits the last window.
+    let mut selected = HashSet::new();
+    for run in runs {
+        if run["started_at"].as_str()?.starts_with(month) {
+            let id = run["spill_run_id"].as_str()?;
+            if !id.is_empty() {
+                selected.insert(id);
+            }
+        }
+    }
+    Some(selected)
+}
+
 pub(crate) fn report(
     projects: &[PathBuf],
     spill: &Path,
@@ -110,8 +133,12 @@ pub(crate) fn report(
             .filter(|id| !id.is_empty())
             .collect::<HashSet<_>>()
     };
-    let threads = codex_threads(database_rows("codex", codex, ids("session_id"))?)?;
-    let events = spill_events(database_rows("spill", spill, ids("spill_run_id"))?)?;
+    let threads = codex_threads(database_rows(codex, ids("session_id"), |path, ids| {
+        TrendSqlite::rows("codex", path, ids)
+    })?)?;
+    let events = spill_events(database_rows(spill, ids("spill_run_id"), |path, ids| {
+        TrendSqlite::spill_rows(path, ids, monthly_sessions(&runs, month).as_ref())
+    })?)?;
     let rows = TrendBinding::rows(&runs, month, &threads, true, |id| {
         Some(events.get(id).map(Vec::as_slice).unwrap_or_default())
     })?;
@@ -123,6 +150,23 @@ pub(crate) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_selects_sessions_by_any_run_start() {
+        let runs = [
+            json!({"started_at":"2026-09-01", "spill_run_id":"old"}),
+            json!({"started_at":"2026-09-30", "spill_run_id":"cross"}),
+            json!({"started_at":"2026-10-31", "spill_run_id":"cross"}),
+            json!({"started_at":"2026-10-31", "spill_run_id":""}),
+            json!({"started_at":"2026-11-01", "spill_run_id":"cross"}),
+        ];
+        assert_eq!(monthly_sessions(&runs, ""), None);
+        assert_eq!(monthly_sessions(&runs, "2026-08"), Some(HashSet::new()));
+        assert_eq!(
+            monthly_sessions(&runs, "2026-10"),
+            Some(HashSet::from(["cross"]))
+        );
+    }
 
     #[test]
     fn normalizes_fields_and_preserves_simultaneous_event_order() {

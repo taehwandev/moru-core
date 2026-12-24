@@ -25,12 +25,19 @@ impl TrendSqlite {
     }
 
     pub(super) fn rows(dataset: &str, path: &str, wanted: &HashSet<&str>) -> Option<Vec<Value>> {
-        let query = match dataset {
-            "codex" => codex::read,
-            "spill" => Self::spill,
-            _ => return None,
-        };
-        query(&Self::open(path)?, wanted)
+        match dataset {
+            "codex" => codex::read(&Self::open(path)?, wanted),
+            "spill" => Self::spill_rows(path, wanted, None),
+            _ => None,
+        }
+    }
+
+    pub(super) fn spill_rows(
+        path: &str,
+        wanted: &HashSet<&str>,
+        selected: Option<&HashSet<&str>>,
+    ) -> Option<Vec<Value>> {
+        Self::spill(&Self::open(path)?, wanted, selected)
     }
 
     fn open(raw: &str) -> Option<Connection> {
@@ -59,7 +66,11 @@ impl TrendSqlite {
         Some(connection)
     }
 
-    fn spill(connection: &Connection, wanted: &HashSet<&str>) -> Option<Vec<Value>> {
+    fn spill(
+        connection: &Connection,
+        wanted: &HashSet<&str>,
+        selected: Option<&HashSet<&str>>,
+    ) -> Option<Vec<Value>> {
         // Keep exactly the reference query and row order. Equal event timestamps
         // are stable-sorted by the caller, so scan order affects the final model.
         let mut statement = match connection.prepare(
@@ -95,6 +106,11 @@ impl TrendSqlite {
                 return None;
             }
             let stamp = stamp::utc(stamp)?;
+            // The report month only limits projection. The reference still
+            // decodes and converts events for every known session.
+            if selected.is_some_and(|ids| !ids.contains(id)) {
+                continue;
+            }
             push_row(
                 &mut rows,
                 &mut budget,
@@ -145,6 +161,51 @@ fn push_row(rows: &mut Vec<Value>, budget: &mut ProjectionBudget, row: Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_projection_limits_output_without_skipping_validation() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE token_usage_events(run_id, created_at, model,
+             accounting_uncached_input_tokens, accounting_cache_creation_input_tokens,
+             accounting_cache_read_input_tokens, output_tokens, total_tokens,
+             accounting_reasoning_output_tokens);
+             INSERT INTO token_usage_events VALUES
+             ('cross','2026-11-01','first',1,0,0,0,1,0),
+             ('cross','2026-11-01','last',2,0,0,0,2,0);",
+        )
+        .unwrap();
+        let large = "x".repeat(MAX_ROW_BYTES / 2);
+        for _ in 0..2 {
+            db.execute(
+                "INSERT INTO token_usage_events VALUES ('old','2026-09-30',?1,1,0,0,0,1,0)",
+                [&large],
+            )
+            .unwrap();
+        }
+        let all = HashSet::from(["old", "cross"]);
+        let cross = HashSet::from(["cross"]);
+        assert!(TrendSqlite::spill(&db, &all, None).is_none());
+        assert!(TrendSqlite::spill(&db, &all, Some(&all)).is_none());
+        let rows = TrendSqlite::spill(&db, &all, Some(&cross)).unwrap();
+        assert_eq!(rows, TrendSqlite::spill(&db, &cross, None).unwrap());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][2], "first");
+        assert_eq!(rows[1][2], "last");
+        let empty = HashSet::new();
+        assert!(TrendSqlite::spill(&db, &all, Some(&empty))
+            .unwrap()
+            .is_empty());
+        for change in [
+            "UPDATE token_usage_events SET total_tokens='invalid' WHERE run_id='old'",
+            "UPDATE token_usage_events SET total_tokens=1, created_at='bad' WHERE run_id='old'",
+            "UPDATE token_usage_events SET created_at='2026-09-30', model=CAST(x'ff' AS TEXT) WHERE run_id='old'",
+        ] {
+            db.execute(change, []).unwrap();
+            assert!(TrendSqlite::spill(&db, &all, Some(&cross)).is_none());
+            assert!(TrendSqlite::spill(&db, &all, Some(&empty)).is_none());
+        }
+    }
 
     #[test]
     fn unknown_dataset_and_unsafe_paths_decline_for_both_entrypoints() {

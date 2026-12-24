@@ -150,6 +150,33 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
             "raw_tokens": 3, "reasoning_tokens": 1,
         }, _trend_window_reference(events, "10", "12"))
 
+    def test_monthly_session_projection_preserves_next_month_events_and_window_end(self):
+        from agent_observability import _bind_run_metrics_reference
+
+        runs = [
+            {"runtime": "claude", "session_id": key, "spill_run_id": key, "started_at": stamp,
+             "stamped_model": "", "stamped_effort": ""}
+            for key, stamp in (("old", "2026-09-01"), ("cross", "2026-09-30"),
+                               ("cross", "2026-10-31"), ("cross", "2026-11-02"))
+        ]
+        events = {
+            "old": [("2026-10-15", "other", 3.0, 30, 3)],
+            "cross": [
+                ("2026-10-01", "previous", 3.0, 30, 3),
+                ("2026-11-01", "first", 1.0, 10, 1),
+                ("2026-11-01", "last", 2.0, 20, 2),
+                ("2026-11-02", "next", 9.0, 90, 9),
+            ],
+        }
+        with patch.object(NativeProbe, "available", return_value=False):
+            full = _bind_run_metrics_reference(runs, events, {}, month="2026-10")
+            projected = _bind_run_metrics_reference(runs, {"cross": events["cross"]}, {}, month="2026-10")
+            self.assertEqual(full, projected)
+            self.assertEqual([], _bind_run_metrics_reference(runs, events, {}, month="2026-08"))
+        self.assertEqual([("cross", "last", 2, 30)], [
+            (row["session_id"], row["model"], row["turns"], row["raw_tokens"]) for row in projected
+        ])
+
     def test_route_candidates_ignore_non_strings_in_priority_order(self):
         from agent_observability import _extract_route_name
 
