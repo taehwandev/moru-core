@@ -126,6 +126,34 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
                 else:
                     self.assertEqual('checkout changed during inspection', row['kept'])
 
+    def test_owner_must_stay_settled_and_identical_through_retirement_logging(self):
+        for change in ('resume', 'new owner', 'marker lost', 'legacy claimed'):
+            with self.subTest(change=change):
+                repo, work = self._tracked_state_checkout()
+                registry = repo / '.moru/run-registry.json'
+                marker = aux._marker(work)
+                if change == 'legacy claimed':
+                    marker.unlink()
+                log = aux.record_removal_attempt
+
+                def record(*args):
+                    log(*args)
+                    if change == 'resume':
+                        registry.write_text(json.dumps({'runs': [{'run_id': 'done', 'state': 'running'}]}))
+                    elif change == 'marker lost':
+                        marker.unlink()
+                    else:
+                        registry.write_text(json.dumps({'runs': [{'run_id': 'new', 'state': 'completed'}]}))
+                        record_owner(work, repo, 'new')
+
+                with patch.object(aux, '_cwd_paths', return_value=[]), \
+                        patch.object(aux, 'record_removal_attempt', side_effect=record) as attempt:
+                    row = reclaim(repo, only='base', minimum_age=0)[0]
+                attempt.assert_called_once()
+                self.assertFalse(row['removed'])
+                self.assertEqual('owning run changed during inspection', row['kept'])
+                self.assertTrue(work.is_dir())
+
     def test_archived_owner_requires_one_proven_sibling_and_settled_run(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(aux, '_marker') as marker:
             root = Path(temp).resolve() / '.moru'
@@ -143,29 +171,29 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
             proof = {'source': owner.name, 'tip': 'a' * 40}
             provenance.write_text(json.dumps({**proof, 'source': 'other'}))
             with self.assertRaises(ValueError):
-                aux._owner_finished(work)
+                aux._settled_owner(work)
             provenance.write_text(json.dumps(proof))
-            self.assertTrue(aux._owner_finished(work))
+            self.assertEqual((str(owner), 'id'), aux._settled_owner(work))
             for runs in [[done, done], [{**done, 'run_id': 'other'}], [{**done, 'state': 'running'}]]:
                 registry.write_text(json.dumps({'runs': runs}))
-                self.assertFalse(aux._owner_finished(work))
+                self.assertFalse(aux._settled_owner(work))
             registry.write_text(json.dumps({'runs': [done]}))
             record_owner(work, root / owner.name, 'id')
             with self.assertRaises(ValueError):
-                aux._owner_finished(work)
+                aux._settled_owner(work)
             record_owner(work, owner, 'id')
             other = archive.with_name('owner-ijklmnop')
             other.mkdir()
             (other / aux.PROVENANCE).write_text(json.dumps(proof))
             with self.assertRaises(ValueError):
-                aux._owner_finished(work)
+                aux._settled_owner(work)
             (other / aux.PROVENANCE).write_text(json.dumps({**proof, 'source': 'other'}))
             registry.symlink_to(registry.rename(archive / 'saved'))
             with self.assertRaises(ValueError):
-                aux._owner_finished(work)
+                aux._settled_owner(work)
             (owner / '.moru').mkdir(parents=True)
             (owner / '.moru/run-registry.json').write_text(json.dumps({'runs': [{**done, 'state': 'running'}]}))
-            self.assertFalse(aux._owner_finished(work))
+            self.assertFalse(aux._settled_owner(work))
 
     def test_only_never_reclaims_another_checkout_or_retires_archives(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -174,7 +202,7 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
             base.mkdir(parents=True)
             listing = ''.join(f'worktree {base.with_name(name)}\0HEAD {"a"*40}\0detached\0\0'
                               for name in ('base', 'base-2'))
-            with patch.object(aux, '_git', return_value=listing), patch.object(aux, '_reason', return_value=''):
+            with patch.object(aux, '_git', return_value=listing), patch.object(aux, '_inspect', return_value=('', None)):
                 self.assertEqual([str(base)], [r['path'] for r in reclaim(repo, only='base', dry_run=True)])
                 self.assertEqual([], reclaim(repo, only='missing'))
             with patch.object(sys, 'argv', [aux.__file__, str(repo), '--only', 'missing']), \
@@ -201,7 +229,7 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
                     patch.object(aux, 'checkout_removal_hazard', return_value=None), \
                     patch.object(aux, 'default_integration_ref', return_value='main'), \
                     patch.object(aux, 'integration_evidence', return_value='merged'), \
-                    patch.object(aux, '_owner_finished', return_value=None), \
+                    patch.object(aux, '_settled_owner', return_value=None), \
                     patch.object(aux, '_cwd_paths', return_value=[]), \
                     patch.object(aux, '_PREVIEW_THRESHOLD', 1), patch.object(aux.os, 'walk', walk), \
                     patch.object(aux.time, 'time', return_value=101), patch.object(aux.NativeProbe, 'request') as probe:

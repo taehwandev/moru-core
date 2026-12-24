@@ -73,7 +73,8 @@ def _archived_registry(work, project):
     return matches[0]
 
 
-def _owner_finished(work):
+def _settled_owner(work):
+    """Return a settled (project, run) binding, None for legacy, or False to retain."""
     marker = _marker(work)
     try:
         marker.lstat()
@@ -100,7 +101,7 @@ def _owner_finished(work):
     if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
         return False
     matches = [run['state'] for run in runs if run['run_id'] == run_id]
-    return matches in (['completed'], ['cancelled'])
+    return (path, run_id) if matches in (['completed'], ['cancelled']) else False
 
 
 def _walk_error(exc):
@@ -142,23 +143,21 @@ def _cwd_paths():
     return [Path(line[1:]).resolve() for line in result.stdout.splitlines() if line.startswith('n/')]
 
 
-def _reason(work, tip, minimum_age, *, dry_run=False):
+def _inspect(work, tip, minimum_age, *, dry_run=False):
     if _git(work, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
-        return 'dirty or ignored files'
+        return 'dirty or ignored files', None
     if checkout_removal_hazard(work):
-        return 'unsettled run or retained delivery'
+        return 'unsettled run or retained delivery', None
     if not integration_evidence(work, tip, default_integration_ref(work)):
-        return 'HEAD is not merged into the default integration branch'
-    owner_finished = _owner_finished(work)
-    if owner_finished is False:
-        return 'owning run is unsettled'
-    if owner_finished is None and _recent(work, time.time() - minimum_age, dry_run=dry_run):
-        return 'recent modification'
+        return 'HEAD is not merged into the default integration branch', None
+    owner = _settled_owner(work)
+    if owner is False:
+        return 'owning run is unsettled', None
+    if owner is None and _recent(work, time.time() - minimum_age, dry_run=dry_run):
+        return 'recent modification', None
     if any(path == work or path.is_relative_to(work) for path in _cwd_paths()):
-        return 'process cwd in use'
-    if not dry_run and _owner_finished(work) is not owner_finished:
-        return 'owning run changed during inspection'
-    return ''
+        return 'process cwd in use', None
+    return '', owner
 
 
 def _checkout_identity(work):
@@ -169,7 +168,7 @@ def _checkout_identity(work):
     return (directory.st_dev, directory.st_ino, link.st_dev, link.st_ino, link.st_ctime_ns)
 
 
-def _removal_guard(project, work, block, identity):
+def _removal_guard(project, work, block, identity, owner):
     # Both the process scan and the attempt log can race a checkout switch.
     # Require the same detached registration, including its exact HEAD and
     # absence of lock/prune flags, before trusting the original merge proof.
@@ -177,6 +176,10 @@ def _removal_guard(project, work, block, identity):
     entries = [entry for entry in current.split('\0\0') if entry.startswith(f'worktree {work}\0')]
     if entries != [block] or _checkout_identity(work) != identity:
         return 'checkout changed during inspection'
+    # Neither the owner marker in Git metadata nor its external run registry
+    # appears in status. A different settled owner is a new checkout claim.
+    if _settled_owner(work) != owner:
+        return 'owning run changed during inspection'
     # Git would discard ignored data even without --force.
     if _git(work, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
         return 'dirty or ignored files'
@@ -208,10 +211,10 @@ def reclaim(project, minimum_age=7200, *, dry_run=False, only=None):
                 reason = 'unverified detached registration'
             else:
                 identity = None if dry_run else _checkout_identity(work)
-                reason = _reason(work, fields[1][5:], minimum_age, dry_run=dry_run)
+                reason, owner = _inspect(work, fields[1][5:], minimum_age, dry_run=dry_run)
             if not reason and not dry_run:
                 record_removal_attempt(project, work, "unused integrated detached checkout", _git)
-                reason = _removal_guard(project, work, block, identity)
+                reason = _removal_guard(project, work, block, identity, owner)
             if not reason and not dry_run:
                 _git(project, 'worktree', 'remove', str(work))
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
