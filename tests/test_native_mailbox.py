@@ -163,6 +163,59 @@ class NativeMailboxTests(unittest.TestCase):
         self.assertFalse((self.store.root / "inbox/claude" / (packet["message_id"] + ".json")).exists())
         self.assertTrue((self.store.root / "acked/claude" / (packet["message_id"] + ".json")).is_file())
 
+    def _assert_reference_delivery(self, store, payload, runtime):
+        options = {"runtime": runtime, "payload": payload}
+        for action in ("deliver", "ack"):
+            done = self.run_hook(action=action, PATH=str(self.bin), **options)
+            self.assertEqual((0, b"", b""), result(done))
+        packet = store.enqueue(sender="hq", recipient=runtime, kind="result",
+                               body="Path-bound reference", ttl_seconds=3600)
+        self.assertIn(packet["message_id"].encode(), self.fallback(**options).stdout)
+        receipt = store.root / "acked" / runtime / (packet["message_id"] + ".json")
+        self.assertFalse(receipt.exists())
+        self.fallback(action="ack", **options)
+        self.assertTrue(receipt.is_file())
+
+    def test_payload_case_selects_both_guidance_and_reference_receipts(self):
+        alias = self.project.with_name(self.project.name.swapcase())
+        if not alias.is_dir() or not alias.samefile(self.project):
+            self.skipTest("filesystem is case sensitive")
+        store = reference(self.base, alias)
+        self.assertNotEqual(self.store.root, store.root)
+        payload = {"cwd": str(alias), "session_id": "synthetic-mailbox"}
+        # Only the original spelling was warmed in setUp.
+        self.assertIn(b"Current shared continuation guidance", self.fallback(payload=payload).stdout)
+        # Opening the new reference store for the first time creates its lock.
+        self.assertEqual((0, b"", b""), result(self.parity(payload=payload)))
+        self._assert_reference_delivery(store, payload, "claude")
+        self.assertEqual(0, self.store.status("claude")["acked"])
+
+    def test_relative_symlink_is_resolved_before_parent_for_delivery_and_ack(self):
+        (self.project / "child").mkdir()
+        link = self.base / "alias"
+        link.symlink_to(Path(self.project.name) / "child", target_is_directory=True)
+        payload = {"cwd": str(link / ".."), "session_id": "synthetic-mailbox"}
+        self._assert_reference_delivery(self.store, payload, "codex")
+
+    def test_uncertain_directory_and_repository_marker_replay_original_payload(self):
+        python = self.bin / "python3"
+        python.write_text("#!/bin/sh\nexec /bin/cat\n")
+        python.chmod(0o755)
+        child = self.project / "child"
+        child.mkdir()
+        (child / ".git").symlink_to(".git")
+        loop = self.project / "loop"
+        loop.symlink_to("loop")
+        before = snapshot(self.base, self.project)
+        for cwd in (child, loop, self.project / "missing", self.project / "AGENTS.md" / ".."):
+            payload = {"cwd": str(cwd), "session_id": "synthetic-mailbox"}
+            raw = json.dumps(payload, ensure_ascii=False).encode() + b"\r\n"
+            for action in ("deliver", "ack"):
+                with self.subTest(cwd=cwd, action=action):
+                    done = self.run_hook(action=action, payload=raw, PATH=str(self.bin))
+                    self.assertEqual((0, raw, b""), result(done))
+        self.assertEqual(before, snapshot(self.base, self.project))
+
     def test_run_inbox_requires_delivery_even_with_no_outstanding_leases(self):
         from native_mailbox_support import enqueue_run_message
         packet = enqueue_run_message(self.project, "claude")

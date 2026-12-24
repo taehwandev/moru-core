@@ -1,5 +1,5 @@
 //! Quiet callbacks only. Delivery, acknowledgements and authority remain Python-owned.
-use crate::{callback_replay::CallbackReplay, mailbox_state::Mailboxes};
+use crate::{callback_replay::CallbackReplay, discovery_fs::DiscoveryFs, mailbox_state::Mailboxes};
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -73,14 +73,19 @@ impl MailboxProcess {
             return None;
         }
         let cwd = Path::new(payload.get("cwd")?.as_str()?);
-        if !cwd.is_absolute() {
+        if !cwd.is_absolute() || !cwd.is_dir() {
             return None;
         }
-        let cwd = cwd.canonicalize().ok()?;
+        // Python hashes the resolved spelling for reference messages and
+        // guidance receipts. Darwin realpath can change that spelling.
+        let cwd = DiscoveryFs::resolve(cwd)?;
         if !cwd.is_dir() {
             return None;
         }
-        let project = cwd.ancestors().find(|p| p.join(".git").exists())?;
+        let mut project = cwd.as_path();
+        while !project.join(".git").try_exists().ok()? {
+            project = project.parent()?;
+        }
         let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
         Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let mailboxes = Mailboxes::quiet(project, runtime)?;

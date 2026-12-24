@@ -49,6 +49,36 @@ class SessionDeliveryTests(unittest.TestCase):
     def ids(self, packets):
         return [packet["message_id"] for packet in packets]
 
+    def _assert_reference_delivery(self, store, cwd):
+        payload = {"cwd": str(cwd), "session_id": "path-check"}
+        packet = store.enqueue(sender="codex", recipient="claude", kind="task",
+                               body="Path-bound reference", ttl_seconds=3600)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, hook.deliver(payload, "claude"))
+        self.assertIn(packet["message_id"], output.getvalue())
+        self.assertEqual(0, store.status("claude")["acked"])
+        self.assertEqual(0, hook.acknowledge(payload, "claude"))
+        self.assertEqual(1, store.status("claude")["acked"])
+        self.assertEqual(0, store.status("claude")["pending"])
+
+    def test_reference_delivery_resolves_relative_link_before_parent(self):
+        (self.project / "child").mkdir()
+        link = self.root / "alias"
+        link.symlink_to("project/child", target_is_directory=True)
+        self._assert_reference_delivery(self.store, link / "..")
+
+    def test_reference_delivery_preserves_payload_directory_casing(self):
+        alias = self.project.with_name(self.project.name.upper())
+        if not alias.is_dir() or not alias.samefile(self.project):
+            self.skipTest("filesystem is case sensitive")
+        (self.project / ".git/objects").mkdir()
+        (self.project / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        store = ReferenceMailboxStore(alias)
+        original = ReferenceMailboxStore(self.project)
+        self.assertNotEqual(original.root, store.root)
+        self._assert_reference_delivery(store, alias)
+        self.assertEqual(0, original.status("claude")["acked"])
+
     def test_blank_delivery_forms_keep_the_last_request_and_warm_receipt(self):
         from claude_pretool_auto_start import current_request
         for runtime in ("claude", "codex"):
