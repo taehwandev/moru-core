@@ -31,6 +31,7 @@ mod screenshot_sample;
 mod timeline;
 mod unverified_plan;
 mod unverified_report;
+pub(crate) use unverified_report::disclosure_slots;
 
 #[cfg(test)]
 mod tests;

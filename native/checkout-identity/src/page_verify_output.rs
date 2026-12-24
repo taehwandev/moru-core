@@ -3,7 +3,7 @@
 //! callers/tests: verify_project, CLI, AGY stop hook and test_page_verify_output_batches;
 //! verification: pointer settlement before normalization, round table order, unchecked items and notice priority.
 
-use crate::page_verify_offline::{probe as offline, slot_table};
+use crate::page_verify_offline::{disclosure_slots, probe as offline, slot_table};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -163,10 +163,7 @@ fn cli_plan(rows: &[Value], include_table: bool) -> Option<Value> {
         result["summary"] = if indices.is_empty() {
             json!("")
         } else {
-            let slots = vec![json!({"id":"\0","claim":"\0","reason":"\0"}); indices.len()];
-            offline("page-verify-unverified-plan", &json!({"report_rows":slots}))?
-                .get_mut("text")?
-                .take()
+            Value::String(disclosure_slots(result["indices"].as_array()?, None)?)
         };
     }
     Some(result)
@@ -452,7 +449,10 @@ mod tests {
             .unwrap()
             .contains("\n- \0: \0 (\0)\n"));
         assert_eq!(run(json!([pass])).unwrap()["summary"], "");
-        assert_eq!(run(json!(vec![unknown; 4096])).unwrap()["failed"], true);
+        let full = run(json!(vec![unknown; 4096])).unwrap();
+        assert_eq!(full["failed"], true);
+        let summary = full["summary"].as_str().unwrap();
+        assert_eq!(summary.matches('\0').count(), 4096 * 3);
         assert!(run(json!(vec![pass; 4097])).is_none());
         assert!(run(json!([[true, true, true, false]])).is_none());
     }

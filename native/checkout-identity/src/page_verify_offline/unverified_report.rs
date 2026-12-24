@@ -5,6 +5,14 @@
 use serde_json::{json, Value};
 use std::fmt::Write;
 
+#[path = "disclosure_slots.rs"]
+mod slots;
+pub(crate) use slots::disclosure_slots;
+
+const HEADER: &str = "Reported unverified items (not blocking):\n";
+const FOOTER: &str =
+    "Do not claim these items passed; state them plainly as unverified in your final report.";
+
 pub(super) fn project(input: &super::Row) -> Option<Value> {
     if input.len() == 1 {
         return render(input.get("report_rows")?.as_array()?);
@@ -14,28 +22,12 @@ pub(super) fn project(input: &super::Row) -> Option<Value> {
     if input.len() != 2 || presence.len() != rows.len() {
         return None;
     }
-    let plan = super::unverified_plan::plan(rows)?;
-    let indices = plan.get("indices")?.as_array()?;
-    let mut slots = Vec::with_capacity(indices.len());
-    // Bit 0 is claim presence, bit 1 reason presence. Only selected rows
-    // can have fields. Use the literal formatter for both kinds of report.
-    for (index, &code) in presence.iter().enumerate() {
-        if indices.get(slots.len()).and_then(Value::as_u64) != Some(index as u64) {
-            if code != b'0' {
-                return None;
-            }
-            continue;
-        }
-        if !matches!(code, b'0'..=b'3') {
-            return None;
-        }
-        let mask = code - b'0';
-        let claim = if mask & 1 == 0 { "" } else { "\0" };
-        let reason = if mask & 2 == 0 { "unverified" } else { "\0" };
-        slots.push(json!({"id":"\0","claim":claim,"reason":reason}));
-    }
-    let mut report = render(&slots)?;
-    report["indices"] = plan["indices"].clone();
+    let mut plan = super::unverified_plan::plan(rows)?;
+    let indices = plan.get_mut("indices")?.take();
+    let text = disclosure_slots(indices.as_array()?, Some(presence))?;
+    let mut report = json!({});
+    report["indices"] = indices;
+    report["text"] = Value::String(text);
     Some(report)
 }
 
@@ -43,7 +35,7 @@ fn render(rows: &[Value]) -> Option<Value> {
     if rows.is_empty() || rows.len() > 4096 {
         return None;
     }
-    let mut text = String::from("Reported unverified items (not blocking):\n");
+    let mut text = String::from(HEADER);
     let mut referenced = false;
     for (index, row) in rows.iter().enumerate() {
         let row = row.as_object()?;
@@ -65,15 +57,43 @@ fn render(rows: &[Value]) -> Option<Value> {
             return None;
         }
     }
-    text.push_str(
-        "Do not claim these items passed; state them plainly as unverified in your final report.",
-    );
+    text.push_str(FOOTER);
     Some(json!({"text": text}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slots_match_literal_rows_and_reject_invalid_positions() {
+        for count in [4, 4096] {
+            let indices: Vec<_> = (0..count).map(|i| json!(i)).collect();
+            let codes = b"0123".repeat(count / 4);
+            for presence in [None, Some(codes.as_slice())] {
+                let rows: Vec<_> = (0..count)
+                    .map(|i| {
+                        let mask = presence.map_or(3, |p| p[i] - b'0');
+                        let claim = if mask & 1 == 0 { "" } else { "\0" };
+                        let reason = if mask & 2 == 0 { "unverified" } else { "\0" };
+                        json!({"id":"\0","claim":claim,"reason":reason})
+                    })
+                    .collect();
+                let text = disclosure_slots(&indices, presence).unwrap();
+                assert_eq!(render(&rows).unwrap()["text"], text);
+            }
+        }
+        for invalid in [
+            json!([]),
+            json!([0, 0]),
+            json!([1, 0]),
+            json!([false]),
+            json!([2]),
+        ] {
+            assert!(disclosure_slots(invalid.as_array().unwrap(), Some(b"00")).is_none());
+        }
+        assert!(disclosure_slots(&[json!(0)], Some(b"01")).is_none());
+    }
 
     #[test]
     fn disclosure_selects_failed_unverified_rows_before_applying_defaults() {
