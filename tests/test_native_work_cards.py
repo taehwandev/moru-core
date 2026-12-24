@@ -111,6 +111,38 @@ class NativeWorkCardTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(self.project), "worktree", "add", "-q", "-b", "cards-linked", str(linked)],
                 env=self.env, check=True)
             self.assertEqual(expected, self.parity(["--project", str(linked), "list"]))
+            git = self.base / "git"
+            marker = self.base / "invoked"
+            git.write_text("#!/bin/sh\necho invoked >> \"$MARKER\"\nexit 1\n")
+            git.chmod(0o755)
+            for root in (self.project, linked):
+                args = ["--project", str(root), "list"]
+                done = self.call(args, PATH=str(self.base), MARKER=str(marker))
+                self.assertEqual((0, b""), (done.returncode, done.stderr))
+                self.assertEqual(expected, json.loads(done.stdout))
+                self.assertFalse(marker.exists())
+            alternate = self.project.with_name(self.project.name.swapcase())
+            if alternate.exists() and alternate.samefile(self.project):
+                alt_args = ["--project", str(alternate), "list"]
+                reference = self.call(alt_args, backend="python")
+                self.assertEqual(0, reference.returncode)
+                self.assertEqual([], json.loads(reference.stdout))
+                self.assertEqual(result(reference), result(self.call(alt_args, PATH=str(self.base), MARKER=str(marker))))
+                self.assertFalse(marker.exists())
+            self.call(args, PATH=str(self.base), MARKER=str(marker), GIT_DIR="other")
+            self.assertEqual(["invoked"], marker.read_text().splitlines())
+
+    def test_metadata_shortcut_declines_multiline_or_unbounded_marker(self):
+        with closing(self.store()) as connection:
+            self.insert(connection)
+            connection.commit()
+        linked = self.base / "uncertain"
+        linked.mkdir()
+        args = ["--project", str(linked), "list"]
+        for prefix in ("\n", " " * 4097):
+            (linked / ".git").write_text(f"{prefix}gitdir: {self.project / '.git'}\n")
+            self.assertEqual(127, self.call(args, PATH=str(self.git_only)).returncode)
+            self.assertEqual(result(self.call(args, backend="python")), result(self.call(args)))
 
     def test_list_attached_and_repeated_projects_keep_last_path_and_filter(self):
         other = self.base / "한글 = 자료"

@@ -170,6 +170,7 @@ mod stop_state;
 mod text;
 mod worker_completion;
 mod worker_completion_process;
+mod worker_executable;
 mod workflow_query_process;
 mod workflow_index_descriptions;
 mod decision_cache_plan;

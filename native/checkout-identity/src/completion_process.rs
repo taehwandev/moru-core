@@ -37,8 +37,7 @@ mod managed_worker_launch;
 pub(crate) use managed_worker_launch::launcher as managed_worker_launcher;
 #[path = "managed_worker_raw_cli.rs"]
 mod managed_worker_raw_cli;
-#[path = "worker_executable.rs"]
-mod worker_executable;
+use crate::worker_executable;
 #[path = "dispatch_result_projection.rs"]
 mod dispatch_result_projection;
 #[path = "dispatch_plan.rs"]

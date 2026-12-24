@@ -184,9 +184,13 @@ class NativeStopTests(unittest.TestCase):
         peers = self.project / ".git/worktrees"
         peers.mkdir()
         peer = peers / "synthetic"
-        # The first Git call simulates a peer appearing during mailbox identity lookup.
+        # Temporarily omit HEAD so identity needs Git even with a metadata
+        # shortcut. Restore it during lookup as a peer checkout appears.
+        head = self.project / ".git/HEAD"
+        saved = self.base / "fixture-head"
         git.write_text(
             "#!/bin/sh\n"
+            f"/bin/mv {shlex.quote(str(saved))} {shlex.quote(str(head))} || exit 1\n"
             f"echo git >> {shlex.quote(str(peer))}\n"
             f"exec {shlex.quote(shutil.which('git'))} \"$@\"\n"
         )
@@ -195,13 +199,18 @@ class NativeStopTests(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 peer.unlink(missing_ok=True)
                 # Initial check passes, but the locked check must now replay.
+                head.rename(saved)
                 self.assertEqual(127, self.hook(runtime, PATH=str(wrapper)).returncode)
+                self.assertTrue(head.is_file())
                 calls = peer.read_text()
                 self.assertTrue(calls)
+                head.rename(saved)
                 self.assertEqual(127, self.hook(runtime, PATH=str(wrapper)).returncode)
+                self.assertTrue(saved.exists())
                 self.assertEqual(calls, peer.read_text())
                 disabled = {"MORU_" + runtime.upper() + "_STOP_GATE": " 0 "}
                 self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(wrapper), **disabled)))
+                self.assertTrue(head.is_file())
                 self.assertGreater(len(peer.read_text()), len(calls))
                 self.parity(runtime, **disabled)
 
