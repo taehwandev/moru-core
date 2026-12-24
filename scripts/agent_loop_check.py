@@ -55,8 +55,9 @@ class LoopCheck:
                                    if self.config.get("metric") is not None else (None, None))
         try:
             environment = {"MORU_LOOP_MEASUREMENT_PATH": str(measurement)} if measurement else None
-            regression = self._execute(commands["regression"], deadline, environment, selected["regression"])
+            first = self._execute(commands["regression"], deadline, environment, selected["regression"])
             if self.config["goal_pattern"] == self.config["regression_pattern"]:
+                regression, = _observed_results(first)
                 goal = dict(regression)
             else:
                 # Remove only our own artifact, using its retained directory
@@ -69,7 +70,8 @@ class LoopCheck:
                     except OSError as error:
                         raise ValueError("invalid current loop measurement artifact") from error
                 selected = _verification_selection(self, inputs, deadline)
-                goal = self._execute(commands["goal"], deadline, environment, selected["goal"])
+                second = self._execute(commands["goal"], deadline, environment, selected["goal"])
+                regression, goal = _observed_results(first, second)
             after = inputs.capture()
             value = _measurement_value(measurement, descriptor) if measurement else None
             return {"before": before, "after": after, "regression": regression,
@@ -120,26 +122,36 @@ class LoopCheck:
         return selected
 
     def _execute(self, command: list[str], deadline: float, environment: dict | None,
-                 selected: int) -> dict:
+                 selected: int) -> tuple[int, int, bool | None]:
+        # None distinguishes a check that never ran from a reported failure.
         remaining = deadline - monotonic()
         if remaining <= 0:
-            return {"exit": 124, "tests": 0, "passed": False}
+            return 124, 0, None
         if not selected:
-            return {"exit": 0, "tests": 0, "passed": False}
+            return 0, 0, None
         code, count, passed = execute_unittest(
             command, self.project, remaining, extra_env=environment,
             process_admission=self.process_admission)
-        typed = type(code) is int and type(count) is int and type(passed) is bool
-        native = None
-        if typed and NativeProbe.available():
-            native = NativeProbe.request("--completion-probe", "loop-unittest-observation", {
-                "exit": code, "tests": count, "passed": passed,
-            })
-        if isinstance(native, dict) and set(native) == {"passed"} and type(native["passed"]) is bool:
-            return {"exit": code, "tests": count, "passed": native["passed"]}
-        if not typed or count < 0:
+        if type(code) is not int or type(count) is not int or type(passed) is not bool or count < 0:
             raise ValueError("invalid observed unittest result")
-        return {"exit": code, "tests": count, "passed": code == 0 and passed and count > 0}
+        return code, count, passed
+
+
+def _observed_results(*runs: tuple[int, int, bool | None]) -> list[dict]:
+    """Bind each decision to the original observation, in execution order."""
+    rows = [{"exit": code, "tests": count, "passed": reported}
+            for code, count, reported in runs if reported is not None]
+    decisions = [row["exit"] == 0 and row["tests"] > 0 and row["passed"] for row in rows]
+    if rows and NativeProbe.available():
+        payload = rows[0] if len(rows) == 1 else {"observations": rows}
+        reply = NativeProbe.request("--completion-probe", "loop-unittest-observation", payload)
+        if type(reply) is dict and set(reply) == {"passed"}:
+            flags = [reply["passed"]] if len(rows) == 1 else reply["passed"]
+            if type(flags) is list and flags == decisions and all(type(flag) is bool for flag in flags):
+                decisions = flags
+    observed = iter(decisions)
+    return [{"exit": code, "tests": count, "passed": next(observed) if reported is not None else False}
+            for code, count, reported in runs]
 
 
 def _verification_selection(checker: LoopCheck, inputs: LoopInputs, deadline: float | None) -> dict:
