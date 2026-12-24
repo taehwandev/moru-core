@@ -1,4 +1,5 @@
 """Native prepared status parity, initialization, source and concurrency bounds."""
+import errno
 import fcntl
 import json
 import os
@@ -35,6 +36,44 @@ class NativeRuntimeStatusTests(unittest.TestCase):
         expected = invoke(self.entry, self.base, self.project, args, backend="python")
         actual = invoke(self.entry, self.base, self.project, args, PATH=str(self.empty))
         self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+
+    def test_long_runs_hq_history_matches_python_without_an_interpreter(self):
+        for root in ("hq/runs", "shell-runs"):
+            for name, fields in (
+                ("old", {"state": "superseded", "ownerPid": 42}),
+                ("paused", {"state": "paused", "usagePause": True}),
+                ("number", {"state": "paused", "usagePause": 1}),
+                ("manual", {"state": "paused", "usagePause": "leader"}),
+                ("quota", {"state": "failed", "quotaLimited": True}),
+            ):
+                path = self.local / root / name / "status.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({**fields, "updatedAt": "2020-01-01T09:00:00.123+09:00",
+                                            "lastStep": "private", "continuedBy": "private-next"}))
+        before = state_hashes(self.project)
+        expected = invoke(self.entry, self.base, self.project, ["--long-runs"], backend="python")
+        actual = invoke(self.entry, self.base, self.project, ["--long-runs"], PATH=str(self.empty))
+        self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+        self.assertIn("HQ\t교체됨\told\t".encode(), actual.stdout)
+        self.assertIn("HQ\t사용량 일시 중지\tpaused\t".encode(), actual.stdout)
+        self.assertNotIn(b"private", actual.stdout)
+        self.assertEqual(before, state_hashes(self.project))
+
+    def test_long_runs_skips_non_utf8_folders_without_python(self):
+        root = self.local / "hq/runs"
+        (root / "quota").mkdir(parents=True)
+        (root / "quota/status.json").write_text('{"state":"failed","quotaLimited":true}')
+        try:
+            os.mkdir(os.fsencode(root) + b"/invalid-\xff")
+        except OSError as error:
+            if error.errno in (errno.EINVAL, errno.EILSEQ):
+                self.skipTest("filesystem requires UTF-8 names")
+            raise
+        expected = invoke(self.entry, self.base, self.project, ["--long-runs"], backend="python")
+        actual = invoke(self.entry, self.base, self.project, ["--long-runs"], PATH=str(self.empty))
+        self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+        self.assertIn("HQ\t사용 한도 중단\tquota\t".encode(), actual.stdout)
+        self.assertNotIn(b"invalid-", actual.stdout)
 
     def test_goal_usage_cli_without_python_and_conflicting_reports(self):
         from test_agent_goal_usage import start, usage

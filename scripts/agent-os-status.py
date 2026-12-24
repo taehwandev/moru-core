@@ -93,6 +93,10 @@ def show_long_runs(project: Path) -> None:
                 updated, age = None, float("inf")
             if state == "failed" and doc.get("quotaLimited") is True:
                 status = "사용 한도 중단"
+            elif source == "HQ" and state == "superseded":
+                status = "교체됨"
+            elif source == "HQ" and state == "paused" and doc.get("usagePause") is True:
+                status = "사용량 일시 중지"
             elif state in ("starting", "running") and age >= stale_seconds:
                 status = "확인 필요"
             name = folder.name

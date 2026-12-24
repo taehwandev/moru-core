@@ -328,6 +328,36 @@ class ShellRunTests(unittest.TestCase):
                 self.assertIn("\t완료\t", line)
                 self.assertNotIn("private", line)
 
+    def test_long_runs_distinguishes_hq_history_without_following_continuations(self):
+        show = runpy.run_path(str(SCRIPTS / "agent-os-status.py"))["show_long_runs"]
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            cases = (
+                ("replaced", {"state": "superseded", "ownerPid": 12345}, "교체됨"),
+                ("paused", {"state": "paused", "usagePause": True}, "사용량 일시 중지"),
+                ("manual", {"state": "paused", "usagePause": "leader"}, "확인 필요"),
+                ("numeric", {"state": "paused", "usagePause": 1}, "확인 필요"),
+                ("unmarked", {"state": "paused"}, "확인 필요"),
+            )
+            documents = {}
+            for root in ("hq/runs", "shell-runs"):
+                for name, fields, _ in cases:
+                    path = project / ".moru" / root / name / "status.json"
+                    path.parent.mkdir(parents=True)
+                    documents[path] = json.dumps({**fields, "updatedAt": "2020-01-01T09:00:00.123+09:00",
+                                                   "lastStep": "private", "continuedBy": "private-next"})
+                    path.write_text(documents[path])
+            with patch.object(sub, "_read", wraps=sub._read) as read, redirect_stdout(io.StringIO()) as out:
+                show(project)
+            self.assertCountEqual(list(documents), [call.args[0] for call in read.call_args_list])
+            self.assertEqual(documents, {path: path.read_text() for path in documents})
+            text = out.getvalue()
+            self.assertNotIn("private", text)
+            self.assertNotIn("12345", text)
+            for name, _, label in cases:
+                self.assertIn(f"HQ\t{label}\t{name}\t—\t2020-01-01T00:00:00+00:00\t", text)
+                self.assertIn(f"셸\t확인 필요\t{name}\t", text)
+
     def test_list_reads_existing_hq_records_and_never_finalizes_stale_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / ".moru/hq/runs"

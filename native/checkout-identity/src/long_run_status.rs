@@ -12,6 +12,7 @@ use crate::{
 };
 use moru_checkout_identity::CheckoutIdentity;
 use std::{
+    ffi::OsStr,
     fmt::Write,
     fs,
     path::{Path, PathBuf},
@@ -47,10 +48,9 @@ impl LongRunStatus {
                     continue;
                 }
                 let name = entry.file_name();
-                let name = name.to_str()?;
-                if !name.chars().all(PythonText::printable) {
+                let Some(name) = printable_name(&name) else {
                     continue;
-                }
+                };
                 let folder = entry.path();
                 let document = match LocalState::read(&folder.join("status.json"), 256 * 1024)
                     .as_deref()
@@ -75,6 +75,12 @@ impl LongRunStatus {
     }
 }
 
+fn printable_name(name: &OsStr) -> Option<&str> {
+    // Python decodes invalid filename bytes as non-printable surrogates.
+    name.to_str()
+        .filter(|text| text.chars().all(PythonText::printable))
+}
+
 fn row(
     project: &Path,
     folder: &Path,
@@ -94,7 +100,7 @@ fn row(
         Some(value) => OverheadStamp::parse(value)?.filter(OverheadStamp::aware),
         None => None,
     };
-    let label = status(doc, updated.as_ref(), now, if shell { 45 } else { 300 });
+    let label = status(doc, updated.as_ref(), now, shell);
     let when = match updated {
         Some(stamp) => {
             let seconds = stamp.ticks().div_euclid(1_000_000) - 719_163 * 86_400;
@@ -130,12 +136,8 @@ fn row(
     Some((when, line))
 }
 
-fn status(
-    doc: &Value,
-    stamp: Option<&OverheadStamp>,
-    now: i64,
-    stale_seconds: i64,
-) -> &'static str {
+fn status(doc: &Value, stamp: Option<&OverheadStamp>, now: i64, shell: bool) -> &'static str {
+    let stale_seconds = if shell { 45 } else { 300 };
     match doc.get("state").and_then(Value::as_str) {
         Some("starting" | "running")
             if stamp.is_none_or(|s| now - s.ticks() >= stale_seconds * 1_000_000) =>
@@ -145,6 +147,10 @@ fn status(
         Some("starting") => "시작 중",
         Some("running") => "실행 중",
         Some("done") => "완료",
+        Some("superseded") if !shell => "교체됨",
+        Some("paused") if !shell && matches!(doc.get("usagePause"), Some(Value::Bool(true))) => {
+            "사용량 일시 중지"
+        }
         Some("failed") if matches!(doc.get("quotaLimited"), Some(Value::Bool(true))) => {
             "사용 한도 중단"
         }
@@ -178,6 +184,40 @@ fn relative(base: &Path, target: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_filename_bytes_are_not_reportable() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(printable_name(OsStr::new("기록")), Some("기록"));
+        assert_eq!(printable_name(OsStr::new("bad\tentry")), None);
+        assert_eq!(printable_name(OsStr::from_bytes(b"bad\xff")), None);
+    }
+
+    #[test]
+    fn hq_history_requires_exact_usage_flag_and_keeps_shell_staleness_separate() {
+        for (raw, expected) in [
+            (r#"{"state":"superseded","ownerPid":42}"#, "교체됨"),
+            (
+                r#"{"state":"paused","usagePause":true}"#,
+                "사용량 일시 중지",
+            ),
+            (r#"{"state":"paused","usagePause":1}"#, "확인 필요"),
+            (r#"{"state":"paused","usagePause":"leader"}"#, "확인 필요"),
+        ] {
+            let doc = PythonJson::parse(raw).unwrap();
+            assert_eq!(status(&doc, None, 0, false), expected);
+            assert_eq!(status(&doc, None, 0, true), "확인 필요");
+        }
+        let doc = PythonJson::parse(r#"{"state":"running"}"#).unwrap();
+        let stamp = OverheadStamp::parse("2026-01-01T00:00:00Z")
+            .unwrap()
+            .unwrap();
+        for (shell, limit) in [(true, 45_000_000), (false, 300_000_000)] {
+            let boundary = stamp.ticks() + limit;
+            assert_eq!(status(&doc, Some(&stamp), boundary - 1, shell), "실행 중");
+            assert_eq!(status(&doc, Some(&stamp), boundary, shell), "확인 필요");
+        }
+    }
 
     #[test]
     fn timestamp_selection_precedes_string_conversion() {
