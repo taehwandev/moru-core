@@ -1,4 +1,5 @@
 """Real ACP journal ingress plus an opt-in native/evaluator protocol contract."""
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from agent_behavior_trace import export_review
+from agent_behavior_trace import export_review, main
 from agent_behavior_eval import evaluate
 import test_agent_review_journal as journal_fixture
 
@@ -42,6 +43,12 @@ def _oversized_event_cases():
     yield 'review_event_schema_invalid', json.dumps(journal, ensure_ascii=False).encode()
     journal['status'] = 'blocked'
     yield 'review_receipt_mismatch', json.dumps(journal, ensure_ascii=False).encode()
+
+
+def _full_trace():
+    events = [{'kind': 'prompt_submitted'}] * 2047 + [{'kind': 'final', 'status': 'ok'}]
+    run = {'provider': 'agy', 'case_id': 'case', 'events': events}
+    return (json.dumps({'schema_version': 1, 'runs': [run]}) + '\n').encode('ascii')
 
 
 class BehaviorTraceTests(unittest.TestCase):
@@ -124,6 +131,36 @@ class BehaviorTraceTests(unittest.TestCase):
                         self.assertEqual(len(json.loads(run.call_args.kwargs['input'])['events']), 2049)
                     else:
                         run.assert_not_called()
+
+    def test_cli_keeps_single_lf_and_spacing_at_event_limit_without_reread(self):
+        expected = _full_trace()
+        reply = subprocess.CompletedProcess([], 0, expected, b'')
+        argv = ['trace', '--review-record', 'record', '--provider', 'agy', '--case-id', 'case',
+                '--native-executable', 'candidate']
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', io.StringIO()) as output, \
+                patch('agent_behavior_trace._native_export_command', return_value=['candidate']), \
+                patch('agent_behavior_trace._run_native_export', return_value=reply) as run, \
+                patch('agent_behavior_trace._export_review_python', side_effect=AssertionError('reread')):
+            main()
+        run.assert_called_once_with(['candidate'])
+        self.assertEqual(output.getvalue().encode('ascii'), expected)
+
+    @unittest.skipUnless(NATIVE, 'requires native test candidate')
+    def test_native_success_bytes_match_in_cli_and_api_modes_at_event_limit(self):
+        events = [{'event_type': 'review.prompt_submitted'}] * 2047
+        events.append({'event_type': 'review.finished', 'status': 'ok'})
+        journal = {'phase': 'finished', 'runtime_path': 'x', 'runtime_digest': 'x',
+                   'status': 'ok', 'events': events, 'response': 'private'}
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / 'trace.json'
+            record.write_text(json.dumps(journal), encoding='utf-8')
+            for flags in ([], ['--api-errors']):
+                with self.subTest(flags=flags):
+                    done = subprocess.run([NATIVE, 'offline', '--behavior-review-export', str(record),
+                                           'agy', 'case', '0', *flags],
+                                          stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                    self.assertEqual((done.returncode, done.stderr), (0, b''))
+                    self.assertEqual(done.stdout, _full_trace())
 
     def test_exact_api_errors_do_not_replay_the_record(self):
         for error in ('review_record_too_large', 'review_evidence_incomplete',

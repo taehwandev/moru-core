@@ -7,6 +7,7 @@ use crate::{
     behavior_trace::BehaviorTrace,
     python_json::{PythonJson, Value},
 };
+use serde::Serialize;
 use std::{
     borrow::Cow,
     ffi::OsString,
@@ -31,7 +32,9 @@ impl BehaviorReview {
         let args = if api { &args[..5] } else { args };
         match Self::export(args) {
             Ok(value) => {
-                let mut output = python_spacing(&value);
+                let Ok(mut output) = python_spacing(&value) else {
+                    return Self::failed();
+                };
                 output.push(b'\n');
                 if io::stdout().lock().write_all(&output).is_ok() {
                     0
@@ -233,23 +236,40 @@ fn ascii_content_size(text: &str) -> u64 {
         .sum()
 }
 
-// Preserve key order and use the public Python CLI's json.dumps separators.
-fn python_spacing(value: &serde_json::Value) -> Vec<u8> {
-    let mut output = Vec::new();
-    let (mut quoted, mut escaped) = (false, false);
-    for byte in value.to_string().bytes() {
-        output.push(byte);
-        if escaped {
-            escaped = false;
-        } else if quoted && byte == b'\\' {
-            escaped = true;
-        } else if byte == b'"' {
-            quoted = !quoted;
-        } else if !quoted && matches!(byte, b',' | b':') {
-            output.push(b' ');
+// Normalized labels are ASCII. Match json.dumps separators during encoding,
+// leaving escaping, key order and punctuation inside strings to serde_json.
+struct TraceFormatter;
+
+impl serde_json::ser::Formatter for TraceFormatter {
+    fn begin_array_value<W: Write + ?Sized>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        if !first {
+            writer.write_all(b", ")?;
         }
+        Ok(())
     }
-    output
+
+    fn begin_object_key<W: Write + ?Sized>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.begin_array_value(writer, first)
+    }
+
+    fn begin_object_value<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+        writer.write_all(b": ")
+    }
+}
+
+fn python_spacing(value: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut output, TraceFormatter);
+    value.serialize(&mut serializer)?;
+    Ok(output)
 }
 
 #[cfg(test)]
