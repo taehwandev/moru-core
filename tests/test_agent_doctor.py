@@ -205,7 +205,7 @@ class DoctorChecksTests(unittest.TestCase):
         self.replies = {"doctor-project-checks": {"facts": self.facts, "memory": self.memory}}
         self.calls = []
 
-    def inspect(self, *, tomorrow=None, encoding="UTF-8"):
+    def inspect(self, *, tomorrow=None, encoding="UTF-8", output_format=None):
         def request(protocol, operation, payload):
             self.assertEqual("--completion-probe", protocol)
             self.calls.append((operation, payload))
@@ -223,13 +223,21 @@ class DoctorChecksTests(unittest.TestCase):
         ):
             self.cards = cards
             clock.today.side_effect = [self.today, *([tomorrow or self.today] * 4)]
+            if output_format:
+                return doctor._project_health_report(self.project, doctor.ROOT, output_format=output_format)
             return doctor.inspect_project_health(self.project)
 
     def test_report_batches_project_and_memory_reads_once(self):
         report = self.inspect()
         self.assertEqual(["doctor-project-checks", "doctor-report"], [name for name, _ in self.calls])
+        output = self.calls[0][1]["output"]
         self.assertEqual({
-            "project": str(self.project), "repo": "a" * 24,
+            "rules": report["rules"], "active_state_dir": report["state"]["active_state_dir"],
+            "launchers": report["launchers"], "format": None,
+            "routing_template": str(doctor.ROOT / "templates" / "repo-agents-routing.md"),
+        }, output)
+        self.assertEqual({
+            "project": str(self.project), "repo": "a" * 24, "output": output,
             "memory": {"path": str(self.directory), "today": self.today.isoformat(),
                        "unicode": doctor.unicodedata.unidata_version, "statuses": sorted(doctor.RECALLABLE_STATUSES)},
         }, self.calls[0][1])
@@ -238,6 +246,67 @@ class DoctorChecksTests(unittest.TestCase):
         self.assertEqual(2, report["state"]["active_runs"])
         self.assertEqual(3, report["state"]["open_work_cards"])
         self.assertEqual(self.memory, report["state"]["project_memory"])
+
+    def test_complete_report_reuses_checks_for_library_and_cli(self):
+        expected = self.inspect()
+        for fmt, text in ((None, None), ("json", json.dumps(expected, ensure_ascii=False, sort_keys=True)),
+                          ("markdown", doctor._render_markdown_doctor(expected))):
+            with self.subTest(fmt=fmt):
+                self.calls.clear()
+                self.replies["doctor-project-checks"].update(
+                    open_cards=3, preview={"report": expected, "rendered": text},
+                )
+                with mock.patch.object(doctor, "_assemble_report_python", side_effect=AssertionError("replay")):
+                    self.assertEqual((expected, text) if fmt else expected, self.inspect(output_format=fmt))
+                self.assertEqual(["doctor-project-checks"], [name for name, _ in self.calls])
+                self.assertEqual(fmt, self.calls[0][1]["output"]["format"])
+                self.cards.assert_not_called()
+
+    def test_unbound_preview_retries_only_report(self):
+        report = self.inspect()
+        bad = (
+            {"project": "foreign"}, {"state": {**report["state"], "open_work_cards": 5}},
+            {"instructions": {**report["instructions"], "agents_md_present": 1}},
+            {"status": "attention"}, {"recommendations": ["stale"]}, {"extra": 1},
+        )
+        for change in bad:
+            with self.subTest(change=change):
+                self.calls.clear()
+                self.replies["doctor-project-checks"].update(
+                    open_cards=3, preview={"report": {**report, **change}, "rendered": None},
+                )
+                self.assertEqual(report, self.inspect())
+                self.assertEqual(["doctor-project-checks", "doctor-report"], [name for name, _ in self.calls])
+                self.cards.assert_not_called()
+
+    def test_preview_cannot_replace_stale_memory_or_emit_foreign_json(self):
+        report = self.inspect()
+        self.replies["doctor-project-checks"].update(
+            open_cards=3, preview={"report": report, "rendered": '{"project":"other"}'},
+        )
+        self.calls.clear()
+        self.assertEqual(report, json.loads(self.inspect(output_format="json")[1]))
+        self.assertEqual("doctor-report", self.calls[-1][0])
+        self.replies["doctor-project-checks"]["preview"]["rendered"] = None
+        with mock.patch.object(doctor, "project_memory_scan", return_value=([], 2)), mock.patch.object(
+            doctor, "project_memory_findings", return_value={},
+        ):
+            refreshed = self.inspect(tomorrow=date(2026, 12, 13))
+        self.assertEqual(2, refreshed["state"]["project_memory"]["unreadable"])
+        self.assertEqual("doctor-report", self.calls[-1][0])
+
+    def test_same_header_cannot_hide_truncated_or_stale_markdown(self):
+        report = self.inspect()
+        text = doctor._render_markdown_doctor(report)
+        for bad in (text.split("\n")[0] + "\n", text + "\n", text.replace("active runs: 2", "active runs: 5"),
+                    text.replace("1 record(s)", "7 record(s)")):
+            self.assertNotEqual(bad, text)
+            self.calls.clear()
+            self.replies["doctor-project-checks"].update(
+                open_cards=3, preview={"report": report, "rendered": bad},
+            )
+            self.assertEqual((report, text), self.inspect(output_format="markdown"))
+            self.assertEqual(["doctor-project-checks", "doctor-report"], [name for name, _ in self.calls])
 
     def test_card_count_is_independently_validated(self):
         for value in (0, 3, None, True, -1, "4"):

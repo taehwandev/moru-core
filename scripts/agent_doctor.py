@@ -124,6 +124,7 @@ class _DoctorChecks(NamedTuple):
     memory: dict | None
     today: date
     open_cards: int | None = None
+    preview: dict | None = None
 
 
 def _memory_request(project: Path, today: date) -> dict[str, Any]:
@@ -133,7 +134,7 @@ def _memory_request(project: Path, today: date) -> dict[str, Any]:
     }
 
 
-def _doctor_checks(project: Path) -> _DoctorChecks | None:
+def _doctor_checks(project: Path, output: dict[str, Any]) -> _DoctorChecks | None:
     if not NativeProbe.available() or locale.getpreferredencoding(False).lower() != "utf-8":
         return None
     try:
@@ -144,13 +145,17 @@ def _doctor_checks(project: Path) -> _DoctorChecks | None:
     payload = {"project": str(project), "memory": memory}
     try:
         payload["repo"] = repository_key(project)
+        payload["output"] = output
     except (OSError, ValueError, RuntimeError):
         pass
     native = NativeProbe.request("--completion-probe", "doctor-project-checks", payload)
-    if isinstance(native, dict) and set(native) == {"facts", "memory", "open_cards"}:
+    if isinstance(native, dict) and set(native) in (
+        {"facts", "memory", "open_cards"}, {"facts", "memory", "open_cards", "preview"},
+    ):
         count = native["open_cards"]
-        return _DoctorChecks(native["facts"], native["memory"], today,
-                             count if type(count) is int and count >= 0 else None)
+        valid = type(count) is int and count >= 0
+        return _DoctorChecks(native["facts"], native["memory"], today, count if valid else None,
+                             native.get("preview") if valid else None)
     if isinstance(native, dict) and set(native) == {"facts", "memory"}:
         return _DoctorChecks(native["facts"], native["memory"], today)
     return None
@@ -181,13 +186,66 @@ def _project_facts(
     return _inspect_project_files(project), _permission_count(project), _active_run_count(project)
 
 
+def _same_observation(actual: Any, expected: Any) -> bool:
+    # JSON booleans compare equal to integers in Python. Preserve that distinction
+    # for both count fields and instruction flags when binding a report to reads.
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _same_observation(actual[key], value) for key, value in expected.items()
+        )
+    return actual == expected
+
+
+def _checked_report(native: Any, facts: dict, output: dict) -> tuple[dict, str | None] | None:
+    if not isinstance(native, dict) or set(native) != {"report", "rendered"}:
+        return None
+    report, rendered = native["report"], native["rendered"]
+    if not isinstance(report, dict) or set(report) != {*facts, "status", "recommendations"}:
+        return None
+    if not all(_same_observation(report[key], value) for key, value in facts.items()):
+        return None
+    if report["status"] != ("attention" if facts["launchers"]["launcher_issue"] else "ok"):
+        return None
+    if report["recommendations"] != _recommendations(facts, output["routing_template"]):
+        return None
+    output_format = output["format"]
+    if output_format is None:
+        return (report, None) if rendered is None else None
+    if not isinstance(rendered, str):
+        return None
+    if output_format == "json":
+        try:
+            if not _same_observation(json.loads(rendered), report):
+                return None
+        except (ValueError, RecursionError):
+            return None
+    else:
+        # Paths and launcher warnings can contain literal newlines too.
+        lines = [line for field in _markdown_fields(report) for line in field.split("\n")]
+        if rendered.split("\n") != lines:
+            return None
+    return report, rendered
+
+
 def _project_health_report(
     project: Path, rules: Path, *, output_format: str | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     resolved = project.expanduser().resolve()
     launcher_warning = stable_launcher_issue(rules, native_check=True)
     state_dir = project_state_dir_target(resolved)
-    checks = _doctor_checks(resolved)
+    template = str(rules / "templates" / "repo-agents-routing.md")
+    launchers = {
+        "moru_launcher": str(stable_launcher_path()),
+        "moru_root_pointer": str(stable_root_pointer_path()),
+        "launcher_issue": launcher_warning,
+    }
+    output = {
+        "rules": str(rules.resolve()), "launchers": launchers, "active_state_dir": str(state_dir),
+        "routing_template": template, "format": output_format,
+    }
+    checks = _doctor_checks(resolved, output)
     (stacks, has_agents, has_managed_block), permission_count, active_runs = _project_facts(resolved, checks)
     open_cards = checks.open_cards if checks else None
     if open_cards is None:
@@ -198,7 +256,7 @@ def _project_health_report(
 
     facts = {
         "project": str(resolved),
-        "rules": str(rules.resolve()),
+        "rules": output["rules"],
         "stacks": stacks,
         "detected_permission_count": permission_count,
         "instructions": {
@@ -211,20 +269,18 @@ def _project_health_report(
             "open_work_cards": open_cards,
             "project_memory": memory_stats,
         },
-        "launchers": {
-            "moru_launcher": str(stable_launcher_path()),
-            "moru_root_pointer": str(stable_root_pointer_path()),
-            "launcher_issue": launcher_warning,
-        },
+        "launchers": launchers,
     }
-    template = str(rules / "templates" / "repo-agents-routing.md")
+    if checks and checks.memory is memory_stats:
+        preview = _checked_report(checks.preview, facts, output)
+        if preview is not None:
+            return preview
     native = NativeProbe.request("--completion-probe", "doctor-report", {
         "facts": facts, "routing_template": template, "format": output_format,
     })
-    if native is not None and set(native) == {"report", "rendered"}:
-        report, rendered = native["report"], native["rendered"]
-        if isinstance(report, dict) and (isinstance(rendered, str) if output_format else rendered is None):
-            return report, rendered
+    standalone = _checked_report(native, facts, output)
+    if standalone is not None:
+        return standalone
     report = _assemble_report_python(facts, template)
     if output_format == "json":
         return report, json.dumps(report, ensure_ascii=False, sort_keys=True)
@@ -265,7 +321,7 @@ def _project_memory_stats(project: Path, checks: _DoctorChecks | None = None) ->
         return empty
 
 
-def _assemble_report_python(facts: dict[str, Any], template: str) -> dict[str, Any]:
+def _recommendations(facts: dict[str, Any], template: str) -> list[str]:
     warning = facts["launchers"]["launcher_issue"]
     due = facts["state"]["project_memory"]["expired_or_due"]
     recommendations: list[str] = []
@@ -278,10 +334,15 @@ def _assemble_report_python(facts: dict[str, Any], template: str) -> dict[str, A
             f"Project memory has {due} record(s) due for review; run "
             f"`{facts['launchers']['moru_launcher']} project-memory consolidate --project {facts['project']}`."
         )
-    return {"status": "attention" if warning else "ok", **facts, "recommendations": recommendations}
+    return recommendations
 
 
-def _render_markdown_doctor(report: dict[str, Any]) -> str:
+def _assemble_report_python(facts: dict[str, Any], template: str) -> dict[str, Any]:
+    return {"status": "attention" if facts["launchers"]["launcher_issue"] else "ok",
+            **facts, "recommendations": _recommendations(facts, template)}
+
+
+def _markdown_fields(report: dict[str, Any]) -> list[str]:
     lines = [
         f"Moru Doctor ({report['status'].upper()}): {report['project']}",
         f"- detected stacks: {', '.join(report['stacks']) if report['stacks'] else 'none'} "
@@ -300,7 +361,11 @@ def _render_markdown_doctor(report: dict[str, Any]) -> str:
             lines.append(f"  * {item}")
     else:
         lines.append("- recommendations: none (healthy)")
-    return "\n".join(lines)
+    return lines
+
+
+def _render_markdown_doctor(report: dict[str, Any]) -> str:
+    return "\n".join(_markdown_fields(report))
 
 
 def main(argv: list[str] | None = None) -> int:
