@@ -160,7 +160,9 @@ fn latest_mtime(
 fn archive_matches(input: &Value) -> Option<Value> {
     let tree = input.get("archive_tree")?.as_str()?;
     let oids = input.get("oids")?.as_array()?;
-    if input.as_object()?.len() != 2 || tree.len() > 1024 * 1024 || !(4..=128).contains(&oids.len())
+    if input.as_object()?.len() != 2
+        || tree.len() > 1024 * 1024
+        || !(4..=2048).contains(&oids.len())
     {
         return None;
     }
@@ -301,11 +303,11 @@ mod tests {
             for index in 0..4096 {
                 write!(tree, "100644 blob {index:0width$x}\tfile-{index}\0").unwrap();
             }
-            let oids: Vec<_> = (0..128).map(|i| format!("{i:0width$x}")).collect();
+            let oids: Vec<_> = (0..2048).map(|i| format!("{i:0width$x}")).collect();
             let mut request = json!({"archive_tree": tree, "oids": oids});
             let reply = inspect(&request).unwrap();
             assert_eq!(reply["oids"], request["oids"]);
-            assert_eq!(reply["matches"], json!(vec![true; 128]));
+            assert_eq!(reply["matches"], json!(vec![true; 2048]));
             let other = "d".repeat(if width == 40 { 64 } else { 40 });
             for tail in [
                 format!("100644 blob {other}\twrong-width\0"),
@@ -341,7 +343,7 @@ mod tests {
         request["archive_tree"] = json!(format!("100644 blob {oid}\tfile\0"));
         request["oids"][1] = json!("b".repeat(64));
         assert!(inspect(&request).is_none());
-        for count in [3, 129] {
+        for count in [3, 2049] {
             request["oids"] = json!(vec![&oid; count]);
             assert!(inspect(&request).is_none());
         }

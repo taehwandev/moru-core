@@ -81,16 +81,30 @@ def _runtime_proof(root, item, base):
 
 
 def _preview_hashes(root, files):
-    """Read bounded argument lists directly so tabs and newlines remain literal."""
-    if not 4 <= len(files) <= 128 or sum(len(os.fsencode(path)) + 1 for path in files) > 65536:
-        return None
-    output = _read_git(root, "hash-object", "--no-filters", "--", *map(str, files))
-    oids = output.split("\n") if output else []
-    if len(oids) != len(files) or len(oids[0]) not in (40, 64):
-        return None
-    if all(len(oid) == len(oids[0]) and re.fullmatch("[0-9a-f]+", oid) for oid in oids):
-        return oids
-    return None
+    """Return the validated prefix. Literal argv keeps tabs and newlines intact."""
+    if not 4 <= len(files) <= 2048:
+        return []
+    oids = []
+    while len(oids) < len(files):
+        paths = []
+        remaining = 65536
+        for path in files[len(oids):len(oids) + 128]:
+            remaining -= len(os.fsencode(path)) + 1
+            if remaining < 0:
+                break
+            paths.append(str(path))
+        if not paths:
+            break
+        output = _read_git(root, "hash-object", "--no-filters", "--", *paths)
+        batch = output.split("\n") if output else []
+        if len(batch) != len(paths):
+            break
+        width = len(oids[0] if oids else batch[0])
+        if width not in (40, 64) or not all(
+                len(oid) == width and re.fullmatch("[0-9a-f]+", oid) for oid in batch):
+            break
+        oids.extend(batch)
+    return oids
 
 
 def _preview_matches(tree, oids):
@@ -110,15 +124,16 @@ def _content_proof(root, files, base, *, dry_run=False):
     tree = _read_git(root, "ls-tree", "-r", "-z", base)
     if tree is None:
         return ""
-    oids = _preview_hashes(root, files) if dry_run else None
-    if oids is not None:
+    oids = _preview_hashes(root, files) if dry_run else []
+    if oids and len(oids) == len(files):
         matches = _preview_matches(tree, oids)
         if matches is not None:
             return f"every file is on {base}" if matches else ""
     blobs = {row.split("\t", 1)[0].split()[2] for row in tree.split("\0") if row}
-    if oids is None:
-        oids = (_read_git(root, "hash-object", "--no-filters", "--", str(path)) for path in files)
-    if all(oid in blobs for oid in oids):
+    if not all(oid in blobs for oid in oids):
+        return ""
+    pending = files[len(oids):] if oids else files
+    if all(_read_git(root, "hash-object", "--no-filters", "--", str(path)) in blobs for path in pending):
         return f"every file is on {base}"
     return ""
 

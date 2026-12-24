@@ -104,6 +104,41 @@ class CarrierTests(Repo):
 
 
 class ArchivePreviewMembershipTests(unittest.TestCase):
+    def test_preview_reuses_validated_prefix_when_next_chunk_is_broken(self):
+        root = Path("/fixture")
+        files = [root / str(index) for index in range(130)]
+        oid = "a" * 40
+        tree = f"100644 blob {oid}\tfile\0"
+        for bad in (None, oid, f"{oid}\n{oid.upper()}", "\n".join(["b" * 64] * 2)):
+            replies = [tree, "\n".join([oid] * 128), bad, oid, "c" * 40]
+            with self.subTest(bad=bad), patch.object(archives.NativeProbe, "request") as probe, \
+                    patch.object(archives, "_read_git", side_effect=replies) as read:
+                self.assertEqual("", archives._content_proof(root, files, BASE, dry_run=True))
+                self.assertEqual([c.args[4:] for c in read.call_args_list[1:]], [
+                    tuple(map(str, files[:128])), tuple(map(str, files[128:])),
+                    (str(files[128]),), (str(files[129]),)])
+                probe.assert_not_called()
+
+    def test_preview_bounds_encoded_arguments_including_nuls(self):
+        root = Path("/fixture")
+        oid = "a" * 40
+        tree = f"100644 blob {oid}\tfile\0"
+        files = [root / ("한" * 8000 + str(index)) for index in range(4)]
+        for oversized in (False, True):
+            if oversized:
+                files[-1] = root / ("a" * 65536)
+            sizes = [2, 1, 1] if oversized else [2, 2]
+            replies = [tree] + ["\n".join([oid] * size) for size in sizes]
+            with self.subTest(oversized=oversized), \
+                    patch.object(archives.NativeProbe, "request", return_value=None) as probe, \
+                    patch.object(archives, "_read_git", side_effect=replies) as read:
+                self.assertEqual(f"every file is on {BASE}",
+                                 archives._content_proof(root, files, BASE, dry_run=True))
+                calls = read.call_args_list[1:]
+                self.assertEqual([len(c.args[4:]) for c in calls], sizes)
+                self.assertEqual([p for c in calls for p in c.args[4:]], list(map(str, files)))
+                self.assertEqual(probe.call_count, 0 if oversized else 1)
+
     def test_preview_keeps_batch_order_and_duplicates_on_native_and_fallback_paths(self):
         root = Path("/fixture")
         files = [root / f"file-{index}" for index in range(128)]
@@ -164,6 +199,24 @@ class ArchiveTests(Repo):
             self.assertEqual(sum(c.args[1] == "hash-object" for c in read.call_args_list), 4)
             probe.assert_not_called()
 
+    def test_preview_hashes_512_files_in_four_calls_and_checks_the_tree_once(self):
+        item = self.archive("copies", {f"copy-{i}": "base" for i in range(512)})
+        oid = self.git("rev-parse", "HEAD:base.txt")
+        tree = self.git("ls-tree", "-r", "-z", BASE)
+        for reply in (None, {"oids": [oid] * 512, "matches": [True] * 512}):
+            with self.subTest(declined=reply is None), \
+                    patch.object(archives.NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(archives, "_read_git", wraps=archives._read_git) as read:
+                row, = self.sweep(dry_run=True)
+                self.assertEqual(row["proof"], f"every file is on {BASE}")
+                self.assertFalse(row["removed"])
+                self.assertEqual([c.args[1] for c in read.call_args_list], ["ls-tree"] + ["hash-object"] * 4)
+                chunks = [c.args[4:] for c in read.call_args_list[1:]]
+                self.assertEqual([len(chunk) for chunk in chunks], [128] * 4)
+                self.assertCountEqual([p for chunk in chunks for p in chunk], map(str, item.iterdir()))
+                probe.assert_called_once_with("--completion-probe", "checkout-retirement",
+                                              {"archive_tree": tree, "oids": [oid] * 512})
+
     def test_preview_reuses_git_batch_when_probe_declines_or_is_malformed(self):
         item = self.archive("copies", {"a": "base", "b": "base", "c": "base", "d": "unpublished"})
         files = sorted(item.iterdir())
@@ -179,7 +232,7 @@ class ArchiveTests(Repo):
     def test_preview_partial_git_result_retries_individually_and_respects_bounds(self):
         oid = "a" * 40
         tree = f"100644 blob {oid}\tfile\0"
-        for count in (1, 4, 129):
+        for count in (1, 4, 2049):
             files = [self.root / str(index) for index in range(count)]
             replies = [tree] + ([oid] if count == 4 else []) + [oid] * count
             with self.subTest(count=count), patch.object(archives.NativeProbe, "request") as probe, \
