@@ -267,17 +267,11 @@ impl BehaviorEvalCli {
         let raw = PythonUtf8::decode(&bytes).map_err(|detail| {
             BehaviorEvalError::Stable(format!("invalid JSON input {path}: {detail}"))
         })?;
-        match PythonJson::parse_with_diagnostic(raw, args.digit_limit, args.modern_trailing_comma) {
+        match PythonJson::profiled_diagnostic(raw, args.digit_limit, args.modern_trailing_comma) {
             Ok(value) => Ok(value),
-            Err(diagnostic) => match diagnostic {
+            Err((diagnostic, trailing_comma)) => match diagnostic {
                 InputDiagnostic::Syntax(detail) => {
-                    let stable = !Self::needs_comma_profiles(raw, args.modern_trailing_comma)
-                        || [false, true].into_iter().all(|modern| {
-                            matches!(
-                                PythonJson::parse_with_diagnostic(raw, args.digit_limit, Some(modern)),
-                                Err(InputDiagnostic::Syntax(message)) if message == detail
-                            )
-                        });
+                    let stable = args.modern_trailing_comma.is_some() || !trailing_comma;
                     let error = format!("invalid JSON input {path}: {detail}");
                     Err(if stable {
                         BehaviorEvalError::Stable(error)
@@ -305,16 +299,6 @@ impl BehaviorEvalCli {
         }
     }
 
-    fn needs_comma_profiles(raw: &str, supplied: Option<bool>) -> bool {
-        // Only a comma followed by JSON whitespace and a closing delimiter
-        // can change the diagnostic. Keep candidates inside strings too.
-        supplied.is_none()
-            && raw.split(',').skip(1).any(|tail| {
-                tail.trim_start_matches([' ', '\t', '\r', '\n'])
-                    .starts_with([']', '}'])
-            })
-    }
-
     fn encode(value: &Value) -> String {
         let json = serde_json::to_string_pretty(value).expect("validated diagnostic report");
         let mut output = String::new();
@@ -334,30 +318,67 @@ impl BehaviorEvalCli {
 
 #[cfg(test)]
 mod tests {
-    use super::BehaviorEvalCli;
+    use super::{InputDiagnostic, PythonJson};
+
+    fn diagnostic(text: &str, profile: Option<bool>) -> (String, bool) {
+        let Err((InputDiagnostic::Syntax(message), trailing)) =
+            PythonJson::profiled_diagnostic(text, Some(640), profile)
+        else {
+            panic!("expected syntax diagnostic for {text:?}");
+        };
+        let Err(InputDiagnostic::Syntax(original)) =
+            PythonJson::parse_with_diagnostic(text, Some(640), profile)
+        else {
+            panic!("expected original diagnostic");
+        };
+        assert_eq!(message, original);
+        (message, trailing)
+    }
 
     #[test]
-    fn only_possible_trailing_commas_need_an_unspecified_profile_compared() {
+    fn only_reached_trailing_commas_depend_on_the_interpreter() {
         for raw in [
             r#"{"cases":[}"#,
             "{\"한\":1, \r\n\t\"다음\": }",
             "[1,\u{000c}]",
             "[1,\u{00a0}]",
             "[1,",
+            r#"{"text":", ]","broken":}"#,
+            r#"{"text":",}","broken":}"#,
+            r#"{"text":"\",]","broken":}"#,
+            "[bad, [1,]]",
+            "[1] ,]",
+            "[1,}",
+            "{\"a\":1,]",
         ] {
-            assert!(!BehaviorEvalCli::needs_comma_profiles(raw, None), "{raw:?}");
+            let (message, trailing) = diagnostic(raw, None);
+            assert!(!trailing, "{raw:?}");
+            for modern in [true, false] {
+                let other = diagnostic(raw, Some(modern));
+                assert!(!other.1);
+                assert_eq!(message, other.0);
+            }
         }
         for raw in [
             "[1,]",
             "{\"🧪\":[{\"한\":1, \t\r\n}]}",
             "{\"a\":[1,2,\r\n ]}",
-            r#"{"text":", ]","broken":}"#,
-            r#"{"text":",}","broken":}"#,
+            r#"{"text":", ]","nested":[1,]}"#,
         ] {
-            assert!(BehaviorEvalCli::needs_comma_profiles(raw, None), "{raw:?}");
-            for supplied in [Some(true), Some(false)] {
-                assert!(!BehaviorEvalCli::needs_comma_profiles(raw, supplied));
-            }
+            let (message, trailing) = diagnostic(raw, None);
+            let (legacy, first) = diagnostic(raw, Some(false));
+            let (modern, second) = diagnostic(raw, Some(true));
+            assert!(trailing && first && second);
+            assert_ne!(legacy, modern);
+            assert!(message == legacy || message == modern);
         }
+        assert!(matches!(
+            PythonJson::profiled_diagnostic("[1234,]", Some(3), None),
+            Err((InputDiagnostic::IntegerLimit { .. }, false))
+        ));
+        assert!(matches!(
+            PythonJson::profiled_diagnostic(r#"["a,]",{"k":",}"}]"#, Some(640), None),
+            Ok(Some(_))
+        ));
     }
 }

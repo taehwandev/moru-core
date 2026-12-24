@@ -31,14 +31,9 @@ pub(super) fn load(path: &Path, limit: u64) -> Option<Result<Vec<Entry>, String>
     };
     // 640 is the lowest positive Python integer-conversion limit. Defer values
     // above it and syntax diagnostics that vary by interpreter generation.
-    let value = match PythonJson::parse_with_diagnostic(&text, Some(640), Some(false)) {
+    let value = match PythonJson::profiled_diagnostic(&text, Some(640), Some(false)) {
         Ok(value) => value?,
-        Err(InputDiagnostic::Syntax(message)) => {
-            return match PythonJson::parse_with_diagnostic(&text, Some(640), Some(true)) {
-                Err(InputDiagnostic::Syntax(other)) if other == message => Some(Err(message)),
-                _ => None,
-            };
-        }
+        Err((InputDiagnostic::Syntax(message), false)) => return Some(Err(message)),
         Err(_) => return None,
     };
     Some(entries(&value))

@@ -12,6 +12,7 @@ pub(super) struct ManifestParser<'a> {
     offset: usize,
     digit_limit: usize,
     modern_trailing_comma: Option<bool>,
+    saw_trailing_comma: bool,
     unsupported: bool,
     excessive_digits: Option<usize>,
     diagnostic: Option<String>,
@@ -51,6 +52,16 @@ impl<'a> ManifestParser<'a> {
         digit_limit: Option<usize>,
         modern_trailing_comma: Option<bool>,
     ) -> Result<Option<Value>, InputDiagnostic> {
+        Self::profiled_diagnostic(text, digit_limit, modern_trailing_comma)
+            .map_err(|(error, _)| error)
+    }
+    // Only a closing delimiter reached after a complete element and comma
+    // changes Python's message. A comma in a string or after an error cannot.
+    pub fn profiled_diagnostic(
+        text: &'a str,
+        digit_limit: Option<usize>,
+        modern_trailing_comma: Option<bool>,
+    ) -> Result<Option<Value>, (InputDiagnostic, bool)> {
         let Some(limit) = digit_limit.or_else(Self::limit) else {
             return Ok(None);
         };
@@ -59,14 +70,17 @@ impl<'a> ManifestParser<'a> {
             return Ok(None);
         }
         if let Some(digits) = parser.excessive_digits {
-            return Err(InputDiagnostic::IntegerLimit {
-                limit,
-                digits,
-                builder_text: parser.diagnostic,
-            });
+            return Err((
+                InputDiagnostic::IntegerLimit {
+                    limit,
+                    digits,
+                    builder_text: parser.diagnostic,
+                },
+                false,
+            ));
         }
         if let Some(detail) = parser.diagnostic {
-            return Err(InputDiagnostic::Syntax(detail));
+            return Err((InputDiagnostic::Syntax(detail), parser.saw_trailing_comma));
         }
         Ok(value)
     }
@@ -98,6 +112,7 @@ impl<'a> ManifestParser<'a> {
             offset: 0,
             digit_limit,
             modern_trailing_comma,
+            saw_trailing_comma: false,
             unsupported: false,
             excessive_digits: None,
             diagnostic: None,
@@ -198,12 +213,14 @@ impl<'a> ManifestParser<'a> {
                 return self.fail("Expecting ',' delimiter", self.offset);
             }
             self.space();
-            if self.peek() == Some(b']')
-                && self
+            if self.peek() == Some(b']') {
+                self.saw_trailing_comma = true;
+                if self
                     .modern_trailing_comma
                     .unwrap_or_else(|| JsonDiagnostic::trailing(true))
-            {
-                return self.fail("Illegal trailing comma before end of array", comma);
+                {
+                    return self.fail("Illegal trailing comma before end of array", comma);
+                }
             }
         }
         Some(Value::Array(entries))
@@ -239,12 +256,14 @@ impl<'a> ManifestParser<'a> {
                 return self.fail("Expecting ',' delimiter", self.offset);
             }
             self.space();
-            if self.peek() == Some(b'}')
-                && self
+            if self.peek() == Some(b'}') {
+                self.saw_trailing_comma = true;
+                if self
                     .modern_trailing_comma
                     .unwrap_or_else(|| JsonDiagnostic::trailing(false))
-            {
-                return self.fail("Illegal trailing comma before end of object", comma);
+                {
+                    return self.fail("Illegal trailing comma before end of object", comma);
+                }
             }
         }
         Some(Value::Object(object))

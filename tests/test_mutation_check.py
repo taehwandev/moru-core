@@ -173,6 +173,16 @@ class LoadSpecTests(unittest.TestCase):
 
         self.assertEqual(spec, mutation_check.load_spec(self._write(spec)))
 
+    def test_first_syntax_error_retains_position_with_nested_or_quoted_commas(self):
+        for source in ('[{"label":",]","값":}]', '[bad, [1,]]', '[1, \r\n]', '[{"한":1,}]'):
+            with self.subTest(source=source):
+                self.path.write_bytes(source.encode())
+                with self.assertRaises(json.JSONDecodeError) as ref:
+                    json.loads(source.replace('\r\n', '\n'))
+                with self.assertRaises(json.JSONDecodeError) as actual:
+                    mutation_check.load_spec(self.path)
+                self.assertEqual(str(ref.exception), str(actual.exception))
+
     def test_spec_only_results_do_not_need_a_target_root(self) -> None:
         for payload, code, output in SPEC_ONLY_CASES:
             with self.subTest(payload=payload), redirect_stdout(io.StringIO()) as stdout:

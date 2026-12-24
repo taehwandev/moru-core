@@ -28,6 +28,7 @@ sys.modules["agent_behavior_eval"] = eval_mod
 _SPEC.loader.exec_module(eval_mod)
 
 STABLE_SYNTAX_ERRORS = (
+    '[bad, [1,]]', '[1] ,]', '[1,}', '{"a":1,]', r'{"text":"\",]","broken":}',
     '{"cases":[}', '{"🧪":1,\r\n\t"한":}', '{"text":", ]","broken":}',
     '{"text":",}","broken":}', '[1,\u000c]', '[1,\u00a0]', '{"값":[1,2,',
 )

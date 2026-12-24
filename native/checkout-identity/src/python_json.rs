@@ -150,6 +150,13 @@ impl PythonJson {
     ) -> Result<Option<Value>, InputDiagnostic> {
         parser::ManifestParser::parse_with_diagnostic(text, digit_limit, modern_trailing_comma)
     }
+    pub(crate) fn profiled_diagnostic(
+        text: &str,
+        digit_limit: Option<usize>,
+        modern_trailing_comma: Option<bool>,
+    ) -> Result<Option<Value>, (InputDiagnostic, bool)> {
+        parser::ManifestParser::profiled_diagnostic(text, digit_limit, modern_trailing_comma)
+    }
     pub(crate) fn integer_conversion_failed(text: &str) -> bool {
         parser::ManifestParser::integer_conversion_failed(text)
     }
