@@ -96,6 +96,37 @@ class FinishedEntryRefusalTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual("deny", _decision_of(self.deployment_verdict(command)))
 
+    NOTARIZATION = "xcrun notarytool submit out/App-26.52.11.dmg --keychain-profile notary --wait"
+
+    def test_notarization_is_held_until_finish_and_admitted_afterward(self):
+        self.assertEqual("publishes", gate.publication_hold(self.NOTARIZATION))
+        self.assertEqual("allow", _decision_of(self.deployment_verdict(self.NOTARIZATION)))
+        (self.project / "changed.py").write_text("changed = True\n")
+        self.assertEqual("deny", _decision_of(self.deployment_verdict(self.NOTARIZATION)))
+
+    def test_notarization_requires_external_write(self):
+        payload = json.loads(self.evidence.read_text())
+        payload["route"]["request_classification"]["intent_envelope"]["effective_effect"] = "git_write"
+        self.evidence.write_text(json.dumps(payload))
+        self.evidence.with_name("publication.json").unlink(missing_ok=True)
+        self.assertTrue(PublicationAdmission.record_finish(self.project, self.evidence))
+        output = self.deployment_verdict(self.NOTARIZATION)
+        self.assertEqual("deny", _decision_of(output))
+        self.assertIn("publication needs external_write", _reason(output))
+
+    def test_other_apple_uploads_and_credentials_stay_blocked(self):
+        for command in (
+            "xcrun altool --upload-app -f app.ipa",
+            "xcrun notarytool store-credentials notary",
+            "xcrun notarytool submit app.dmg --apple-id a --password b --team-id c",
+            "xcrun notarytool submit app.dmg --keychain-profile notary --webhook https://example.com",
+            "xcrun notarytool submit notes.txt --keychain-profile notary",
+            "xcrun notarytool submit app.dmg",
+            "python3 macos/scripts/package-release.py --version 26.52.11 --notarize notary",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("deny", _decision_of(self.deployment_verdict(command)))
+
     def test_changed_finished_bytes_explain_drift_without_old_paused_operator_prompt(self):
         (self.project / "changed.py").write_text("changed = True\n")
         output = self.refuse("git commit -m reviewed")

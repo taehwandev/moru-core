@@ -183,6 +183,16 @@ def vercel_deployment(tokens: list[str]) -> bool:
         ["deploy"], ["deploy", "--prod"], ["--prod"])
 
 
+def apple_notarization(tokens: list[str]) -> bool:
+    """Recognize one notarytool upload with a stored profile, never raw credentials or store uploads."""
+    if not tokens or Path(tokens[0]).name != "xcrun" or tokens[1:3] != ["notarytool", "submit"]:
+        return False
+    arguments = tokens[3:-1] if tokens[-1] == "--wait" else tokens[3:]
+    return (len(arguments) == 3 and arguments[1] == "--keychain-profile"
+            and not arguments[0].startswith("-") and Path(arguments[0]).suffix in {".dmg", ".pkg", ".zip"}
+            and bool(arguments[2]) and not arguments[2].startswith("-"))
+
+
 def adb_install(tokens: list[str]) -> bool:
     """Recognize one APK install, not arbitrary ADB shell or device commands."""
     if not tokens or Path(tokens[0]).name != "adb":

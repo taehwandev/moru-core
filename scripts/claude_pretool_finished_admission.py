@@ -23,6 +23,7 @@ from claude_bash_raw_lines import raw_command_segments
 from claude_bash_syntax import SHELL_PROGRAMS, command_behind_wrappers, shell_c_payload
 from claude_command_effect import (
     GH_PR_MERGE_REASON,
+    apple_notarization,
     command_effect,
     github_pr_merge,
     github_publication,
@@ -150,7 +151,8 @@ def _publication_effect(root: Path, command: list[str], cwd: Path) -> str:
             return ""
         return "external_write" if subcommand == "push" else "git_write"
     kind = project_publication_kind(root, command, cwd)
-    if github_publication(command) or vercel_deployment(command) or kind == "publishes":
+    if (github_publication(command) or vercel_deployment(command) or apple_notarization(command)
+            or kind == "publishes"):
         return "external_write"
     if kind == "not_publication":
         # A declared check form (for example `create_pr.py --check`) guards the
