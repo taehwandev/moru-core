@@ -116,7 +116,15 @@ class NativeStableLauncherTests(unittest.TestCase):
              "conversationId": "saved" if runtime == "codex" else None, "turn": 2 if runtime == "codex" else 1}
             for runtime in ("claude", "codex", "agy", "grok")
         ]
-        for changes in ({}, {"conversationId": "saved", "turn": 2}, *launch_errors,
+        exits = [
+            {"runtime": "grok", "summary": "Exited with code -9", "lastStep": "Exited with code -9",
+             "pid": 42, "launcher": None, "sessionId": None, "conversationId": None, "denials": []},
+            {"runtime": "claude", "summary": "한도 초과 다시 시도", "lastStep": "한도 초과 다시 시도",
+             "pid": 42, "launcher": "/mock/moru", "sessionId": "saved", "conversationId": "saved", "turn": 2},
+            {"runtime": "agy", "summary": "🧪" * 497 + "...", "lastStep": "🧪" * 117 + "...",
+             "pid": 42, "launcher": "/mock/moru", "sessionId": None, "conversationId": None},
+        ]
+        for changes in ({}, {"conversationId": "saved", "turn": 2}, *launch_errors, *exits,
                         {"lastStep": "Failure", "summary": "오류\n다시 시도", "pid": 42}):
             record = {**row, **changes}
             status.write_text(json.dumps(record))
@@ -244,6 +252,20 @@ class NativeStableLauncherTests(unittest.TestCase):
                             {"lastStep": "Running codex"}, {"updatedAt": "later"}, {"reply": "stale"}):
                 status.write_text(json.dumps({**runtime_error, **changes}))
                 deferred("status", "--run", run)
+            exited = {**spawn, "pid": 42, "summary": "Exited with code 9", "lastStep": "Exited with code 9",
+                      "denials": [], "launcher": None, "sessionId": "saved", "conversationId": "saved"}
+            for changes in ({"pid": None}, {"pid": True}, {"turn": 0}, {"launcher": "relative"},
+                            {"sessionId": "other"}, {"denials": [None]}, {"denials": [{}] * 21},
+                            {"summary": "x\x1fy", "lastStep": "x\x1fy"}, {"lastStep": "Running codex"},
+                            {"summary": "x" * 501, "lastStep": "x" * 117 + "..."},
+                            {"summary": "Unable to start codex: x", "lastStep": "Unable to start codex: x"},
+                            {"state": "running"}, {"reply": "stale"}, {"updatedAt": "changed"}):
+                status.write_text(json.dumps({**exited, **changes}))
+                deferred("wait", "--run", run)
+            status.write_text(json.dumps(exited))
+            final.symlink_to("missing")
+            deferred("open", "--run", run)
+            final.unlink()
             status.write_text(json.dumps(runtime_error))
             final.symlink_to("missing")
             deferred("wait", "--run", run)

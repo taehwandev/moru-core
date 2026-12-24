@@ -196,6 +196,81 @@ fn launch_failure(row: &Object, summary: &str) -> Option<()> {
     }
 }
 
+// A runtime that exited without an answer leaves the runner's PID, launcher
+// and denial list. Its summary is clipped stderr or the exit-code message.
+fn exit_failure(row: &Object, summary: &str, step: &str) -> Option<()> {
+    resume_option(row.get("runtime")?.as_str()?)?;
+    if !matches!(row.get("turn")?, Value::Number(Number::Integer(n)) if n.parse::<u64>().ok()? > 0)
+        || !matches!(row.get("pid")?, Value::Number(Number::Integer(n)) if n.parse::<i32>().ok()? > 0)
+        || row.contains_key("hint")
+        || summary.starts_with("Unable to start ")
+    {
+        return None;
+    }
+    match row.get("launcher")? {
+        Value::Null => {}
+        Value::String(path) if Path::new(path).is_absolute() => {}
+        _ => return None,
+    }
+    match (row.get("conversationId")?, row.get("sessionId")?) {
+        (Value::Null, Value::Null) => {}
+        (Value::String(id), Value::String(session)) if !id.is_empty() && id == session => {}
+        _ => return None,
+    }
+    let denials = row.get("denials")?.as_array()?;
+    if denials.len() > 20 || !denials.iter().all(Value::is_object) {
+        return None;
+    }
+
+    // bg_worker_protocol.clip collapses Python whitespace before slicing by
+    // Unicode code point. Both the summary and its shorter step must match.
+    let length = summary.chars().count();
+    if !(1..=500).contains(&length)
+        || summary.trim_matches(PythonText::whitespace) != summary
+        || summary.contains("  ")
+        || summary
+            .chars()
+            .any(|c| c != ' ' && PythonText::whitespace(c))
+    {
+        return None;
+    }
+    if length <= 120 {
+        return (step == summary).then_some(());
+    }
+    summary
+        .chars()
+        .take(117)
+        .chain("...".chars())
+        .eq(step.chars())
+        .then_some(())
+}
+
+#[test]
+fn runtime_exit_matches_python_clip_boundaries_in_code_points() {
+    let record = Value::from(json!({
+        "runtime":"claude","pid":4,"turn":2,"launcher":null,"denials":[],
+        "conversationId":"session","sessionId":"session"
+    }));
+    let row = record.as_object().unwrap();
+    let short = "🧪".repeat(120);
+    let clipped = format!("{}...", "🧪".repeat(117));
+    assert!(exit_failure(row, &short, &short).is_some());
+    assert!(exit_failure(row, &short, &clipped).is_none());
+    assert!(exit_failure(row, &"🧪".repeat(121), &clipped).is_some());
+    assert!(exit_failure(row, &"🧪".repeat(500), &clipped).is_some());
+    assert!(exit_failure(row, &"🧪".repeat(501), &clipped).is_none());
+    for malformed in [
+        "",
+        " x",
+        "x ",
+        "x  y",
+        "x\u{1c}y",
+        "Unable to start codex: x",
+    ] {
+        assert!(exit_failure(row, malformed, malformed).is_none());
+    }
+}
+
 fn completed(folder: &Path, id: &str) -> Option<Value> {
     let status = folder.join("status.json");
     let before = read(&status)?;
@@ -214,14 +289,15 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
     let absent = || matches!(fs::symlink_metadata(&final_path), Err(e) if e.kind() == io::ErrorKind::NotFound);
     let failed = row.get("state")?.as_str()? == "failed";
     if absent() {
-        // Only an empty completion or a launch failure proves an absent answer.
+        // Accept only known terminal records for turns with no answer.
         let summary = row.get("summary")?.as_str()?;
         let step = row.get("lastStep")?.as_str()?;
         if failed {
-            if step != "Failed to start" {
-                return None;
+            if step == "Failed to start" {
+                launch_failure(&row, summary)?;
+            } else {
+                exit_failure(&row, summary, step)?;
             }
-            launch_failure(&row, summary)?;
         } else if summary != "Finished" || step != "Finished" {
             return None;
         }

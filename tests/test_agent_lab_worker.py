@@ -16,7 +16,7 @@ import unittest
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import agent_lab_worker as worker
 
@@ -735,6 +735,57 @@ class LabWorkerTests(unittest.TestCase):
                                          (code, out.getvalue(), err.getvalue()))
                     else:
                         self.assertEqual((0, ""), (code, err.getvalue()))
+                        report = json.loads(out.getvalue())
+                        if action == "status":
+                            self.assertEqual(row, report)
+                        else:
+                            self.assertEqual("failed", report["state"])
+                            self.assertIsNone(report["resumeCommand"])
+                self.assertEqual(before, status.read_bytes())
+                self.assertFalse((folder / "final.json").exists())
+
+    def test_background_runtime_exit_with_no_answer_keeps_only_failure_summary(self) -> None:
+        bg = worker.bg_worker
+        cases = [
+            (23, "", "Exited with code 23"),
+            (-9, " \t\n", "Exited with code -9"),
+            (1, " 한도\x1c  초과\n다시\t시도 ", "한도 초과 다시 시도"),
+            (2, "🧪" * 501, "🧪" * 497 + "..."),
+        ]
+        for code, message, summary in cases:
+            with self.subTest(code=code), patch.object(bg, "_spawn_runner"):
+                run = bg.start("claude", "private prompt")
+                event = {"type": "result", "result": "", "permission_denials": [{"tool_name": "Write"}]}
+
+                def launch(*args, stderr, **kwargs):
+                    stderr.write(message)
+                    proc = Mock(stdin=None, stdout=[json.dumps(event)])
+                    proc.wait.return_value = code
+                    return proc
+
+                command = (["/mock/moru", "claude", "--harness", "--"], None)
+                with (patch.object(bg, "build_command", return_value=command),
+                      patch.object(bg.subprocess, "Popen", side_effect=launch)):
+                    self.assertEqual(1, bg._execute_turn(run))
+                folder = bg.run_dir(run)
+                status = folder / "status.json"
+                before = status.read_bytes()
+                row = json.loads(before)
+                step = summary if len(summary) <= 120 else summary[:117] + "..."
+                self.assertEqual(("failed", summary, step), (row["state"], row["summary"], row["lastStep"]))
+                self.assertEqual((os.getpid(), 1, "/mock/moru"), (row["pid"], row["turn"], row["launcher"]))
+                self.assertEqual(row["updatedAt"], row["finishedAt"])
+                self.assertEqual(event["permission_denials"], row["denials"])
+                self.assertNotIn("reply", row)
+                for action in ("status", "wait", "open"):
+                    with (redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err,
+                          patch.object(worker, "moru_launcher", return_value=None)):
+                        result = worker.main([action, "--run", run])
+                    if action == "wait":
+                        self.assertEqual((1, "", f"moru-hook worker: {summary}\n"),
+                                         (result, out.getvalue(), err.getvalue()))
+                    else:
+                        self.assertEqual((0, ""), (result, err.getvalue()))
                         report = json.loads(out.getvalue())
                         if action == "status":
                             self.assertEqual(row, report)
