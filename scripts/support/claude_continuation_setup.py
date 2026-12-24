@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from support.setup_config_files import quote, read_json, write_json
@@ -22,13 +23,15 @@ def configure_claude_continuation(
         f"MORU_HOOK_SOFT_FAIL=1 {quote(str(launcher_path))} {CONTINUATION_ALIAS}"
     )
     events = (
-        ("SessionStart", SESSION_START_MATCHER),
-        ("PostToolUse", matcher),
-        ("PostToolUseFailure", matcher),
+        # Route only session starts through the optional native reader. The
+        # original command still handles every edit and Bash observation.
+        ("SessionStart", SESSION_START_MATCHER, command + " session-start"),
+        ("PostToolUse", matcher, command),
+        ("PostToolUseFailure", matcher, command),
     )
     results = []
-    for event, event_matcher in events:
-        status = _merge_event(target, event, event_matcher, command, dry_run)
+    for event, event_matcher, invocation in events:
+        status = _merge_event(target, event, event_matcher, invocation, dry_run)
         results.append(
             {
                 "tool": "claude",
@@ -65,7 +68,7 @@ def _merge_event(
             hook_command = str(hook.get("command", ""))
             if hook_command == command and group.get("matcher") == matcher:
                 current = True
-            elif CONTINUATION_ALIAS in hook_command:
+            elif _managed_command(hook_command):
                 stale = True
     if current and not stale:
         return "ok"
@@ -84,6 +87,24 @@ def _merge_event(
     return "installed"
 
 
+def _managed_command(command: str) -> bool:
+    # Upgrade exactly the generated forms, including the pre-rename launcher.
+    # The alias may also occur inside a user script name or shell command.
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return False
+    if len(parts) not in (3, 4) or parts[2:] not in (
+        [CONTINUATION_ALIAS], [CONTINUATION_ALIAS, "session-start"],
+    ):
+        return False
+    if parts[0] not in ("MORU_HOOK_SOFT_FAIL=1", "TAO_HOOK_SOFT_FAIL=1"):
+        return False
+    if Path(parts[1]).name not in ("moru-hook", "tao-hook"):
+        return False
+    return command == " ".join([parts[0], quote(parts[1]), *parts[2:]])
+
+
 def _remove_managed(groups: list) -> list:
     cleaned: list = []
     for group in groups:
@@ -99,7 +120,7 @@ def _remove_managed(groups: list) -> list:
             for hook in group_hooks
             if not (
                 isinstance(hook, dict)
-                and CONTINUATION_ALIAS in str(hook.get("command", ""))
+                and _managed_command(str(hook.get("command", "")))
             )
         ]
         if remaining:

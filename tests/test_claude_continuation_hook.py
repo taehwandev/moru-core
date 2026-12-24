@@ -27,6 +27,7 @@ from support.claude_continuation_setup import (
     configure_claude_continuation,
 )
 from support.setup_config_files import read_json
+from support.native_launcher_install import native_launcher_header
 from test_agent_runtime_session import RuntimeFixture
 from test_agent_continuation_checkpoint import initialize_git
 
@@ -713,6 +714,29 @@ class ClaudeSessionResumeTests(unittest.TestCase):
 
 
 class ClaudeContinuationSetupTests(unittest.TestCase):
+    def test_auto_dispatch_only_marks_session_start_and_preserves_python_rollback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            launcher = base / "moru-hook"
+            launcher.write_text(native_launcher_header())
+            launcher.chmod(0o755)
+            for name in ("moru-hook-native", "python3"):
+                stub = base / name
+                stub.write_text(f"#!/bin/sh\necho {name}\n")
+                stub.chmod(0o755)
+            for args, backend, expected in (
+                (["session-start"], "auto", "moru-hook-native"),
+                (["session-start"], "python", "python3"),
+                (["session-start", "extra"], "auto", "python3"),
+                ([], "auto", "python3"),
+            ):
+                result = subprocess.run(
+                    [str(launcher), CONTINUATION_ALIAS, *args], check=True,
+                    env={"PATH": directory, "MORU_LAUNCHER_BACKEND": backend},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(expected + "\n", result.stdout)
+
     def test_setup_installs_session_and_both_post_tool_events_idempotently(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "settings.json"
@@ -743,6 +767,29 @@ class ClaudeContinuationSetupTests(unittest.TestCase):
             for event in ("SessionStart", "PostToolUse", "PostToolUseFailure"):
                 command = config["hooks"][event][0]["hooks"][0]["command"]
                 self.assertIn(CONTINUATION_ALIAS, command)
+                self.assertEqual(event == "SessionStart", command.endswith(" session-start"))
+
+            # An older install must not leave a second managed session hook.
+            group = config["hooks"]["SessionStart"][0]
+            old_command = config["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+            group["hooks"][0]["command"] = old_command
+            user_commands = [
+                "local-hook", "python3 ~/tools/claude-continuation-hook-helper.py",
+                old_command + " && local-hook", "echo 'claude-continuation-hook",
+            ]
+            group["hooks"].extend({"type": "command", "command": cmd} for cmd in user_commands)
+            group["hooks"].append({
+                "type": "command",
+                "command": f"TAO_HOOK_SOFT_FAIL=1 '/old bin/tao-hook' {CONTINUATION_ALIAS}",
+            })
+            target.write_text(json.dumps(config))
+            updates = configure_claude_continuation(
+                target, dry_run=False, launcher_path=launcher, matcher="Edit|Write",
+            )
+            self.assertEqual(["installed", "ok", "ok"], [item["status"] for item in updates])
+            groups = read_json(target)["hooks"]["SessionStart"]
+            self.assertEqual([*user_commands, old_command + " session-start"],
+                             [hook["command"] for group in groups for hook in group["hooks"]])
 
 
 if __name__ == "__main__":

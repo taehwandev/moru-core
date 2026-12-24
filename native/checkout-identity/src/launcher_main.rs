@@ -350,7 +350,9 @@ fn dispatch_callback(launcher: &OsString, args: &[OsString]) {
         Some("claude-stop-gate" | "codex-stop-gate") => stop_process::StopProcess::run(launcher, args),
         Some("mailbox-hook") => mailbox_process::MailboxProcess::run(launcher, args),
         Some("agy-hook") => agy_hook_process::AgyHookProcess::run(launcher, args),
-        Some("muse-hook" | "grok-hook") => quiet_hook_process::run(launcher, args),
+        Some("muse-hook" | "grok-hook" | "claude-continuation-hook") => {
+            quiet_hook_process::run(launcher, args)
+        }
         Some("claude-pretool-gate" | "codex-pretool-gate") => {
             pretool_process::PretoolProcess::run(launcher, args)
         }

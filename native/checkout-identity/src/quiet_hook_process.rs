@@ -1,4 +1,4 @@
-//! owner: Muse pre-tool reads and Grok observe-only Stop callbacks; allowed imports: callback guard, replay, PythonJson, std;
+//! owner: no-op Muse, Grok and Claude callbacks; allowed imports: callback guard, replay, PythonJson, std;
 //! forbidden imports: tool execution, policy writers and session state;
 //! callers/tests: stable launcher, test_grok_hook_adapter, test_muse_setup, test_native_doc_transcript;
 //! verification: empty verdict bytes for known reads and observe-only exits, exact replay for all other inputs.
@@ -16,6 +16,9 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     let (adapter, check): (&str, fn(&[u8]) -> Option<bool>) = match args {
         [name, event] if name == "muse-hook" && event == "pre-tool" => ("muse-hook", known_read),
         [name, event] if name == "grok-hook" && event == "stop" => ("grok-hook", observe_only),
+        [name, event] if name == "claude-continuation-hook" && event == "session-start" => {
+            ("claude-continuation-hook", compact_start)
+        }
         _ => crate::exec_python(launcher, args),
     };
     if CallbackGuard::root(launcher, adapter).is_none() {
@@ -34,6 +37,10 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     if prefix.len() > MAX_INPUT || check(&prefix) != Some(true) {
         return CallbackReplay::python_reader(launcher, args, prefix.as_slice().chain(stdin));
     }
+    if adapter == "claude-continuation-hook" {
+        // ClaudeContinuationAdapter prints nothing for a compact start.
+        return 0;
+    }
     // Preserve Muse's own approval prompt. An explicit allow would suppress it.
     let mut stdout = io::stdout().lock();
     i32::from(
@@ -41,6 +48,15 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
             .write_all(b"{}\n")
             .and_then(|_| stdout.flush())
             .is_err(),
+    )
+}
+
+fn compact_start(raw: &[u8]) -> Option<bool> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
+    Some(
+        payload.get("hook_event_name")?.as_str()? == "SessionStart"
+            && payload.get("source")?.as_str()? == "compact",
     )
 }
 

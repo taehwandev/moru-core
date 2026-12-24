@@ -237,6 +237,33 @@ class NativeDocTranscriptTests(unittest.TestCase):
             self.assertIsNone(agy_delivery_stdout("a" * (128 * 1024 + 1)))
             self.assertIsNone(agy_delivery_stdout("\ud800"))
 
+    def test_claude_compaction_is_silent_and_other_events_are_replayed(self):
+        def invoke(raw, *args, **overrides):
+            return result(subprocess.run(
+                [str(self.entry), "claude-continuation-hook", "session-start", *args],
+                input=raw, cwd=self.project, env={**self.env, **overrides},
+                capture_output=True, timeout=8,
+            ))
+
+        compact = b'{"hook_event_name":"SessionStart","source":"compact"}'
+        limit = compact.ljust(128 * 1024)
+        for raw in (compact, limit):
+            self.assertEqual((0, b"", b""), invoke(raw))
+        python = self.empty / "python3"
+        python.write_text("#!/bin/sh\nexec /bin/cat\n")
+        python.chmod(0o755)
+        for raw in (
+            b"{}", compact[:-1], compact + b"\xff", limit + b" ",
+            compact[:-1] + b',"source":"resume"}',
+            compact.replace(b"compact", b"startup"), compact.replace(b"compact", b"resume"),
+            compact.replace(b"compact", b"fork"),
+            compact.replace(b"SessionStart", b"PostToolUse"),
+            compact.replace(b"SessionStart", b"PostToolUseFailure"),
+        ):
+            with self.subTest(prefix=raw[:80], size=len(raw)):
+                self.assertEqual((0, raw, b""), invoke(raw))
+        self.assertEqual((0, compact, b""), invoke(compact, "extra", MORU_LAUNCHER_BACKEND="rust"))
+
     def test_grok_observe_only_stops_preserve_turn_and_quota_replay(self):
         def invoke(raw, *args, **overrides):
             return result(subprocess.run(
