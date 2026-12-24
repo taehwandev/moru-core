@@ -1,6 +1,9 @@
 """Differential subprocess checks for native smoke suite admission and ordering."""
 from __future__ import annotations
 
+from argparse import Namespace
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import shlex
 import shutil
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from native_launcher_support import NATIVE, PROJECT, install
 from native_pretool_support import environment
@@ -15,6 +19,63 @@ from support.native_source_inputs import source_inputs
 
 
 GATE_FIXTURE = Path("native/checkout-identity/smoke-gate-records.json")
+ALIGNMENT_FAILURE = (
+    "FAIL gate\n- gate evidence ledger update failed: alignment brief evidence must state shared understanding, "
+    "possible differences, unsupported assumptions/unknowns or minimal blocker questions, and the user-visible "
+    "checkpoint before requirements analysis or modification work. Missing: possible differences; "
+    "unsupported assumptions/unknowns or minimal blocker questions; user-visible checkpoint"
+)
+WEAK_GATE_SHIM = (
+    "if stage == 'gate':\n"
+    "    if os.environ.get('SMOKE_TEST_WEAK_ACCEPTED'): sys.exit(0)\n"
+    "    if os.environ.get('SMOKE_TEST_WRONG_FAILURE'):\n"
+    "        print('FAIL gate\\n- gate evidence ledger update failed: permission denied')\n"
+    "        sys.exit(1)\n"
+    f"    print({ALIGNMENT_FAILURE!r})\n"
+    "    sys.exit(int(os.environ.get('SMOKE_TEST_GATE_EXIT', '1')))\n"
+)
+
+
+class AlignmentRejectionSmokeTests(unittest.TestCase):
+    def check_child(self, code, stdout, stderr=""):
+        import run_smoke_checks as smoke
+
+        with patch.object(smoke, "_preflight", return_value=Path("preflight.json")), patch.object(
+            smoke, "run_command", return_value=subprocess.CompletedProcess([], code, stdout, stderr)
+        ) as child, redirect_stdout(io.StringIO()) as output:
+            smoke.test_gate_validation_failures("scratch")
+        child.assert_called_once()
+        self.assertIn("correctly rejected weak alignment brief", output.getvalue())
+
+    def test_real_validation_diagnostic_matches_full_and_compact_output(self):
+        from agent_finish_gate_core_validators import validate_alignment_brief
+        from agent_hook_gate_records import _gate_failure
+        from support.native_probe_transport import NativeProbe
+
+        with patch.object(NativeProbe, "request", return_value=None):
+            [reason] = validate_alignment_brief("invalid brief without shared understanding phrase")
+        for compact in (False, True):
+            with self.subTest(compact=compact), patch("workflow_core_profile.is_compact_output", return_value=compact):
+                with redirect_stdout(io.StringIO()) as report:
+                    code = _gate_failure(Namespace(output=None, repair_cycle=0), "gate", ValueError(reason),
+                                         invocation_error=True)
+                self.assertEqual("STATUS: BLOCK" in report.getvalue(), compact)
+                self.check_child(code, report.getvalue())
+
+    def test_acceptance_and_unrelated_failures_are_not_proof(self):
+        for code, stdout, stderr in (
+            (0, ALIGNMENT_FAILURE, ""), (3, "", ""), (3, ALIGNMENT_FAILURE, ""),
+            (125, ALIGNMENT_FAILURE, ""), (-9, ALIGNMENT_FAILURE, ""),
+            (1, "", ALIGNMENT_FAILURE), (1, "FAIL gate\n- permission denied", ""),
+            (1, ALIGNMENT_FAILURE.replace("FAIL gate", "FAIL gate-batch"), ""),
+            (1, ALIGNMENT_FAILURE.replace("possible differences; ", ""), ""),
+            (1, ALIGNMENT_FAILURE.replace("shared understanding", "other criteria"), ""),
+            (1, ALIGNMENT_FAILURE.replace("alignment brief", "ambiguity check"), ""),
+            (1, ALIGNMENT_FAILURE + "\nSUCCESS gate", ""),
+        ):
+            expected = "Gate should have failed" if code == 0 else "Expected gate exit 1"
+            with self.subTest(code=code, stdout=stdout), self.assertRaisesRegex(AssertionError, expected):
+                self.check_child(code, stdout, stderr)
 
 
 class NativeSmokeSuiteTests(unittest.TestCase):
@@ -111,7 +172,7 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 "    if os.environ.get('SMOKE_TEST_START_125'): sys.exit(125)\n"
                 "    state = project / '.moru/runs/run'\n"
                 "    state.mkdir(parents=True)\n    (state / 'preflight.json').touch()\n"
-                "if stage == 'gate': sys.exit(0 if os.environ.get('SMOKE_TEST_WEAK_ACCEPTED') else 3)\n"
+                f"{WEAK_GATE_SHIM}"
                 "if stage == 'gate-batch':\n"
                 "    for record in json.loads(Path(sys.argv[-1]).read_text()): print(record['gate'])\n"
                 "if stage == 'query': print('TRIAGE')\n",
@@ -134,6 +195,8 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 (1, b"Gate should have failed", b"--- Test 3", {"SMOKE_TEST_WEAK_ACCEPTED": "1"}),
                 (1, b"git init exited", b"--- Test 1", {"GIT_CONFIG_GLOBAL": str(broken_config)}),
                 (1, b"Start hook failed", b"--- Test 2", {"SMOKE_TEST_START_125": "1"}),
+                (1, b"Expected gate exit 1", b"--- Test 3", {"SMOKE_TEST_GATE_EXIT": "125"}),
+                (1, b"Expected gate exit 1", b"--- Test 3", {"SMOKE_TEST_WRONG_FAILURE": "1"}),
                 (125, b"", None, {"GIT_DIR": str(PROJECT / ".git")}),
             ):
                 with self.subTest(status=expected, overrides=overrides):
@@ -175,7 +238,7 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 "if stage == 'start':\n"
                 "    state = Path(sys.argv[sys.argv.index('--project') + 1]) / '.moru/runs/run'\n"
                 "    state.mkdir(parents=True)\n    (state / 'preflight.json').touch()\n"
-                "if stage == 'gate': sys.exit(0 if os.environ.get('SMOKE_TEST_WEAK_ACCEPTED') else 3)\n"
+                f"{WEAK_GATE_SHIM}"
                 "if stage == 'gate-batch' and not os.environ.get('SMOKE_TEST_MISSING_GATES'):\n"
                 "    for record in json.loads(Path(sys.argv[-1]).read_text()): print(record['gate'])\n"
                 "if stage == 'query': print('TRIAGE')\n",
@@ -199,10 +262,14 @@ class NativeSmokeSuiteTests(unittest.TestCase):
             for scenario, expected_steps in (
                 ("success", ["start", "gate", "gate-batch", "finish", "query"]),
                 ("weak", ["start", "gate"]),
+                ("wrong", ["start", "gate"]),
+                ("unexpected_exit", ["start", "gate"]),
                 ("missing", ["start", "gate", "gate-batch"]),
             ):
                 with self.subTest(scenario=scenario):
                     task_env = {**env, "SMOKE_TEST_WEAK_ACCEPTED": "1" if scenario == "weak" else "",
+                                "SMOKE_TEST_WRONG_FAILURE": "1" if scenario == "wrong" else "",
+                                "SMOKE_TEST_GATE_EXIT": "125" if scenario == "unexpected_exit" else "1",
                                 "SMOKE_TEST_MISSING_GATES": "1" if scenario == "missing" else ""}
                     expected = subprocess.run([sys.executable, "-c", oracle, str(script), str(shim), str(project)],
                                               env=task_env, capture_output=True, timeout=10)

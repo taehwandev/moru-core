@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
 };
 
 const GATE_FIXTURE: &str = include_str!("../smoke-gate-records.json");
@@ -198,7 +198,7 @@ impl SmokeHookSuite {
 
     fn checks(&self, gates: &[String]) -> Result<(), String> {
         println!("\n--- Test 1: Start hook (triage command) ---");
-        let (success, stdout, stderr) = self.hook(
+        let (status, stdout, stderr) = self.hook(
             "start",
             &[
                 "--command",
@@ -207,7 +207,7 @@ impl SmokeHookSuite {
                 "재검증해줘 이제 코덱스가 마무리했네",
             ],
         )?;
-        if !success {
+        if !status.success() {
             return Err(format!(
                 "Start hook failed:\nSTDOUT: {stdout}\nSTDERR: {stderr}"
             ));
@@ -230,26 +230,7 @@ impl SmokeHookSuite {
         let evidence = evidence.to_str().ok_or("invalid preflight path")?;
         println!("SUCCESS: preflight.json exists.");
 
-        println!("\n--- Test 2: Gate validation failures (checking constraints) ---");
-        let (success, _, _) = self.hook(
-            "gate",
-            &[
-                "--evidence",
-                evidence,
-                "--gate-name",
-                "alignment brief",
-                "--status",
-                "SUCCESS",
-                "--gate-evidence",
-                "invalid brief without shared understanding phrase",
-            ],
-        )?;
-        if success {
-            return Err(
-                "Gate should have failed validation due to missing required phrases!".into(),
-            );
-        }
-        println!("SUCCESS: Gate validation correctly rejected weak alignment brief.");
+        self.check_alignment_rejection(evidence)?;
 
         println!("\n--- Test 3: Gate validation success ---");
         if !fs::symlink_metadata(&state).is_ok_and(|metadata| metadata.is_dir()) {
@@ -262,7 +243,7 @@ impl SmokeHookSuite {
             .open(&batch)
             .and_then(|mut file| file.write_all(GATE_FIXTURE.as_bytes()))
             .map_err(|error| error.to_string())?;
-        let (success, stdout, stderr) = self.hook(
+        let (status, stdout, stderr) = self.hook(
             "gate-batch",
             &[
                 "--evidence",
@@ -271,7 +252,7 @@ impl SmokeHookSuite {
                 &batch.to_string_lossy(),
             ],
         )?;
-        if !success {
+        if !status.success() {
             return Err(format!(
                 "Failed to record the gate batch:\nSTDOUT: {stdout}\nSTDERR: {stderr}"
             ));
@@ -286,7 +267,7 @@ impl SmokeHookSuite {
         println!("SUCCESS: All gates populated with valid evidence.");
 
         println!("\n--- Test 4: Finish hook check ---");
-        let (success, stdout, stderr) = self.hook(
+        let (status, stdout, stderr) = self.hook(
             "finish",
             &[
                 "--evidence",
@@ -295,7 +276,7 @@ impl SmokeHookSuite {
                 "E2E testing in temporary directory",
             ],
         )?;
-        if !success {
+        if !status.success() {
             return Err(format!(
                 "Finish hook failed:\nSTDOUT: {stdout}\nSTDERR: {stderr}"
             ));
@@ -303,8 +284,8 @@ impl SmokeHookSuite {
         println!("SUCCESS: Finish hook approved completed triage workflow.");
 
         println!("\n--- Test 5: Workflow search query check ---");
-        let (success, stdout, stderr) = self.command("workflow.py", &["query", "triage"])?;
-        if !success {
+        let (status, stdout, stderr) = self.command("workflow.py", &["query", "triage"])?;
+        if !status.success() {
             return Err(format!("Workflow query failed: {stderr}"));
         }
         if !stdout.to_lowercase().contains("triage") {
@@ -314,7 +295,37 @@ impl SmokeHookSuite {
         Ok(())
     }
 
-    fn hook(&self, action: &str, extra: &[&str]) -> Result<(bool, String, String), String> {
+    fn check_alignment_rejection(&self, evidence: &str) -> Result<(), String> {
+        println!("\n--- Test 2: Gate validation failures (checking constraints) ---");
+        let (status, stdout, _) = self.hook(
+            "gate",
+            &[
+                "--evidence",
+                evidence,
+                "--gate-name",
+                "alignment brief",
+                "--status",
+                "SUCCESS",
+                "--gate-evidence",
+                "invalid brief without shared understanding phrase",
+            ],
+        )?;
+        if status.success() {
+            return Err(
+                "Gate should have failed validation due to missing required phrases!".into(),
+            );
+        }
+        // The child already ran. Even code 125 is a failed check, never a suite decline.
+        if status.code() != Some(1) || !alignment_rejection(&stdout) {
+            return Err(
+                "Expected gate exit 1 and the missing alignment brief fields on stdout.".into(),
+            );
+        }
+        println!("SUCCESS: Gate validation correctly rejected weak alignment brief.");
+        Ok(())
+    }
+
+    fn hook(&self, action: &str, extra: &[&str]) -> Result<(ExitStatus, String, String), String> {
         let project = self.project.to_string_lossy();
         let root = self.root.to_string_lossy();
         let mut args = vec![action, "--project", &project, "--rules", &root];
@@ -322,7 +333,7 @@ impl SmokeHookSuite {
         self.command("agent-hook.py", &args)
     }
 
-    fn command(&self, script: &str, args: &[&str]) -> Result<(bool, String, String), String> {
+    fn command(&self, script: &str, args: &[&str]) -> Result<(ExitStatus, String, String), String> {
         let script = self.root.join("scripts").join(script);
         println!(
             "Running command: {} {} {}",
@@ -342,11 +353,26 @@ impl SmokeHookSuite {
                 .map_err(|error| error.to_string())
         };
         Ok((
-            output.status.success(),
+            output.status,
             decode(output.stdout)?,
             decode(output.stderr)?,
         ))
     }
+}
+
+fn alignment_rejection(stdout: &str) -> bool {
+    let mut lines = stdout.lines();
+    let (Some("FAIL gate"), Some(detail)) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    detail.starts_with(concat!(
+        "- gate evidence ledger update failed: alignment brief evidence must state shared understanding, ",
+        "possible differences, ",
+    )) && detail.ends_with(concat!(
+        ". Missing: possible differences; unsupported assumptions/unknowns or minimal blocker questions; ",
+        "user-visible checkpoint",
+    ))
+        && !lines.any(|line| line.starts_with("SUCCESS ") || line.starts_with("FAIL "))
 }
 
 #[path = "smoke_unittest_report.rs"]

@@ -11,6 +11,7 @@ import unittest
 
 from native_launcher_support import NATIVE, PROJECT
 from native_pretool_support import environment
+from test_run_smoke_checks import WEAK_GATE_SHIM
 
 
 class SmokeNativeExecutionTests(unittest.TestCase):
@@ -42,13 +43,13 @@ class SmokeNativeExecutionTests(unittest.TestCase):
         shim = bindir / "python3"
         shim.write_text(
             f"#!{sys.executable}\n"
-            "import json, sys\nfrom pathlib import Path\n"
+            "import json, os, sys\nfrom pathlib import Path\n"
             "stage = sys.argv[2]\n"
             "if stage == 'start':\n"
             "    state = Path(sys.argv[sys.argv.index('--project') + 1]) / '.moru'\n"
             "    state.mkdir()\n"
             "    (state / 'preflight.json').touch()\n"
-            "if stage == 'gate': sys.exit(3)\n"
+            f"{WEAK_GATE_SHIM}"
             "if stage == 'gate-batch':\n"
             "    for record in json.loads(Path(sys.argv[-1]).read_text()): print(record['gate'])\n"
             "if stage == 'query': print('TRIAGE')\n"

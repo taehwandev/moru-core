@@ -66,6 +66,24 @@ def test_start_hook(temp_dir: str) -> None:
     print("SUCCESS: preflight.json exists.")
 
 
+def _alignment_rejection(stdout: str) -> bool:
+    # Both normal and compact profiles retain the verdict and first diagnostic.
+    # Hints and policy guidance after them can vary by profile.
+    lines = stdout.split("\n")
+    return (
+        len(lines) >= 2 and lines[0] == "FAIL gate"
+        and lines[1].startswith(
+            "- gate evidence ledger update failed: alignment brief evidence must state shared understanding, "
+            "possible differences, "
+        )
+        and lines[1].endswith(
+            ". Missing: possible differences; unsupported assumptions/unknowns or minimal blocker questions; "
+            "user-visible checkpoint"
+        )
+        and not any(line.startswith(("SUCCESS ", "FAIL ")) for line in lines[2:])
+    )
+
+
 def test_gate_validation_failures(temp_dir: str) -> None:
     print("\n--- Test 2: Gate validation failures (checking constraints) ---")
     cmd = [
@@ -86,9 +104,10 @@ def test_gate_validation_failures(temp_dir: str) -> None:
         "invalid brief without shared understanding phrase",
     ]
     result = run_command(cmd)
-    assert result.returncode != 0, (
-        "Gate should have failed validation due to missing required phrases!"
-    )
+    if result.returncode == 0:
+        raise AssertionError("Gate should have failed validation due to missing required phrases!")
+    if result.returncode != 1 or not _alignment_rejection(result.stdout):
+        raise AssertionError("Expected gate exit 1 and the missing alignment brief fields on stdout.")
     print("SUCCESS: Gate validation correctly rejected weak alignment brief.")
 
 
