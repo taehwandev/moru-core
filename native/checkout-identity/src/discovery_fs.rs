@@ -159,19 +159,39 @@ impl DiscoveryFs {
     }
 
     pub(crate) fn root(start: &Path) -> Option<Option<ProjectRecord>> {
-        let path = Self::resolve(start)?;
-        Self::root_from_resolved(&path)
+        // find_project_root takes the supplied file's parent before resolving
+        // links. Shared instructions must not redirect a checkout to their owner.
+        let file = fs::metadata(start).ok()?.is_file();
+        let directory = Self::resolve(if file { start.parent()? } else { start })?;
+        let nearest = Self::nearest(&directory)?;
+        if nearest.is_some() || !file || !fs::symlink_metadata(start).ok()?.is_symlink() {
+            return Some(nearest);
+        }
+        // With no enclosing project, usable_directory checks only the
+        // resolved file's immediate parent. Never search its ancestors here.
+        let target = Self::resolve(start)?;
+        if !fs::metadata(&target).ok()?.is_file() {
+            return None;
+        }
+        Self::marked(target.parent()?)
     }
 
     pub(crate) fn root_from_resolved(path: &Path) -> Option<Option<ProjectRecord>> {
-        let start = if path.is_file() { path.parent()? } else { path };
+        Self::nearest(if path.is_file() { path.parent()? } else { path })
+    }
+
+    fn nearest(start: &Path) -> Option<Option<ProjectRecord>> {
         for candidate in start.ancestors() {
-            let (files, markers) = Self::facts(candidate)?;
-            if !files.is_empty() || !markers.is_empty() {
-                return Some(Some((candidate.to_owned(), files, markers)));
+            if let Some(project) = Self::marked(candidate)? {
+                return Some(Some(project));
             }
         }
         Some(None)
+    }
+
+    fn marked(path: &Path) -> Option<Option<ProjectRecord>> {
+        let (files, markers) = Self::facts(path)?;
+        Some((!files.is_empty() || !markers.is_empty()).then(|| (path.to_owned(), files, markers)))
     }
 
     fn children(path: &Path) -> Option<Vec<PathBuf>> {
@@ -247,6 +267,29 @@ mod tests {
         assert_eq!(
             DiscoveryFs::root_from_resolved(&missing),
             Some(Some((root.join("src"), vec![], vec!["go.mod".into()])))
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn shared_file_uses_lexical_parent_but_resolved_cwd_keeps_the_target() {
+        use std::os::unix::fs::symlink;
+        let base = env::temp_dir().join(format!("moru-discovery-link-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let checkout = base.join("checkout");
+        let shared = base.join("shared");
+        fs::create_dir(&checkout).unwrap();
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("AGENTS.md"), "").unwrap();
+        let link = checkout.join("AGENTS.md");
+        symlink("../shared/AGENTS.md", &link).unwrap();
+        let (root, files, _) = DiscoveryFs::root(&link).unwrap().unwrap();
+        assert_eq!(root, DiscoveryFs::resolve(&checkout).unwrap());
+        assert_eq!(files, ["AGENTS.md"]);
+        let target = DiscoveryFs::resolve(&link).unwrap();
+        assert_eq!(
+            DiscoveryFs::root_from_resolved(&target).unwrap().unwrap().0,
+            DiscoveryFs::resolve(&shared).unwrap()
         );
         fs::remove_dir_all(base).unwrap();
     }

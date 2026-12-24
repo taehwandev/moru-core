@@ -58,6 +58,40 @@ class NativeProjectRegistryTests(unittest.TestCase):
                     self.parity(request, args=["--format", format])
         self.assertEqual(str(self.target), self.parity()["selected_project"]["path"])
 
+    def test_shared_file_link_keeps_the_checkout_across_discovery_sources(self):
+        checkout = self.workspace / "checkout"
+        checkout.mkdir()
+        link = checkout / "AGENTS.md"
+        link.symlink_to("../target-service/AGENTS.md")
+        self.write({"projects": [{"root": str(link), "aliases": ["launch"]}],
+                    "workspace_groups": [{"name": "tools", "members": [{"path": str(link), "role": "kit"}]}]})
+        original = self.registry.read_bytes()
+        for request in ("launch", "kit", f'edit "{link}"'):
+            with self.subTest(request=request):
+                self.assertEqual(str(checkout), self.parity(request)["selected_project"]["path"])
+                self.parity(request, args=["--format", "text"])
+        cwd = self.parity("continue", args=["--cwd", str(link)])
+        self.assertEqual(str(self.target), cwd["selected_project"]["path"])
+        self.assertEqual(original, self.registry.read_bytes())
+
+    def test_unmarked_link_parent_does_not_search_ancestors_of_the_target_file(self):
+        nested = self.target / "nested"
+        nested.mkdir()
+        (nested / "guide").touch()
+        link = self.workspace / "copy"
+        self.write({"projects": [{"path": str(link), "aliases": ["launch"]}]})
+        for destination, expected in (
+            (self.target / "AGENTS.md", self.target),
+            (nested / "guide", self.current),
+            (nested, self.target),
+            (link, self.current),
+            (self.target / "missing", self.current),
+        ):
+            with self.subTest(destination=destination):
+                link.symlink_to(destination)
+                self.assertEqual(str(expected), self.parity()["selected_project"]["path"])
+                link.unlink()
+
     def test_disabled_identity_and_root_path_precedence(self):
         cases = [({"disabled": True}, self.current), ({"disabled": 1}, self.target),
                  ({"root": ""}, self.target), ({"root": False}, self.target),

@@ -32,6 +32,51 @@ class AgentProjectDiscoveryTests(unittest.TestCase):
 
             self.assertEqual(project.resolve(), find_project_root(nested))
 
+    @patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python", "MORU_PROJECT_SEARCH_ROOTS": ""})
+    def test_shared_file_uses_its_checkout_for_registry_group_and_explicit_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            checkout, shared = base / "checkout", base / "shared"
+            checkout.mkdir()
+            shared.mkdir()
+            (shared / "AGENTS.md").touch()
+            link = checkout / "AGENTS.md"
+            link.symlink_to("../shared/AGENTS.md")
+            registry = base / "projects.json"
+            registry.write_text(json.dumps({
+                "projects": [{"root": str(link), "aliases": ["launch"]}],
+                "workspace_groups": [{"name": "tools", "members": [{"path": str(link), "role": "kit"}]}],
+            }))
+            for request, cwd, expected, source in (
+                ("launch", shared, checkout, "registry"),
+                ("kit", shared, checkout, "workspace_group"),
+                (f'edit "{link}"', shared, checkout, "request_path"),
+                ("continue", link, shared, "cwd"),
+            ):
+                with self.subTest(source=source):
+                    result = discover_projects(request, cwd, registry_path=registry)
+                    self.assertEqual("selected", result.status)
+                    self.assertEqual(expected, result.selected.path)
+                    self.assertIn(source, result.selected.sources)
+
+    @patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python", "MORU_PROJECT_SEARCH_ROOTS": ""})
+    def test_unmarked_link_parent_only_uses_immediate_target_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            shared = base / "shared"
+            nested = shared / "nested"
+            nested.mkdir(parents=True)
+            (shared / "AGENTS.md").touch()
+            (nested / "guide").touch()
+            registry = base / "projects.json"
+            link = base / "copy"
+            registry.write_text(json.dumps({"projects": [{"path": str(link), "aliases": ["launch"]}]}))
+            link.symlink_to(shared / "AGENTS.md")
+            self.assertEqual(shared, discover_projects("launch", base, registry_path=registry).selected.path)
+            link.unlink()
+            link.symlink_to(nested / "guide")
+            self.assertEqual("not_found", discover_projects("launch", base, registry_path=registry).status)
+
     def test_cwd_project_is_selected_with_instruction_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir) / "app"
