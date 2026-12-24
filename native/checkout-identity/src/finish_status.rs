@@ -13,37 +13,45 @@ use std::{ffi::OsString, path::Path};
 
 const MAX_EVIDENCE_BYTES: u64 = 512 * 1024;
 
-pub(crate) fn render(args: &[OsString]) -> Option<String> {
-    let mut project = None;
-    let mut run_id = None;
-    let mut args = args.iter();
-    while let Some(flag) = args.next() {
-        let raw = flag.to_str()?;
-        let (name, inline) = raw
-            .split_once('=')
-            .map_or((raw, None), |(k, v)| (k, Some(v)));
-        let slot = match name {
-            "--project" => &mut project,
-            "--run-id" => &mut run_id,
-            _ => return None,
-        };
-        // argparse stores the last value. An attached value is literal.
-        *slot = Some(match inline {
-            Some(value) => value,
-            None => {
-                let value = args.next()?.to_str()?;
-                PythonText::ordinary_option_value(value).then_some(value)?
-            }
-        });
+pub(crate) struct FinishStatusReader;
+
+impl FinishStatusReader {
+    pub(crate) fn render(args: &[OsString]) -> Option<String> {
+        let mut project = None;
+        let mut run_id = None;
+        let mut args = args.iter();
+        while let Some(flag) = args.next() {
+            let raw = flag.to_str()?;
+            let (name, inline) = raw
+                .split_once('=')
+                .map_or((raw, None), |(k, v)| (k, Some(v)));
+            let slot = match name {
+                "--project" => &mut project,
+                "--run-id" => &mut run_id,
+                _ => return None,
+            };
+            // argparse stores the last value. An attached value is literal.
+            *slot = Some(match inline {
+                Some(value) => value,
+                None => {
+                    let value = args.next()?.to_str()?;
+                    PythonText::ordinary_option_value(value).then_some(value)?
+                }
+            });
+        }
+        PythonJson::render(&Self::projection(Path::new(project?), run_id)?, true, false)
     }
-    let project = DiscoveryFs::resolve_allow_missing(Path::new(project?))?;
-    let state = project.join(".moru");
-    let status = if state.is_dir() {
-        read(&state, run_id)?
-    } else {
-        Status::new(run_id, "unavailable")
-    };
-    status.render()
+
+    pub(crate) fn projection(project: &Path, run_id: Option<&str>) -> Option<Value> {
+        let project = DiscoveryFs::resolve_allow_missing(project)?;
+        let state = project.join(".moru");
+        let status = if state.is_dir() {
+            read(&state, run_id)?
+        } else {
+            Status::new(run_id, "unavailable")
+        };
+        Some(status.fields())
+    }
 }
 
 fn load(path: &Path) -> Option<Value> {
@@ -173,7 +181,7 @@ impl Status {
         };
     }
 
-    fn render(self) -> Option<String> {
+    fn fields(self) -> Value {
         let mut fields = Object::new();
         for (key, value) in [
             ("run_id", self.run_id),
@@ -186,7 +194,7 @@ impl Status {
         ] {
             fields.insert(key.into(), value);
         }
-        PythonJson::render(&Value::Object(fields), true, false)
+        Value::Object(fields)
     }
 }
 
@@ -205,18 +213,20 @@ mod tests {
             attached.clone(),
             "--run-id=-x=y".into(),
         ];
-        let result: serde_json::Value = serde_json::from_str(&render(&args).unwrap()).unwrap();
+        let result: serde_json::Value =
+            serde_json::from_str(&FinishStatusReader::render(&args).unwrap()).unwrap();
         assert_eq!(result["run_id"], "-x=y");
         assert_eq!(result["finish_status"], "unavailable");
         for (suffix, expected) in [(vec!["--run-id="], ""), (vec!["--run-id", "-1"], "-1")] {
             let mut args = vec![attached.clone()];
             args.extend(suffix.into_iter().map(OsString::from));
-            let result: serde_json::Value = serde_json::from_str(&render(&args).unwrap()).unwrap();
+            let result: serde_json::Value =
+                serde_json::from_str(&FinishStatusReader::render(&args).unwrap()).unwrap();
             assert_eq!(result["run_id"], expected);
         }
-        assert!(render(&["--run-id".into(), attached.clone()]).is_none());
-        assert!(render(&[attached.clone(), "--help".into()]).is_none());
-        assert!(render(&[attached, "--project".into()]).is_none());
+        assert!(FinishStatusReader::render(&["--run-id".into(), attached.clone()]).is_none());
+        assert!(FinishStatusReader::render(&[attached.clone(), "--help".into()]).is_none());
+        assert!(FinishStatusReader::render(&[attached, "--project".into()]).is_none());
     }
 
     #[test]
@@ -230,7 +240,7 @@ mod tests {
             "--run-id".into(),
             "abcd1234".into(),
         ];
-        let output = render(&args).unwrap();
+        let output = FinishStatusReader::render(&args).unwrap();
         assert!(output.contains(r#""finish_status": "unavailable""#));
 
         let mut status = Status::new(Some("abcd1234"), "missing");
@@ -241,7 +251,8 @@ mod tests {
             .unwrap(),
             Some(&PythonJson::parse(r#"{"state":"completed","updated_at":"now"}"#).unwrap()),
         );
-        let output: serde_json::Value = serde_json::from_str(&status.render().unwrap()).unwrap();
+        let text = PythonJson::render(&status.fields(), true, false).unwrap();
+        let output: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(output["finish_status"], "failed");
         assert_eq!(
             output["remaining_gates"],

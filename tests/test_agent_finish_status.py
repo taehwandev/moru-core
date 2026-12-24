@@ -118,10 +118,10 @@ class TestAgentFinishStatus(unittest.TestCase):
             "vibeguard_overall": "Ready",
             "remaining_gates": [],
             "recorded_at": "2026-12-01T00:00:00Z",
-            "evidence_path": "/tmp/finish.json",
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            native_reply["evidence_path"] = str(root.resolve() / ".moru/finish.json")
             with (
                 patch.object(NativeProbe, "available", return_value=True),
                 patch.object(NativeProbe, "request", return_value=native_reply) as probe,
@@ -131,10 +131,41 @@ class TestAgentFinishStatus(unittest.TestCase):
                     "project": str(root),
                     "run_id": "abcd1234",
                 })
-                for malformed in (None, {"finish_status": "completed"}, {**native_reply, "finish_verified": "yes"}):
+                registry = {**native_reply, "finish_verified": False,
+                            "evidence_path": str(root.resolve() / ".moru/run-registry.json")}
+                probe.return_value = registry
+                self.assertEqual(registry, FinishStatusReader.read(root, "abcd1234"))
+                for malformed in (
+                    None, {"finish_status": "completed"}, {**native_reply, "finish_verified": "yes"},
+                    {**native_reply, "run_id": "deadbeef"}, {**native_reply, "run_id": None},
+                    {**native_reply, "evidence_path": None}, {**native_reply, "evidence_path": "/other/.moru/finish.json"},
+                    {**registry, "finish_verified": True}, {**native_reply, "finish_status": "failed"},
+                    {**native_reply, "remaining_gates": ["tests"]},
+                ):
                     probe.return_value = malformed
                     res = FinishStatusReader.read(root, run_id="abcd1234")
                     self.assertEqual("unavailable", res["finish_status"])
+                probe.return_value = {**native_reply, "run_id": "invalid"}
+                self.assertEqual("unavailable", FinishStatusReader.read(root)["finish_status"])
+
+    def test_native_decline_preserves_large_timestamp_and_latest_registry_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None):
+            root = Path(tmp)
+            state = root / ".moru"
+            state.mkdir()
+            (state / "finish.json").write_text(json.dumps({
+                "preflight_evidence": "/.moru/runs/abcd1234/preflight.json",
+                "timestamp": {"시각": [2 ** 64]},
+            }), encoding="utf-8")
+            (state / "run-registry.json").write_text(json.dumps({"runs": [
+                {"run_id": "abcd1234", "state": "completed"},
+                {"run_id": "abcd1234", "state": "running"},
+            ]}), encoding="utf-8")
+            result = FinishStatusReader.read(root)
+            self.assertFalse(result["finish_verified"])
+            self.assertEqual("failed", result["finish_status"])
+            self.assertEqual({"시각": [2 ** 64]}, result["recorded_at"])
 
 
 if __name__ == "__main__":

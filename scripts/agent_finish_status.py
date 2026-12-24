@@ -49,6 +49,21 @@ def _native_finish_status_read(project_root: Path, run_id: str | None) -> dict[s
             and isinstance(reply["remaining_gates"], list)
             and all(type(g) is str for g in reply["remaining_gates"])
             and (reply["evidence_path"] is None or type(reply["evidence_path"]) is str)):
+        if run_id and reply["run_id"] != run_id:
+            return None
+        directory = project_root.resolve() / ".moru"
+        finish_path = str(directory / "finish.json")
+        if reply["evidence_path"] not in (None, finish_path, str(directory / "run-registry.json")):
+            return None
+        # The registry can report "completed" on its own, but only finish.json
+        # can verify completion for a specific run with no outstanding gates.
+        if reply["finish_verified"] and (
+            reply["evidence_path"] != finish_path
+            or not RUN_ID_RE.fullmatch(reply["run_id"] or "")
+            or reply["finish_status"] != "completed"
+            or reply["remaining_gates"]
+        ):
+            return None
         return reply
     return None
 

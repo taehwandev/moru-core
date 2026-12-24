@@ -251,7 +251,7 @@ fn finish_status_native_only(launcher: &OsString, args: &[OsString]) -> i32 {
     {
         return 125;
     }
-    let Some(output) = finish_status::render(args) else {
+    let Some(output) = finish_status::FinishStatusReader::render(args) else {
         return 125;
     };
     let mut stdout = io::stdout().lock();
@@ -332,7 +332,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         "--decision-cache-probe" => decision_cache_plan::DecisionCachePlan::run(launcher, args),
         "--review-packet-probe" => review_packet_assembly::ReviewPacketAssembly::run(launcher, args),
         "agent-finish-status" => {
-            let output = finish_status::render(&args[1..])?;
+            let output = finish_status::FinishStatusReader::render(&args[1..])?;
             println!("{output}");
             0
         }
