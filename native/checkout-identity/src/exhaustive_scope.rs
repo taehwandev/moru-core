@@ -61,18 +61,28 @@ fn worktrees(payload: &Value) -> Option<Value> {
 }
 
 fn merged_branches(payload: &Value) -> Option<Value> {
-    if let Some(listing) = payload.get("merged_z") {
+    let marked = payload.get("branch_lines");
+    if let Some(listing) = payload.get("merged_z").or(marked) {
         let raw = listing.as_str()?;
-        if payload.as_object()?.len() != 1 || raw.len() > MAX_STDOUT_BYTES || !raw.ends_with("\0\n")
+        if payload.as_object()?.len() != 1
+            || raw.len() > MAX_STDOUT_BYTES
+            || (marked.is_none() && !raw.ends_with("\0\n"))
         {
             return None;
         }
         let mut branches = BTreeSet::new();
-        for (index, name) in raw.split_terminator("\0\n").enumerate() {
-            if index >= MAX_LINES || name.contains(['\0', '\r', '\n']) {
+        let separator = if marked.is_some() { "\n" } else { "\0\n" };
+        for (index, line) in raw.split_terminator(separator).enumerate() {
+            if index >= MAX_LINES || line.contains(['\0', '\r', '\n']) {
                 return None;
             }
-            // Empty records are checked-out refs. The caller filters protected names.
+            // Old Git marks checked-out branches in the first two columns.
+            // The ref itself may start with '+' or contain Unicode whitespace.
+            let name = if marked.is_some() {
+                line.strip_prefix("  ").unwrap_or_default()
+            } else {
+                line
+            };
             if !name.is_empty() {
                 branches.insert(name);
             }
@@ -222,6 +232,23 @@ mod tests {
             ),
             Some(json!({"branches":["a","b"]}))
         );
+    }
+
+    #[test]
+    fn marked_branches_only_remove_git_marker_columns() {
+        let op = "exhaustive-merged-branches";
+        let text = "* main\n+ busy\n  +name\n  split\u{2028}name\n  z\u{a0}\n  z\n  z";
+        assert_eq!(
+            decide(op, &json!({"branch_lines": text})),
+            Some(json!({"branches": ["+name", "split\u{2028}name", "z", "z\u{a0}"]}))
+        );
+        for bad in [
+            json!({"branch_lines": "  a\0b\n"}),
+            json!({"branch_lines": text, "merged_z": "a\0\n"}),
+            json!({"branch_lines": "\n".repeat(super::MAX_LINES+1)}),
+        ] {
+            assert!(decide(op, &bad).is_none());
+        }
     }
 
     #[test]

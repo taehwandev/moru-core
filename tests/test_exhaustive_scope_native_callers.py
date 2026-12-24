@@ -157,6 +157,18 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
                 report = scope.reconcile_manifest(evidence, current_items=fresh)
                 self.assertEqual(expected, list(report.unexamined_ids))
 
+                # Exercise the real display fallback with only the unsupported
+                # worktreepath query replaced by an old Git error.
+                real_run = subprocess.run
+
+                def old_git(cmd, **kwargs):
+                    if "for-each-ref" in cmd:
+                        return _completed("", 129)
+                    return real_run(cmd, **kwargs)
+
+                with patch.object(scope.subprocess, "run", side_effect=old_git):
+                    self.assertEqual(expected, scope.enumerate_merged_branches(repo))
+
     def test_nul_merged_refs_keep_exact_names_on_both_paths(self):
         raw = "\0\nz\u00a0\0\nz\0\n+kept\0\nsplit\u2028name\0\nmain\0\nmaster\0\nz\0\n\0\n"
         expected = ["+kept", "split\u2028name", "z", "z\u00a0"]
@@ -168,8 +180,9 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
                                                   {"merged_z": raw})
 
     def test_enumerate_merged_branches_keeps_protected_filter_in_python_and_falls_back(self) -> None:
-        branch_stdout = "* main\n+ feat/active\n  zeta\n  master\n  main\n  alpha\n  zeta\n\n"
-        expected = ["alpha", "zeta"]
+        branch_stdout = ("* main\n+ feat/active\n  zeta\n  master\n  main\n  alpha\n  zeta\n\n"
+                         "  +kept\n  split\u2028name\n  zeta\u00a0\n  \n")
+        expected = ["+kept", "alpha", "split\u2028name", "zeta", "zeta\u00a0"]
 
         def old_git(cmd, **kwargs):
             if "for-each-ref" in cmd:
@@ -182,14 +195,14 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             patch.object(
                 NativeProbe,
                 "request",
-                return_value={"branches": ["alpha", "main", "master", "zeta"]},
+                return_value={"branches": ["main", "master", *expected]},
             ) as probe,
         ):
             self.assertEqual(scope.enumerate_merged_branches(Path("/repo")), expected)
             probe.assert_called_once_with(
                 "--completion-probe",
                 "exhaustive-merged-branches",
-                {"stdout": branch_stdout},
+                {"branch_lines": branch_stdout},
             )
             for decline in (
                 None,

@@ -72,10 +72,12 @@ def _native_worktrees(stdout: str) -> list[str] | None:
     return _native_string_list("exhaustive-worktree-porcelain", {key: stdout}, "worktrees")
 
 
-def _native_merged_branches(stdout: str) -> list[str] | None:
+def _native_merged_branches(stdout: str, *, marked: bool = False) -> list[str] | None:
     if len(stdout.encode("utf-8")) > _NATIVE_MAX_STDOUT_BYTES:
         return None
-    key = "merged_z" if "\0" in stdout else "stdout"
+    # Older readers strip names and split on Unicode separators. Let them
+    # decline both exact Git formats instead of returning incomplete lists.
+    key = "branch_lines" if marked else "merged_z" if "\0" in stdout else "stdout"
     return _native_string_list("exhaustive-merged-branches", {key: stdout}, "branches")
 
 
@@ -144,7 +146,8 @@ def enumerate_merged_branches(project: Path) -> list[str]:
         check=False,
         timeout=10,
     )
-    if proc.returncode in (128, 129):  # Older Git without the worktreepath atom.
+    marked = proc.returncode in (128, 129)  # Older Git without the worktreepath atom.
+    if marked:
         proc = subprocess.run(
             ["git", "-C", str(project), "branch", "--no-column", "--no-color", "--merged"],
             capture_output=True, text=True, check=False, timeout=10,
@@ -152,19 +155,19 @@ def enumerate_merged_branches(project: Path) -> list[str]:
     if proc.returncode != 0:
         return []
     protected = {"main", "master"}
-    native = _native_merged_branches(proc.stdout)
+    native = _native_merged_branches(proc.stdout, marked=marked)
     if native is not None:
         return [branch for branch in native if branch not in protected]
+    if marked:
+        # Only the first two columns identify an inactive branch. A plus
+        # anywhere after those columns is part of its name.
+        names = (line[2:] for line in proc.stdout.split("\n") if line.startswith("  "))
+        return sorted(set(names) - protected - {""})
     if "\0" in proc.stdout:
         return sorted(set(proc.stdout.split("\0\n")) - protected - {""})
-    branches: list[str] = []
-    for raw in proc.stdout.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("*") or line.startswith("+"):
-            continue
-        if line not in protected:
-            branches.append(line)
-    return sorted(dict.fromkeys(branches))
+    # Compatibility for unmarked text from legacy ref providers.
+    names = (line.strip() for line in proc.stdout.splitlines())
+    return sorted({name for name in names if name and not name.startswith(("*", "+"))} - protected)
 
 
 def enumerate_route_pages(project: Path) -> list[str]:
