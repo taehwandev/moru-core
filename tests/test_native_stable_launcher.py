@@ -111,15 +111,20 @@ class NativeStableLauncherTests(unittest.TestCase):
                "state": "failed", "summary": "Unable to start background worker runner",
                "lastStep": "Failed to start", "turn": 1, "pid": None,
                "updatedAt": finished, "finishedAt": finished, "denials": [{"tool_name": "Write"}]}
-        for changes in ({}, {"conversationId": "saved", "turn": 2},
+        launch_errors = [
+            {"runtime": runtime, "summary": f"Unable to start {runtime}: 실행 실패", "pid": 42,
+             "conversationId": "saved" if runtime == "codex" else None, "turn": 2 if runtime == "codex" else 1}
+            for runtime in ("claude", "codex", "agy", "grok")
+        ]
+        for changes in ({}, {"conversationId": "saved", "turn": 2}, *launch_errors,
                         {"lastStep": "Failure", "summary": "오류\n다시 시도", "pid": 42}):
             record = {**row, **changes}
             status.write_text(json.dumps(record))
-            if record["pid"]:
+            if record["lastStep"] == "Failure":
                 final.write_text(json.dumps({"answer": "private"}))
             before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()}
             with patch.dict(os.environ, pretool_environment(self.base), clear=True):
-                for action in (("wait",) if record["pid"] else ("status", "wait", "open")):
+                for action in (("wait",) if final.exists() else ("status", "wait", "open")):
                     args = ("worker", action, "--run", run)
                     expected = self.run_cli(*args, backend="python", MORU_CLI_BIN=str(self.launcher))
                     actual = self.run_cli(*args, path=empty, MORU_CLI_BIN=str(self.launcher))
@@ -230,10 +235,24 @@ class NativeStableLauncherTests(unittest.TestCase):
                             {"state": "starting"}, {"summary": "other"}, {"updatedAt": "changed"}, {"reply": None}):
                 status.write_text(json.dumps({**spawn, **changes}))
                 deferred("wait", "--run", run)
-            status.write_text(json.dumps(spawn))
+            runtime_error = {**spawn, "pid": 42, "summary": "Unable to start codex: missing"}
+            for changes in ({"pid": None}, {"pid": 0}, {"pid": -1}, {"pid": True}, {"pid": "42"},
+                            {"pid": 42.0}, {"pid": 2 ** 31}, {"turn": False}, {"turn": 0},
+                            {"summary": "Unable to start codex: "}, {"summary": "Unable to start codex: \x1f"},
+                            {"summary": "Unable to start agy: missing"}, {"summary": "Unable to start codex:missing"},
+                            {"runtime": "unknown", "summary": "Unable to start unknown: missing"},
+                            {"lastStep": "Running codex"}, {"updatedAt": "later"}, {"reply": "stale"}):
+                status.write_text(json.dumps({**runtime_error, **changes}))
+                deferred("status", "--run", run)
+            status.write_text(json.dumps(runtime_error))
+            final.symlink_to("missing")
+            deferred("wait", "--run", run)
+            final.unlink()
             final.write_text('{"answer":"stale"}')
-            for action in ("wait", "status", "open"):
-                deferred(action, "--run", run)
+            for failed in (spawn, runtime_error, {**runtime_error, "lastStep": "other"}):
+                status.write_text(json.dumps(failed))
+                for action in ("wait", "status", "open"):
+                    deferred(action, "--run", run)
             status.write_text(json.dumps(no_answer))
             for raw in (b"{", b'{"answer":null}', b"\xff", b'{"answer":"x"}'.ljust((1 << 20) + 1)):
                 final.write_bytes(raw)

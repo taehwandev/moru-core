@@ -708,6 +708,42 @@ class LabWorkerTests(unittest.TestCase):
         self.assertEqual(before, status.read_bytes())
         self.assertFalse((status.parent / "final.json").exists())
 
+    def test_background_runtime_launch_failure_reports_runner_pid_without_reply(self) -> None:
+        bg = worker.bg_worker
+        for runtime in ("claude", "codex", "agy", "grok"):
+            with self.subTest(runtime=runtime), patch.object(bg, "_spawn_runner"):
+                run = bg.start(runtime, "private prompt")
+                with patch.object(bg, "build_command", side_effect=OSError("실행 실패")), \
+                        patch.object(bg.subprocess, "Popen", side_effect=AssertionError("unexpected process")):
+                    self.assertEqual(1, bg._execute_turn(run))
+                folder = bg.run_dir(run)
+                status = folder / "status.json"
+                before = status.read_bytes()
+                row = json.loads(before)
+                summary = f"Unable to start {runtime}: 실행 실패"
+                self.assertEqual(("failed", "Failed to start", os.getpid(), 1, summary),
+                                 (row["state"], row["lastStep"], row["pid"], row["turn"], row["summary"]))
+                self.assertTrue(row["finishedAt"])
+                self.assertEqual(row["updatedAt"], row["finishedAt"])
+                self.assertNotIn("reply", row)
+                env = {"MORU_LAB_WORKER_HOME": str(folder.parent.parent)}
+                for action in ("status", "wait", "open"):
+                    with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                        code = worker.main([action, "--run", run], environ=env)
+                    if action == "wait":
+                        self.assertEqual((1, "", f"moru-hook worker: {summary}\n"),
+                                         (code, out.getvalue(), err.getvalue()))
+                    else:
+                        self.assertEqual((0, ""), (code, err.getvalue()))
+                        report = json.loads(out.getvalue())
+                        if action == "status":
+                            self.assertEqual(row, report)
+                        else:
+                            self.assertEqual("failed", report["state"])
+                            self.assertIsNone(report["resumeCommand"])
+                self.assertEqual(before, status.read_bytes())
+                self.assertFalse((folder / "final.json").exists())
+
     def test_background_runner_spawn_failure_allows_followup_retry(self) -> None:
         bg = worker.bg_worker
         run = "bgw-abcdef012345"

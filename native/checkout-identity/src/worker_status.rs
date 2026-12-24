@@ -95,14 +95,18 @@ fn worker_launcher_available(explicit: &str, home: &str, path: &str) -> Option<b
     Some(false)
 }
 
+fn resume_option(runtime: &str) -> Option<&'static str> {
+    match runtime {
+        "claude" | "grok" => Some("--resume"),
+        "codex" => Some("resume"),
+        "agy" => Some("--conversation"),
+        _ => None,
+    }
+}
+
 fn open_report(row: &Value) -> Option<String> {
     let runtime = row.get("runtime")?.as_str()?;
-    let option = match runtime {
-        "claude" | "grok" => "--resume",
-        "codex" => "resume",
-        "agy" => "--conversation",
-        _ => return None,
-    };
+    let option = resume_option(runtime)?;
     let cid = row
         .get("conversationId")
         .filter(|value| PythonJson::truthy(value))
@@ -170,6 +174,28 @@ fn parse(bytes: &[u8]) -> Option<Value> {
     PythonJson::parse_with_diagnostic(text, Some(640), None).ok()?
 }
 
+// Python records a null PID when the runner itself cannot start. If the
+// runtime cannot launch, the runner has already written its own PID.
+fn launch_failure(row: &Object, summary: &str) -> Option<()> {
+    if !matches!(row.get("turn")?, Value::Number(Number::Integer(n)) if n.parse::<u64>().ok()? > 0)
+    {
+        return None;
+    }
+    match row.get("pid")? {
+        Value::Null if summary == "Unable to start background worker runner" => Some(()),
+        Value::Number(Number::Integer(pid)) if pid.parse::<i32>().ok()? > 0 => {
+            let runtime = row.get("runtime")?.as_str()?;
+            resume_option(runtime)?;
+            let error = summary
+                .strip_prefix("Unable to start ")?
+                .strip_prefix(runtime)?
+                .strip_prefix(": ")?;
+            (!error.trim_matches(PythonText::whitespace).is_empty()).then_some(())
+        }
+        _ => None,
+    }
+}
+
 fn completed(folder: &Path, id: &str) -> Option<Value> {
     let status = folder.join("status.json");
     let before = read(&status)?;
@@ -187,19 +213,15 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
     let final_path = folder.join("final.json");
     let absent = || matches!(fs::symlink_metadata(&final_path), Err(e) if e.kind() == io::ErrorKind::NotFound);
     let failed = row.get("state")?.as_str()? == "failed";
-    let spawn_summary = "Unable to start background worker runner";
     if absent() {
-        // Only an empty completion or an unstarted runner proves an absent answer.
+        // Only an empty completion or a launch failure proves an absent answer.
         let summary = row.get("summary")?.as_str()?;
         let step = row.get("lastStep")?.as_str()?;
         if failed {
-            if summary != spawn_summary
-                || step != "Failed to start"
-                || !matches!(row.get("pid")?, Value::Null)
-                || !matches!(row.get("turn")?, Value::Number(Number::Integer(n)) if n.parse::<u64>().ok()? > 0)
-            {
+            if step != "Failed to start" {
                 return None;
             }
+            launch_failure(&row, summary)?;
         } else if summary != "Finished" || step != "Finished" {
             return None;
         }
@@ -214,9 +236,12 @@ fn completed(folder: &Path, id: &str) -> Option<Value> {
         }
         return Some(Value::Object(row));
     }
-    // A runner that never started cannot have produced a final for this turn.
+    // A launch failure cannot have produced a final for this turn.
     if failed
-        && (row.get("summary").and_then(Value::as_str) == Some(spawn_summary)
+        && (row
+            .get("summary")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("Unable to start "))
             || row.get("lastStep").and_then(Value::as_str) == Some("Failed to start"))
     {
         return None;
