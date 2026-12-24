@@ -1021,9 +1021,9 @@
       "id": "scripts/claude_prompt_hook.py",
       "inventory_id": 73,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "claude-prompt-hook; direct Python CLI",
-      "remaining": "Port combined advisory routing and mailbox delivery while preserving each callback's behavior.",
+      "remaining": "After request, task and quota processing, Rust can prove repeated Claude prompt delivery has no mailbox work in larger run stores. Python retains advisory routing, grouped and nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
       "verification": {}
     },
     {

@@ -152,6 +152,45 @@ impl Mailboxes {
     }
 
     pub(crate) fn quiet(project: &Path, runtime: &str) -> Option<Self> {
+        let id = crate::cards_identity::CardRepository::mailbox_key(project)?;
+        Self::quiet_repository(project, runtime, &id)
+    }
+
+    // Unified delivery has already recorded the prompt, paused old tasks
+    // and checked leader quota. The Python caller supplies its repository
+    // key so a minimal probe environment never needs to invoke Git.
+    pub(crate) fn claude_idle(core: &Path, input: &Value) -> Option<Value> {
+        let project = Path::new(input.get("project")?.as_str()?);
+        let reference = Path::new(input.get("reference")?.as_str()?);
+        let session = input.get("session")?.as_str()?;
+        let id = reference.file_name()?.to_str()?;
+        let source = core.join("common/skills/agent-operating-skill/SKILL.md");
+        if input.as_object()?.len() != 4
+            || input.get("source")?.as_str()? != source.to_str()?
+            || !project.is_absolute()
+            || DiscoveryFs::resolve(project)? != project
+            || !project.join(".git").try_exists().ok()?
+            || id.len() != 24
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+            || session.is_empty()
+            || session.len() > 128
+            || !session.is_ascii()
+            || session.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Self::outside_workspace_groups(project)?;
+        let proof = Self::quiet_repository(project, "claude", id)?;
+        if proof.reference != reference {
+            return None;
+        }
+        proof.prompt_ready(core, "claude", session)?;
+        let mut result = input.clone();
+        result["idle"] = Value::Bool(true);
+        Some(result)
+    }
+
+    fn quiet_repository(project: &Path, runtime: &str, id: &str) -> Option<Self> {
         let state = env::var("MORU_STATE_HOME")
             .ok()
             .filter(|v| !crate::statusline::Renderer::strip(v).is_empty())
@@ -165,7 +204,6 @@ impl Mailboxes {
             .canonicalize()
             .ok()?
             .join(state.file_name()?);
-        let id = crate::cards_identity::CardRepository::mailbox_key(project)?;
         let mut proof = Self {
             project: project.to_owned(),
             reference: state.join("agent-mailbox").join(id),

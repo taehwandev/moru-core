@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -125,6 +126,32 @@ def deliver(payload: dict, runtime: str) -> int:
         return _deliver(payload, runtime)
 
 
+def _idle_claude_inboxes(delivery) -> bool:
+    """Skip only repeated mailbox scans, never prompt recording or quota checks."""
+    if os.environ.get("MORU_PROJECTS_JSON"):
+        return False
+    try:
+        from agent_mailbox_reference import ReferenceMailboxStore
+        from support.native_probe_transport import NativeProbe
+
+        # Keep small stores in process. Only inspect names for the threshold.
+        if not NativeProbe.available():
+            return False
+        runs = delivery.project / ".moru" / "agent-mailbox" / "runs"
+        if any(path.is_symlink() for path in (runs.parent.parent, runs.parent, runs)):
+            return False
+        with os.scandir(runs) as entries:
+            if any(next(entries, None) is None for _ in range(8)):
+                return False
+        reference = ReferenceMailboxStore(delivery.project).root
+        query = {"project": str(delivery.project), "reference": str(reference),
+                 "session": delivery.session_id, "source": str(_CONTINUITY_SOURCE)}
+        reply = NativeProbe.request("--completion-probe", "claude-prompt-idle", query)
+        return type(reply) is dict and reply.get("idle") is True and reply == {**query, "idle": True}
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
+
+
 def _deliver(payload: dict, runtime: str) -> int:
     try:
         from claude_pretool_auto_start import record_request
@@ -146,6 +173,8 @@ def _deliver(payload: dict, runtime: str) -> int:
         from agent_leader_quota import rejected_until
         rejected = rejected_until(payload, runtime)
         if rejected > time.time():
+            return 0
+        if not rejected and payload.get("hook_event_name") == "UserPromptSubmit" and _idle_claude_inboxes(delivery):
             return 0
     guidance, guidance_path, digest = _continuity_context(delivery)
     lead_text = ""

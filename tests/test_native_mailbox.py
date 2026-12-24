@@ -33,6 +33,30 @@ class NativeMailboxTests(unittest.TestCase):
     def run_hook(self, **kwargs):
         return invoke(self.launcher, self.base, self.project, **kwargs)
 
+    def test_unified_prompt_requires_empty_run_and_reference_inboxes_and_no_lease(self):
+        from agent_mailbox_hook import _idle_claude_inboxes
+        from agent_mailbox_delivery import SessionDelivery
+
+        delivery = SessionDelivery(self.project, "claude", "synthetic-mailbox")
+        root = self.project / ".moru/agent-mailbox"
+        for i in range(8):
+            run = root / "runs" / f"{i:032x}"
+            run.mkdir(parents=True, exist_ok=True)
+        for store in (root, self.store.root):
+            (store / ".mailbox.lock").touch()
+        before = snapshot(self.base, self.project)
+        self.assertTrue(_idle_claude_inboxes(delivery))
+        self.assertEqual(before, snapshot(self.base, self.project))
+        for path in (run / "inbox", self.store.root / "inbox", root / "leases", self.store.root / "leases"):
+            inbox = path / "claude"
+            inbox.mkdir(parents=True, exist_ok=True)
+            pending = inbox / "unknown.json"
+            pending.write_text("{}")
+            self.assertFalse(_idle_claude_inboxes(delivery))
+            pending.unlink()
+        self.assertTrue(_idle_claude_inboxes(delivery))
+        self.assertFalse(_idle_claude_inboxes(SessionDelivery(self.project, "claude", "new-session")))
+
     def parity(self, **kwargs):
         before = snapshot(self.base, self.project)
         expected = self.run_hook(backend="python", **kwargs)

@@ -742,6 +742,9 @@ impl CompletionProcess {
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("checkout-retirement") => checkout_retirement::inspect(&payload),
+            Some("claude-prompt-idle") => {
+                crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
+            }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),

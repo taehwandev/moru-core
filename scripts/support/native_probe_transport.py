@@ -87,7 +87,7 @@ _WRITE_FAILURES = {
 _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "active-verify-batch", "agent-entry-report", "app-worker-available", "capsule-validate-full",
     "capsule-validate-preflight-snapshot", "capsule-validate-source-docs", "device-mcp-registration",
-    "dispatch-packet-status",
+    "claude-prompt-idle", "dispatch-packet-status",
     "dispatch-plan-validate", "dispatch-preview-summary", "dispatch-recovery-message",
     "dispatch-verification-classify", "dispatch-verification-plan", "dispatch-verification-spec",
     "dispatch-verification-verdict", "doctor-project-checks", "evidence-reference-freshness",

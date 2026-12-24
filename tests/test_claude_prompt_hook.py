@@ -72,6 +72,76 @@ class OnePromptEntryTests(unittest.TestCase):
             ["MORU_HOOK_SOFT_FAIL=1 '/stable/moru-hook' mailbox-hook deliver --runtime claude"], commands)
 
 
+class IdleDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        (self.project / ".git").mkdir()
+        self.runs = self.project / ".moru/agent-mailbox/runs"
+        for i in range(8):
+            (self.runs / f"{i:032x}").mkdir(parents=True)
+        self.payload = {"hook_event_name": "UserPromptSubmit", "session_id": "test-session",
+                        "cwd": str(self.project), "prompt": "local prompt"}
+        env = patch.dict(os.environ, MORU_STATE_HOME=str(self.project / "state"), MORU_PROJECTS_JSON="")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def submit(self, reply, rejected=0):
+        from support.native_probe_transport import NativeProbe
+
+        out = io.StringIO()
+        with (patch("agent_inprocess.run_hook_script_inprocess", return_value="advisory"),
+              patch("claude_pretool_auto_start.record_request") as record,
+              patch("agent_mailbox_task.TaskContinuation.new_prompt") as pause,
+              patch("agent_leader_quota.rejected_until", return_value=rejected) as quota,
+              patch("agent_mailbox_delivery.SessionDelivery.acknowledge") as ack,
+              patch("agent_mailbox_delivery.SessionDelivery.retry_rejected") as retry,
+              patch("agent_mailbox_delivery.SessionDelivery.claim", return_value=[]) as claim,
+              patch("agent_mailbox_hook._continuity_context", return_value=("guide", None, "")),
+              patch("agent_shared_memory_bridge.resolve_group_and_siblings", return_value=("", [])),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", side_effect=reply) as probe,
+              patch.object(sys, "stdin", io.StringIO(json.dumps(self.payload))), redirect_stdout(out)):
+            self.assertEqual(0, claude_prompt_hook.main())
+        record.assert_called_once()
+        self.assertEqual(self.payload, json.loads(record.call_args.args[0]))
+        pause.assert_called_once()
+        quota.assert_called_once()
+        return out.getvalue(), probe, ack.call_count, retry.call_count, claim.call_count
+
+    def test_exact_proof_skips_only_the_idle_mailbox(self):
+        result, probe, *effects = self.submit(lambda _, op, q: dict(q, idle=True))
+        self.assertEqual(("advisory\n", [0, 0, 0]), (result, effects))
+        protocol, operation, query = probe.call_args.args
+        self.assertEqual(("--completion-probe", "claude-prompt-idle"), (protocol, operation))
+        self.assertEqual({"project", "session", "source", "reference"}, set(query))
+        self.assertEqual("test-session", query["session"])
+        self.assertNotIn(self.payload["prompt"], str(query))
+
+    def test_foreign_incomplete_and_malformed_proofs_preserve_delivery(self):
+        for update in (None, {"session": "other"}, {"source": "/elsewhere"}, {"project": "/other"},
+                       {"reference": "other"}, {"idle": 1}, {"extra": True}):
+            result, probe, *effects = self.submit(
+                lambda _, op, q: None if update is None else {**q, "idle": True, **update})
+            probe.assert_called_once()
+            self.assertEqual(("advisory\n\nguide\n", [1, 0, 1]), (result, effects))
+
+    def test_quota_and_custom_group_lookup_keep_priority(self):
+        for deadline, expected in ((float("inf"), [0, 0, 0]), (1, [0, 1, 1])):
+            _, probe, *effects = self.submit(None, deadline)
+            probe.assert_not_called()
+            self.assertEqual(expected, effects)
+        with patch.dict(os.environ, MORU_PROJECTS_JSON=str(self.project / "custom.json")):
+            _, probe, *effects = self.submit(None)
+            probe.assert_not_called()
+            self.assertEqual([1, 0, 1], effects)
+        (self.runs / f"{0:032x}").rmdir()
+        _, probe, *effects = self.submit(None)
+        probe.assert_not_called()
+        self.assertEqual([1, 0, 1], effects)
+
+
 class UnifiedDeliveryTests(unittest.TestCase):
     def test_failed_outer_output_retries_advisory_guidance_and_claim_once(self):
         import workflow
