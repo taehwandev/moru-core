@@ -53,6 +53,56 @@ def tearDownModule():
 
 
 class UnittestEventProjectionTests(unittest.TestCase):
+    def _projection(self, events, *, native=True):
+        import agent_unittest_result as runner
+        names = ["suite", "suite.Case", "suite.Case.tail", "끝", "끝.사례"]
+        with patch.object(runner, "_report_command", return_value=["local"] if native else None):
+            result = runner._ProofResult(io.StringIO(), False, 0, selected_names=names)
+        for passed, name in events:
+            result.testsRun += 1
+            if passed:
+                result.passed_count += 1
+            else:
+                result.failures.append((None, "failure"))
+            result._record_id(result.passed_ids if passed else result.failed_ids,
+                              SimpleNamespace(id=lambda name=name: name))
+        return result
+
+    def test_wide_receipt_uses_one_utf8_request_and_replays_only_bad_evidence(self):
+        import agent_unittest_result as runner
+        for count in (2049, 4096):
+            events = [(True, "suite.Cases." + "문" * 10)] * (count - 2)
+            events.extend([(False, "suite.Case.tail"), (True, "끝.사례")])
+            expected = runner._receipt_evidence(self._projection(events, native=False))
+            self.assertEqual(len(expected["passed_ids"]), 1024)
+            self.assertFalse(expected["ids_complete"])
+            self.assertEqual(expected["passed_count"], count - 1)
+            self.assertEqual(expected["passed_selectors"], ["suite", "끝", "끝.사례"])
+            self.assertEqual(expected["failed_selectors"], ["suite", "suite.Case", "suite.Case.tail"])
+            for reply in (expected, dict(expected, passed_selectors=["suite"])):
+                result = self._projection(events)
+                done = subprocess.CompletedProcess([], 0, json.dumps(reply), "")
+                with (self.subTest(count=count, bound=reply is expected),
+                      patch.object(runner.subprocess, "run", return_value=done) as invoke):
+                    self.assertEqual(runner._receipt_evidence(result), expected)
+                    self.assertEqual(result.events is None, reply is not expected)
+                    invoke.assert_called_once()
+                    wire = invoke.call_args.kwargs["input"]
+                    self.assertLessEqual(len(wire), 256 * 1024)
+                    self.assertEqual(len(json.loads(wire)["events"]), count)
+                    self.assertIn("끝.사례".encode(), wire)
+
+    def test_excess_events_escaped_bytes_and_overlong_ids_never_launch(self):
+        import agent_unittest_result as runner
+        for count, name in ((4097, "suite.x"), (4096, "\\" * 40), (2049, "문" * 44), (1, "suite." + "x" * 507)):
+            events = [(True, name)] * count
+            with (self.subTest(count=count), patch.object(runner.subprocess, "run") as invoke):
+                expected = runner._receipt_evidence(self._projection(events, native=False))
+                result = self._projection(events)
+                self.assertEqual(runner._receipt_evidence(result), expected)
+                self.assertIsNone(result.events)
+                invoke.assert_not_called()
+
     def test_counts_and_selector_labels_bind_to_events_before_id_truncation(self):
         import agent_unittest_result as runner
         expected = dict(successful=True, passed_count=1, skip_events=3, ids_complete=False,

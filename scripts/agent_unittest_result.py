@@ -9,6 +9,9 @@ import sys
 import unittest
 from pathlib import Path
 
+_MAX_REPORT_EVENTS = 4096
+_MAX_REPORT_BYTES = 256 * 1024
+
 
 def _report_command():
     if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
@@ -37,13 +40,18 @@ class _ProofResult(unittest.TextTestResult):
         self.passed_selectors, self.failed_selectors = set(), set()
         self.report_command = _report_command()
         self.events = [] if self.report_command else None
+        self.event_chars = 0
 
     def _record_id(self, target, test):
         value = test.id()
         if self.events is not None:
             # A declined or oversized report can replay only the evidence;
             # unittest itself must always execute exactly once.
-            if len(self.events) < 2048 and type(value) is str and len(value) <= 512:
+            # Each character costs at least one byte. Bound retained strings
+            # here, then check the exact encoded request including selectors.
+            if (len(self.events) < _MAX_REPORT_EVENTS and type(value) is str and len(value) <= 512
+                    and self.event_chars + len(value) <= _MAX_REPORT_BYTES):
+                self.event_chars += len(value)
                 self.events.append((target is self.passed_ids, value))
                 return
             self._replay_events()
@@ -143,15 +151,26 @@ def _bound_report(report, result):
                     for i, prefix in enumerate(("passed", "failed"))))
 
 
-def _receipt_evidence(result):
-    if result.events is not None:
+def _report_request(result):
+    names = result.selected_names
+    if (len(result.events) > _MAX_REPORT_EVENTS or type(names) not in (list, tuple) or len(names) > 64
+            or any(type(name) is not str or len(name) > 240 for name in names)):
+        return None
+    try:
         request = json.dumps({
             "tests_run": result.testsRun, "successful": result.wasSuccessful(),
             "skipped_methods": result.skipped_methods, "skip_events": len(result.skipped),
             "expected_failures": len(result.expectedFailures),
-            "selectors": result.selected_names, "events": result.events,
-        }).encode("ascii")
-        if len(request) <= 256 * 1024:
+            "selectors": names, "events": result.events,
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return request if len(request) <= _MAX_REPORT_BYTES else None
+
+
+def _receipt_evidence(result):
+    if result.events is not None:
+        if (request := _report_request(result)) is not None:
             try:
                 run = subprocess.run(
                     result.report_command, input=request, capture_output=True, timeout=5,

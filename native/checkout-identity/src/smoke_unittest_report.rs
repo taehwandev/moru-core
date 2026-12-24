@@ -39,17 +39,21 @@ fn report(input: &[u8]) -> Option<Value> {
     let expected = data["expected_failures"].as_u64()?;
     let successful = data["successful"].as_bool()?
         && tests_run.saturating_sub(skipped).saturating_sub(expected) > 0;
-    let selectors = data["selectors"]
-        .as_array()?
+    let events = data["events"].as_array()?;
+    let selectors = data["selectors"].as_array()?;
+    if events.len() > 4096 || selectors.len() > 64 {
+        return None;
+    }
+    let selectors = selectors
         .iter()
-        .map(Value::as_str)
-        .collect::<Option<Vec<_>>>()?;
+        .map(|value| value.as_str().filter(|name| name.chars().count() <= 240))
+        .collect::<Option<BTreeSet<_>>>()?;
     let mut ids = [Vec::new(), Vec::new()];
     let mut observed = [BTreeSet::new(), BTreeSet::new()];
     let mut passed_count = 0usize;
     let mut bytes = 0;
     let mut complete = true;
-    for event in data["events"].as_array()? {
+    for event in events {
         let [passed, id] = event.as_array()?.as_slice() else {
             return None;
         };
@@ -58,13 +62,16 @@ fn report(input: &[u8]) -> Option<Value> {
             passed_count += 1;
         }
         let id = id.as_str()?;
-        for &selector in &selectors {
-            if id == selector
-                || id
-                    .strip_prefix(selector)
-                    .is_some_and(|tail| tail.starts_with('.'))
-            {
-                observed[index].insert(selector);
+        if id.len() > 512 && id.chars().count() > 512 {
+            return None;
+        }
+        // Attribute every event before applying the receipt's byte and ID caps.
+        if !selectors.is_empty() {
+            let prefixes = id.match_indices('.').map(|(end, _)| &id[..end]);
+            for name in prefixes.chain(std::iter::once(id)) {
+                if selectors.contains(name) {
+                    observed[index].insert(name);
+                }
             }
         }
         if id.len() > 512 || bytes + id.len() > 65536 || ids[index].len() >= 1024 {
@@ -92,6 +99,51 @@ fn report(input: &[u8]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_receipt_keeps_exact_and_dotted_labels_after_truncation() {
+        let mut events = vec![json!([true, "suite.Cases.test"]); 4094];
+        events.push(json!([false, "suite.Case.tail"]));
+        events.push(json!([true, "끝.사례"]));
+        let mut data = json!({"tests_run":4096,"successful":false,"skipped_methods":0,
+            "expected_failures":0,"skip_events":0,"events":events,
+            "selectors":["suite","suite.Case","suite.Case.tail","끝","끝.사례"]});
+        let result = report(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(result["passed_count"], 4095);
+        assert_eq!(result["ids_complete"], false);
+        assert_eq!(result["passed_ids"].as_array().unwrap().len(), 1024);
+        assert_eq!(result["failed_ids"], json!(["suite.Case.tail"]));
+        assert_eq!(
+            result["passed_selectors"],
+            json!(["suite", "끝", "끝.사례"])
+        );
+        assert_eq!(
+            result["failed_selectors"],
+            json!(["suite", "suite.Case", "suite.Case.tail"])
+        );
+        data["events"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([true, "late"]));
+        assert!(report(&serde_json::to_vec(&data).unwrap()).is_none());
+    }
+
+    #[test]
+    fn unsupported_event_shapes_and_oversized_names_defer() {
+        let mut data = json!({"tests_run":1,"successful":true,"skipped_methods":0,
+            "expected_failures":0,"selectors":[]});
+        for event in [
+            json!([true, "x".repeat(513)]),
+            json!([1, "x"]),
+            json!([true, null]),
+        ] {
+            data["events"] = json!([event]);
+            assert!(report(&serde_json::to_vec(&data).unwrap()).is_none());
+        }
+        data["events"] = json!([[true, "x"]]);
+        data["selectors"] = json!(vec!["x"; 65]);
+        assert!(report(&serde_json::to_vec(&data).unwrap()).is_none());
+    }
 
     #[test]
     fn counts_precede_id_limits_and_include_subtest_skips() {
