@@ -32,6 +32,11 @@ impl StopProcess {
             return None;
         }
         let payload: Value = serde_json::from_slice(raw).ok()?;
+        // A rejected turn can reopen leases in a sibling even without a leader
+        // or an enabled Stop gate. Python owns the quota and retry transition.
+        if payload.get("hook_event_name").and_then(Value::as_str) == Some("StopFailure") {
+            return None;
+        }
         let session = payload.get("session_id")?.as_str()?;
         if session.is_empty()
             || session.len() > 128
@@ -77,7 +82,7 @@ impl StopProcess {
             return Some(());
         }
         if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {
-            Mailboxes::no_workspace_groups()?;
+            Mailboxes::outside_workspace_groups(project)?;
         }
         mailbox.stop_tasks_idle(runtime, session)?;
         let state = env::var("MORU_STATE_HOME")

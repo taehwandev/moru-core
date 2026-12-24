@@ -1,5 +1,8 @@
 //! Read-only quiet-state proof under existing Python-compatible locks.
-use crate::{callback_state::LocalState as State, mailbox_status_state::MailboxStatusState};
+use crate::{
+    callback_state::LocalState as State, discovery_fs::DiscoveryFs,
+    mailbox_status_state::MailboxStatusState, statusline::Renderer,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,8 +34,8 @@ impl Mailboxes {
     }
 
     // The Python bridge reads HOME, independently of MORU_STATE_HOME.
-    // A different registry or any configured group requires sibling lookup.
-    pub(crate) fn no_workspace_groups() -> Option<()> {
+    // Only rule out membership. Selecting or visiting siblings remains Python-owned.
+    pub(crate) fn outside_workspace_groups(project: &Path) -> Option<()> {
         if env::var_os("MORU_PROJECTS_JSON").is_some_and(|v| !v.is_empty()) {
             return None;
         }
@@ -48,12 +51,75 @@ impl Mailboxes {
             _ => return None,
         }
         let data: Value = serde_json::from_str(&State::read(&registry, 256 * 1024)?).ok()?;
-        match data.get("workspace_groups") {
-            None | Some(Value::Null) => Some(()),
-            Some(Value::Object(groups)) if groups.is_empty() => Some(()),
-            Some(Value::Array(groups)) if groups.is_empty() => Some(()),
-            _ => None,
+        let mut remaining = 64;
+        match data.as_object()?.get("workspace_groups") {
+            None => return Some(()),
+            Some(Value::Object(groups)) if groups.len() <= 32 => {
+                for (id, spec) in groups {
+                    Self::unrelated_group(project, id, spec, &mut remaining)?;
+                }
+            }
+            Some(Value::Array(groups)) if groups.len() <= 32 => {
+                for spec in groups {
+                    let id = spec.get("id").or_else(|| spec.get("name"))?.as_str()?;
+                    Self::unrelated_group(project, id, spec, &mut remaining)?;
+                }
+            }
+            _ => return None,
         }
+        Some(())
+    }
+
+    fn unrelated_group(
+        project: &Path,
+        id: &str,
+        spec: &Value,
+        remaining: &mut usize,
+    ) -> Option<()> {
+        if Renderer::strip(id).is_empty() {
+            return None;
+        }
+        for (key, value) in spec.as_object()? {
+            match key.as_str() {
+                "members" => {}
+                "id" | "name" | "lead_role" if !Renderer::strip(value.as_str()?).is_empty() => {}
+                _ => return None,
+            }
+        }
+        let members = spec.get("members")?.as_array()?;
+        if members.is_empty() {
+            return None;
+        }
+        *remaining = remaining.checked_sub(members.len())?;
+        for member in members {
+            // Named project aliases, mixed layouts and nonliteral paths require
+            // the full resolution rules in agent_shared_memory_bridge.py.
+            let fields = member.as_object()?;
+            let raw = match (fields.get("root"), fields.get("path")) {
+                (Some(value), None) | (None, Some(value)) => value.as_str()?,
+                _ => return None,
+            };
+            if fields.len() > 1
+                && (fields.len() != 2 || Renderer::strip(fields.get("role")?.as_str()?).is_empty())
+            {
+                return None;
+            }
+            let path = Path::new(raw);
+            if !path.is_absolute()
+                || raw.starts_with("//")
+                || raw != Renderer::strip(raw)
+                || raw.len() > 4096
+                || raw.chars().any(char::is_control)
+                || path.components().count() > 64
+            {
+                return None;
+            }
+            let resolved = DiscoveryFs::resolve(path)?;
+            if resolved != path || resolved == project || !resolved.is_dir() {
+                return None;
+            }
+        }
+        Some(())
     }
 
     pub(crate) fn quiet(project: &Path, runtime: &str) -> Option<Self> {

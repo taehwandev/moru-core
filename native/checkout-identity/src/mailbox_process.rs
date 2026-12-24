@@ -62,7 +62,6 @@ impl MailboxProcess {
             {
                 return None;
             }
-            Mailboxes::no_workspace_groups()?;
         }
         let session = crate::statusline::Renderer::strip(payload.get("session_id")?.as_str()?);
         if session.is_empty()
@@ -88,6 +87,9 @@ impl MailboxProcess {
         }
         let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
         Mailboxes::no_leader_quota_change(&cwd, runtime)?;
+        if action == "deliver" {
+            Mailboxes::outside_workspace_groups(project)?;
+        }
         let mailboxes = Mailboxes::quiet(project, runtime)?;
         if action == "deliver" {
             mailboxes.prompt_ready(&root, runtime, session)?;

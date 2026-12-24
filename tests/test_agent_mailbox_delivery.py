@@ -261,6 +261,56 @@ class SessionDeliveryTests(unittest.TestCase):
             hook.deliver({**payload, "hook_event_name": "UserPromptSubmit", "error": None}, "claude")
         self.assertIn("rejected context", output.getvalue())
 
+    def test_stop_failure_reopens_only_same_session_sibling_without_leader(self):
+        import claude_stop_gate as gate
+        sibling = self.root / "sibling"
+        sibling.mkdir()
+        store = ReferenceMailboxStore(sibling)
+        registry = self.root / "projects.json"
+        registry.write_text(json.dumps({"workspace_groups": [{"id": "team", "members": [
+            {"root": str(self.project)}, {"root": str(sibling)}]}]}))
+        leases = {}
+        for session in ("other", "rejected"):
+            packet = store.enqueue(sender="codex", recipient="claude", kind="task",
+                                   body=session, ttl_seconds=3600)
+            delivery = SessionDelivery(sibling, "claude", session)
+            self.assertEqual([packet["message_id"]], self.ids(delivery.claim()))
+            delivery.mark_delivered([packet["message_id"]])
+            leases[session] = store.lease_dir("claude") / (packet["message_id"] + ".json")
+        failure = {"cwd": str(self.project), "session_id": "rejected", "hook_event_name": "StopFailure",
+                   "error": "rate_limit"}
+        env = {"MORU_SESSION_ID": "", "MORU_PROJECTS_JSON": str(registry),
+               "MORU_CLAUDE_STOP_GATE": "0", "MORU_STOP_RUNTIME": "claude"}
+        with patch.dict(os.environ, env), patch("sys.stdin", io.StringIO(json.dumps(failure))):
+            self.assertEqual(0, gate.main())
+            self.assertEqual("claimed", json.loads(leases["rejected"].read_text())["state"])
+            self.assertEqual("delivered", json.loads(leases["other"].read_text())["state"])
+            with redirect_stdout(io.StringIO()) as output:
+                hook.deliver({"cwd": str(self.project), "session_id": "rejected"}, "claude")
+            self.assertIn(leases["rejected"].stem, output.getvalue())
+            self.assertNotIn(leases["other"].stem, output.getvalue())
+            self.assertEqual(0, store.status("claude")["acked"])
+
+    def test_only_matching_group_delivers_sibling_through_resolved_member_path(self):
+        sibling = self.root / "sibling"
+        sibling.mkdir()
+        alias = self.root / "alias"
+        alias.symlink_to(self.project, target_is_directory=True)
+        unrelated = self.root / "unrelated"
+        unrelated.mkdir()
+        registry = self.root / "projects.json"
+        store = ReferenceMailboxStore(sibling)
+        packet = store.enqueue(sender="codex", recipient="claude", kind="task",
+                               body="Sibling request", ttl_seconds=3600)
+        payload = {"cwd": str(self.project), "session_id": "group"}
+        with patch.dict(os.environ, {"MORU_PROJECTS_JSON": str(registry)}):
+            for path in (unrelated, alias):
+                registry.write_text(json.dumps({"workspace_groups": {"team": {
+                    "members": [{"path": str(path)}, {"path": str(sibling)}]}}}))
+                with redirect_stdout(io.StringIO()) as out:
+                    hook.deliver(payload, "claude")
+                self.assertEqual(path == alias, packet["message_id"] in out.getvalue())
+
     def test_ordinary_prompt_text_and_other_sessions_never_publish_a_limit(self):
         from agent_leader_quota import rejected_until
         config = self.root / "claude"

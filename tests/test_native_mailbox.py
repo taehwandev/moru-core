@@ -133,6 +133,46 @@ class NativeMailboxTests(unittest.TestCase):
         self.assertEqual(127, self.run_hook(PATH=str(self.bin),
                                             MORU_PROJECTS_JSON=str(self.base / "override")).returncode)
 
+    def test_unrelated_groups_keep_warm_delivery_native_for_repository_children(self):
+        registry = self.base / "home/.moru/projects.json"
+        other = self.base / "other"
+        other.mkdir()
+        child = self.project / "child"
+        child.mkdir()
+        for groups in ({"team": {"members": [{"path": str(other)}]}},
+                       [{"id": "team", "lead_role": "core", "members": [{"role": "core", "root": str(other)}]}],
+                       [{"name": "team", "members": [{"root": str(other)}]}]):
+            registry.write_text(json.dumps({"workspace_groups": groups}))
+            for runtime in ("claude", "codex"):
+                payload = {"cwd": str(child), "session_id": "synthetic-mailbox"}
+                self.assertEqual((0, b"", b""), result(self.run_hook(
+                    runtime=runtime, payload=payload, PATH=str(self.bin))))
+                self.parity(runtime=runtime, payload=payload)
+        packet = self.store.enqueue(sender="codex", recipient="claude", kind="task",
+                                    body="Still deliver", ttl_seconds=3600)
+        self.assertIn(packet["message_id"].encode(), self.fallback().stdout)
+
+    def test_possible_membership_and_uncertain_group_shapes_replay(self):
+        registry = self.base / "home/.moru/projects.json"
+        other = self.base / "other"
+        other.mkdir()
+        alias = self.base / "alias"
+        alias.symlink_to(self.project, target_is_directory=True)
+        member = {"root": str(other)}
+        valid = {"id": "team", "members": [member]}
+        child = self.project / "child"
+        child.mkdir()
+        payload = {"cwd": str(child), "session_id": "synthetic-mailbox"}
+        for groups in (None, False, [None], [dict(valid, members=[])], [dict(valid, unknown=True)],
+                       [{"members": [member]}], [valid] * 33, [dict(valid, members=[member] * 65)],
+                       *([dict(valid, members=[member, suspect])] for suspect in (
+                           {"root": str(self.project)}, {"root": str(alias)}, {"project": "alias"},
+                           {"root": str(other), "path": str(self.project)}, {"root": "relative"},
+                           {"path": str(self.base / "missing")}, {}, 1))):
+            with self.subTest(groups=groups):
+                registry.write_text(json.dumps({"workspace_groups": groups}))
+                self.assertEqual(127, self.run_hook(payload=payload, PATH=str(self.bin)).returncode)
+
     def test_missing_changed_and_malformed_guidance_use_python(self):
         for runtime in ("claude", "codex"):
             identity = hashlib.sha256((runtime + ":synthetic-mailbox").encode()).hexdigest()

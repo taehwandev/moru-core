@@ -290,6 +290,40 @@ class NativeStopTests(unittest.TestCase):
             done = self.hook(runtime, MORU_SESSION_ID="synthetic-stop")
             self.assertIn(packet["message_id"].encode(), done.stdout)
 
+    def test_targeted_stop_stays_native_outside_registered_groups(self):
+        other = self.base / "other"
+        other.mkdir()
+        registry = self.base / "home/.moru/projects.json"
+        registry.write_text(json.dumps({"workspace_groups": [{"id": "team", "members": [{"root": str(other)}]}]}))
+        for runtime in ("claude", "codex"):
+            self.assertEqual((0, b"", b""), result(self.hook(
+                runtime, MORU_SESSION_ID="synthetic-stop", PATH=str(self.bin))))
+            self.parity(runtime, MORU_SESSION_ID="synthetic-stop")
+
+    def test_direct_stop_failure_replays_to_reopen_sibling_without_leader(self):
+        from agent_mailbox_delivery import SessionDelivery
+        sibling = self.base / "sibling"
+        sibling.mkdir()
+        registry = self.base / "home/.moru/projects.json"
+        registry.write_text(json.dumps({"workspace_groups": {"team": {
+            "members": [{"root": str(self.project)}, {"root": str(sibling)}]}}}))
+        store = reference(self.base, sibling)
+        packet = store.enqueue(sender="codex", recipient="claude", kind="task",
+                               body="Unread prompt", ttl_seconds=3600)
+        delivery = SessionDelivery(sibling, "claude", "synthetic-stop")
+        self.assertEqual([packet["message_id"]], [p["message_id"] for p in delivery.claim()])
+        delivery.mark_delivered([packet["message_id"]])
+        lease = store.lease_dir("claude") / (packet["message_id"] + ".json")
+        failure = {"cwd": str(self.project), "session_id": "synthetic-stop",
+                   "hook_event_name": "StopFailure", "error": "rate_limit"}
+        for enabled in ("0", "1"):
+            self.assertEqual(127, self.hook(payload=failure, PATH=str(self.bin),
+                                           MORU_CLAUDE_STOP_GATE=enabled).returncode)
+            self.assertEqual("delivered", json.loads(lease.read_text())["state"])
+        self.parity(payload=failure, MORU_CLAUDE_STOP_GATE="0")
+        self.assertEqual("claimed", json.loads(lease.read_text())["state"])
+        self.assertEqual(0, store.status("claude")["acked"])
+
     def test_no_work_and_terminal_history_are_native_for_both_runtimes(self):
         for runtime in ("claude", "codex"):
             self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(self.bin))))
