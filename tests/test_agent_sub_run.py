@@ -83,7 +83,7 @@ class SubRunTests(unittest.TestCase):
              {"kind": "request", "key": "req-1", "waitSchema": 1, "acceptedSchema": 1},
              {"reqId": "req-1", "state": "pending"}),
             (["status", "--run-id", "run-1"], "hq-sub-run-status",
-             {"kind": "run", "key": "run-1"}, {"runId": "run-1", "state": "done"}),
+             {"kind": "run", "key": "run-1", "statusSchema": 1}, {"runId": "run-1", "state": "done"}),
             (["inbox", "--session", " lead-1 "], "hq-sub-run-inbox",
              {"session": "lead-1", "compact": True}, []),
             (["inbox", "show", "--id", " a ", "--session", " lead-1 "], "hq-sub-run-inbox-show",
@@ -543,6 +543,70 @@ class SubRunTests(unittest.TestCase):
         self.assertIn("same session", sub._run_summary(["hqrun-4"], status)["waitingFor"])
         status.update(state="stopped", usagePause="leader")
         self.assertIn("leader", sub._run_summary(["hqrun-4"], status)["waitingFor"])
+
+    def snapshot_reply(self, chain, summary):
+        observed = []
+        for key in chain:
+            meta = (self.hq / "runs" / key / "status.json").lstat()
+            observed.append([key, [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]])
+        return {"statusSchema": 1, "project": str(self.project), "observed": observed, "summary": summary}
+
+    def test_status_snapshot_skips_python_status_reads_until_a_link_moves(self):
+        chain = ["first", "tail"]
+        first = self.hq / "runs/first/status.json"
+        tail = self.hq / "runs/tail/status.json"
+        sub._write_atomic(first, {"runId": "first", "continuedBy": "tail"})
+        record = {"runId": "tail", "state": "paused", "usagePause": True, "usage": {"tokens": 4},
+                  "checkoutRetirement": {"state": "kept"}, "private": "x" * 120000}
+        sub._write_atomic(tail, record)
+        expected = {**sub._run_summary(chain, record), "checkoutRetirement": record["checkoutRetirement"]}
+        reply = self.snapshot_reply(chain, expected)
+
+        def status():
+            with redirect_stdout(io.StringIO()) as output, \
+                    patch.object(NativeProbe, "request", return_value={"value": reply}):
+                self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--run-id", "first"]))
+            return output.getvalue()
+
+        with patch.object(sub, "_read", side_effect=AssertionError("redundant Python read")):
+            self.assertEqual(json.dumps(expected, ensure_ascii=False) + "\n", status())
+        sub._write_atomic(tail, dict(record, state="running"))
+        self.assertEqual("running", json.loads(status())["state"])
+        reply = self.snapshot_reply(chain, expected)
+        sub._write_atomic(first, {"runId": "first", "state": "running"})
+        self.assertEqual("first", json.loads(status())["runId"])
+
+    def test_status_snapshot_rejects_foreign_incomplete_and_malformed_replies(self):
+        record = {"runId": "r", "state": "running"}
+        sub._write_atomic(self.hq / "runs/r/status.json", record)
+        summary = sub._run_summary(["r"], record)
+        reply = self.snapshot_reply(["r"], summary)
+        observed = reply["observed"]
+        for bad in (
+            {"runId": 5, "state": "done"}, {"runId": "other", "state": "done"},
+            {"runId": "r", "state": []}, {"runId": "r", "state": "done", "firstRunId": "wrong"},
+            {"runId": "r", "state": "running", "prompt": "private"},
+            dict(reply, statusSchema=True), dict(reply, project=str(self.project.parent)),
+            dict(reply, summary={"runId": "r"}), dict(reply, observed=[]), dict(reply, observed=observed * 2),
+            dict(reply, observed=[["../r", observed[0][1]]]), dict(reply, observed=[["r", [True] * 5]]),
+            *(dict(reply, summary={**summary, **change}) for change in (
+                {"runId": "other"}, {"firstRunId": "extra"}, {"checkoutRetirement": False}, {"private": "text"},
+            )),
+        ):
+            with self.subTest(bad=bad), patch.object(NativeProbe, "request", return_value={"value": bad}):
+                self.assertEqual((summary, False), sub._cli_run_status(self.project, "r"))
+        sub._write_atomic(self.hq / "archive/index.json", {})
+        self.assertIsNone(sub._checked_run_snapshot(self.project, "r", reply))
+
+    def test_status_malformed_id_does_not_acknowledge_another_run(self):
+        terminal = {"runId": "other", "state": "done", "summary": "output", "parentSessionId": "LEAD"}
+        sub._write_atomic(self.hq / "runs/other/status.json", terminal)
+        sub._write_atomic(self.hq / "runs/r/status.json", {"runId": 5, "state": "running"})
+        with redirect_stdout(io.StringIO()) as output, patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD"}), \
+                patch.object(NativeProbe, "request", return_value={"value": terminal}):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--run-id", "r"]))
+        self.assertEqual(5, json.loads(output.getvalue())["runId"])
+        self.assertFalse((self.hq / "runs/other/result-read.json").exists())
 
     def test_legacy_status_probe_restores_usage_pause_without_mixing_newer_state(self):
         path = self.hq / "runs/tail/status.json"
@@ -2059,7 +2123,7 @@ class SubRunTests(unittest.TestCase):
             for mode in ("short", "broken", "flush", "changed", "ok"):
                 sub._write_atomic(path, status)
                 marker.unlink(missing_ok=True)
-                reply = {"value": dict(expected)} if native else None
+                reply = {"value": self.snapshot_reply(["r"], dict(expected))} if native else None
                 with self.subTest(args=args, mode=mode), patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD-1"}), \
                         patch.object(NativeProbe, "request", return_value=reply) as probe, \
                         redirect_stdout(Output()), redirect_stderr(io.StringIO()):

@@ -75,17 +75,39 @@ fn fields(record: &Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-fn run_status(hq: &Path, first: &str) -> Option<Value> {
+fn run_status(hq: &Path, first: &str, snapshot: bool) -> Option<Value> {
     id(first)?;
     let mut chain = vec![first.to_owned()];
+    let mut observed = Vec::new();
     loop {
-        let path = hq.join("runs").join(chain.last()?).join("status.json");
-        let status = match record(&path)? {
-            Some(status) => status,
-            None if chain.len() > 1 => Map::new(),
-            None => return None,
+        let run = chain.last()?;
+        let path = hq.join("runs").join(run).join("status.json");
+        let status = if snapshot {
+            strict_id(run)?;
+            if PythonInputFile::through_descriptor(&path) {
+                return None;
+            }
+            LocalState::safe_path(hq.parent()?.parent()?, &path)?;
+            let meta = fs::symlink_metadata(&path).ok()?;
+            let (text, stamp) = stamped_text(&path, &meta)?;
+            let row: Map<String, Value> = serde_json::from_str(&text).ok()?;
+            if !row.values().all(lossless) || row.get("runId")?.as_str()? != run.as_str() {
+                return None;
+            }
+            observed.push(json!([run, stamp]));
+            row
+        } else {
+            match record(&path)? {
+                Some(status) => status,
+                None if chain.len() > 1 => Map::new(),
+                None => return None,
+            }
         };
-        if let Some(next) = field_id(status.get("continuedBy"))?.filter(|next| {
+        let next = field_id(status.get("continuedBy"))?;
+        if snapshot && next.is_some_and(|next| chain.iter().any(|seen| seen.as_str() == next)) {
+            return None;
+        }
+        if let Some(next) = next.filter(|next| {
             chain.len() < MAX_CHAIN && !chain.iter().any(|seen| seen.as_str() == *next)
         }) {
             chain.push(next.to_owned());
@@ -135,6 +157,15 @@ fn run_status(hq: &Path, first: &str) -> Option<Value> {
         };
         if let Some(reason) = waiting {
             output.insert("waitingFor".into(), json!(reason));
+        }
+        if snapshot {
+            if let Some(retirement @ Value::Object(_)) = status.get("checkoutRetirement") {
+                output.insert("checkoutRetirement".into(), retirement.clone());
+            }
+            return Some(json!({
+                "statusSchema":1, "project":hq.parent()?.parent()?.to_str()?,
+                "observed":observed, "summary":output
+            }));
         }
         return Some(Value::Object(output));
     }
@@ -236,7 +267,7 @@ fn status(hq: &Path, payload: &Value) -> Option<Value> {
     let kind = payload.get("kind")?.as_str()?;
     let key = payload.get("key")?.as_str()?;
     if kind == "run" {
-        return run_status(hq, key);
+        return run_status(hq, key, payload.get("statusSchema") == Some(&json!(1)));
     }
     if kind != "request" {
         return None;
@@ -246,7 +277,7 @@ fn status(hq: &Path, payload: &Value) -> Option<Value> {
     if let Some((done, meta)) = stamped_record(&folder.join(format!("{key}.processed.json")))?
         .filter(|(item, _)| !item.is_empty())
     {
-        return run_status(hq, done.get("runId")?.as_str()?)
+        return run_status(hq, done.get("runId")?.as_str()?, false)
             .or_else(|| accepted_request(hq, payload, &done, &meta));
     }
     if let Some(failed) =
@@ -554,8 +585,11 @@ fn sub_runs_for(hq: &Path, item_id: &str) -> Option<Value> {
     Some(Value::Array(found))
 }
 
-fn negative_stamp(path: &Path, before: &fs::Metadata) -> Option<Value> {
+fn stamped_text(path: &Path, before: &fs::Metadata) -> Option<(String, Value)> {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    if !before.is_file() || before.len() > MAX_BYTES {
+        return None;
+    }
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -571,14 +605,10 @@ fn negative_stamp(path: &Path, before: &fs::Metadata) -> Option<Value> {
         .take(opened.len() + 1)
         .read_to_string(&mut text)
         .ok()?;
-    if text.len() as u64 != opened.len()
-        || text.contains("\"keepReason\"")
-        || text.contains("\\u")
-        || receipt_stamp(&file.metadata().ok()?)? != stamp
-    {
+    if text.len() as u64 != opened.len() || receipt_stamp(&file.metadata().ok()?)? != stamp {
         return None;
     }
-    Some(stamp)
+    Some((text, stamp))
 }
 
 // The caller still reads possible matches and follows run continuations. Only
@@ -603,8 +633,10 @@ fn keep_exclusions(project: &Path, folder: &Path, payload: &Value) -> Option<Val
             continue;
         }
         remaining = remaining.checked_sub(meta.len())?;
-        if let Some(stamp) = negative_stamp(&path, &meta) {
-            excluded.insert(name.to_owned(), stamp);
+        if let Some((text, stamp)) = stamped_text(&path, &meta) {
+            if !text.contains("\"keepReason\"") && !text.contains("\\u") {
+                excluded.insert(name.to_owned(), stamp);
+            }
         }
     }
     Some(json!({"project":project.to_str()?, "excluded":excluded}))

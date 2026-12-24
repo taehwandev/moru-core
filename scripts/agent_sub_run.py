@@ -474,11 +474,12 @@ def run_status(project: Path, run_id: str) -> dict[str, Any]:
 
 
 _USAGE_FIELDS = ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState")
+_RUN_FIELDS = ("runId", "runtime", "state", "lastStep", "summary", "sessionId", "origin",
+               "parentSessionId", "permissionBypass")
 
 
 def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
-    result = {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
-                                               "origin", "parentSessionId", "permissionBypass")}
+    result = {key: status.get(key) for key in _RUN_FIELDS}
     result.update({key: status[key] for key in _USAGE_FIELDS if key in status})
     if len(chain) > 1:
         result["firstRunId"] = chain[0]
@@ -507,6 +508,70 @@ def _restore_usage_fields(result: dict[str, Any], status: dict[str, Any]) -> Non
         waiting = _run_summary([result["runId"]], status).get("waitingFor")
     if waiting is not None:
         result["waitingFor"] = waiting
+
+
+def _checked_run_snapshot(project: Path, first: str, reply: dict) -> dict | None:
+    """Verify each link is still the regular file observed by the direct status probe."""
+    if (set(reply) != {"statusSchema", "project", "observed", "summary"}
+            or type(reply["statusSchema"]) is not int or reply["statusSchema"] != 1
+            or reply["project"] != str(project)):
+        return None
+    links, summary = reply["observed"], reply["summary"]
+    if type(links) is not list or not 1 <= len(links) <= MAX_CHAIN or type(summary) is not dict:
+        return None
+    hq = _hq(project)
+    runs = hq / "runs"
+    seen = set()
+    try:
+        if any(path.is_symlink() for path in (hq.parent, hq, runs, hq / "archive")):
+            return None
+        for link in links:
+            if type(link) is not list or len(link) != 2:
+                return None
+            key, stamp = link
+            if (type(key) is not str or _id_or_none(key) != key or key in seen
+                    or type(stamp) is not list or len(stamp) != 5 or any(type(n) is not int for n in stamp)):
+                return None
+            seen.add(key)
+            path = runs / key / "status.json"
+            meta = path.lstat()
+            if (path.parent.is_symlink() or not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_JSON_BYTES
+                    or stamp != [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]):
+                return None
+        try:
+            (hq / "archive/index.json").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return None
+    except OSError:
+        return None
+    required = set(_RUN_FIELDS)
+    optional = {*_USAGE_FIELDS, "waitingFor", "checkoutRetirement"}
+    if len(links) > 1:
+        required.add("firstRunId")
+    if (links[0][0] != first or summary.get("runId") != links[-1][0]
+            or summary.get("firstRunId", first) != first or not required <= summary.keys() <= required | optional
+            or type(summary.get("state")) is not str or type(summary.get("waitingFor", "")) is not str
+            or type(summary.get("checkoutRetirement", {})) is not dict):
+        return None
+    return summary
+
+
+def _cli_run_status(project: Path, first: str) -> tuple[dict, bool]:
+    if _id_or_none(first) == first and not (_hq(project) / "archive/index.json").exists():
+        reply = _native_read(project, "hq-sub-run-status", dict, kind="run", key=first, statusSchema=1)
+        if reply is not None:
+            if "statusSchema" in reply or "observed" in reply or "project" in reply:
+                summary = _checked_run_snapshot(project, first, reply)
+                if summary is not None:
+                    return summary, True
+            elif (type(reply.get("runId")) is str and _id_or_none(reply["runId"]) == reply["runId"]
+                  and reply.get("firstRunId", reply["runId"]) == first and type(reply.get("state")) is str
+                  and reply.keys() <= {*_RUN_FIELDS, *_USAGE_FIELDS, "waitingFor", "firstRunId"}):
+                # Older probes omit usage or retirement. Keep their local enrichment.
+                return reply, False
+    return run_status(project, first), False
 
 
 def mark_result_read(project: Path, result: dict[str, Any]) -> None:
@@ -1584,7 +1649,7 @@ def _keep_receipts(project: Path, paths: list[Path]):
 
 
 def _checkout_keep_reason(project: Path, run_id: str) -> str | None:
-    chain = set(run_chain(project, run_id))
+    chain = None
     folder = _hq(project) / "lead-inbox"
     if folder.is_symlink():
         return None
@@ -1592,6 +1657,8 @@ def _checkout_keep_reason(project: Path, run_id: str) -> str | None:
         receipt = _read(path) or {}
         if receipt.get("state") == "done":
             for run, reason in _recorded_keep_reasons(receipt).items():
+                if chain is None:
+                    chain = set(run_chain(project, run_id))
                 if run in chain or run_id in run_chain(project, run):
                     return reason
     return None
@@ -2043,23 +2110,21 @@ def main(argv: list[str] | None = None) -> int:
 
             result = unstick_request(project, args.req_id)
         elif args.action == "status":
+            snapshot = False
             if args.run_id:
-                result = None if (_hq(project) / "archive/index.json").exists() else _native_read(
-                    project, "hq-sub-run-status", dict, kind="run", key=args.run_id)
-                if result is None:
-                    result = run_status(project, args.run_id)
+                result, snapshot = _cli_run_status(project, args.run_id)
             else:
                 result = _cli_request_status(project, args.req_id)
             if isinstance(result, dict):
-                run = _id_or_none(result.get("runId"))
-                if run:
+                run = _id_or_none(result["runId"]) if isinstance(result.get("runId"), str) else None
+                if run and not snapshot:
                     status = _read(_history_path(project, f"runs/{run}/status.json")) or {}
                     _restore_usage_fields(result, status)
                     retirement = status.get("checkoutRetirement")
                     if isinstance(retirement, dict):
                         result["checkoutRetirement"] = retirement
-                    if kept := _checkout_keep_reason(project, run):
-                        result["kept"] = kept
+                if run and (kept := _checkout_keep_reason(project, run)):
+                    result["kept"] = kept
                 return _emit_run_result(project, result)
         elif args.action == "delegate":
             result = _delegate_action(project, args)

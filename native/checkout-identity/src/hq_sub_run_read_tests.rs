@@ -42,6 +42,44 @@ impl Drop for TempProject {
 }
 
 #[test]
+fn direct_status_observes_each_link_and_only_projects_summary_fields() {
+    let project = TempProject::new("observed");
+    let first = json!({"runId":"a","continuedBy":"b"});
+    let last = json!({"runId":"b","state":"paused","usagePause":true,"usage":{"tokens":12},
+        "checkoutRetirement":{"state":"kept"},"prompt":"not part of the summary"});
+    project.write_hq("runs/a/status.json", &first);
+    project.write_hq("runs/b/status.json", &last);
+    let mut request = json!({"project":project.path(),"kind":"run","key":"a"});
+    let legacy = read("hq-sub-run-status", &request).unwrap();
+    assert!(legacy["value"].get("checkoutRetirement").is_none());
+    request["statusSchema"] = json!(1);
+    let result = read("hq-sub-run-status", &request).unwrap();
+    let snapshot = &result["value"];
+    assert_eq!(snapshot["project"], request["project"]);
+    assert_eq!(snapshot["statusSchema"], 1);
+    let mut expected = legacy["value"].clone();
+    expected["checkoutRetirement"] = last["checkoutRetirement"].clone();
+    assert_eq!(snapshot["summary"], expected);
+    assert!(snapshot["summary"].get("prompt").is_none());
+    for (i, run) in ["a", "b"].iter().enumerate() {
+        let path = project
+            .path()
+            .join(format!(".moru/hq/runs/{run}/status.json"));
+        let stamp = super::receipt_stamp(&fs::metadata(path).unwrap()).unwrap();
+        assert_eq!(snapshot["observed"][i], json!([run, stamp]));
+    }
+    for invalid in [
+        json!({"runId":"b","continuedBy":"a"}),
+        json!({"runId":"b","continuedBy":"missing"}),
+        json!({"runId":"elsewhere"}),
+        json!({"runId":"b","usage":1.5}),
+    ] {
+        project.write_hq("runs/b/status.json", &invalid);
+        assert!(read("hq-sub-run-status", &request).is_none());
+    }
+}
+
+#[test]
 fn keep_exclusions_only_stamp_ordinary_files_without_possible_keys() {
     let project = TempProject::new("keep-filter");
     let folder = project.path().join(".moru/hq/lead-inbox");
@@ -70,7 +108,7 @@ fn keep_exclusions_only_stamp_ordinary_files_without_possible_keys() {
     // A same-size file at the requested path is not evidence about the
     // originally observed receipt, even if its content is identical.
     let other = fs::symlink_metadata(folder.join(&names[4])).unwrap();
-    assert!(super::negative_stamp(&folder.join(&names[3]), &other).is_none());
+    assert!(super::stamped_text(&folder.join(&names[3]), &other).is_none());
     payload["names"][1] = json!("../outside.done.json");
     assert!(read("hq-sub-run-keep-exclusions", &payload).is_none());
     payload["names"] = json!(&names[..63]);
