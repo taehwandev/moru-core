@@ -112,6 +112,104 @@ class HQArchiveTests(unittest.TestCase):
             self.assertEqual(self.archive.preview(), [])
         probe.assert_not_called()
 
+    def _large_lead_inbox(self):
+        keys = {f"leadreq-{i}" for i in range(64)}
+        for key in keys:
+            self.write(f"lead-inbox/{key}.json", {"id": key, "source": "direct"})
+            self.write(f"lead-inbox/{key}.done.json", {
+                "id": key, "state": "done", "doneAt": "2026-12-01T00:00:00Z",
+            })
+        for name in ("leadreq-1", "leadreq-1.note", ".leadreq-1.report-x.json", "leadreq-10.첨부.txt",
+                     ".leadreq-10.reported", "leadreq-100.json", ".leadreq-100.hq.json",
+                     "leadreq-1.bundle/file", "other", "..leadreq-1.extra"):
+            self.write("lead-inbox/" + name, {})
+        names = sorted(p.name for p in (self.hq / "lead-inbox").iterdir()
+                       if p.name.startswith(("leadreq-", ".leadreq-")))
+        return keys, {"count": len(names), "paths": names}
+
+    def test_lead_inventory_groups_exact_keys_and_hidden_files_in_one_batch(self):
+        keys, reply = self._large_lead_inbox()
+        groups = agent_hq_archive._closed_groups(self.archive)
+        self.assertEqual(keys, groups[0])
+        probe_path = "support.native_probe_transport.NativeProbe.request"
+        with patch(probe_path, return_value=None):
+            expected = self.archive.preview()
+        original = Path.glob
+
+        def no_lead_glob(folder, pattern, **kwargs):
+            self.assertFalse(folder == self.archive.hq and pattern.startswith("lead-inbox/"))
+            return original(folder, pattern, **kwargs)
+
+        with (patch("agent_hq_archive._closed_groups", return_value=groups),
+              patch.object(Path, "glob", no_lead_glob), patch(probe_path, return_value=reply) as probe):
+            plan = self.archive.preview()
+        probe.assert_called_once_with("--workflow-query-probe", "path-inventory", {
+            "root": str(self.archive.hq / "lead-inbox"), "patterns": ["leadreq-*", ".leadreq-*"],
+            "recursive": False, "exclude": [],
+        })
+        self.assertEqual(expected, plan)
+        rows = {row["source"]: row for row in plan}
+        self.assertEqual("leadreq-1", rows["lead-inbox/.leadreq-1.report-x.json"]["id"])
+        self.assertEqual("leadreq-10", rows["lead-inbox/leadreq-10.첨부.txt"]["id"])
+        self.assertEqual(1, rows["lead-inbox/leadreq-1.bundle"]["files"])
+        self.assertNotIn("lead-inbox/leadreq-1", rows)
+        self.assertNotIn("lead-inbox/.leadreq-100.hq.json", rows)
+        self.assertFalse((self.hq / "archive").exists())
+
+    def test_lead_inventory_rejects_malformed_incomplete_or_changed_names(self):
+        keys, reply = self._large_lead_inbox()
+        inventory = agent_hq_archive._lead_inventory
+        names = reply["paths"]
+        with patch("support.native_probe_transport.NativeProbe.request") as probe:
+            for skipped in (keys - {"leadreq-0"}, keys | {"leadreq-?"}, keys | {"leadreq-[1]"}):
+                self.assertIsNone(inventory(self.archive, skipped))
+            probe.assert_not_called()
+            for bad in (None, {}, dict(reply, count=True), dict(reply, extra=True), dict(reply, count=0),
+                        dict(reply, paths=[*names[:-1], None]), dict(reply, paths=names[::-1]),
+                        dict(reply, paths=[names[0], *names[0:-1]]),
+                        {"count": len(names) - 1, "paths": names[1:]},
+                        {"count": len(names) + 1, "paths": [*names, "leadreq-z.extra"]},
+                        {"count": 1, "paths": ["leadreq-1./../outside"]}):
+                probe.return_value = bad
+                self.assertIsNone(inventory(self.archive, keys))
+            probe.side_effect = OSError("declined")
+            self.assertIsNone(inventory(self.archive, keys))
+            probe.side_effect = None
+            probe.return_value = reply
+            link = self.hq / "lead-inbox/.leadreq-1.link"
+            link.symlink_to(self.hq / "missing")
+            for response in (reply, {"count": len(names) + 1, "paths": sorted([*names, link.name])}):
+                probe.return_value = response
+                with self.assertRaisesRegex(ValueError, "symlink in archive candidate"):
+                    self.archive.preview()
+
+    def test_preview_groups_sub_requests_once_without_crossing_similar_keys(self):
+        class Counted(dict):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+            def items(self):
+                self.passes += 1
+                return super().items()
+
+        self.run_record("run", "done")
+        for name in ("subreq-1.processed", "subreq-1.detail", "subreq-10.processed", "subreq-100"):
+            self.write(f"sub-requests/{name}.json", {"runId": "run"} if name != "subreq-100" else {})
+        self.write("sub-requests/subreq-1.unbound.json", {})
+        *groups, subs = agent_hq_archive._closed_groups(self.archive)
+        counted = Counted(subs)
+        with patch("agent_hq_archive._closed_groups", return_value=(*groups, counted)):
+            plan = self.archive.preview()
+        self.assertEqual(1, counted.passes)
+        self.assertEqual([(row["id"], row["source"]) for row in plan], [
+            ("run", "runs/run"), ("subreq-1", "sub-requests/subreq-1.detail.json"),
+            ("subreq-1", "sub-requests/subreq-1.processed.json"),
+            ("subreq-10", "sub-requests/subreq-10.processed.json"),
+        ])
+
     def test_archive_and_restore_closed_request_with_run(self):
         self.write("lead-inbox/leadreq-a.json", {"id": "leadreq-a", "title": "Closed", "source": "direct"})
         self.write("lead-inbox/leadreq-a.done.json", {

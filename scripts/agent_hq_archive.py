@@ -248,8 +248,69 @@ def _entry(archive, path, key, title, state, timestamp):
             "bytes": sum(file.stat().st_size for file in files if file.is_file()),
             "files": sum(file.is_file() for file in files)}
 
+def _lead_inventory(archive, keys):
+    """Batch literal request names, checking the entire selection before using it."""
+    if not 64 <= len(keys) <= 16384 or any(
+            not key.startswith("leadreq-") or any(char in key for char in ".*?[]") for key in keys):
+        return None
+    folder = archive._path("lead-inbox")
+    prefixes = ("leadreq-", ".leadreq-")
+    try:
+        from support.native_probe_transport import NativeProbe
+        reply = NativeProbe.request("--workflow-query-probe", "path-inventory", {
+            "root": str(folder), "recursive": False, "exclude": [],
+            "patterns": [prefix + "*" for prefix in prefixes],
+        })
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    if (type(reply) is not dict or set(reply) != {"count", "paths"}
+            or type(reply["count"]) is not int or type(reply["paths"]) is not list
+            or reply["count"] != len(reply["paths"]) or not 0 < reply["count"] <= 32768):
+        return None
+    # A prefix alone is not an assignment. Each attachment starts with the
+    # exact key followed by a dot, optionally preceded by one hidden-file dot.
+    pending = {}
+    previous = ""
+    for name in reply["paths"]:
+        if (type(name) is not str or name <= previous or not name.startswith(prefixes)
+                or "/" in name or "\0" in name):
+            return None
+        previous = name
+        key, dot, _ = name.removeprefix(".").partition(".")
+        pending[name] = key if dot and key in keys else None
+
+    # The archive can move files. Independently check for omitted or stale
+    # names and keep the original two glob passes' order for symlink checks.
+    groups = {key: ([], []) for key in keys}
+    archive._path("lead-inbox")
+    try:
+        with os.scandir(folder) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 32768:
+                    return None
+                name = entry.name
+                if not name.startswith(prefixes):
+                    continue
+                if name not in pending:
+                    return None
+                key = pending.pop(name)
+                if key is not None:
+                    groups[key][name.startswith(".")].append(folder / name)
+    except OSError:
+        return None
+    if pending:
+        return None
+    return {key: visible + hidden for key, (visible, hidden) in groups.items()}
+
+
 def _preview(archive):
     eligible, runs, requests, receipts, subs = _closed_groups(archive)
+    leads = _lead_inventory(archive, eligible.intersection(requests).difference(runs))
+    sub_paths = {}
+    for path in subs:
+        key = path.name.partition(".")[0]
+        if key in eligible and key not in runs and key not in requests:
+            sub_paths.setdefault(key, []).append(path)
     result = []
     for key in sorted(eligible):
         if key in runs:
@@ -257,12 +318,14 @@ def _preview(archive):
             result.append(_entry(archive, archive.hq / "runs" / key, key, row.get("title"), row["state"], row["finishedAt"]))
         elif key in requests:
             row = receipts[key]
-            paths = list(archive.hq.glob(f"lead-inbox/{key}.*")) + list(archive.hq.glob(f"lead-inbox/.{key}.*"))
+            paths = (leads[key] if leads is not None else
+                     list(archive.hq.glob(f"lead-inbox/{key}.*")) + list(archive.hq.glob(f"lead-inbox/.{key}.*")))
             result.extend(_entry(archive, path, key, requests[key].get("title"), row["state"], row["doneAt"])
                           for path in paths)
         else:
-            for path, sub in subs.items():
-                if path.name.split(".")[0] == key and sub.get("runId") in runs:
+            for path in sub_paths.get(key, ()):
+                sub = subs[path]
+                if sub.get("runId") in runs:
                     row = runs[sub["runId"]]
                     result.append(_entry(archive, path, key, row.get("title"), row["state"], row["finishedAt"]))
     return sorted(result, key=lambda row: row["source"])
