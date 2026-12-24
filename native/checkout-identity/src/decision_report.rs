@@ -10,22 +10,28 @@ pub(crate) struct DecisionReport;
 
 impl DecisionReport {
     pub(crate) fn encode_cache_only(
-        report: &Value,
-        cached: &[Value],
+        mut report: Value,
+        cached: Vec<Value>,
         digit_limit: usize,
     ) -> Option<String> {
-        let PythonValue::Object(mut report) = PythonJson::parse(&report.to_string())? else {
+        // Leave the results slot in place to preserve Python's insertion order.
+        // Only original cache content needs the caller's numeric parsing profile.
+        let Value::Array(rows) = report.get_mut("results")?.take() else {
             return None;
         };
-        let rows = report.get("results")?.as_array()?;
         if rows.len() != cached.len() {
             return None;
         }
+        let PythonValue::Object(mut report) = PythonValue::from(report) else {
+            return None;
+        };
         let rows: Option<Vec<_>> = rows
-            .iter()
+            .into_iter()
             .zip(cached)
             .map(|(row, verdict)| {
-                let mut row = row.as_object()?.clone();
+                let PythonValue::Object(mut row) = PythonValue::from(row) else {
+                    return None;
+                };
                 if !verdict.is_null() {
                     let content = verdict.get("content")?.as_str()?;
                     let keep_cost = verdict.get("keep_cost")?.as_bool()?;
@@ -122,4 +128,44 @@ fn object<const N: usize>(fields: [(&str, PythonValue); N]) -> PythonValue {
         result.insert(key.into(), value);
     }
     PythonValue::Object(result)
+}
+
+#[test]
+fn cache_report_moves_rows_in_order_and_preserves_original_numbers() {
+    let report = json!({
+        "cache_hits": 1,
+        "results": [{"id": "miss", "required": false}, {"id": "한글", "required": true}],
+        "ranked_ids": ["한글", "miss"]
+    });
+    let content = r#"{"evaluated_at":123,"result":{"response_model":"test","provider":"🙂","answers":{"relevant":{"noul":-0.0},"source_kind":{"choice":"paper","probabilities":{"paper":1.0}}},"reported_cost_usd":18446744073709551617}}"#;
+    let hit = json!({"content": content, "keep_cost": true});
+    let text =
+        DecisionReport::encode_cache_only(report.clone(), vec![Value::Null, hit.clone()], 640)
+            .expect("mixed report");
+    assert_eq!(
+        text,
+        concat!(
+            r#"{"cache_hits": 1, "results": [{"id": "miss", "required": false}, "#,
+            r#"{"id": "한글", "required": true, "evaluated_at": 123, "response_model": "test", "#,
+            r#""provider": "🙂", "answers": {"relevant": {"type": "noul", "noul": -0.0}, "#,
+            r#""source_kind": {"type": "choice", "choice": "paper", "probabilities": {"paper": 1.0}}}, "#,
+            r#""reported_cost_usd": 18446744073709551617}], "ranked_ids": ["한글", "miss"]}"#
+        )
+    );
+    assert!(
+        DecisionReport::encode_cache_only(report.clone(), vec![Value::Null, hit], 19).is_none()
+    );
+    assert!(DecisionReport::encode_cache_only(report, vec![Value::Null], 640).is_none());
+}
+
+#[test]
+fn cache_report_distinguishes_empty_and_malformed_rows() {
+    let empty = json!({"results": [], "ranked_ids": []});
+    assert_eq!(
+        DecisionReport::encode_cache_only(empty, vec![], 640).as_deref(),
+        Some(r#"{"results": [], "ranked_ids": []}"#)
+    );
+    for invalid in [json!({}), json!({"results":null}), json!({"results":[1]})] {
+        assert!(DecisionReport::encode_cache_only(invalid, vec![Value::Null], 640).is_none());
+    }
 }

@@ -96,6 +96,30 @@ class OpenRouterDecisionTests(unittest.TestCase):
         self.assertEqual("unscored", result["results"][0]["status"])
         self.assertFalse(self.cache.exists())
 
+    def test_offline_cache_report_keeps_duplicate_sources_and_numeric_bytes(self):
+        repeated = source("한글", "Repeated")
+        self.payload["sources"] = [repeated, source("missing", "Other"),
+                                   {**repeated, "id": "required", "required": True}]
+        key = adapter.cache_key(adapter.request_for(self.payload["query"], repeated, adapter.MODEL))
+        path = self.cache / f"{key}.json"
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), \
+                patch.object(adapter, "openrouter_api_key", side_effect=AssertionError("credential read")), \
+                patch.object(adapter, "send_request", side_effect=AssertionError("provider call")):
+            cached = adapter.validate_response(response(-0.0, cost=2**64 + 1))
+            adapter.save_cached(path, key, {**cached, "evaluated_at": time.time()})
+            before = (path.stat().st_mtime_ns, path.read_bytes())
+            with patch.object(adapter, "save_cached", side_effect=AssertionError("unexpected write")):
+                code, text, errors = self.run_cli_output()
+        self.assertEqual((0, ""), (code, errors))
+        report = json.loads(text)
+        self.assertEqual((0, 2, 1), (report["network_calls"], report["cache_hits"], report["unscored"]))
+        self.assertEqual(["missing", "required", "한글"], report["ranked_ids"])
+        self.assertEqual([("한글", False, "cached"), ("missing", False, "unscored"), ("required", True, "cached")],
+                         [(row["id"], row["required"], row["status"]) for row in report["results"]])
+        self.assertEqual(2, text.count('"noul": -0.0'))
+        self.assertEqual(2, text.count('"reported_cost_usd": 18446744073709551617'))
+        self.assertEqual(before, (path.stat().st_mtime_ns, path.read_bytes()))
+
     def test_native_cli_combines_argument_input_and_output_without_argparse(self):
         if NATIVE is None or not NATIVE.is_file():
             self.skipTest("native test artifact unavailable")
@@ -264,6 +288,10 @@ class OpenRouterDecisionTests(unittest.TestCase):
                 reply = {**response(-0.0, cost=cost), "provider": '한글😀\u2028\n\x00"\\'}
                 result = adapter.validate_response(reply)
                 adapter.save_cached(self.cache / f"{key}.json", key, {**result, "evaluated_at": time.time()})
+            self.payload["sources"].extend([
+                source("missing", "Uncached"),
+                {**self.payload["sources"][4], "id": "반복🙂", "required": True},
+            ])
             expected = self.run_cli_output()
         dumps = json.dumps
 

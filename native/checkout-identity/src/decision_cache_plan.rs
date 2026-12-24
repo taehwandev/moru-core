@@ -251,19 +251,26 @@ impl DecisionCachePlan {
             }
             results.push(row);
         }
-        let summary = DecisionReport::summarize(&json!({"rows": ranking}))?;
+        let summary = {
+            let mut input = json!({"rows": null});
+            input["rows"] = Value::Array(ranking);
+            DecisionReport::summarize(&input)?
+        };
         let ranked_ids: Option<Vec<&str>> = summary["order"]
             .as_array()?
             .iter()
             .map(|index| results.get(index.as_u64()? as usize)?.get("id")?.as_str())
             .collect();
-        let report = json!({
+        let mut report = json!({
             "model": model, "network_calls": 0, "cache_hits": cache_hits,
             "unscored": summary["unscored"], "new_reported_cost_usd": null,
-            "cost_complete": true, "warnings": [], "results": results, "ranked_ids": ranked_ids?,
+            "cost_complete": true, "warnings": [], "results": null, "ranked_ids": ranked_ids?,
         });
-        let text = DecisionReport::encode_cache_only(&report, &cached, digit_limit)?;
-        Some(json!({"text": text}))
+        report["results"] = Value::Array(results);
+        let text = DecisionReport::encode_cache_only(report, cached, digit_limit)?;
+        let mut reply = json!({"text": null});
+        reply["text"] = Value::String(text);
+        Some(reply)
     }
 
     fn prepare(input: &Value) -> Option<Vec<Value>> {
