@@ -58,6 +58,40 @@ def invalid_run_fields():
 
 
 class MailboxStatusOracleTests(unittest.TestCase):
+    def test_ack_counts_match_names_without_parsing_receipts(self):
+        from agent_mailbox_store import MailboxStore
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "project"
+            project.mkdir()
+            with patch.dict(os.environ, environment(base), clear=True):
+                reference = ReferenceMailboxStore(project)
+                local = MailboxStore(project)
+                run = local.root / "runs" / ("a" * 32)
+                for store, root in ((reference, reference.root), (local, run)):
+                    with self.subTest(root=root):
+                        acked = root / "acked/claude"
+                        acked.mkdir(parents=True)
+                        (acked / "directory.json").mkdir()
+                        (acked / ".hidden.json").write_bytes(b"\xff")
+                        (acked / ".json").touch()
+                        (acked / "ignored.JSON").touch()
+                        (acked / "ignored.link").symlink_to(base / "missing")
+                        self.assertEqual(2, store.status("claude")["acked"])
+                        link = acked / "linked.json"
+                        link.symlink_to(base / "missing")
+                        with self.assertRaisesRegex(OSError, "symbolic links"):
+                            store.status("claude")
+                        link.unlink()
+                        for i in range(126):
+                            (acked / f"{i}.json").write_text("not JSON")
+                        before = snapshot(base, project)
+                        self.assertEqual(128, store.status("claude")["acked"])
+                        self.assertEqual(before, snapshot(base, project))
+                        (acked / "overflow.json").touch()
+                        with self.assertRaisesRegex(RuntimeError, "scan limit is 128"):
+                            store.status("claude")
+
     def test_targeted_status_uses_metadata_when_git_executable_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp).resolve()
@@ -352,16 +386,18 @@ class NativeMailboxStatusTests(unittest.TestCase):
         self.assertEqual((0, b'["hq:run:hqrun-2:done"]\n', b""), result(self.call(args, PATH=str(failed))))
 
     def test_ack_suffixes_directories_and_ignored_state_match_python(self):
-        acked = self.receipts(self.store.root, 1)
-        (acked / "directory.json").mkdir()
-        (acked / ".json").touch()
-        (acked / "ignored.JSON").touch()
-        (acked / "ignored.link").symlink_to(self.base / "absent")
+        for root in (self.store.root, self.local / "runs" / ("a" * 32)):
+            acked = self.receipts(root, 1)
+            (acked / "directory.json").mkdir()
+            (acked / ".hidden.json").write_bytes(b"\xff")
+            (acked / ".json").touch()
+            (acked / "ignored.JSON").touch()
+            (acked / "ignored.link").symlink_to(self.base / "absent")
         for category in ("leases", "rejected", "task-continuation"):
             folder = self.local / category / "claude"
             folder.mkdir(parents=True)
             (folder / "ignored.json").write_text("ignored")
-        self.assertEqual(2, self.parity()["acked"])
+        self.assertEqual(6, self.parity()["acked"])
 
     def test_explicit_relative_home_and_default_nearest_repo_selection(self):
         self.receipts(self.store.root, 2)
@@ -495,9 +531,12 @@ class NativeMailboxStatusTests(unittest.TestCase):
 
     def test_exact_file_and_run_limits_and_error_fallback(self):
         directory = self.receipts(self.store.root, 128)
-        self.receipts(self.local / "runs" / ("a" * 32), 64)
+        local = self.receipts(self.local / "runs" / ("a" * 32), 64)
         self.receipts(self.local / "runs" / ("b" * 32), 64)
         self.assertEqual(256, self.parity()["acked"])
+        (local / "extra.json").touch()
+        self.assertEqual(1, self.fallback().returncode)
+        (local / "extra.json").unlink()
         (directory / "extra.json").touch()
         self.assertEqual(1, self.fallback().returncode)
         (directory / "extra.json").unlink()

@@ -314,32 +314,63 @@ impl MailboxStatusState {
     }
 
     fn json_count(base: &Path, directory: &Path) -> Option<usize> {
-        Some(Self::json_paths(base, directory)?.len())
+        Self::visit_json(base, directory, |_| {})
     }
 
-    fn json_paths(base: &Path, directory: &Path) -> Option<Vec<std::path::PathBuf>> {
-        State::safe_path(base, directory)?;
-        if !Fs::exists(directory)? {
-            return Some(Vec::new());
-        }
+    fn json_paths(base: &Path, directory: &Path) -> Option<Vec<PathBuf>> {
         let mut paths = Vec::new();
-        for entry in fs::read_dir(directory).ok()? {
-            let entry = entry.ok()?;
-            // Python counts suffix-matching entries, including directories;
-            // acknowledgement payloads are not parsed or validated by status.
-            if entry.path().extension().is_some_and(|ext| ext == "json") {
-                if entry.file_type().ok()?.is_symlink() {
-                    return None;
-                }
-                paths.push(entry.path());
-                if paths.len() > 128 {
-                    return None;
-                }
-            }
-        }
+        Self::visit_json(base, directory, |entry| paths.push(entry.path()))?;
         paths.sort_unstable();
         Some(paths)
     }
+
+    fn visit_json(
+        base: &Path,
+        directory: &Path,
+        mut visit: impl FnMut(&fs::DirEntry),
+    ) -> Option<usize> {
+        State::safe_path(base, directory)?;
+        if !Fs::exists(directory)? {
+            return Some(0);
+        }
+        let mut count = 0;
+        for entry in fs::read_dir(directory).ok()? {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            // Python counts matching directories too. Only inboxes need paths.
+            if Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext == "json")
+            {
+                if entry.file_type().ok()?.is_symlink() || count == 128 {
+                    return None;
+                }
+                count += 1;
+                visit(&entry);
+            }
+        }
+        Some(count)
+    }
+}
+
+#[test]
+fn receipt_count_and_sorted_inbox_share_suffix_and_link_checks() {
+    let root = std::env::temp_dir().join(format!("moru-mailbox-count-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let count = || MailboxStatusState::json_count(&root, &root);
+    let paths = || MailboxStatusState::json_paths(&root, &root);
+    let directory = root.join("z.json");
+    let hidden = root.join(".hidden.json");
+    fs::create_dir(&directory).unwrap();
+    fs::write(&hidden, b"invalid").unwrap();
+    fs::write(root.join(".json"), b"").unwrap();
+    fs::write(root.join("ignore.JSON"), b"").unwrap();
+    assert_eq!(count(), Some(2));
+    assert_eq!(paths(), Some(vec![hidden, directory]));
+    std::os::unix::fs::symlink("missing", root.join("bad.json")).unwrap();
+    assert!(count().is_none());
+    assert!(paths().is_none());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
