@@ -79,6 +79,8 @@ fn select_items<'a>(
     }
     let max_score = weights.values().sum::<usize>().max(1);
     const LIMIT: usize = 3;
+    const MAX_CHARS: usize = 1200;
+    let mut perfect_chars = 0;
     let mut ranked: Vec<(usize, &PyValue, String)> = Vec::with_capacity(LIMIT);
     for row in rows {
         if !row.is_object() || row["status"].as_str() == Some("archived") {
@@ -117,16 +119,31 @@ fn select_items<'a>(
                 if ranked.len() == LIMIT {
                     ranked.pop();
                 }
-                ranked.insert(index, (score, row, body.to_owned()));
-                // The last slot can no longer be displaced, even by a later tie.
-                if ranked.len() == LIMIT && ranked[LIMIT - 1].0 == max_score {
+                // Score the entire body first. One extra character distinguishes
+                // a summary that fits exactly from one requiring an ellipsis.
+                let prefix = if body.len() > MAX_CHARS + 1 {
+                    body.char_indices()
+                        .nth(MAX_CHARS + 1)
+                        .map_or(body, |(end, _)| &body[..end])
+                } else {
+                    body
+                };
+                ranked.insert(index, (score, row, prefix.to_owned()));
+                // Earlier perfect scores cannot be displaced. Until their
+                // budget is full, even a one-character item might still fit.
+                if score == max_score {
+                    perfect_chars += prefix.chars().count();
+                }
+                if perfect_chars >= MAX_CHARS
+                    || (ranked.len() == LIMIT && ranked[LIMIT - 1].0 == max_score)
+                {
                     break;
                 }
             }
         }
     }
     let mut items = Vec::new();
-    let mut remaining = 1200;
+    let mut remaining = MAX_CHARS;
     for (_, row, body) in ranked {
         let count = body.chars().count();
         let summary = if count <= remaining {
@@ -275,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_terms_keep_weight_and_stop_only_at_three_perfect_scores() {
+    fn repeated_terms_keep_weight_and_stop_at_three_short_perfect_scores() {
         let doc = PyValue::from(json!([
             {"id":"expired","review_on":"2026-12-23","summary":"src 한글"},
             {"id":"archived","status":"archived","summary":"src 한글"},
@@ -308,6 +325,54 @@ mod tests {
             assert_eq!(pending.next().unwrap()["id"].as_str(), Some("c"));
         }
         assert!(memory(&doc, &[json!("src"), Value::Null], today).is_none());
+    }
+
+    #[test]
+    fn perfect_prefix_stops_at_the_character_budget_but_keeps_short_items() {
+        for (first, second, expected) in [
+            (1201, 1, vec!["한".repeat(1197) + "..."]),
+            (1200, 1, vec!["한".repeat(1200)]),
+            (1199, 1, vec!["한".repeat(1199), "🧪".to_owned()]),
+            (1161, 39, vec!["한".repeat(1161), "🧪".repeat(39)]),
+            (1161, 40, vec!["한".repeat(1161)]),
+            (1160, 41, vec!["한".repeat(1160), "🧪".repeat(37) + "..."]),
+        ] {
+            let doc = PyValue::from(json!([
+                {"id":"first","summary":"한".repeat(first)},
+                {"id":"second","summary":"🧪".repeat(second)},
+                {"id":"third","summary":"x"}
+            ]));
+            let blank = [json!("  ")];
+            for terms in [&blank[..0], &blank[..]] {
+                let mut rows = doc.as_array().unwrap().iter();
+                let selected = select_items(rows.by_ref(), terms, "2026-12-24").unwrap();
+                let summaries: Vec<_> = selected
+                    .iter()
+                    .map(|row| row["summary"].as_str().unwrap())
+                    .collect();
+                assert_eq!(summaries, expected);
+                let next = if first >= 1200 { "second" } else { "third" };
+                assert_eq!(rows.next().unwrap()["id"].as_str(), Some(next));
+            }
+        }
+    }
+
+    #[test]
+    fn long_partial_matches_do_not_hide_tail_terms_or_later_perfect_scores() {
+        let doc = PyValue::from(json!([
+            {"id":"partial","summary":"x".repeat(4000),"source_path":"src"},
+            {"id":"short","summary":"🧪","source_path":"SRC","applies_when":"alpha"},
+            {"id":"long","lesson":format!("  {} src ALPHA ", "한".repeat(4000))},
+            {"id":"tie","summary":"alpha src"}
+        ]));
+        let terms = [json!("src"), json!("SRC"), json!("alpha")];
+        let mut rows = doc.as_array().unwrap().iter();
+        let selected = select_items(rows.by_ref(), &terms, "2026-12-24").unwrap();
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0]["id"], "short");
+        assert_eq!(selected[1]["id"], "long");
+        assert_eq!(selected[1]["summary"], "한".repeat(1196) + "...");
+        assert_eq!(rows.next().unwrap()["id"].as_str(), Some("tie"));
     }
 
     #[test]

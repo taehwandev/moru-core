@@ -137,6 +137,39 @@ class TestAgentContextBundle(unittest.TestCase):
             for query in ([], ["  "]):
                 self.assertEqual(["single", "a", "b"], selected(query))
 
+    def test_perfect_prefix_keeps_short_items_and_exact_character_boundaries(self):
+        cases = [
+            (1201, 1, ["한" * 1197 + "..."]),
+            (1200, 1, ["한" * 1200]),
+            (1199, 1, ["한" * 1199, "🧪"]),
+            (1161, 39, ["한" * 1161, "🧪" * 39]),
+            (1161, 40, ["한" * 1161]),
+            (1160, 41, ["한" * 1160, "🧪" * 37 + "..."]),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.json"
+            for first, second, expected in cases:
+                path.write_text(json.dumps([{"summary": "한" * first}, {"summary": "🧪" * second},
+                                            {"summary": "x"}]), encoding="utf-8")
+                for terms in ([], ["  "]):
+                    with self.subTest(first=first, second=second, terms=terms):
+                        items = ContextBundleCompiler._local_memory(path, terms, "2026-12-24")
+                        self.assertEqual([item["summary"] for item in items], expected)
+
+    def test_long_partial_matches_do_not_hide_late_terms_or_displace_earlier_ties(self):
+        records = [
+            {"id": "partial", "summary": "x" * 4000, "source_path": "src"},
+            {"id": "short", "summary": "🧪", "source_path": "SRC", "applies_when": "alpha"},
+            {"id": "long", "lesson": "  " + "한" * 4000 + " src ALPHA "},
+            {"id": "tie", "summary": "alpha src"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.json"
+            path.write_text(json.dumps(records), encoding="utf-8")
+            items = ContextBundleCompiler._local_memory(path, ["src", "SRC", "alpha"], "2026-12-24")
+            self.assertEqual([(item["id"], item["summary"]) for item in items],
+                             [("short", "🧪"), ("long", "한" * 1196 + "...")])
+
     def test_enforces_memory_item_and_char_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
