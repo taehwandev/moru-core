@@ -15,6 +15,55 @@ from agent_aux_worktrees import reclaim, record_owner
 
 
 class AuxiliaryWorktreeTests(unittest.TestCase):
+    def _tracked_state_checkout(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        repo = Path(temp.name).resolve()
+        state = repo / '.moru'
+        state.mkdir()
+        (state / '.gitignore').write_text('/*\n')
+        work = state / 'worktrees' / 'base'
+        work.parent.mkdir()
+        for args in [
+                ['init', '-b', 'main'],
+                ['add', '-f', '.moru/.gitignore'],
+                ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                 'commit', '-m', 'tracked state directory'],
+                ['worktree', 'add', '--detach', str(work), 'main']]:
+            subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True)
+        (state / 'run-registry.json').write_text(json.dumps({'runs': [
+            {'run_id': 'done', 'state': 'completed'}]}))
+        record_owner(work, repo, 'done')
+        return repo, work
+
+    def test_preview_twice_then_remove_leaves_no_registry_locks(self):
+        repo, work = self._tracked_state_checkout()
+        with patch('agent_registry_read._request', return_value=None), \
+                patch.object(aux, '_cwd_paths', return_value=[]):
+            for _ in range(2):
+                self.assertEqual('eligible', reclaim(repo, only='base', dry_run=True)[0]['kept'])
+                self.assertEqual(['.gitignore'], [p.name for p in (work / '.moru').iterdir()])
+            self.assertTrue(reclaim(repo, only='base')[0]['removed'])
+        self.assertFalse(work.exists())
+        self.assertNotIn(str(work), aux._git(repo, 'worktree', 'list', '--porcelain'))
+
+    def test_existing_lock_and_ignored_data_arriving_during_scan_are_retained(self):
+        repo, work = self._tracked_state_checkout()
+        lock = work / '.moru/.state.lock.lock'
+        lock.touch()
+        self.assertEqual('dirty or ignored files', reclaim(repo, only='base')[0]['kept'])
+        self.assertTrue(lock.is_file())
+        lock.unlink()
+        new = work / '.moru/run-registry.json'
+
+        def start_work():
+            new.write_text('{"runs":[{"state":"running"}]}')
+            return []
+
+        with patch.object(aux, '_cwd_paths', side_effect=start_work):
+            self.assertEqual('dirty or ignored files', reclaim(repo, only='base')[0]['kept'])
+        self.assertIn('running', new.read_text())
+
     def test_archived_owner_requires_one_proven_sibling_and_settled_run(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(aux, '_marker') as marker:
             root = Path(temp).resolve() / '.moru'

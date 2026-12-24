@@ -156,6 +156,10 @@ def _reason(work, minimum_age, *, dry_run=False):
         return 'recent modification'
     if any(path == work or path.is_relative_to(work) for path in _cwd_paths()):
         return 'process cwd in use'
+    # The process scan can take seconds. Git itself would discard ignored
+    # data, including a first writer's lock, even without --force.
+    if not dry_run and _git(work, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
+        return 'dirty or ignored files'
     return ''
 
 

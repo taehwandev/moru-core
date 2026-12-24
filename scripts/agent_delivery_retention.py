@@ -23,12 +23,18 @@ class DeliveryRetention:
     def reason(project: Path) -> str:
         try:
             from agent_registry_read import active_run_bindings
-            from agent_state_read import evidence_binding_key
+            from agent_state_read import REGISTRY_FILENAME, evidence_binding_key
             from agent_pending_publication import outstanding, kind, push_content_integrated
             from agent_work_completion import bound_work_packet
             from agent_continuation_store import continuation_path
             from support.global_state import project_state_dir_target
             state = project_state_dir_target(project.resolve())
+            # A tracked .moru/.gitignore is enough for the fallback registry
+            # reader to create locks. Leave untouched checkouts untouched.
+            # If a first writer has entered the project lock, use the usual
+            # synchronized read even while its registry is still missing.
+            if not _retained(state / REGISTRY_FILENAME) and not _retained(state / '.state.lock.lock'):
+                return ''
             bindings = active_run_bindings(project, frozenset({'completed', 'cancelled'}))
             discovered, scan_complete = None, True
             for key, run in bindings.items():
