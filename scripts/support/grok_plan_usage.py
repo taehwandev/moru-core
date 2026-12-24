@@ -149,25 +149,22 @@ def _cache_snapshot(now: float | None, max_age: float, *, display: bool) -> dict
 
 
 def _select_windows(payload: dict | None, result: dict | None) -> tuple[list[tuple[str, float]], list[object] | None]:
-    if payload is None:
+    if payload is None or payload["now"] - payload["fetched"] > payload["max_age"]:
         return [], None
+    expected = plan_windows(payload["data"])
     display = payload.get("display")
     windows = None
     if isinstance(result, dict) and (set(result) == {"windows"} or (display and set(result) == {"windows", "display"})):
         windows = result["windows"]
-    if (isinstance(windows, list) and len(windows) <= MAX_WINDOWS
-            and all(isinstance(row, list) and len(row) == 2
-                    and isinstance(row[0], str) and 0 < len(row[0]) <= 8
+    if (isinstance(windows, list) and len(windows) == len(expected)
+            and all(isinstance(row, list) and row == [label, used]
                     and type(row[1]) is float and math.isfinite(row[1])
-                    and 0 <= row[1] <= 100 for row in windows)
-            and len({row[0] for row in windows}) == len(windows)):
+                    for row, (label, used) in zip(windows, expected))):
         facts = result.get("display") if display else None
         if not isinstance(facts, list) or len(facts) != len(windows):
             facts = None
         return [(label, used) for label, used in windows], facts
-    if payload["now"] - payload["fetched"] > payload["max_age"]:
-        return [], None
-    return plan_windows(payload["data"]), None
+    return expected, None
 
 
 def plan_windows(data: Any) -> list[tuple[str, float]]:

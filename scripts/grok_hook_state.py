@@ -174,9 +174,10 @@ def _marker_snapshot(now: float) -> tuple[dict, dict | None]:
 
 
 def _select_marker(data: dict, now: float, result: dict | None) -> dict:
-    if isinstance(result, dict) and set(result) == {"valid"} and type(result["valid"]) is bool:
-        return data if result["valid"] else {}
     at = data.get("at")
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or now - at > RATE_LIMIT_MAX_AGE_SECONDS:
+    if type(at) not in (int, float):
         return {}
-    return data
+    current = not (now - at > RATE_LIMIT_MAX_AGE_SECONDS)
+    if isinstance(result, dict) and set(result) == {"valid"} and result["valid"] is current:
+        return data if result["valid"] else {}
+    return data if current else {}

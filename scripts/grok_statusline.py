@@ -112,15 +112,15 @@ def _session_snapshot(payload: dict) -> tuple[dict, bool]:
 
 
 def _session_text(facts: dict, result: dict | None) -> str:
+    total = facts["total"]
+    if total is None and facts["ticks"] is not None:
+        total = facts["ticks"] / 1e10
+    tokens = facts["tokens"] or facts["file_tokens"] or 0.0
     if (isinstance(result, dict) and set(result) == {"total", "tokens"}
             and (result["total"] is None or _finite_number(result["total"]))
-            and _finite_number(result["tokens"])):
+            and _finite_number(result["tokens"])
+            and (result["total"], result["tokens"]) == (total, tokens)):
         total, tokens = result["total"], result["tokens"]
-    else:
-        total = facts["total"]
-        if total is None and facts["ticks"] is not None:
-            total = facts["ticks"] / 1e10
-        tokens = facts["tokens"] or facts["file_tokens"] or 0.0
     parts = []
     if total is not None and total >= 0.005:
         parts.append(f"${total:.2f}")
@@ -146,13 +146,13 @@ def _limit_text(marker: dict, color: bool) -> str:
 _WINDOW_COLORS = {"low": BOLD + RED, "caution": YELLOW, "normal": CYAN}
 
 
-def _decode_window_display(display: object) -> tuple[int, str, str, str] | None:
+def _decode_window_display(display: object, used: float) -> tuple[int, str, str, str] | None:
     if not isinstance(display, dict) or set(display) != {"remaining", "eighths", "level"}:
         return None
     remaining, eighths, level = display["remaining"], display["eighths"], display["level"]
-    if (type(remaining) is not int or not 0 <= remaining <= 100
-            or type(eighths) is not int or not 0 <= eighths <= GAUGE_WIDTH * 8
-            or not isinstance(level, str) or level not in _WINDOW_COLORS):
+    if (type(remaining) is not int or remaining != max(0, min(100, round(100 - used)))
+            or type(eighths) is not int or eighths != round(remaining / 100 * GAUGE_WIDTH * 8)
+            or not isinstance(level, str) or _WINDOW_COLORS.get(level) != level_color(remaining)):
         return None
     full, partial = divmod(eighths, 8)
     bar = GAUGE_FULL * full + (GAUGE_PARTIALS[partial] if partial else "")
@@ -164,7 +164,7 @@ def plan_segment(
 ) -> str:
     parts = []
     for index, (label, used) in enumerate(windows):
-        display = _decode_window_display(display_facts[index]) if display_facts and index < len(display_facts) else None
+        display = _decode_window_display(display_facts[index], used) if display_facts and index < len(display_facts) else None
         if display is None:
             remaining = max(0, min(100, round(100 - used)))
             mark = "!" if remaining <= LOW_REMAINING_PERCENT else ""

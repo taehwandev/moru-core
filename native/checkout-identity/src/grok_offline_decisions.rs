@@ -84,7 +84,14 @@ fn statusline_batch(payload: &Value) -> Option<Value> {
     let mut replies = serde_json::Map::new();
     for (operation, facts) in jobs {
         match operation.as_str() {
-            "grok-session-totals" | "grok-cached-windows" | "grok-limit-marker" => {
+            "grok-cached-windows" if facts.get("data").is_some() => {
+                // A plan may have an unsupported numeric alias even when the
+                // session totals and marker are usable. An empty object asks
+                // the caller to interpret only that original cache snapshot.
+                let windows = probe(operation, facts).unwrap_or_else(|| json!({}));
+                replies.insert(operation.clone(), windows);
+            }
+            "grok-session-totals" | "grok-limit-marker" => {
                 replies.insert(operation.clone(), probe(operation, facts)?);
             }
             _ => return None,
@@ -192,6 +199,23 @@ mod tests {
             .remove("grok-statusline-batch");
         jobs["grok-session-totals"] = json!({});
         assert!(statusline_batch(&jobs).is_none());
+    }
+
+    #[test]
+    fn unsupported_plan_does_not_drop_independent_usage_facts() {
+        let jobs = json!({
+            "grok-session-totals": {"total":null,"tokens":0,"ticks":5e9,"file_tokens":5000},
+            "grok-limit-marker": {"now":100,"max_age":90,"at":10},
+            "grok-cached-windows": {"now":100,"max_age":90,"fetched":20,"display":true,
+                "data":{"week":{"percent":"Infinity"}}}
+        });
+        let batch = statusline_batch(&jobs).unwrap();
+        assert_eq!(
+            batch["grok-session-totals"],
+            json!({"total":0.5,"tokens":5000.0})
+        );
+        assert_eq!(batch["grok-limit-marker"], json!({"valid":true}));
+        assert_eq!(batch["grok-cached-windows"], json!({}));
     }
 
     #[test]
