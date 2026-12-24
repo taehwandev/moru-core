@@ -113,7 +113,7 @@ def _agy_hooks_spec(launcher_path: Path) -> dict:
         "PreInvocation": [{"type": "command", "command": command("pre-invocation"), "timeout": 20}],
         "PreToolUse": [{
             # invoke_subagent/run_subagent reach the hidden-worker rule (moru_visible_workers.AGY_SUBAGENT_TOOLS).
-            "matcher": "run_command|read_file|write_file|edit_file|invoke_subagent|run_subagent",
+            "matcher": "run_command|read_file|view_file|write_file|edit_file|invoke_subagent|run_subagent",
             "hooks": [{"type": "command", "command": command("pre-tool"), "timeout": 25}],
         }],
         # The stop hook may run the page verifier (a browser pass and a judge call), so it needs minutes.

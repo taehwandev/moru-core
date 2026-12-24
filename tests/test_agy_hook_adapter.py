@@ -105,6 +105,29 @@ class PreToolTranslationTests(unittest.TestCase):
         with patch.object(adapter, "run_script", side_effect=AssertionError("gate must not run")):
             self.assertEqual({"decision": "allow"}, adapter.pre_tool(self.call("read_file", {"Path": "x"})))
 
+    def test_both_read_tools_check_assets_before_allowing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "empty.PDF").write_bytes(b"")
+            (root / "broken.png").write_bytes(b"not a PNG")
+            (root / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            for tool in ("read_file", "view_file"):
+                for args, reason in (
+                    ({"Path": " model.GlB\x1c"}, "binary asset"),
+                    ({"Path": "", "AbsolutePath": str(root / "empty.PDF")}, "empty media"),
+                    ({"Path": "broken.png"}, "malformed media"),
+                    ({"Path": "ok.png", "AbsolutePath": "skip.zip"}, ""),
+                    ({"Path": "notes.png.md"}, ""),
+                ):
+                    with self.subTest(tool=tool, args=args):
+                        payload = {**self.call(tool, args), "workspacePaths": [tmp]}
+                        decision = adapter.pre_tool(payload)
+                        if reason:
+                            self.assertEqual("deny", decision["decision"])
+                            self.assertIn(reason, decision["reason"])
+                        else:
+                            self.assertEqual({"decision": "allow"}, decision)
+
     def test_a_partial_read_of_a_skill_is_flagged_once_and_a_full_read_is_not(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)):
             skill = Path(tmp) / "demo" / "SKILL.md"
@@ -115,6 +138,9 @@ class PreToolTranslationTests(unittest.TestCase):
             self.assertIn("150 lines", first["reason"])
             self.assertIn("101-150", first["reason"])
             self.assertEqual({"decision": "allow"}, adapter.pre_tool(partial))
+            view = self.call("view_file", {"AbsolutePath": str(skill), "EndLine": 100})
+            self.assertEqual({"decision": "allow"}, adapter.pre_tool(view))
+            self.assertEqual(first, adapter.pre_tool({**view, "conversationId": "c2"}))
             whole = self.call("read_file", {"Path": str(skill), "StartLine": 1, "EndLine": 150})
             self.assertEqual({"decision": "allow"}, adapter.pre_tool(whole))
             other = skill.with_name("notes.md")
@@ -725,8 +751,22 @@ class HooksFileMergeTests(unittest.TestCase):
         commands = json.dumps(spec)
         for event in ("pre-invocation", "pre-tool", "stop"):
             self.assertIn(f"agy-hook {event}", commands)
-        self.assertEqual("run_command|read_file|write_file|edit_file|invoke_subagent|run_subagent",
+        self.assertEqual("run_command|read_file|view_file|write_file|edit_file|invoke_subagent|run_subagent",
                          spec["PreToolUse"][0]["matcher"])
+
+    def test_upgrade_registers_both_reads_and_keeps_user_hooks(self):
+        spec = _agy_hooks_spec(Path("/home/u/.moru/bin/moru-hook"))
+        previous = json.loads(json.dumps(spec).replace("|view_file", ""))
+        user = {"PreToolUse": [{"matcher": "view_file", "hooks": [{"type": "command", "command": "custom"}]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "hooks.json"
+            original = {"mine": user, "moru": previous}
+            target.write_text(json.dumps(original))
+            self.assertEqual("would_update", _merge_agy_hooks(target, spec, True))
+            self.assertEqual(original, json.loads(target.read_text()))
+            self.assertEqual("updated", _merge_agy_hooks(target, spec, False))
+            self.assertEqual({"mine": user, "moru": spec}, json.loads(target.read_text()))
+            self.assertEqual("ok", _merge_agy_hooks(target, spec, False))
 
 
 class BackgroundTaskStopSuppressionTests(unittest.TestCase):

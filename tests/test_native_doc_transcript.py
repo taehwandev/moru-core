@@ -352,6 +352,7 @@ class NativeDocTranscriptTests(unittest.TestCase):
         for event, raw, expected in (
             ("pre-tool", b'{"toolCall":{"name":"unknown"}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"src/ordinary.py"}}}', allow),
+            ("pre-tool", b'{"toolCall":{"name":"view_file","args":{"Path":"a.png.md","AbsolutePath":"x.zip"}}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"skill.md"}}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"","AbsolutePath":"src/a.py"}}}', allow),
             ("pre-tool", b" " * (limit - 2) + b"{}", allow),
@@ -368,12 +369,20 @@ class NativeDocTranscriptTests(unittest.TestCase):
         python = replay / "python3"
         python.write_text("#!/bin/sh\nexec /bin/cat\n", encoding="utf-8")
         python.chmod(0o755)
+        # Exercise the whole adapter family so new protected suffixes cannot be silently allowed.
+        for index, extension in enumerate(sorted(adapter._BINARY_READ_EXTENSIONS | adapter._MEDIA_READ_EXTENSIONS)):
+            tool = ("read_file", "view_file")[index % 2]
+            args = {"Path": "", "AbsolutePath": f" 지도{extension.upper()}\x1c"}
+            raw = json.dumps({"toolCall": {"name": tool, "args": args}}, ensure_ascii=False).encode() + b"\r\n"
+            with self.subTest(tool=tool, extension=extension):
+                self.assertEqual((0, raw, b""), result(invoke("pre-tool", raw, replay)))
         for event, raw in (
             ("pre-tool", b'{"toolCall":{"name":"run_command"}}'),
             ("pre-tool", b'{"toolCall":{"name":"unknown","name":"write_file"}}'),
             ("pre-tool", b'{"toolCall":{"name":"edit_file"}}'),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"","AbsolutePath":"docs/SKILL.md/."}}}'),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"docs/SKILL.md"}}}'),
+            ("pre-tool", b'{"toolCall":{"name":"view_file","args":{"AbsolutePath":"docs/SKILL.md","EndLine":1}}}'),
             ("pre-invocation", b'{"conversationId":"current"}'),
             ("stop", b'{}'),
             ("pre-tool", b" " * (limit - 1) + b"{}"),

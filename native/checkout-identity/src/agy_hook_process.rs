@@ -95,8 +95,10 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
     };
     match name {
         // invoke_subagent/run_subagent: Python's hidden-worker rule (moru_visible_workers) decides.
-        "run_command" | "write_file" | "edit_file" | "invoke_subagent" | "run_subagent" => Some(false),
-        "read_file" => {
+        "run_command" | "write_file" | "edit_file" | "invoke_subagent" | "run_subagent" => {
+            Some(false)
+        }
+        "read_file" | "view_file" => {
             let args = call.get("args").unwrap_or(&Value::Null);
             let path = ["Path", "AbsolutePath"]
                 .into_iter()
@@ -106,6 +108,9 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
                 Some(value) => value.as_str()?,
                 None => "",
             };
+            if needs_asset_check(path) {
+                return Some(false);
+            }
             if Path::new(path)
                 .file_name()
                 .is_none_or(|name| name != "SKILL.md")
@@ -125,6 +130,26 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
     }
 }
 
+fn needs_asset_check(raw: &str) -> bool {
+    // Only the asset check strips whitespace. Keep the original path for skill notices.
+    let path = Path::new(raw.trim_matches(PythonText::whitespace));
+    if path == Path::new(".") {
+        // Resolving "." against the workspace can change the suffix.
+        return true;
+    }
+    // Replay candidates for agy_hook_adapter.binary_read_denial, including its header checks.
+    const EXTENSIONS: &[&str] = &[
+        "glb", "blend", "fbx", "usdz", "usd", "stl", "3ds", "pyc", "pyo", "so", "dylib", "dll",
+        "exe", "o", "a", "wasm", "bin", "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "jar",
+        "class", "ttf", "otf", "woff", "woff2", "sqlite", "sqlite3", "db", "icns", "ico", "png",
+        "jpg", "jpeg", "gif", "webp", "pdf", "wav", "mp3", "mp4", "mov", "webm", "ogg", "flac",
+        "m4a",
+    ];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| EXTENSIONS.iter().any(|item| ext.eq_ignore_ascii_case(item)))
+}
+
 fn bound(value: Option<&Value>) -> Option<i64> {
     match value {
         None | Some(Value::Null) => Some(0),
@@ -138,7 +163,27 @@ mod tests {
     use super::{verdict, ALLOW};
 
     fn call(name: &str) -> String {
-        format!(r#"{{"conversationId":"c1","toolCall":{{"name":"{name}","args":{{"Prompt":"x"}}}}}}"#)
+        format!(
+            r#"{{"conversationId":"c1","toolCall":{{"name":"{name}","args":{{"Prompt":"x"}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn reads_replay_assets_and_partial_skill_requests_only_when_needed() {
+        for tool in ["read_file", "view_file"] {
+            for (args, expected) in [
+                (r#"{"Path":" model.GlB\u001c"}"#, None),
+                (r#"{"Path":"","AbsolutePath":"지도.PNG/."}"#, None),
+                (r#"{"Path":"./."}"#, None),
+                (r#"{"Path":"SKILL.md","EndLine":"1"}"#, None),
+                (r#"{"Path":"notes.txt","AbsolutePath":"x.db"}"#, Some(ALLOW)),
+                (r#"{"Path":"image.png.md"}"#, Some(ALLOW)),
+                (r#"{"Path":"dir.zip/.png"}"#, Some(ALLOW)),
+            ] {
+                let raw = format!(r#"{{"toolCall":{{"name":"{tool}","args":{args}}}}}"#);
+                assert_eq!(verdict("pre-tool", raw.as_bytes()), expected, "{raw}");
+            }
+        }
     }
 
     #[test]
@@ -147,7 +192,11 @@ mod tests {
             assert_eq!(verdict("pre-tool", call(name).as_bytes()), None, "{name}");
         }
         for name in ["browser_subagent", "list_dir"] {
-            assert_eq!(verdict("pre-tool", call(name).as_bytes()), Some(ALLOW), "{name}");
+            assert_eq!(
+                verdict("pre-tool", call(name).as_bytes()),
+                Some(ALLOW),
+                "{name}"
+            );
         }
     }
 }
