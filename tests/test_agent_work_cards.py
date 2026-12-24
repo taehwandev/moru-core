@@ -148,6 +148,27 @@ class WorkCardTests(unittest.TestCase):
             cards._main(["--project", str(self.project), "close", WORK_A])
         self.assertEqual(2, exit_info.exception.code)
 
+    def test_list_project_selection_and_option_boundaries(self) -> None:
+        location = self.root / "한글 = 자료"
+        for args, expected, all_cards in (
+            ([f"--project={location}", "list"], location, False),
+            (["--project", ".", f"--project={location}", "list", "--all"], location, True),
+            ([f"--project={location}", "--project", "", "list"], Path.cwd(), False),
+            (["--project=", "list", "--all", "--all"], Path.cwd(), True),
+            (["--project=--flag", "list"], Path("--flag"), False),
+        ):
+            with self.subTest(args=args), mock.patch("sys.stdout"), \
+                    mock.patch.object(cards, "list_cards", return_value=[]) as lookup:
+                self.assertEqual(0, cards._main(args))
+                lookup.assert_called_once_with(expected.resolve(), include_settled=all_cards)
+        for args in (["--project", "--flag", "list"], ["--project", "--project=.", "list"],
+                     ["list", "--project=."], ["list", "--all=false"], ["--all", "list"]):
+            with self.subTest(args=args), mock.patch("sys.stderr"), mock.patch.object(cards, "list_cards") as lookup:
+                with self.assertRaises(SystemExit) as error:
+                    cards._main(args)
+                self.assertEqual(2, error.exception.code)
+                lookup.assert_not_called()
+
     def test_a_lookup_creates_nothing_on_disk(self) -> None:
         state_home = self.root / "state-home"
         self.assertEqual([], cards.list_cards(self.project, include_settled=True))

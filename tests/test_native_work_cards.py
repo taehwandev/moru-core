@@ -112,6 +112,29 @@ class NativeWorkCardTests(unittest.TestCase):
                 env=self.env, check=True)
             self.assertEqual(expected, self.parity(["--project", str(linked), "list"]))
 
+    def test_list_attached_and_repeated_projects_keep_last_path_and_filter(self):
+        other = self.base / "한글 = 자료"
+        other.mkdir()
+        with closing(self.store()) as connection:
+            self.insert(connection)
+            self.insert(connection, 2, repo=self.key(other))
+            self.insert(connection, 3, state="done", repo=self.key(other))
+            connection.commit()
+            before = self.database.read_bytes()
+            active = self.parity([f"--project={other}", "list"])
+            self.assertEqual([f"{2:032x}"], [row["work_id"] for row in active])
+            all_rows = self.parity(["--project", ".", f"--project={other}", "list", "--all", "--all"])
+            self.assertEqual({"active", "done"}, {row["state"] for row in all_rows})
+            current = self.parity(["list"])
+            self.assertEqual(current, self.parity([f"--project={other}", "--project", "", "list"]))
+            self.assertEqual(current, self.parity(["--project=", "list"]))
+            self.assertEqual(before, self.database.read_bytes())
+        for args in (["--project", "--flag", "list"], ["--project", "--project=.", "list"],
+                     ["list", "--project=."], ["list", "--all=false"], ["--all", "list"]):
+            with self.subTest(args=args):
+                self.assertEqual(result(self.call(args, backend="python")), result(self.call(args)))
+                self.assertEqual(127, self.call(args, PATH=str(self.git_only)).returncode)
+
     def test_non_git_and_missing_git_use_python_repository_fallback(self):
         plain = self.base / "plain"
         plain.mkdir()

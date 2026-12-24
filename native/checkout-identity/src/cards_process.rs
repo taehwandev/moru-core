@@ -139,19 +139,32 @@ fn probe_result(payload: &Value, operation: &str) -> Option<Value> {
     }
 }
 
+fn list_selection(args: &[OsString]) -> Option<(PathBuf, bool)> {
+    let mut project = env::current_dir().ok()?;
+    let mut words = args.iter();
+    loop {
+        let flag = words.next()?.to_str()?;
+        if flag == "list" {
+            let all = !words.as_slice().is_empty();
+            return words.all(|word| word == "--all").then_some((project, all));
+        }
+        let path = if flag == "--project" {
+            let value = words.next()?.to_str()?;
+            // Leave option-like values to argparse unless explicitly attached.
+            if value.starts_with('-') && value != "-" {
+                return None;
+            }
+            value
+        } else {
+            flag.strip_prefix("--project=")?
+        };
+        // argparse keeps the final occurrence and pathlib maps an empty path to ".".
+        project = PathBuf::from(if path.is_empty() { "." } else { path });
+    }
+}
+
 fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
-    let words = args
-        .iter()
-        .map(|s| s.to_str())
-        .collect::<Option<Vec<_>>>()?;
-    let cwd = env::current_dir().ok()?;
-    let (project, all) = match words.as_slice() {
-        ["list"] => (cwd, false),
-        ["list", "--all"] => (cwd, true),
-        ["--project", path, "list"] => (PathBuf::from(path), false),
-        ["--project", path, "list", "--all"] => (PathBuf::from(path), true),
-        _ => return None,
-    };
+    let (project, all) = list_selection(args)?;
     CallbackGuard::root(launcher, "git")?;
     let project = DiscoveryFs::resolve_allow_missing(&project)?;
     let state = state_home()?;
@@ -251,6 +264,41 @@ fn render(cards: &[BTreeMap<String, Value>]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_selection_keeps_the_last_project_and_only_list_options() {
+        let parse = |words: &[&str]| {
+            let args: Vec<_> = words.iter().copied().map(OsString::from).collect();
+            list_selection(&args)
+        };
+        for (args, expected, all) in [
+            (vec!["--project=경로 = 한글", "list"], "경로 = 한글", false),
+            (
+                vec!["--project", "a", "--project=b", "list", "--all"],
+                "b",
+                true,
+            ),
+            (vec!["--project=a", "--project", "", "list"], ".", false),
+            (vec!["--project=", "list", "--all", "--all"], ".", true),
+            (vec!["--project=--flag", "list"], "--flag", false),
+            (vec!["--project", "-", "list"], "-", false),
+        ] {
+            assert_eq!(parse(&args), Some((PathBuf::from(expected), all)));
+        }
+        for args in [
+            vec!["--project", "--flag", "list"],
+            vec!["--project", "--project=b", "list"],
+            vec!["--project", "list"],
+            vec!["--all", "list"],
+            vec!["list", "--all=false"],
+            vec!["list", "--project=a"],
+            vec!["--project=a", "resume"],
+            vec!["--project=a", "close", "work"],
+        ] {
+            assert_eq!(parse(&args), None, "{args:?}");
+        }
+    }
+
     #[test]
     fn output_keeps_python_spacing_unicode_and_nulls() {
         let mut row = BTreeMap::new();
