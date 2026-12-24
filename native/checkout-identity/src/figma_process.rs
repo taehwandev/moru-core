@@ -268,7 +268,8 @@ impl FigmaProcess {
         request: &serde_json::Value,
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
-        let data = serde_json::from_str(Self::bound_input(request, root, "text")?).ok()?;
+        let input = PythonJson::parse(Self::bound_input(request, root, "text")?)?;
+        let data = PythonJson::into_wire(input)?;
         Self::receipt(frames::analyze(&data, false)?)
     }
 
@@ -296,7 +297,7 @@ impl FigmaProcess {
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
         let input = PythonJson::parse(Self::bound_input(request, root, "text")?)?;
-        Self::bundle_result(&input, input.get("summary")?)
+        Self::bundle_result(input, None)
     }
 
     pub(crate) fn smoke_file_result(
@@ -304,8 +305,7 @@ impl FigmaProcess {
         root: &Path,
     ) -> Option<serde_json::Value> {
         let input = PythonJson::parse(Self::bound_input(request, root, "text")?)?;
-        let path = Path::new(input.get("bundle_root")?.as_str()?);
-        Self::bundle_file_result(&input, path)
+        Self::bundle_file_result(input)
     }
 
     pub(crate) fn inspect_smoke_bundle(
@@ -316,10 +316,11 @@ impl FigmaProcess {
         let input = serde_json::json!({
             "bundle_root": path.to_str()?, "quick": quick, "scale": scale,
         });
-        Self::bundle_file_result(&PythonJson::parse(&input.to_string())?, path)
+        Self::bundle_file_result(PythonJson::parse(&input.to_string())?)
     }
 
-    fn bundle_file_result(input: &Value, path: &Path) -> Option<serde_json::Value> {
+    fn bundle_file_result(input: Value) -> Option<serde_json::Value> {
+        let path = Path::new(input.get("bundle_root")?.as_str()?);
         if path.parent().is_none()
             || PythonInputFile::through_descriptor(path)
             || path.canonicalize().ok()?.as_os_str() != path.as_os_str()
@@ -330,7 +331,7 @@ impl FigmaProcess {
             crate::atomic_sibling::AtomicSibling::open_directory(&path.join("summary"))?;
         let bytes = Self::summary_bytes(&directory)?;
         let text = Text::universal_newlines(PythonUtf8::decode(&bytes).ok()?);
-        Self::bundle_result(input, &PythonJson::parse(&text)?)
+        Self::bundle_result(input, Some(PythonJson::parse(&text)?))
     }
 
     fn summary_bytes(directory: &std::fs::File) -> Option<Vec<u8>> {
@@ -371,27 +372,38 @@ impl FigmaProcess {
         (bytes.len() as u64 == meta.len()).then_some(bytes)
     }
 
-    fn bundle_result(input: &Value, summary: &Value) -> Option<serde_json::Value> {
-        let Value::Bool(quick) = input.get("quick")? else {
+    fn bundle_result(input: Value, file_summary: Option<Value>) -> Option<serde_json::Value> {
+        let Value::Object(fields) = input else {
             return None;
         };
-        let Value::Number(scale) = input.get("scale")? else {
+        let &Value::Bool(quick) = fields.get("quick")? else {
             return None;
         };
-        let fields = summary.as_object()?;
-        let screens: serde_json::Value = match fields.get("screens") {
-            None => serde_json::json!([]),
-            Some(screens) => {
-                serde_json::from_str(&PythonJson::render(screens, false, false)?).ok()?
-            }
+        let Value::Number(scale) = fields.get("scale")? else {
+            return None;
         };
-        let verdict = Self::smoke(summary, Some(*quick))?;
-        let frame_data = serde_json::json!({
-            "discover": true, "bundle_root": input.get("bundle_root")?.as_str()?,
-            "scale": scale.as_float()?, "screens": screens,
+        let mut frame_data = serde_json::json!({
+            "discover": true, "bundle_root": fields.get("bundle_root")?.as_str()?,
+            "scale": scale.as_float()?,
         });
+        let take = |object: crate::python_json::Object, name: &str| {
+            object
+                .into_entries()
+                .find_map(|(key, value)| (key == name).then_some(value))
+        };
+        let summary = file_summary.or_else(|| take(fields, "summary"))?;
+        let verdict = Self::smoke(&summary, Some(quick))?;
+        // Move the validated screens directly. Parsing rendered JSON can silently
+        // round an integer outside the wire range to a floating-point number.
+        let Value::Object(summary) = summary else {
+            return None;
+        };
+        frame_data["screens"] = match take(summary, "screens") {
+            Some(screens) => PythonJson::into_wire(screens)?,
+            None => serde_json::json!([]),
+        };
         let frames = frames::analyze(&frame_data, true)?;
-        Self::result_output(&verdict, &frames, *quick)
+        Self::result_output(&verdict, &frames, quick)
     }
 
     fn result_output(

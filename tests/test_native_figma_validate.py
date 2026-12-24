@@ -1051,6 +1051,36 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
                     self.assertEqual(1, launched.call_count)
                     path.unlink()
 
+    def test_smoke_screen_numbers_match_from_file_memory_and_frame_probe(self):
+        import live_smoke
+
+        root = self.base / "bundle"
+        path = root / "summary/design-summary.json"
+        path.parent.mkdir(parents=True)
+        frame = root / "frames/a.png"
+        frame.parent.mkdir()
+        frame.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(8) + struct.pack(">II", 10, 11))
+        screen = {"id": 2**64 - 1, "imagePath": "frames/a.png", "width": 3.4999999999999996, "height": 2.5}
+        summary = {**_valid_summary(), "screens": [screen]}
+        with patch.dict(os.environ, self.env, clear=True):
+            for number, supported in ((-2**63, True), (2**64 - 1, True), (-2**63 - 1, False), (2**64, False)):
+                with self.subTest(number=number):
+                    # Even an unobserved field must not be silently converted to a rounded float.
+                    screen["extra"] = [{"number": number}]
+                    path.write_text(json.dumps(summary), encoding="utf-8")
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        self.assertEqual(live_smoke._inspect_existing([str(root), "1", "1"]), 0)
+                    reference = json.loads(output.getvalue())
+                    mismatch = "frame scale mismatch for 18446744073709551615: actual=(10, 11) expected=(3, 2)"
+                    self.assertIn(mismatch, reference["after_cleanup"])
+                    self.assertEqual(reference if supported else None, live_smoke._bundle_receipt(
+                        "figma-smoke-file-result", root, True, 1, {}))
+                    self.assertEqual(reference if supported else None,
+                                     live_smoke._native_smoke_result(summary, root, True, 1))
+                    self.assertEqual({"failures": [mismatch]} if supported else None, live_smoke._frame_probe(
+                        summary, root, 1, {"frames": ["frames/a.png"]}))
+
     def test_native_frame_headers_rounding_order_and_declines(self):
         import live_smoke
 

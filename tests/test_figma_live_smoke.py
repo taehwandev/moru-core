@@ -67,6 +67,20 @@ class FigmaLiveSmokePolicyTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("frame scale mismatch", failures[0])
 
+    def test_declined_frame_probe_keeps_large_ids_and_rounding_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(live_smoke, "_probe", return_value=None):
+            root = Path(temporary)
+            frame = root / "frames/a.png"
+            _write_png_header(frame, 10, 11)
+            summary = {"screens": [
+                {"id": 2**64 + 1, "imagePath": "frames/a.png", "width": 3.4999999999999996, "height": 2.5},
+                {"id": -2**63 - 1, "imagePath": "frames/a.png", "height": 1},
+            ]}
+            self.assertEqual(live_smoke._frame_failures(summary, root, [frame], 1.0), [
+                "frame scale mismatch for 18446744073709551617: actual=(10, 11) expected=(3, 2)",
+                "screen dimensions unavailable for scale check: -9223372036854775809",
+            ])
+
     def test_nonempty_handoff_requires_layout_coverage(self) -> None:
         self.assertEqual(
             _layout_coverage_failures({"screens": 1, "layoutNodes": {"total": 0}}),
