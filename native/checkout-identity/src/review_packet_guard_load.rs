@@ -21,6 +21,9 @@ mod snapshot_prefix;
 #[path = "review_related_snapshot.rs"]
 mod related_snapshot;
 
+#[path = "review_packet_guard_batch.rs"]
+mod guard_batch;
+
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_FIELD: usize = 300;
 const MAX_REPLY_BYTES: usize = 900 * 1024;
@@ -58,10 +61,10 @@ impl ReviewPacketGuardLoad {
                 "git rev-parse failed; project must be a readable Git work tree",
             ));
         }
-        for &(label, rel) in &parsed_targets {
-            if let Err(msg) = Self::guard(&root, label, rel) {
-                return Some(Self::err(&msg));
-            }
+        if let Err(msg) = guard_batch::check(&root, &parsed_targets, |args, literal, limit| {
+            Self::git(&root, args, literal, limit)
+        }) {
+            return Some(Self::err(&msg));
         }
         let head = match payload.get("head") {
             Some(Value::String(h)) => Some(h.clone()),
@@ -157,7 +160,7 @@ impl ReviewPacketGuardLoad {
         Ok(Some(head))
     }
 
-    fn guard(root: &Path, label: &str, rel: &str) -> Result<(), String> {
+    fn local_path(root: &Path, label: &str, rel: &str) -> Result<Option<PathBuf>, String> {
         if rel.is_empty() || rel.chars().count() > MAX_FIELD || rel.chars().any(char::is_control) {
             return Err(format!("{label}: expected a printable repo-relative path"));
         }
@@ -235,45 +238,7 @@ impl ReviewPacketGuardLoad {
                 "{label}: path escapes the project or is not a regular file"
             ));
         }
-        let (_, ign_rc) = Self::git(
-            root,
-            &["check-ignore", "-q", "--no-index", "--", rel],
-            false,
-            4096,
-        )
-        .ok_or_else(|| "git could not run in the project directory or timed out".to_owned())?;
-        if ign_rc == 0 {
-            return Err(format!("{label}: path is ignored by Git"));
-        }
-        if ign_rc != 1 {
-            return Err("git check-ignore failed; project must be a readable Git work tree".into());
-        }
-        let (st_out, st_rc) = Self::git(
-            root,
-            &["ls-files", "--stage", "-z", "--", rel],
-            true,
-            64 * 1024,
-        )
-        .ok_or_else(|| "git could not run in the project directory or timed out".to_owned())?;
-        if st_rc != 0 {
-            return Err("git ls-files failed; project must be a readable Git work tree".into());
-        }
-        let mut modes = Self::extract_modes(&st_out, rel);
-        if modes.is_empty() && exists.is_err() {
-            let (tr_out, tr_rc) =
-                Self::git(root, &["ls-tree", "-z", "HEAD", "--", rel], true, 64 * 1024)
-                    .ok_or_else(|| {
-                        "git could not run in the project directory or timed out".to_owned()
-                    })?;
-            if tr_rc != 0 {
-                return Err("git ls-tree failed; project must be a readable Git work tree".into());
-            }
-            modes = Self::extract_modes(&tr_out, rel);
-        }
-        if modes.is_empty() || modes.iter().any(|m| m != "100644" && m != "100755") {
-            return Err(format!("{label}: path is not a Git-tracked regular file"));
-        }
-        Ok(())
+        Ok(exists.is_ok().then_some(resolved))
     }
 
     // Read one extra byte so a file that grew after the size check is still declined.
