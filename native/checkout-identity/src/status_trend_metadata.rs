@@ -1,9 +1,10 @@
 //! Owner: project ordinary trend run sources into normalized run metadata.
-//! Allowed imports: Python text and UTC helpers, SHA-256, JSON.
+//! Allowed imports: Python text and UTC helpers, SHA-256, JSON and projection budget.
 //! Forbidden imports: filesystem, database, network and provider clients.
 //! Callers/tests: status trend completion probe and observability report tests.
+use super::status_trend_run_files::projection_budget::ProjectionBudget;
 use crate::python_text::PythonText;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::borrow::Cow;
 
 #[path = "status_trend_normalized_runs.rs"]
@@ -84,7 +85,48 @@ fn generation(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-pub(super) fn project(sources: &Value) -> Option<Value> {
+pub(super) fn read(
+    request: &Value,
+    mut sources: impl FnMut(&Value) -> Option<Value>,
+) -> Option<Value> {
+    let Some(states) = request.get("state_dirs") else {
+        return project(&sources(request)?);
+    };
+    let states = states.as_array()?;
+    if request.as_object()?.len() != 1 || !(2..=8).contains(&states.len()) {
+        return None;
+    }
+    // Reserve all bindings, separators and the completion envelope before reading.
+    // A declined project is null, distinct from a valid project with zero runs.
+    let mut budget = ProjectionBudget::new(1024 * 1024 - 128);
+    let mut groups = Vec::with_capacity(states.len());
+    for (index, state) in states.iter().enumerate() {
+        let state = state.as_str()?;
+        if !state.starts_with('/')
+            || !state.ends_with("/.moru")
+            || state.contains('\0')
+            || state.split('/').any(|part| part == "..")
+        {
+            return None;
+        }
+        let group = json!({"index": index, "state_dir": state, "runs": null});
+        budget.reserve_row(&group)?;
+        groups.push(group);
+    }
+    for group in &mut groups {
+        let input = json!({"state_dir": group["state_dir"]});
+        let Some(mut result) = sources(&input).and_then(|rows| project(&rows)) else {
+            continue;
+        };
+        if budget.reserve_row(&result["runs"]).is_none() {
+            break;
+        }
+        group["runs"] = result["runs"].take();
+    }
+    Some(json!({"groups": groups}))
+}
+
+fn project(sources: &Value) -> Option<Value> {
     let mut runs = Vec::new();
     normalized_runs::append_runs(sources, &mut runs, usize::MAX)?;
     Some(Value::Object(serde_json::Map::from_iter([(
@@ -97,6 +139,58 @@ pub(super) fn project(sources: &Value) -> Option<Value> {
 mod tests {
     use super::{generation, normalized_runs as bounded};
     use serde_json::json;
+
+    #[test]
+    fn grouped_metadata_binds_aliases_and_declines_only_unreadable_sources() {
+        let request = json!({"state_dirs":["/a/.moru","/b/.moru","/c/.moru","/a/.moru"]});
+        let mut calls = Vec::new();
+        let result = super::read(&request, |source| {
+            calls.push(source["state_dir"].clone());
+            match source["state_dir"].as_str()? {
+                "/b/.moru" => None,
+                "/c/.moru" => Some(json!({"runs":[]})),
+                _ => Some(json!({"runs":[["run", {}, {
+                    "timestamp":"2026-01-02", "prompt":"private input", "request":"private text"
+                }, 1, 0]]})),
+            }
+        })
+        .unwrap();
+        assert_eq!(json!(calls), request["state_dirs"]);
+        assert!(!result.to_string().contains("private"));
+        for (i, row) in result["groups"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(row["index"], i);
+            assert_eq!(row["state_dir"], request["state_dirs"][i]);
+            match i {
+                1 => assert!(row["runs"].is_null()),
+                2 => assert_eq!(row["runs"], json!([])),
+                _ => assert_eq!(row["runs"][0]["run_id"], "run"),
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_metadata_bounds_escaped_response_and_rejects_bad_paths_before_reads() {
+        let request = json!({"state_dirs":vec!["/a/.moru"; 3]});
+        let result = super::read(&request, |_| {
+            Some(json!({"runs":[["r", {}, {
+                "timestamp":"2026-01-02","work":{"id":"\n한".repeat(100_000)}
+            }, 0, 0]]}))
+        })
+        .unwrap();
+        assert!(result["groups"][1]["runs"].is_array());
+        assert!(result["groups"][2]["runs"].is_null());
+        let envelope = json!({"schema_version":1,"result":result});
+        assert!(serde_json::to_vec(&envelope).unwrap().len() < 1024 * 1024);
+        for bad in [
+            json!({"state_dirs":["/a/.moru"]}),
+            json!({"state_dirs":vec!["/a/.moru"; 9]}),
+            json!({"state_dirs":["/a/.moru","relative/.moru"]}),
+            json!({"state_dirs":["/a/.moru","/b/../.moru"]}),
+            json!({"state_dirs":["/a/.moru","/b/.moru"],"state_dir":"/a/.moru"}),
+        ] {
+            assert!(super::read(&bad, |_| panic!("unexpected read")).is_none());
+        }
+    }
 
     #[test]
     fn ordinary_metadata_borrows_text_and_declines_unsupported_scalars() {

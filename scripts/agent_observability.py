@@ -237,24 +237,64 @@ def _trend_run_sources(state_dir: Path) -> Iterable[tuple | list]:
     return _trend_run_sources_reference(state_dir)
 
 
+_METADATA_TEXT = ("run_id", "work_id", "runtime", "session_id", "spill_run_id", "stamped_model",
+                  "stamped_effort", "route", "state", "same_work_mode", "started_at", "settled_at")
+_METADATA_COUNTS = ("resume_generation", "required_docs_count", "reused_gate_count")
+_METADATA_KEYS = frozenset((*_METADATA_TEXT, *_METADATA_COUNTS))
+
+
+def _valid_metadata(rows: object) -> bool:
+    if type(rows) is not list or len(rows) > 4096:
+        return False
+    previous = ""
+    for row in rows:
+        if (type(row) is not dict or row.keys() != _METADATA_KEYS
+                or any(type(row[key]) is not str for key in _METADATA_TEXT)
+                or any(type(row[key]) is not int for key in _METADATA_COUNTS)
+                or row["required_docs_count"] < 0 or row["reused_gate_count"] < 0
+                or row["run_id"] <= previous or not _ROUTE_TOKEN_RE.fullmatch(row["route"])
+                or row["same_work_mode"] not in ("fresh", "continuation")):
+            return False
+        previous = row["run_id"]
+    return True
+
+
+def _metadata_groups(states: list[str]) -> list | None:
+    reply = NativeProbe.request("--completion-probe", "status-trend-metadata", {"state_dirs": states})
+    groups = reply["groups"] if type(reply) is dict and set(reply) == {"groups"} else None
+    if type(groups) is not list or len(groups) != len(states):
+        return None
+    # Check the whole sequence before using any slot. Aliases can resolve to the same state directory.
+    for index, group in enumerate(groups):
+        if (type(group) is not dict or set(group) != {"index", "state_dir", "runs"}
+                or type(group["index"]) is not int or group["index"] != index
+                or group["state_dir"] != states[index]):
+            return None
+    return [group["runs"] for group in groups]
+
+
 def _collect_runs(projects: list[Path]) -> list[dict[str, Any]]:
+    if not NativeProbe.available():
+        return _collect_runs_reference(projects)
     collected = []
-    for project in projects:
-        state = project_state_dir_target(project)
-        result = (NativeProbe.request("--completion-probe", "status-trend-metadata", {"state_dir": str(state)})
-                  if NativeProbe.available() else None)
-        rows = result.get("runs") if result is not None else None
-        if type(rows) is list and all(
-            type(row) is dict and all(type(row.get(key)) is str for key in (
-                "run_id", "work_id", "runtime", "session_id", "spill_run_id", "stamped_model",
-                "stamped_effort", "route", "state", "same_work_mode", "started_at", "settled_at",
-            )) and all(type(row.get(key)) is int for key in (
-                "resume_generation", "required_docs_count", "reused_gate_count",
-            )) for row in rows
-        ):
-            collected.extend(rows)
-        else:
-            collected.extend(_collect_runs_reference([project]))
+    grouped = True
+    for offset in range(0, len(projects), 8):
+        batch = projects[offset:offset + 8]
+        states = [str(project_state_dir_target(project)) for project in batch]
+        groups = None
+        if grouped and len(batch) > 1:
+            groups = _metadata_groups(states)
+            grouped = groups is not None  # Only one unsupported request per snapshot.
+        for index, project in enumerate(batch):
+            if groups is None:
+                reply = NativeProbe.request("--completion-probe", "status-trend-metadata", {"state_dir": states[index]})
+                rows = reply["runs"] if type(reply) is dict and set(reply) == {"runs"} else None
+            else:
+                rows = groups[index]
+            if _valid_metadata(rows):
+                collected.extend(rows)
+            else:
+                collected.extend(_collect_runs_reference([project]))
     return collected
 
 

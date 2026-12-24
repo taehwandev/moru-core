@@ -393,6 +393,7 @@ mod status_trend_metadata;
 mod status_trend_stamp;
 #[path = "status_trend_run_files.rs"]
 mod status_trend_run_files;
+use self::status_trend_run_files::read as trend_files;
 #[path = "path_claim_scan.rs"]
 pub(crate) mod path_claim_scan;
 #[path = "path_claim_wait.rs"]
@@ -844,9 +845,9 @@ impl CompletionProcess {
             Some("status-trend-report") => status_trends::StatusTrends::report(&payload),
             Some("status-trend-snapshot") => status_trend_snapshot::snapshot(&payload),
             Some("status-trend-projects") => status_trend_projects::discover(&payload),
-            Some("status-trend-metadata") => status_trend_run_files::read(&payload).and_then(|rows| status_trend_metadata::project(&rows)),
+            Some("status-trend-metadata") => status_trend_metadata::read(&payload, trend_files),
             Some("status-trend-binding") => status_trend_binding::TrendBinding::bind(&payload),
-            Some("status-trend-run-files") => status_trend_run_files::read(&payload),
+            Some("status-trend-run-files") => trend_files(&payload),
             Some("structure-diff") => structure_diff::StructureDiff::decode(&payload),
             Some("structure-diff-acquisition") => structure_diff_acquisition::StructureDiffAcquisition::probe(&payload),
             Some("structure-file-size") => structure_file_size::StructureFileSize::batch(&payload),

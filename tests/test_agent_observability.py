@@ -288,12 +288,89 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
                 self.assertEqual(["status-trend-snapshot", "status-trend-metadata", "status-trend-report"],
                                  [call.args[1] for call in probe.call_args_list])
 
+    @staticmethod
+    def _metadata_row(run):
+        return {"run_id": run, "work_id": run, "runtime": "codex", "session_id": "private-session",
+                "spill_run_id": "private-spill", "stamped_model": "", "stamped_effort": "", "route": "task",
+                "state": "completed", "same_work_mode": "fresh", "started_at": "2026-01-02", "settled_at": "",
+                "resume_generation": 0, "required_docs_count": 1, "reused_gate_count": 0}
+
+    def test_metadata_groups_keep_alias_order_and_one_probe_for_eight_projects(self):
+        from agent_observability import _collect_runs
+
+        projects = [ROOT / name for name in ("한글", "a", "b", "a", "c", "d", "e", "f")]
+        states = [str(p / ".moru") for p in projects]
+        groups = [{"index": i, "state_dir": path, "runs": [self._metadata_row(str(i))]}
+                  for i, path in enumerate(states)]
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"groups": groups}) as probe,
+              patch("agent_observability._collect_runs_reference", side_effect=AssertionError("second read"))):
+            rows = _collect_runs(projects)
+        self.assertEqual([str(i) for i in range(8)], [row["run_id"] for row in rows])
+        probe.assert_called_once_with("--completion-probe", "status-trend-metadata", {"state_dirs": states})
+        self.assertNotIn("private", json.dumps(probe.call_args.args[2]))
+
+    def test_declined_snapshot_reads_ten_projects_in_two_bounded_groups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            projects = [root / str(i) for i in range(10)]
+            states = [str(project / ".moru") for project in projects]
+            replies = [{"groups": [{"index": i, "state_dir": state, "runs": []}
+                                   for i, state in enumerate(batch)]} for batch in (states[:8], states[8:])]
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[None, *replies, None]) as probe,
+                  patch("agent_observability._collect_runs_reference", side_effect=AssertionError("second read"))):
+                report = efficiency_trend_snapshot(projects, spill_db=root / "spill", codex_db=root / "codex")
+        self.assertEqual(["status-trend-snapshot", "status-trend-metadata", "status-trend-metadata",
+                          "status-trend-report"], [call.args[1] for call in probe.call_args_list])
+        self.assertEqual([{"state_dirs": states[:8]}, {"state_dirs": states[8:]}],
+                         [call.args[2] for call in probe.call_args_list[1:3]])
+        self.assertEqual((10, 0), (report["project_count"], report["total_runs"]))
+        self.assertNotIn(str(root), json.dumps(report))
+
+    def test_metadata_groups_decline_individual_slots_without_replaying_successes(self):
+        from agent_observability import _collect_runs
+
+        a, b = self._metadata_row("a"), self._metadata_row("b")
+        samples = ([a], [], None, [dict(a, prompt="private")], [dict(a, reused_gate_count=True)],
+                   [b, a], [a, a], [b])
+        projects = [ROOT / str(i) for i in range(len(samples))]
+        groups = [{"index": i, "state_dir": str(project / ".moru"), "runs": samples[i]}
+                  for i, project in enumerate(projects)]
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"groups": groups}) as probe,
+              patch("agent_observability._collect_runs_reference",
+                    side_effect=lambda paths: [self._metadata_row(paths[0].name)]) as local):
+            rows = _collect_runs(projects)
+        self.assertEqual(["a", "2", "3", "4", "5", "6", "b"], [row["run_id"] for row in rows])
+        self.assertEqual(projects[2:7], [call.args[0][0] for call in local.call_args_list])
+        probe.assert_called_once()
+
+    def test_metadata_groups_reject_unbound_or_legacy_batches_only_once(self):
+        from agent_observability import _collect_runs
+
+        projects = [ROOT / str(i % 2) for i in range(17)]
+        states = [str(project / ".moru") for project in projects]
+        groups = [{"index": i, "state_dir": state, "runs": []} for i, state in enumerate(states[:8])]
+        for bad in (None, {"runs": []}, {"groups": groups[:-1]}, {"groups": list(reversed(groups))},
+                    {"groups": [dict(groups[0], state_dir="other"), *groups[1:]]},
+                    {"groups": [dict(groups[0], index=False), *groups[1:]]},
+                    {"groups": [groups[2], groups[1], groups[0], *groups[3:]]}):
+            singles = [{"runs": [self._metadata_row(str(i))]} for i in range(len(states))]
+            with (self.subTest(reply=bad), patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[bad, *singles]) as probe):
+                rows = _collect_runs(projects)
+            self.assertEqual([str(i) for i in range(len(states))], [row["run_id"] for row in rows])
+            self.assertEqual([{"state_dirs": states[:8]}] + [{"state_dir": path} for path in states],
+                             [call.args[2] for call in probe.call_args_list])
+
     def test_snapshot_environment_is_isolated(self) -> None:
         with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "excluded"}, clear=True):
-            env = _process_environment("--completion-probe", "status-trend-snapshot")
-            self.assertEqual({"HOME", "MORU_HOME"}, set(env))
-            os.environ["PYTHONPATH"] = str(ROOT)
-            self.assertIsNone(_process_environment("--completion-probe", "status-trend-snapshot"))
+            for operation in ("status-trend-snapshot", "status-trend-metadata"):
+                env = _process_environment("--completion-probe", operation)
+                self.assertEqual({"HOME", "MORU_HOME"}, set(env))
+                with patch.dict(os.environ, {"PYTHONPATH": str(ROOT)}):
+                    self.assertIsNone(_process_environment("--completion-probe", operation))
 
     def test_relative_database_override_keeps_original_path_resolution(self) -> None:
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
