@@ -665,21 +665,37 @@ fn finish_packet(
     max_bytes: usize,
     render_output: bool,
 ) -> Option<Value> {
-    // Decline on accounting drift so the caller repeats selection locally.
-    if pretty_bytes(&packet)?.len() + 1 != bytes {
+    if render_output {
+        // The CLI owns this value. Sort the hash input once, then only the
+        // root changes when we restore the fixed-width digest field.
+        packet.as_object_mut()?.remove("packet_sha256")?;
+        packet.sort_all_objects();
+        let mut body = pretty_bytes(&packet)?;
+        body.push(b'\n');
+        packet["packet_sha256"] = json!(format!("{:x}", Sha256::digest(body)));
+        packet.as_object_mut()?.sort_keys();
+    }
+    // Check the exact CLI bytes, or the same-width placeholder for library
+    // callers. Accounting drift must decline before a budget error.
+    let mut rendered = pretty_bytes(&packet)?;
+    if rendered.len() + 1 != bytes {
         return None;
     }
     if bytes > max_bytes {
         return Some(json!({"error": "review packet metadata exceeds its output budget"}));
     }
+    if render_output {
+        rendered.push(b'\n');
+        let mut reply = json!({});
+        reply["text"] = Value::String(String::from_utf8(rendered).ok()?);
+        return Some(reply);
+    }
+    // The library returns a packet in its original insertion order.
+    drop(rendered);
     let mut body = packet.clone();
     body.as_object_mut()?.remove("packet_sha256");
     packet["packet_sha256"] = json!(format!("{:x}", Sha256::digest(render(body)?)));
-    if render_output {
-        Some(json!({"text": render(packet)?}))
-    } else {
-        Some(json!({"packet": packet}))
-    }
+    Some(json!({"packet": packet}))
 }
 
 fn render_utf8(input: Value) -> Option<Value> {
@@ -917,6 +933,37 @@ mod tests {
                       "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
             "fixed":[], "pending":[]
         })
+    }
+
+    #[test]
+    fn cli_digest_keeps_nested_names_and_checks_exact_bytes_before_overflow() {
+        let mut packet = budget_input()["packet"].clone();
+        packet["checks"] = json!([{
+            "z": [{"packet_sha256": "kept", "a": "한😀\n\""}],
+            "a": [null, false, {"y": 42, "b": "\\t"}]
+        }]);
+        let mut expected = packet.clone();
+        let mut body = packet.clone();
+        body.as_object_mut().unwrap().remove("packet_sha256");
+        let digest = Sha256::digest(render(body).unwrap());
+        expected["packet_sha256"] = json!(format!("{digest:x}"));
+        let text = render(expected.clone()).unwrap();
+        let size = text.len();
+        let cli = finish_packet(packet.clone(), size, size, true).unwrap();
+        assert_eq!(cli["text"], text);
+        let library = finish_packet(packet.clone(), size, size, false).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&library["packet"]).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        for output in [true, false] {
+            assert!(finish_packet(packet.clone(), size + 1, size, output).is_none());
+            assert!(finish_packet(packet.clone(), size - 1, size, output).is_none());
+            assert_eq!(
+                finish_packet(packet.clone(), size, size - 1, output),
+                Some(json!({"error": "review packet metadata exceeds its output budget"}))
+            );
+        }
     }
 
     #[test]

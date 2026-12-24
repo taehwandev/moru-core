@@ -307,6 +307,38 @@ class AssemblyTests(unittest.TestCase):
                 self.assertEqual(result, text if output else expected)
                 self.assertEqual(calls, ["assemble", "render-packet"] if output else ["assemble"])
 
+    def test_cli_accepts_exact_utf8_budget_without_rendering_again(self):
+        self.write("notes.txt", 'line "한😀"\\\t' * 170 + "\n")
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request", return_value=None)):
+            packet = ReviewPacket.build(self.root, ["notes.txt"], max_bytes=9999)
+            limit = len(ReviewPacket.render(packet).encode())
+            self.assertTrue(2048 <= limit <= 9999)
+            packet = ReviewPacket.build(self.root, ["notes.txt"], max_bytes=limit)
+            text = ReviewPacket.render(packet)
+        self.assertEqual(len(text.encode()), limit)
+        self.assertIn("한😀", text)
+        for extra in ("", " "):
+            calls = []
+
+            def respond(_, operation, payload):
+                if operation == "assemble":
+                    self.assertIs(payload["render_output"], True)
+                    self.assertEqual(payload["packet"]["max_bytes"], limit)
+                    calls.append(operation)
+                    return {"text": text[:-2] + extra + "}\n"}
+                if operation == "render-packet":
+                    calls.append(operation)
+
+            output = self.base / f"cli-{len(extra)}.json"
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond)):
+                code = fixture._main(["--project", str(self.root), "--path", "notes.txt",
+                                      "--max-bytes", str(limit), "--output", str(output)])
+            self.assertEqual(code, 0)
+            self.assertEqual(output.read_bytes(), text.encode())
+            self.assertEqual(calls, ["assemble", "render-packet"] if extra else ["assemble"])
+
     def test_resolution_priority_is_stable_in_fallback(self):
         items = [("findings", {"state": state}, {"symbol": index})
                  for index, state in enumerate(("resolved", "open", "resolved", "stale"))]
@@ -945,7 +977,11 @@ class AssemblyTests(unittest.TestCase):
                 with patch.dict(os.environ, env, clear=True), \
                         patch.object(ReviewAssembly, "build", side_effect=AssertionError("Python assembly")):
                     actual = ReviewPacket.build(self.root, paths, max_bytes=limit)
+                    with patch.object(ReviewPacket, "render", side_effect=AssertionError("duplicate render")):
+                        cli_text = ReviewPacket._build(self.root, paths, max_bytes=limit, contexts=[],
+                                                       checks=[], findings=[], render_output=True)
                 rendered = ReviewPacket.render(actual).encode("utf-8")
+                self.assertEqual(cli_text.encode("utf-8"), rendered)
                 self.assertEqual(rendered, ReviewPacket.render(expected).encode("utf-8"))
                 self.assertLessEqual(len(rendered), limit)
                 body = {key: value for key, value in actual.items() if key != "packet_sha256"}
