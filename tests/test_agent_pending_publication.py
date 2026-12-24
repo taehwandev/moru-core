@@ -1,6 +1,7 @@
 """Declared publication is deferred past finish only when admitted, and stays owed until Git shows it."""
 
 import contextlib
+import hashlib
 import io
 import json
 import subprocess
@@ -483,6 +484,26 @@ class InitialCommitPublicationTests(unittest.TestCase):
         head = git(self.project, "rev-parse", "HEAD")
         (self.project / ".git" / "shallow").write_text(head + "\n")
         self.assertTrue(pending.settle(self.project, self.evidence, "publication.commit"))
+
+
+class StatusProjectionTests(unittest.TestCase):
+    def test_status_ignores_opaque_numbers_but_binds_exact_evidence_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pending.NativeProbe, "request", return_value=None):
+            root = Path(tmp).resolve()
+            evidence = root / "preflight.json"
+            raw = b"{\r\n}\r\n"
+            evidence.write_bytes(raw)
+            path = evidence.with_name("pending-publication.json")
+            item = {"checkpoint": "publication.commit", "state": "pending", "opaque": float("nan")}
+            record = {"schema_version": 2, "run_id": root.name, "base_head": "base",
+                      "evidence_sha256": hashlib.sha256(raw).hexdigest(), "opaque": [1.5, 10**639],
+                      "items": [item, {"checkpoint": "publication.push", "state": "observed"}, item]}
+            path.write_text(json.dumps(record), encoding="utf-8")
+            before = path.read_bytes()
+            self.assertEqual(["publication.commit", "publication.commit"], pending.outstanding(root, evidence))
+            evidence.write_bytes(raw.replace(b"\r\n", b"\n"))
+            self.assertEqual(["receipt (foreign or malformed)"], pending.outstanding(root, evidence))
+            self.assertEqual(before, path.read_bytes())
 
 
 class ReceiptTests(unittest.TestCase):

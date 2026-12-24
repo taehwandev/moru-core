@@ -32,20 +32,9 @@ impl PendingPublicationStatus {
     }
 
     pub(super) fn receipt(evidence: &Path) -> Option<Value> {
-        // The reference binds to the lexical parent name before reading files.
-        // A bare filename has no such name, even if it can be made absolute.
-        let run = evidence.parent()?.file_name()?.to_str()?;
-        let evidence = Self::absolute_evidence(evidence)?;
-        if evidence.starts_with("/dev")
-            || evidence.starts_with("/proc")
-            || evidence
-                .components()
-                .any(|part| part == Component::ParentDir)
-        {
-            return None;
-        }
-        PendingPublicationReceipt::probe(&json!({"evidence": evidence.to_str()?}))
-            .or_else(|| Self::report_receipt(&evidence, run))
+        // Both status callers need only checkpoint/state pairs. Read once even
+        // when opaque numbers cannot round-trip through the settlement reader.
+        Self::report_receipt(evidence, PendingPublicationReceipt::read)
     }
 
     pub(super) fn absolute_evidence(evidence: &Path) -> Option<PathBuf> {
@@ -54,11 +43,27 @@ impl PendingPublicationStatus {
         std::path::absolute(evidence).ok()
     }
 
-    fn report_receipt(evidence: &Path, run: &str) -> Option<Value> {
+    fn report_receipt(
+        evidence: &Path,
+        mut read: impl FnMut(&Path, u64) -> Option<Result<Vec<u8>, ErrorKind>>,
+    ) -> Option<Value> {
         const MAX_RECEIPT: u64 = 256 * 1024;
         const MAX_EVIDENCE: u64 = 4 * 1024 * 1024;
+        // The reference binds to the lexical parent name before reading files.
+        // A bare filename has no such name, even if it can be made absolute.
+        let run = evidence.parent()?.file_name()?.to_str()?;
+        let evidence = Self::absolute_evidence(evidence)?;
+        if evidence.to_str().is_none()
+            || evidence.starts_with("/dev")
+            || evidence.starts_with("/proc")
+            || evidence
+                .components()
+                .any(|part| part == Component::ParentDir)
+        {
+            return None;
+        }
         let path = evidence.with_file_name("pending-publication.json");
-        let bytes = match PendingPublicationReceipt::read(&path, MAX_RECEIPT)? {
+        let bytes = match read(&path, MAX_RECEIPT)? {
             Ok(bytes) => bytes,
             Err(ErrorKind::NotFound) => return Some(Self::problem("missing")),
             Err(_) => return Some(Self::problem("unreadable")),
@@ -66,8 +71,6 @@ impl PendingPublicationStatus {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             return Some(Self::problem("unreadable"));
         };
-        // Reports only need checkpoint/state pairs. The full receipt reader
-        // must preserve opaque fields for settlement, including Python numbers.
         let record = match Self::parse_input(text) {
             ParseOutcome::Value(record) => record,
             ParseOutcome::Invalid => return Some(Self::problem("unreadable")),
@@ -77,13 +80,15 @@ impl PendingPublicationStatus {
         let Some((digest, items)) = Self::report_fields(&record, run) else {
             return Some(malformed());
         };
-        let Ok(bound) = PendingPublicationReceipt::read(evidence, MAX_EVIDENCE)? else {
+        let Ok(bound) = read(&evidence, MAX_EVIDENCE)? else {
             return Some(malformed());
         };
         if digest != format!("{:x}", Sha256::digest(bound)) {
             return Some(malformed());
         }
-        Some(json!({"record": {"items": items}, "problem": ""}))
+        let mut report = json!({"record": {"items": null}, "problem": ""});
+        report["record"]["items"] = Value::Array(items);
+        Some(report)
     }
 
     fn report_fields<'a>(record: &'a PythonValue, run: &str) -> Option<(&'a str, Vec<Value>)> {
@@ -166,5 +171,65 @@ impl PendingPublicationStatus {
             ),
             owed.join(", "),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_projects_only_items_from_one_bounded_read_of_each_file() {
+        let evidence = Path::new("/fixture/run/preflight.json");
+        let path = evidence.with_file_name("pending-publication.json");
+        let raw = b"{\r\n}\r\n";
+        let item = json!({"checkpoint":"publication.commit","state":"pending"});
+        let mut detailed = item.clone();
+        detailed["opaque"] = json!("unused");
+        let record = json!({
+            "schema_version": 2, "run_id": "run", "base_head": "base",
+            "evidence_sha256": format!("{:x}", Sha256::digest(raw)),
+            "items": [detailed, item], "opaque": "number"
+        });
+        for opaque in ["42", "[1.5,NaN,Infinity]", &"9".repeat(640)] {
+            let text = record.to_string().replace("\"number\"", opaque);
+            let mut calls = Vec::new();
+            let report = PendingPublicationStatus::report_receipt(evidence, |file, limit| {
+                calls.push((file.to_owned(), limit));
+                Some(Ok(if file == path.as_path() {
+                    text.as_bytes().to_vec()
+                } else {
+                    raw.to_vec()
+                }))
+            });
+            assert_eq!(
+                calls,
+                [
+                    (path.clone(), 256 * 1024),
+                    (evidence.to_path_buf(), 4 * 1024 * 1024)
+                ]
+            );
+            assert_eq!(
+                report,
+                Some(json!({"record": {"items": [item, item]}, "problem": ""}))
+            );
+        }
+    }
+
+    #[test]
+    fn status_declines_unsupported_paths_before_reading_any_file() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        for path in [
+            Path::new("preflight.json"),
+            Path::new("/dev/run/preflight.json"),
+            Path::new("/proc/run/preflight.json"),
+            Path::new("/fixture/../run/preflight.json"),
+            Path::new(OsStr::from_bytes(b"/fixture/\xff/run/preflight.json")),
+        ] {
+            assert!(PendingPublicationStatus::report_receipt(path, |_, _| {
+                panic!("unexpected status read")
+            })
+            .is_none());
+        }
     }
 }

@@ -3899,6 +3899,35 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertEqual(["receipt (foreign or malformed)"], compare(False))
         self.assertEqual(list(dict.fromkeys(names)), compare(True))
 
+    def test_pending_publication_status_keeps_numeric_and_read_boundaries(self):
+        run = self.base / "status-numbers"
+        run.mkdir()
+        evidence = run / "preflight.json"
+        receipt = run / "pending-publication.json"
+        request = {"evidence": str(evidence), "declared": []}
+        raw = b"{\r\n}\r\n"
+        evidence.write_bytes(raw)
+        record = {"schema_version": 2, "run_id": run.name, "base_head": "base",
+                  "evidence_sha256": hashlib.sha256(raw).hexdigest(),
+                  "items": [{"checkpoint": "publication.commit", "state": "pending", "opaque": 1.5}]}
+        content = json.dumps({**record, "opaque": 10**639}).encode()
+        receipt.write_bytes(content)
+        self.assertEqual(["publication.commit"], self.check("pending-publication-status", request)["owed"])
+        evidence.write_bytes(raw.replace(b"\r\n", b"\n"))
+        self.assertEqual(["receipt (foreign or malformed)"],
+                         self.check("pending-publication-status", request)["owed"])
+        evidence.write_bytes(raw)
+        for value in (content.replace(b"1" + 639 * b"0", b"1" + 640 * b"0"),
+                      json.dumps({**record, "opaque": "\ud800"}).encode(),
+                      content.ljust(256 * 1024 + 1)):
+            receipt.write_bytes(value)
+            result = self.raw("pending-publication-status", request)
+            self.assertEqual((125, b"", b""), (result.returncode, result.stdout, result.stderr))
+        receipt.write_bytes(content)
+        evidence.write_bytes(raw.ljust(4 * 1024 * 1024 + 1))
+        self.assertEqual(125, self.raw("pending-publication-status", request).returncode)
+        self.assertEqual(content, receipt.read_bytes())
+
     def test_pending_publication_status_probe_uses_relative_evidence_with_lexical_binding(self):
         run = self.project / "relative run"
         run.mkdir()
