@@ -37,8 +37,47 @@ def _native_cli(argv: list[str]) -> int | None:
     return done.returncode
 
 
+def _goal_report_matches(report: object, work_type: str) -> bool:
+    """Only the aggregate schema may cross from a local rollout into stdout."""
+    if (not isinstance(report, dict) or report.keys() != {"schemaVersion", "workType", "goal", "coverage"}
+            or type(report["schemaVersion"]) is not int or report["schemaVersion"] != 1
+            or report["workType"] != work_type):
+        return False
+    goal, coverage = report["goal"], report["coverage"]
+    counters = {"turns", "zeroUsageRecordTurns", "usageRecords", "freshInput", "cachedInput",
+                "cacheWriteInput", "output"}
+    percentiles = {"freshInputPlusOutputP90", "usageRecordsP90"}
+    medians = {"freshInputPlusOutputMedian", "usageRecordsMedian"}
+    if (not isinstance(goal, dict)
+            or goal.keys() != counters | percentiles | medians | {"topDecileTokenShare"}
+            or not isinstance(coverage, dict)
+            or coverage.keys() != {"invalidLines", "duplicateRecords", "orphanUsageRecords",
+                                   "unkeyedUsageRecords", "usageWithoutTotals", "supersededTurns", "openTurns",
+                                   "manualTurns", "manualUsageRecords", "unknownTurns", "unknownUsageRecords"}):
+        return False
+    for count in (*coverage.values(), *(goal[key] for key in counters)):
+        if type(count) is not int or not 0 <= count < 2**64:
+            return False
+    for key in percentiles | medians:
+        value = goal[key]
+        if not goal["turns"]:
+            if value is not None:
+                return False
+            continue
+        expected = float if key in medians and goal["turns"] % 2 == 0 else int
+        if type(value) is not expected or not 0 <= value < 2**64:
+            return False
+    share = goal["topDecileTokenShare"]
+    if goal["freshInput"] or goal["output"]:
+        return type(share) is float and 0 <= share <= 1
+    return share is None
+
+
 def _native_goal_report(rollout: Path, work_type: str) -> dict | None:
-    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
+    # The status launcher already attempted the same rollout reader. Do not
+    # replay a possibly long prefix just to reach the same unsupported record.
+    if (os.environ.get("MORU_STATUS_NATIVE_DECLINED") == "1"
+            or os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}):
         return None
     launcher = Path.home() / ".moru/bin/moru-hook"
     binary = launcher.with_name("moru-hook-native")
@@ -51,11 +90,11 @@ def _native_goal_report(rollout: Path, work_type: str) -> dict | None:
             [binary, launcher, "--goal-rollout-usage-probe", rollout, work_type],
             env=env, capture_output=True, timeout=10,
         )
-        if result.returncode == 0 and not result.stderr:
+        if result.returncode == 0 and not result.stderr and len(result.stdout) <= 4096:
             report = json.loads(result.stdout)
-            if isinstance(report, dict) and report.get("schemaVersion") == 1:
+            if _goal_report_matches(report, work_type):
                 return report
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         pass
     return None
 

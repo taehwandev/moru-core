@@ -90,6 +90,51 @@ class DirectNativeDiscoveryStatusTest(unittest.TestCase):
         self.assertIn(fallback_field, json.loads(forced_python.stdout))
         self.assertFalse(self.calls.exists())
 
+    def test_declined_goal_rollout_is_not_sent_back_to_the_same_reader(self):
+        rollout = self.root / "private.jsonl"
+        rollout.write_text('{"type":"event_msg","payload":{"type":"task_started","turn_id":"private"}}\n')
+        args = ["--goal-usage", str(rollout), "--work-type", "review"]
+        expected = self.call("agent-os-status", args, backend="python")
+        self.assertEqual(0, expected.returncode)
+        self.assertEqual(1, json.loads(expected.stdout)["coverage"]["unknownTurns"])
+        self.stub(125)
+        self.env["MORU_STATUS_NATIVE_DECLINED"] = "1"
+        actual = self.call("agent-os-status", args)
+        self.assertFalse(self.calls.exists())
+        self.assertEqual((0, expected.stdout, ""), (actual.returncode, actual.stdout, actual.stderr))
+        self.env["MORU_STATUS_NATIVE_DECLINED"] = "0"
+        direct = self.call("agent-os-status", args)
+        self.assertEqual((0, expected.stdout, ""), (direct.returncode, direct.stdout, direct.stderr))
+        self.assertEqual(["--goal-rollout-usage-probe", str(rollout), "review"],
+                         self.calls.read_text().splitlines()[1:])
+
+    def test_goal_probe_accepts_only_aggregate_numbers_for_the_requested_cohort(self):
+        from test_agent_goal_usage import goal_usage, start, usage
+
+        rollout = self.root / "rollout.jsonl"
+        args = ["--goal-usage", str(rollout), "--work-type", "fix"]
+        rows = [start(1, "private", "goal"), usage(2, 10), start(3, "other", "goal")]
+        for length in (0, 2, 3):
+            with self.subTest(length=length):
+                report = goal_usage(rows[:length], work_type="fix")
+                self.stub(0, json.dumps(report))
+                result = self.call("agent-os-status", args)
+                self.assertEqual((0, json.dumps(report, sort_keys=True) + "\n", ""),
+                                 (result.returncode, result.stdout, result.stderr))
+        rollout.write_text("bad record\n")
+        fallback = self.call("agent-os-status", args, backend="python")
+        self.assertEqual(0, fallback.returncode)
+        for change in ({"schemaVersion": True}, {"workType": "feature"}, {"prompt": "private"},
+                       {"coverage": {**report["coverage"], "text": "private"}},
+                       {"coverage": {**report["coverage"], "openTurns": True}},
+                       {"goal": {}}, {"goal": {**report["goal"], "output": "private"}},
+                       {"goal": {**report["goal"], "usageRecordsMedian": float("nan")}},
+                       {"goal": {**report["goal"], "topDecileTokenShare": 1.5}}):
+            with self.subTest(change=change):
+                self.stub(0, json.dumps({**report, **change}))
+                result = self.call("agent-os-status", args)
+                self.assertEqual((0, fallback.stdout, ""), (result.returncode, result.stdout, result.stderr))
+
     def test_plain_and_validated_prepared_status(self):
         for args, field in [([], "active_runs"), (["--validate"], "snapshot")]:
             with self.subTest(args=args):
