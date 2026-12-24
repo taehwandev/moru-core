@@ -108,7 +108,15 @@ fn archive_matches(input: &Value) -> Option<Value> {
     let valid = |oid: &str| {
         oid.len() == width && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     };
-    let mut blobs = HashSet::new();
+    // Bound membership storage by the request, even for a large checkout.
+    let mut missing = HashSet::with_capacity(oids.len());
+    for requested in oids {
+        let oid = requested.as_str()?;
+        if !valid(oid) {
+            return None;
+        }
+        missing.insert(oid);
+    }
     for row in tree.split_terminator('\0') {
         let (metadata, path) = row.split_once('\t')?;
         let mut fields = metadata.split(' ');
@@ -123,15 +131,14 @@ fn archive_matches(input: &Value) -> Option<Value> {
         {
             return None;
         }
-        blobs.insert(oid);
+        // A malformed tail must still decline after every requested ID was found.
+        if !missing.is_empty() {
+            missing.remove(oid);
+        }
     }
     let mut matches = Vec::with_capacity(oids.len());
     for oid in oids {
-        let oid = oid.as_str()?;
-        if !valid(oid) {
-            return None;
-        }
-        matches.push(blobs.contains(oid));
+        matches.push(!missing.contains(oid.as_str()?));
     }
     Some(json!({"oids": oids, "matches": matches}))
 }
@@ -197,6 +204,46 @@ mod tests {
     }
 
     #[test]
+    fn preview_validates_all_tree_rows_even_after_matching_the_full_batch() {
+        use std::fmt::Write;
+        for width in [40, 64] {
+            let mut tree = String::new();
+            for index in 0..4096 {
+                write!(tree, "100644 blob {index:0width$x}\tfile-{index}\0").unwrap();
+            }
+            let oids: Vec<_> = (0..128).map(|i| format!("{i:0width$x}")).collect();
+            let mut request = json!({"archive_tree": tree, "oids": oids});
+            let reply = inspect(&request).unwrap();
+            assert_eq!(reply["oids"], request["oids"]);
+            assert_eq!(reply["matches"], json!(vec![true; 128]));
+            let other = "d".repeat(if width == 40 { 64 } else { 40 });
+            for tail in [
+                format!("100644 blob {other}\twrong-width\0"),
+                format!("100644 blob {}\t\0", oids[0]),
+                format!("040000 tree {}\tunexpected\0", oids[1]),
+                "broken\0".to_string(),
+            ] {
+                request["archive_tree"] = json!(format!("{tree}{tail}"));
+                assert!(inspect(&request).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn preview_keeps_absent_duplicates_and_recognizes_late_links_and_commits() {
+        let absent = "f".repeat(40);
+        let link = "c".repeat(40);
+        let commit = "b".repeat(40);
+        let mut request = json!({"archive_tree": "", "oids": [absent, link, absent, commit, link]});
+        assert_eq!(inspect(&request).unwrap()["matches"], json!(vec![false; 5]));
+        let first = format!("120000 blob {link}\tlink\0");
+        request["archive_tree"] = json!(format!("{first}160000 commit {commit}\tsubmodule\0"));
+        let reply = inspect(&request).unwrap();
+        assert_eq!(reply["oids"], request["oids"]);
+        assert_eq!(reply["matches"], json!([false, true, false, true, true]));
+    }
+
+    #[test]
     fn preview_declines_malformed_tree_and_mixed_object_formats() {
         let oid = "a".repeat(40);
         let mut request = json!({"archive_tree": "missing terminator", "oids": vec![&oid; 4]});
@@ -204,8 +251,10 @@ mod tests {
         request["archive_tree"] = json!(format!("100644 blob {oid}\tfile\0"));
         request["oids"][1] = json!("b".repeat(64));
         assert!(inspect(&request).is_none());
-        request["oids"] = json!(vec![&oid; 129]);
-        assert!(inspect(&request).is_none());
+        for count in [3, 129] {
+            request["oids"] = json!(vec![&oid; count]);
+            assert!(inspect(&request).is_none());
+        }
     }
 
     #[test]

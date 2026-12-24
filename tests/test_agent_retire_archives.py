@@ -103,6 +103,29 @@ class CarrierTests(Repo):
         self.assertIsNone(retirement_evidence(self.root, tip, BASE, TASK))
 
 
+class ArchivePreviewMembershipTests(unittest.TestCase):
+    def test_preview_keeps_batch_order_and_duplicates_on_native_and_fallback_paths(self):
+        root = Path("/fixture")
+        files = [root / f"file-{index}" for index in range(128)]
+        for width in (40, 64):
+            early, late, absent = (char * width for char in "abc")
+            tree = (f"100644 blob {early}\tfirst\0"
+                    + "".join(f"100755 blob {i:0{width}x}\tfile-{i}\0" for i in range(4096))
+                    + f"120000 blob {late}\tlast\nname\0")
+            for last in (late, absent):
+                oids = [late, early, early, last] * 32
+                hits = [True, True, True, last == late] * 32
+                for reply in (None, {"oids": oids, "matches": hits}):
+                    with self.subTest(width=width, found=last == late, native=reply is not None), \
+                            patch.object(archives.NativeProbe, "request", return_value=reply) as probe, \
+                            patch.object(archives, "_read_git", side_effect=[tree, "\n".join(oids)]) as read:
+                        proof = archives._content_proof(root, files, BASE, dry_run=True)
+                        self.assertEqual(f"every file is on {BASE}" if last == late else "", proof)
+                        self.assertEqual([c.args[1] for c in read.call_args_list], ["ls-tree", "hash-object"])
+                        probe.assert_called_once_with("--completion-probe", "checkout-retirement",
+                                                      {"archive_tree": tree, "oids": oids})
+
+
 class ArchiveTests(Repo):
     def archive(self, name, files):
         path = self.root / ".moru" / "cleanup-archives" / name
