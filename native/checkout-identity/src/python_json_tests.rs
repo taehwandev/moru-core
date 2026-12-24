@@ -1,4 +1,30 @@
 use super::*;
+
+#[test]
+fn wire_projection_moves_nested_strings_and_preserves_order_and_number_types() {
+    let source = PythonJson::parse(
+        r#"{"b":0,"a":[null,false,-9223372036854775808,18446744073709551615,-0.0],"b":{"body":"기록"}}"#,
+    )
+    .unwrap();
+    let body = source["b"]["body"].as_str().unwrap().as_ptr();
+    let result = PythonJson::into_wire(source).unwrap();
+    assert_eq!(result["b"]["body"].as_str().unwrap().as_ptr(), body);
+    assert_eq!(
+        result.to_string(),
+        r#"{"b":{"body":"기록"},"a":[null,false,-9223372036854775808,18446744073709551615,-0.0]}"#
+    );
+    for number in [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+    ] {
+        let nested = format!(r#"{{"rows":[true,{{"v":{number}}}]}}"#);
+        assert!(PythonJson::into_wire(PythonJson::parse(&nested).unwrap()).is_none());
+    }
+}
+
 #[test]
 fn nested_str_and_repr_share_one_python_contract() {
     let value = PythonJson::parse(

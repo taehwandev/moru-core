@@ -22,6 +22,35 @@ pub(crate) use value::ManifestValue as Value;
 
 pub(crate) struct PythonJson;
 impl PythonJson {
+    /// Consume the ordered tree once. Decline values that the probe protocol
+    /// cannot represent without rounding or coercing to null.
+    pub(crate) fn into_wire(value: Value) -> Option<serde_json::Value> {
+        use serde_json::Value as Wire;
+        Some(match value {
+            Value::Null => Wire::Null,
+            Value::Bool(flag) => Wire::Bool(flag),
+            Value::String(text) => Wire::String(text),
+            Value::Number(Number::Integer(digits)) => digits
+                .parse::<i64>()
+                .map(Wire::from)
+                .or_else(|_| digits.parse::<u64>().map(Wire::from))
+                .ok()?,
+            Value::Number(Number::Float(n)) => Wire::Number(serde_json::Number::from_f64(n)?),
+            Value::Array(items) => Wire::Array(
+                items
+                    .into_iter()
+                    .map(Self::into_wire)
+                    .collect::<Option<_>>()?,
+            ),
+            Value::Object(object) => Wire::Object(
+                object
+                    .into_entries()
+                    .map(|(key, value)| Some((key, Self::into_wire(value)?)))
+                    .collect::<Option<_>>()?,
+            ),
+        })
+    }
+
     pub(crate) fn render(value: &Value, pretty: bool, ascii: bool) -> Option<String> {
         let mut text = String::new();
         Self::write_json(value, 0, pretty, ascii, &mut text)?;

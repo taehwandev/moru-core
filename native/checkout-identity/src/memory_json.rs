@@ -1,7 +1,7 @@
 //! owner: MemoryJson; allowed imports: shared PythonJson, serde_json, SHA256, std::io::Write;
 //! forbidden imports: filesystem/process/store authority; callers/tests: memory readers and projections;
 //! verification: original byte decoder, metadata types, digest and projection byte limits.
-use crate::python_json::{Number, ParseOutcome, PythonJson, Value as Source};
+use crate::python_json::{ParseOutcome, PythonJson};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -111,34 +111,10 @@ impl MemoryJson {
         match PythonJson::parse_outcome(text) {
             ParseOutcome::Invalid => Some(None),
             ParseOutcome::Unsupported => None,
-            ParseOutcome::Value(value) => Self::convert(value).map(Some),
+            ParseOutcome::Value(value) => PythonJson::into_wire(value).map(Some),
         }
     }
-    fn convert(value: Source) -> Option<Value> {
-        Some(match value {
-            Source::Null => Value::Null,
-            Source::Bool(v) => Value::Bool(v),
-            Source::String(v) => Value::String(v),
-            Source::Number(Number::Integer(v)) => {
-                if let Ok(number) = v.parse::<i64>() {
-                    Value::from(number)
-                } else {
-                    Value::from(v.parse::<u64>().ok()?)
-                }
-            }
-            Source::Number(Number::Float(v)) => Value::Number(serde_json::Number::from_f64(v)?),
-            Source::Array(v) => {
-                Value::Array(v.into_iter().map(Self::convert).collect::<Option<_>>()?)
-            }
-            Source::Object(v) => {
-                let mut result = serde_json::Map::new();
-                for (key, value) in v.iter() {
-                    result.insert(key.clone(), Self::convert(value.clone())?);
-                }
-                Value::Object(result)
-            }
-        })
-    }
+
     pub(crate) fn digest(record: &Value) -> Option<String> {
         let mut fields = serde_json::Map::new();
         for key in ["body", "source", "scope", "review_on"] {

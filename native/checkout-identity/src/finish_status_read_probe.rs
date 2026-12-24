@@ -3,10 +3,7 @@
 //! callers/tests: agent_finish_status.FinishStatusReader.read, test_agent_finish_status;
 //! verification: shared finish projection, lossless response or fallback.
 
-use crate::{
-    finish_status::FinishStatusReader,
-    python_json::{Number, Value as PyValue},
-};
+use crate::{finish_status::FinishStatusReader, python_json::PythonJson};
 use serde_json::Value;
 use std::path::Path;
 
@@ -21,32 +18,7 @@ impl FinishStatusReadProbe {
             Some(Value::String(s)) => Some(s.as_str()),
             _ => return None,
         };
-        Self::to_wire(&FinishStatusReader::projection(project, run_id)?)
-    }
-
-    /// Convert without rendering and reparsing. The probe protocol cannot
-    /// represent unbounded Python integers or nonfinite floating-point values.
-    fn to_wire(value: &PyValue) -> Option<serde_json::Value> {
-        use serde_json::Value as Wire;
-        Some(match value {
-            PyValue::Null => Wire::Null,
-            PyValue::Bool(flag) => Wire::Bool(*flag),
-            PyValue::String(text) => Wire::String(text.clone()),
-            PyValue::Number(Number::Integer(digits)) => digits
-                .parse::<i64>()
-                .map(Wire::from)
-                .or_else(|_| digits.parse::<u64>().map(Wire::from))
-                .ok()?,
-            PyValue::Number(Number::Float(n)) => Wire::Number(serde_json::Number::from_f64(*n)?),
-            PyValue::Array(items) => {
-                Wire::Array(items.iter().map(Self::to_wire).collect::<Option<_>>()?)
-            }
-            PyValue::Object(obj) => Wire::Object(
-                obj.iter()
-                    .map(|(key, value)| Some((key.clone(), Self::to_wire(value)?)))
-                    .collect::<Option<_>>()?,
-            ),
-        })
+        PythonJson::into_wire(FinishStatusReader::projection(project, run_id)?)
     }
 }
 

@@ -53,4 +53,8 @@ impl ManifestObject {
     pub fn iter(&self) -> impl Iterator<Item = (&String, &ManifestValue)> {
         self.entries.iter().map(|(k, v)| (k, v))
     }
+
+    pub(crate) fn into_entries(self) -> impl Iterator<Item = (String, ManifestValue)> {
+        self.entries.into_iter()
+    }
 }
