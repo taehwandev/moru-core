@@ -39,6 +39,53 @@ fn startup_columns_keep_live_zero_and_discard_only_inactive_placeholders() {
 }
 
 #[test]
+fn repeated_startup_rows_keep_one_borrowed_profile_and_every_link() {
+    // 29,999 zero IDs, then ID 1 replacing zero. A repeated target still
+    // contributes once per live row to unfinished work.
+    let ids = "A".repeat(29_999 * 12) + "AQAAAAAAAAABAAAAAAAAAAA";
+    let packet = json!({"unicode":MemoryTerms::version(),"statuses":["active"],
+        "today":"2026-11-13","texts":"WyJTYW1lISIsImRvY3MiXQ",
+        "records":{"profiles":[
+            {"status":"active","scope":"task","body":0,"source":1,"review":"2026-11-13"}],
+            "records":[[0]],"id_bytes":{"runs":[30_000],"ids":ids}}});
+    let column = &packet["records"];
+    {
+        let (rows, profiles) =
+            MemoryUpkeep::startup_records(column, &HashSet::from(["active"])).unwrap();
+        assert!(std::ptr::eq(&profiles[0], &column["profiles"][0]));
+        assert_eq!(rows.len(), 30_000);
+        assert!(rows.iter().all(|row| row.as_array().unwrap().len() == 3));
+    }
+    assert_eq!(
+        MemoryUpkeep::evaluate("upkeep-startup-text", &packet),
+        Some(json!({"counts":{
+            "expired":30_000,"exact_duplicates":1,"shared_source":1,"unfinished":29_999
+        }}))
+    );
+}
+
+#[test]
+fn startup_profiles_reject_forward_slots_and_hidden_inactive_identifiers() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"statuses":["active"],
+        "today":"2026-11-13","texts":"WyJTYW1lISIsImRvY3MiXQ",
+        "records":{"profiles":[
+            {"status":"active","scope":"task","body":0,"source":1,"review":"2026-11-13"},
+            {"status":"retired"}],
+            "records":[[0],[1]],"id_bytes":"AAAAAAAAAAAAAAAAAAAAAAAA"}});
+    let run = |p: &Value| MemoryUpkeep::evaluate("upkeep-startup-text", p);
+    assert_eq!(run(&packet).unwrap()["counts"]["expired"], 1);
+    for invalid in [json!([[1], [0]]), json!([[0], [0]]), json!([[0], [1, 0]])] {
+        packet["records"]["records"] = invalid;
+        assert!(run(&packet).is_none());
+    }
+    packet["records"]["records"] = json!([[0], [1]]);
+    for inactive in ["AAAAAAAAAAAB", "AQAAAAAAAAAAAAAAAAAAAAA"] {
+        packet["records"]["id_bytes"] = json!(format!("AAAAAAAAAAAA{inactive}"));
+        assert!(run(&packet).is_none());
+    }
+}
+
+#[test]
 fn live_columns_consume_exactly_the_selected_ids_in_original_order() {
     let run = |p: &Value| MemoryUpkeep::evaluate("upkeep-live", p);
     let columns = json!({"profiles":["active","retired","pending","approved","ACTIVE"],

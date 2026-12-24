@@ -85,16 +85,11 @@ impl MemoryUpkeep {
         {
             return None;
         }
-        let expanded;
-        let records = if texts.is_some() && records.is_object() {
-            expanded = Self::startup_records(records, object.get("statuses")?)?;
-            &expanded
-        } else {
-            records.as_array()?
-        };
         match operation {
-            "upkeep-live" if object.len() == 3 => Self::live(records, object.get("statuses")?),
-            "upkeep-replacements" if object.len() == 2 => Self::replacements(records),
+            "upkeep-live" if object.len() == 3 => {
+                Self::live(records.as_array()?, object.get("statuses")?)
+            }
+            "upkeep-replacements" if object.len() == 2 => Self::replacements(records.as_array()?),
             "upkeep-startup-text"
                 if object.len() == 4 + usize::from(render) + usize::from(texts.is_some()) =>
             {
@@ -261,17 +256,15 @@ impl MemoryUpkeep {
         Some(Value::Array(findings))
     }
 
-    fn startup_records(column: &Value, statuses: &Value) -> Option<Vec<Value>> {
+    fn startup_records<'a>(
+        column: &'a Value,
+        allowed: &HashSet<&str>,
+    ) -> Option<(Vec<Value>, &'a [Value])> {
         let profiles = column.get("profiles")?.as_array()?;
         if column.as_object()?.len() != 3 || profiles.is_empty() {
             return None;
         }
-        let allowed = statuses
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<HashSet<_>>>()?;
-        // Check every shared field before expanding a profile many times.
+        // Validate each shared profile once. Only ID, slot and link vary per row.
         for profile in profiles {
             let status = profile.get("status")?.as_str()?;
             if status.chars().count() > 41 {
@@ -292,30 +285,11 @@ impl MemoryUpkeep {
         }
         let mut rows = column.get("records")?.as_array()?.clone();
         MemoryRecall::restore_ranked_identifiers(column.get("id_bytes")?, &mut rows, 1)?;
-        let mut used = 0;
-        for item in &mut rows {
-            let [id, slot, link] = item.as_array()?.as_slice() else {
-                return None;
-            };
-            let slot = usize::try_from(slot.as_u64()?).ok()?;
-            if slot > used {
-                return None;
-            }
-            used = used.max(slot + 1);
-            let mut row = profiles.get(slot)?.clone();
-            if row.get("body").is_some() {
-                row["id"] = id.clone();
-                row["replaces"] = link.clone();
-            } else if id.as_str()? != "0000000000000000" || !link.is_null() {
-                return None;
-            }
-            *item = row;
-        }
-        (used == profiles.len()).then_some(rows)
+        Some((rows, profiles))
     }
 
     fn startup(
-        records: &[Value],
+        records: &Value,
         today: &Value,
         iso: bool,
         normalize: bool,
@@ -333,6 +307,14 @@ impl MemoryUpkeep {
                     .collect::<Option<HashSet<_>>>()?,
             ),
             None => None,
+        };
+        let restored;
+        let (records, profiles) = if encoded.is_some() && records.is_object() {
+            let (rows, profiles) = Self::startup_records(records, statuses.as_ref()?)?;
+            restored = rows;
+            (restored.as_slice(), Some(profiles))
+        } else {
+            (records.as_array()?.as_slice(), None)
         };
         let table = match encoded {
             Some(value) => {
@@ -355,28 +337,32 @@ impl MemoryUpkeep {
         let mut replaced = HashSet::new();
         let mut ids = Vec::with_capacity(records.len());
         let mut expired = 0;
+        let mut used_profiles = 0;
         for item in records {
-            let row = item.as_object()?;
-            if let Some(statuses) = &statuses {
-                let status = row.get("status")?.as_str()?;
-                let live = statuses.contains(status);
-                if !live && row.len() == 1 {
-                    continue;
-                }
-                if row.len() != 7
-                    || ["id", "body", "scope", "source", "review", "replaces"]
-                        .iter()
-                        .any(|key| !row.contains_key(*key))
-                {
+            let (row, id, link) = if let Some(profiles) = profiles {
+                let [id, slot, link] = item.as_array()?.as_slice() else {
+                    return None;
+                };
+                let slot = usize::try_from(slot.as_u64()?).ok()?;
+                if slot > used_profiles {
                     return None;
                 }
-                if !live {
+                used_profiles = used_profiles.max(slot + 1);
+                let profile = profiles.get(slot)?;
+                if profile.get("body").is_none() {
+                    if id.as_str()? != "0000000000000000" || !link.is_null() {
+                        return None;
+                    }
                     continue;
                 }
-            } else if row.len() != 6 {
-                return None;
-            }
-            ids.push(row.get("id")?.as_str()?);
+                (profile, id, link)
+            } else {
+                if !Self::startup_live(item, statuses.as_ref())? {
+                    continue;
+                }
+                (item, item.get("id")?, item.get("replaces")?)
+            };
+            ids.push(id.as_str()?);
             let body = Self::text_key(row.get("body")?, normalize, table.as_deref(), &mut used)?;
             let scope = row.get("scope")?.as_str()?;
             if !body.is_empty() {
@@ -393,13 +379,15 @@ impl MemoryUpkeep {
                     &mut used,
                 )?)
                 .or_default() += 1;
-            if let Some(target) = Self::link(row.get("replaces")?)? {
+            if let Some(target) = Self::link(link)? {
                 replaced.insert(target);
             }
             let review = Self::date_key(row.get("review")?, iso)?;
             expired += usize::from(review <= today);
         }
-        if table.as_ref().is_some_and(|texts| used != texts.len()) {
+        if profiles.is_some_and(|p| used_profiles != p.len())
+            || table.as_ref().is_some_and(|texts| used != texts.len())
+        {
             return None;
         }
         let exact_duplicates: usize = bodies.values().map(BodyScopes::count).sum();
@@ -419,6 +407,22 @@ impl MemoryUpkeep {
             );
         }
         Some(result)
+    }
+
+    fn startup_live(item: &Value, statuses: Option<&HashSet<&str>>) -> Option<bool> {
+        let row = item.as_object()?;
+        let Some(statuses) = statuses else {
+            return (row.len() == 6).then_some(true);
+        };
+        let live = statuses.contains(row.get("status")?.as_str()?);
+        if !live && row.len() == 1 {
+            return Some(false);
+        }
+        (row.len() == 7
+            && ["id", "body", "scope", "source", "review", "replaces"]
+                .iter()
+                .all(|key| row.contains_key(*key)))
+        .then_some(live)
     }
 
     fn text_key<'a>(
