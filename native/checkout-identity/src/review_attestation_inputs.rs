@@ -1,9 +1,10 @@
 //! owner: review attestation subject normalization, canonical SHA-256, and record input validation.
-//! allowed imports: serde_json, sha2, std::collections::{BTreeMap, BTreeSet}.
+//! allowed imports: PythonText, serde_json, sha2, std::collections::{BTreeMap, BTreeSet}.
 //! forbidden imports: filesystem, git/process execution, network, and ledger writes.
 //! callers/tests: review_attestation_policy.rs and scripts/agent_review_attestation.py.
 //! verification: exact subject normalization, canonical ASCII SHA-256 parity, and input checks.
 
+use crate::python_text::PythonText;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +28,14 @@ impl AttestationInputs {
     }
 
     pub(super) fn canonical_sha256(value: &Value) -> Option<String> {
-        let normalized = sorted_ascii_value(value)?;
-        let encoded = serde_json::to_string(&normalized).ok()?;
+        let normalized = sorted_value(value)?;
+        let raw = serde_json::to_string(&normalized).ok()?;
+        // Python ensure_ascii escapes DEL as well as non-ASCII characters.
+        let encoded = if raw.bytes().any(|b| b >= 0x7f) {
+            PythonText::escape_json_unicode(&raw)
+        } else {
+            raw
+        };
         Some(format!("{:x}", Sha256::digest(encoded.as_bytes())))
     }
 
@@ -71,7 +78,10 @@ impl AttestationInputs {
         if map.len() != 10 {
             return None;
         }
-        let scope = map.get("scope")?.as_str()?;
+        let scope = map
+            .get("scope")?
+            .as_str()?
+            .trim_matches(PythonText::whitespace);
         let paths_arr = map.get("paths")?.as_array()?;
         if paths_arr.len() > MAX_PATHS {
             return None;
@@ -97,11 +107,18 @@ impl AttestationInputs {
         if count < 0 {
             return Some(json!({"ok": false, "error": "review attestation changed path count cannot be negative"}));
         }
-        let run_id = map.get("run_id")?.as_str()?.trim();
+        let run_id = map
+            .get("run_id")?
+            .as_str()?
+            .trim_matches(PythonText::whitespace);
         if run_id.is_empty() {
             return Some(json!({"ok": false, "error": "review attestation requires a bound agent run id"}));
         }
-        let outcome = map.get("review_outcome")?.as_str()?.trim().to_ascii_lowercase();
+        let outcome = map
+            .get("review_outcome")?
+            .as_str()?
+            .trim_matches(PythonText::whitespace)
+            .to_ascii_lowercase();
         let reported_findings = map.get("reported_findings")?.as_bool()?;
         if outcome != "pass" && !(outcome == "findings" && reported_findings) {
             return Some(json!({"ok": false, "error": "review attestation requires review outcome pass"}));
@@ -139,27 +156,23 @@ fn is_git_sha(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn sorted_ascii_value(value: &Value) -> Option<Value> {
+fn sorted_value(value: &Value) -> Option<Value> {
     match value {
         Value::Null | Value::Bool(_) => Some(value.clone()),
         Value::Number(n) if n.is_i64() || n.is_u64() => Some(value.clone()),
         Value::Number(_) => None,
-        Value::String(s) if s.is_ascii() => Some(Value::String(s.clone())),
-        Value::String(_) => None,
+        Value::String(_) => Some(value.clone()),
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(sorted_ascii_value(item)?);
+                out.push(sorted_value(item)?);
             }
             Some(Value::Array(out))
         }
         Value::Object(map) => {
             let mut ordered = BTreeMap::new();
             for (k, v) in map {
-                if !k.is_ascii() {
-                    return None;
-                }
-                ordered.insert(k.clone(), sorted_ascii_value(v)?);
+                ordered.insert(k.clone(), sorted_value(v)?);
             }
             let mut out = Map::with_capacity(ordered.len());
             for (k, v) in ordered {

@@ -62,6 +62,22 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
             self.assertEqual([], att._record_shape_failures(record))
         probe.assert_called_once_with("--completion-probe", "review-attestation-shape", {"record": record})
 
+        # Older probes can accept a blank ID or scope and a raw DEL digest.
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value={"failures": []}
+        ) as old:
+            for field, label in (("agent_run_id", "run id"), ("review_scope", "review scope")):
+                for separator in "\x1c\x1d\x1e\x1f":
+                    with self.subTest(field=field, separator=repr(separator)):
+                        self.assertEqual([f"review hook attestation {label} is invalid"],
+                                         att._record_shape_failures({**record, field: separator}))
+            paths = ["a\x7fb.py"]
+            updated = {**record, "review_paths": paths, "review_paths_fingerprint": att._paths_fingerprint(paths)}
+            self.assertEqual([], att._record_shape_failures(updated))
+            self.assertEqual(["review hook attestation review paths fingerprint is invalid"],
+                             att._record_shape_failures({**updated, "review_paths_fingerprint": sha}))
+            old.assert_not_called()
+
         # Malformed reply cannot suppress real shape errors.
         bad = {**record, "review_paths_fingerprint": "b" * 64}
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
@@ -75,6 +91,28 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "review outcome pass"):
                 att._native_validate_record_inputs("working-tree", [], 0, {"agent_run_id": "r1"}, {"review_outcome": "fail"}, None)
+
+    def test_attestation_normalizes_control_whitespace_and_rechecks_legacy_inputs(self) -> None:
+        checks = {"review_outcome": "\x1cpass\x1f", "workflow_validate": {"returncode": 0},
+                  "diff_check": {"returncode": 0}, "vibeguard": {"returncode": 0}}
+        subject = {"kind": "working-tree"}
+        reply = {"ok": True, "run_id": "wrong", "subject": subject,
+                 "review_paths_fingerprint": "a" * 64, "review_subject_fingerprint": "b" * 64}
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value=reply
+        ) as probe:
+            preflight = {"agent_run_id": "\x1crun-1\x1d"}
+            result = att._prepare_record_inputs("working-tree", [], 0, preflight, checks, None)
+            self.assertEqual("run-1", result[0])
+            self.assertEqual("run-1", probe.call_args.args[2]["run_id"])
+            self.assertEqual("pass", probe.call_args.args[2]["review_outcome"])
+            for separator in "\x1c\x1d\x1e\x1f":
+                with self.assertRaisesRegex(ValueError, "bound agent run id"):
+                    att._prepare_record_inputs("working-tree", [], 0, {"agent_run_id": separator}, checks, None)
+            paths = ["a\x7fb.py"]
+            result = att._prepare_record_inputs("working-tree", paths, 1, preflight, checks, None)
+            self.assertEqual(att._paths_fingerprint(paths), result[3])
+            probe.assert_called_once()
 
     def test_findings_normalize_and_summary_native_and_fallback(self) -> None:
         raw = [{"id": "F-1", "file": "app.py", "claim": "bug"}]

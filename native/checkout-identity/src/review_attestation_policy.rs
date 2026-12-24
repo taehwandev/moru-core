@@ -1,5 +1,5 @@
 //! owner: review attestation v1/v2/v3 schema validation and input validation dispatcher.
-//! allowed imports: serde_json, std::collections::BTreeSet, review_attestation_inputs.
+//! allowed imports: PythonText, serde_json, std::collections::BTreeSet, review_attestation_inputs.
 //! forbidden imports: filesystem, git/process execution, network, and ledger writes.
 //! callers/tests: scripts/agent_review_attestation.py and tests/test_agent_review_attestation.py.
 //! verification: exact schema field/fingerprint/subject checks and inline unit tests.
@@ -7,6 +7,7 @@
 #[path = "review_attestation_inputs.rs"]
 mod inputs;
 
+use crate::python_text::PythonText;
 use inputs::AttestationInputs;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -111,7 +112,7 @@ fn check_subject_and_counts(record: &Map<String, Value>, version: u64, paths_len
     if !record
         .get("review_scope")
         .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
+        .is_some_and(|s| !s.trim_matches(PythonText::whitespace).is_empty())
     {
         return Some(Err("review hook attestation review scope is invalid"));
     }
@@ -187,7 +188,11 @@ fn shape_failures(payload: &Value) -> Option<Value> {
     if !matches!(version, 1..=3) || record.get("status").and_then(Value::as_str) != Some("SUCCESS") {
         return fail("review hook attestation schema version or status is invalid");
     }
-    if !record.get("agent_run_id").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+    if !record
+        .get("agent_run_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim_matches(PythonText::whitespace).is_empty())
+    {
         return fail("review hook attestation run id is invalid");
     }
     let Some(ev) = record.get("preflight_evidence").and_then(Value::as_object) else {
@@ -255,5 +260,32 @@ mod tests {
             "vibeguard_rc": 0, "review_subject": {"kind": "commit-range", "base_sha": sha_a, "head_sha": sha_b},
         });
         assert_eq!(evaluate("review-attestation-inputs", &inputs).unwrap()["ok"], json!(true));
+        for separator in '\u{1c}'..='\u{1f}' {
+            for field in ["agent_run_id", "review_scope"] {
+                let mut blank = record.clone();
+                blank[field] = json!(separator.to_string());
+                let result = shape_failures(&json!({"record": blank})).unwrap();
+                assert_eq!(result["failures"].as_array().unwrap().len(), 1);
+            }
+            let mut padded = inputs.clone();
+            padded["run_id"] = json!(format!("{separator}run-1{separator}"));
+            padded["review_outcome"] = json!(format!("{separator}PASS{separator}"));
+            let result = AttestationInputs::validate_record_inputs(&padded).unwrap();
+            assert_eq!(result["run_id"], "run-1");
+            padded["run_id"] = json!(separator.to_string());
+            let result = AttestationInputs::validate_record_inputs(&padded).unwrap();
+            assert_eq!(result["ok"], false);
+        }
+    }
+
+    #[test]
+    fn canonical_paths_escape_del_and_unicode_like_python() {
+        use sha2::{Digest, Sha256};
+        let paths = json!(["\u{7f}", "한🙂", "\\u007f"]);
+        let expected = br#"["\u007f","\ud55c\ud83d\ude42","\\u007f"]"#;
+        assert_eq!(
+            AttestationInputs::canonical_sha256(&paths).unwrap(),
+            format!("{:x}", Sha256::digest(expected))
+        );
     }
 }

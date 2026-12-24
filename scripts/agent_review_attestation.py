@@ -622,12 +622,16 @@ def _native_validate_record_inputs(
     vg_rc = vibeguard.get("returncode")
     if any(v is not None and type(v) is not int for v in (wf_rc, diff_rc, vg_rc)):
         return None
+    # Older probes use Rust whitespace and omit the JSON escape for DEL.
+    run_id = str(preflight.get("agent_run_id") or "").strip()
+    if not run_id or any("\x7f" in path for path in paths):
+        return None
     reply = NativeProbe.request("--completion-probe", "review-attestation-inputs", {
         "scope": scope,
         "paths": paths,
         "changed_path_count": changed_path_count,
-        "run_id": str(preflight.get("agent_run_id") or ""),
-        "review_outcome": str(checks.get("review_outcome") or ""),
+        "run_id": run_id,
+        "review_outcome": str(checks.get("review_outcome") or "").strip(),
         "reported_findings": checks.get("reported_findings") is True,
         "workflow_validate_rc": wf_rc,
         "diff_check_rc": diff_rc,
@@ -642,8 +646,7 @@ def _native_validate_record_inputs(
     if (
         set(reply) == expected
         and reply["ok"] is True
-        and isinstance(reply["run_id"], str)
-        and reply["run_id"]
+        and reply["run_id"] == run_id
         and isinstance(reply["subject"], dict)
         and is_sha256(reply["review_paths_fingerprint"])
         and is_sha256(reply["review_subject_fingerprint"])
@@ -660,6 +663,12 @@ def _native_validate_record_inputs(
 
 def _native_record_shape_failures(record: dict[str, Any]) -> list[str] | None:
     if not NativeProbe.available():
+        return None
+    if any(not isinstance(record.get(key), str) or not record[key].strip()
+           for key in ("agent_run_id", "review_scope")):
+        return None
+    paths = record.get("review_paths")
+    if isinstance(paths, list) and any(isinstance(path, str) and "\x7f" in path for path in paths):
         return None
     reply = NativeProbe.request("--completion-probe", "review-attestation-shape", {"record": record})
     if type(reply) is not dict or set(reply) != {"failures"}:
