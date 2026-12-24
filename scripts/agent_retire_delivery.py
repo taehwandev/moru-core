@@ -116,6 +116,20 @@ def _delete_remote(root, url, remote, ref, base, tip):
         raise ValueError("tracking branch remains")
 
 
+def _check_local_base(root, work, base, tip, expected):
+    """A dirty primary is a read-only anchor, never a source of discard authority."""
+    if (_git(root, "symbolic-ref", "HEAD").decode().strip() != base
+            or _git(root, "rev-parse", "--verify", base).decode().strip() != expected):
+        raise ValueError("integration branch moved during local retirement")
+    if _git(root, "merge-base", tip, expected).decode().strip() != tip:
+        raise ValueError("dirty integration checkout requires exact local ancestry")
+    if _git(root, "ls-files", "--unmerged", "-z"):
+        raise ValueError("unresolved integration checkout")
+    if work.is_relative_to(root) and _git(
+            root, "--literal-pathspecs", "ls-files", "-z", "--", str(work.relative_to(root))):
+        raise ValueError("primary checkout tracks files inside task checkout")
+
+
 def retire(root, work, branch, tip, delete_remote=False, local_only=False, integrate=False):
     if branch.startswith("release/") or (delete_remote and (local_only or integrate)):
         raise ValueError("protected branch or conflicting mode")
@@ -133,8 +147,12 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         raise ValueError("expected primary checkout and distinct task path")
     if Path.cwd().resolve().is_relative_to(work):
         raise ValueError("run outside the task checkout")
+    anchor = None
     if _git(root, "status", "--porcelain"):
-        raise ValueError("dirty integration checkout")
+        if not local_only or integrate or delete_remote:
+            raise ValueError("dirty integration checkout")
+        anchor = _git(root, "rev-parse", "--verify", base).decode().strip()
+        _check_local_base(root, work, base, tip, anchor)
     url = _git(root, "remote", "get-url", "--all", "origin").decode().strip()
     if not url or "\n" in url or url.startswith("-"):
         raise ValueError("ambiguous origin")
@@ -159,12 +177,16 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
             raise ValueError("remote branch moved")
     print(f"integrated\t{branch}\t{tip}\t{base}", flush=True)
     if state == "attached":
+        if anchor:
+            _check_local_base(root, work, base, tip, anchor)
         _archive(root, work)
         _clean(root, work, branch, tip)
     if delete_remote:
         _delete_remote(root, url, remote, ref, base, tip)
     if state == "attached":
         _clean(root, work, branch, tip)
+        if anchor:
+            _check_local_base(root, work, base, tip, anchor)
         from agent_checkout_retirement import record_removal_attempt
         record_removal_attempt(root, work, "verified delivery retirement", _git)
         _git(root, "worktree", "remove", str(work))
@@ -176,6 +198,8 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
             merged = integration_evidence(root, tip, _remote(root, url, ref, base)[base])
         if not merged:
             raise ValueError("retirement judgment changed")
+        if anchor:
+            _check_local_base(root, work, base, tip, anchor)
         _git(root, "update-ref", "-d", ref, tip)
     if inspect_checkout(root, work, branch, _git) != "absent":
         raise ValueError("local checkout or reference remains")

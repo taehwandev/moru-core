@@ -219,6 +219,81 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(self.git("branch", "--list", self.branch))
         self.assertTrue(self.git("ls-remote", "origin", self.branch))
 
+    def test_local_only_preserves_unrelated_staged_unstaged_and_untracked_files(self):
+        self.git("commit", "--allow-empty", "-qm", "later integration")
+        main = self.git("rev-parse", "HEAD")
+        tracked = self.repo / ".gitignore"
+        tracked.write_text(".moru/\nstaged/\n")
+        self.git("add", ".gitignore")
+        tracked.write_text(".moru/\nstaged/\nworking/\n")
+        (self.repo / "private").write_text("unchanged")
+        before = self.git("status", "--porcelain")
+        staged = self.git("write-tree")
+        self.cleanup(local_only=True)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+        self.assertEqual(main, self.git("rev-parse", "HEAD"))
+        self.assertEqual(staged, self.git("write-tree"))
+        self.assertEqual(before, self.git("status", "--porcelain"))
+        self.assertEqual(tracked.read_text(), ".moru/\nstaged/\nworking/\n")
+        self.assertEqual((self.repo / "private").read_text(), "unchanged")
+        self.assertIn(self.tip, self.git("ls-remote", "origin", self.branch))
+
+    def test_dirty_primary_never_permits_merging_remote_cleanup_or_unmerged_discard(self):
+        (self.repo / "private").write_text("keep")
+        for mode in ({}, {"integrate": True}, {"delete_remote": True}):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "dirty integration checkout"):
+                self.cleanup(**mode)
+        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "not integrated")
+        self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
+        with patch.object(delivery, "retirement_allowed", return_value=True), \
+                self.assertRaisesRegex(ValueError, "exact local ancestry"):
+            self.cleanup(local_only=True)
+        self.assertEqual(self.tip, self.git("rev-parse", self.branch))
+        self.assertTrue(self.work.exists())
+
+    def test_local_only_still_protects_dirty_and_locked_task_and_moving_main(self):
+        (self.repo / "private").touch()
+        (self.work / "keep").touch()
+        with self.assertRaises(ValueError):
+            self.cleanup(local_only=True)
+        (self.work / "keep").unlink()
+        self.git("worktree", "lock", str(self.work))
+        with self.assertRaises(ValueError):
+            self.cleanup(local_only=True)
+        self.git("worktree", "unlock", str(self.work))
+        with patch.object(delivery, "_archive", side_effect=lambda *_: self.git(
+                "commit", "--allow-empty", "-qm", "moved main")), \
+                self.assertRaisesRegex(ValueError, "integration branch moved"):
+            self.cleanup(local_only=True)
+        self.assertTrue(self.work.exists())
+        self.assertEqual(self.tip, self.git("rev-parse", self.branch))
+
+    def test_primary_index_must_never_own_files_inside_nested_task(self):
+        nested = self.repo / ".moru/worktrees/task"
+        nested.parent.mkdir(parents=True)
+        self.git("worktree", "move", str(self.work), str(nested))
+        self.work = nested
+        oid = self.git("rev-parse", "HEAD:.gitignore")
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{oid},.moru/worktrees/task/.gitignore")
+        with self.assertRaisesRegex(ValueError, "tracks files inside"):
+            self.cleanup(local_only=True)
+        self.assertTrue(self.work.exists())
+        self.git("update-index", "--force-remove", ".moru/worktrees/task/.gitignore")
+        (self.repo / "other").touch()
+        self.cleanup(local_only=True)
+        self.assertFalse(self.work.exists())
+        self.assertTrue((self.repo / "other").exists())
+
+    def test_conflict_in_primary_index_prevents_local_retirement(self):
+        oid = self.git("rev-parse", "HEAD:.gitignore")
+        subprocess.run(["git", "update-index", "--index-info"], cwd=self.repo, check=True,
+                       input=f"100644 {oid} 2\tconflict\n", text=True)
+        with self.assertRaisesRegex(ValueError, "unresolved integration checkout"):
+            self.cleanup(local_only=True)
+        self.assertTrue(self.work.exists())
+        self.assertIn("conflict", self.git("ls-files", "--unmerged"))
+
     def test_published_retirement_works_with_diverged_local_main(self):
         self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "published task")
         self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")

@@ -1,5 +1,6 @@
 import os
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,63 @@ from agent_aux_worktrees import reclaim, record_owner
 
 
 class AuxiliaryWorktreeTests(unittest.TestCase):
+    def test_archived_owner_requires_one_proven_sibling_and_settled_run(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(aux, '_marker') as marker:
+            root = Path(temp).resolve() / '.moru'
+            work = root / 'worktrees' / 'base'
+            work.mkdir(parents=True)
+            owner = work.parent / 'owner'
+            archive = root / 'cleanup-archives' / 'owner-abcdefgh'
+            archive.mkdir(parents=True)
+            marker.return_value = work / 'owner.json'
+            record_owner(work, owner, 'id')
+            provenance = archive / aux.PROVENANCE
+            registry = archive / 'run-registry.json'
+            done = {'run_id': 'id', 'state': 'completed'}
+            registry.write_text(json.dumps({'runs': [done]}))
+            proof = {'source': owner.name, 'tip': 'a' * 40}
+            provenance.write_text(json.dumps({**proof, 'source': 'other'}))
+            with self.assertRaises(ValueError):
+                aux._owner_finished(work)
+            provenance.write_text(json.dumps(proof))
+            self.assertTrue(aux._owner_finished(work))
+            for runs in [[done, done], [{**done, 'run_id': 'other'}], [{**done, 'state': 'running'}]]:
+                registry.write_text(json.dumps({'runs': runs}))
+                self.assertFalse(aux._owner_finished(work))
+            registry.write_text(json.dumps({'runs': [done]}))
+            record_owner(work, root / owner.name, 'id')
+            with self.assertRaises(ValueError):
+                aux._owner_finished(work)
+            record_owner(work, owner, 'id')
+            other = archive.with_name('owner-ijklmnop')
+            other.mkdir()
+            (other / aux.PROVENANCE).write_text(json.dumps(proof))
+            with self.assertRaises(ValueError):
+                aux._owner_finished(work)
+            (other / aux.PROVENANCE).write_text(json.dumps({**proof, 'source': 'other'}))
+            registry.symlink_to(registry.rename(archive / 'saved'))
+            with self.assertRaises(ValueError):
+                aux._owner_finished(work)
+            (owner / '.moru').mkdir(parents=True)
+            (owner / '.moru/run-registry.json').write_text(json.dumps({'runs': [{**done, 'state': 'running'}]}))
+            self.assertFalse(aux._owner_finished(work))
+
+    def test_only_never_reclaims_another_checkout_or_retires_archives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            base = repo / '.moru/worktrees/base'
+            base.mkdir(parents=True)
+            listing = ''.join(f'worktree {base.with_name(name)}\0detached\0\0' for name in ('base', 'base-2'))
+            with patch.object(aux, '_git', return_value=listing), patch.object(aux, '_reason', return_value=''):
+                self.assertEqual([str(base)], [r['path'] for r in reclaim(repo, only='base', dry_run=True)])
+                self.assertEqual([], reclaim(repo, only='missing'))
+            with patch.object(sys, 'argv', [aux.__file__, str(repo), '--only', 'missing']), \
+                    patch('agent_retire_archives.retire_archives') as retire, \
+                    patch('subprocess.check_output', return_value=listing), patch('builtins.print') as output:
+                runpy.run_path(aux.__file__, run_name='__main__')
+                output.assert_called_once_with('[]')
+                retire.assert_not_called()
+
     def test_preview_mtime_skips_python_tail_and_respects_cutoff(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp).resolve()

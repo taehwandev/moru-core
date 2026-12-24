@@ -7,10 +7,12 @@ Callers: HQ dispatcher; verification: test_agent_aux_worktrees.
 import argparse
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
 
+from agent_checkout_archive import PROVENANCE
 from agent_checkout_judgment import default_integration_ref, integration_evidence
 from agent_checkout_retirement import record_removal_attempt
 from agent_repository_checkouts import checkout_removal_hazard
@@ -35,15 +37,70 @@ def record_owner(work, project, run_id):
     _marker(work).write_text(json.dumps({'project': str(project), 'run_id': run_id}), encoding='utf-8')
 
 
+def _evidence(path):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('duplicate evidence key')
+        return obj
+
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError('unsafe evidence path')
+    data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError('invalid evidence')
+    return data
+
+
+def _archived_registry(work, project):
+    if project.parent != work.parent or project.name in {'', '.', '..'}:
+        raise ValueError('owner is not a direct sibling')
+    root = work.parent.parent / 'cleanup-archives'
+    if root.resolve(strict=True) != root:
+        raise ValueError('unsafe archive root')
+    matches = []
+    for item in root.iterdir():
+        if not item.name.startswith(project.name + '-'):
+            continue
+        source = _evidence(item / PROVENANCE)
+        if source.get('source') == project.name:
+            tip = source.get('tip')
+            if not isinstance(tip, str) or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', tip):
+                raise ValueError('invalid archive provenance')
+            matches.append(item / 'run-registry.json')
+    if len(matches) != 1:
+        raise ValueError('missing or ambiguous owner archive')
+    return matches[0]
+
+
 def _owner_finished(work):
     marker = _marker(work)
-    if not marker.exists():
+    try:
+        marker.lstat()
+    except FileNotFoundError:
         return None
-    owner = json.loads(marker.read_text())
-    registry = project_state_dir_target(Path(owner['project'])) / 'run-registry.json'
-    runs = json.loads(registry.read_text())['runs']
-    return any(run['run_id'] == owner['run_id'] and run['state'] in
-               {'completed', 'cancelled'} for run in runs)
+    owner = _evidence(marker)
+    path, run_id = owner['project'], owner['run_id']
+    if not isinstance(path, str) or not isinstance(run_id, str) or not run_id.strip():
+        return False
+    project = Path(path)
+    if not project.is_absolute() or str(project) != path or project.resolve() != project:
+        return False
+    try:
+        project.lstat()
+    except FileNotFoundError:
+        runs = _evidence(_archived_registry(work, project))['runs']
+        try:
+            project.lstat()
+            return False  # Owner was recreated while reading the archive.
+        except FileNotFoundError:
+            pass
+    else:
+        runs = _evidence(project_state_dir_target(project) / 'run-registry.json')['runs']
+    if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
+        return False
+    matches = [run['state'] for run in runs if run['run_id'] == run_id]
+    return matches in (['completed'], ['cancelled'])
 
 
 def _walk_error(exc):
@@ -102,7 +159,7 @@ def _reason(work, minimum_age, *, dry_run=False):
     return ''
 
 
-def reclaim(project, minimum_age=7200, *, dry_run=False):
+def reclaim(project, minimum_age=7200, *, dry_run=False, only=None):
     project = Path(project).resolve()
     root = project / '.moru' / 'worktrees'
     rows = []
@@ -114,7 +171,7 @@ def reclaim(project, minimum_age=7200, *, dry_run=False):
         if not fields[0].startswith('worktree '):
             continue
         work = Path(fields[0][9:])
-        if work.parent != root or 'detached' not in fields:
+        if work.parent != root or 'detached' not in fields or (only is not None and work.name != only):
             continue
         reason = ''
         try:
@@ -139,7 +196,9 @@ if __name__ == '__main__':
     parser.add_argument('project')
     parser.add_argument('--minimum-age', type=int, default=7200)
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--create', metavar='NAME')
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--create', metavar='NAME')
+    actions.add_argument('--only', metavar='NAME', help='limit reclamation to one detached checkout, keeping archives')
     parser.add_argument('--base', default='main')
     parser.add_argument('--owner-project')
     parser.add_argument('--run-id')
@@ -164,8 +223,8 @@ if __name__ == '__main__':
         record_owner(work, owner, args.run_id)
         print(work)
     else:
-        print(json.dumps(reclaim(args.project, args.minimum_age, dry_run=args.dry_run)))
-        if not args.dry_run:
+        print(json.dumps(reclaim(args.project, args.minimum_age, dry_run=args.dry_run, only=args.only)))
+        if not args.dry_run and args.only is None:
             # The HQ tick reads the worktree rows above; archive retirement adds no output.
             try:
                 from agent_retire_archives import retire_archives

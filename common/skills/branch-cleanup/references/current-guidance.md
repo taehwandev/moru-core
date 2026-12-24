@@ -81,7 +81,13 @@ fast-forward integration with immediate local cleanup and no outstanding
 delivery checkpoints, run the command with
 `--integrate-local` before merging. It verifies the reviewed tip on the
 integration branch and retires the local pair in one invocation. Use `--local-only`
-after a separate, settled local-only integration. Only after showing the classification
+after a separate, settled local-only integration. For this mode, unrelated edits
+in the primary checkout may stay in place when the integration tip is stable,
+the reviewed tip is its ancestor, the primary index has no conflicts and it
+tracks no files inside the task checkout. Never stash or commit someone else's
+work to enable cleanup. The linked task checkout must still be clean and settled.
+Integration and remote cleanup still require a clean primary checkout.
+Only after showing the classification
 and obtaining explicit remote deletion authority, use `--delete-remote` to
 include the matching origin branch. On refusal, inspect and report retained
 items. Do not retry a transfer or force removal.
@@ -115,6 +121,13 @@ stale lock aside: `mv -n <primary>/.git/index.lock
 old and held by no Git process. Any other `.git` path stays refused.
 
 ## Cleanup Archives
+
+For a detached comparison under `.moru/worktrees`, use
+`python3 <MORU_ROOT>/scripts/agent_aux_worktrees.py <project> --only <name> --dry-run`.
+Omit `--dry-run` only for an eligible checkout. This mode leaves archives intact.
+An absent sibling owner can be verified through one matching archive with the
+original source name and exactly one completed or cancelled run matching the
+owner marker. A live owner directory takes precedence. Keep ambiguous cases.
 
 Run `python3 <MORU_ROOT>/scripts/agent_retire_archives.py <project>` (add
 `--dry-run` to classify) instead of `rm`. It removes
