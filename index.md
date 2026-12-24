@@ -167,6 +167,7 @@ catalog itself only when that is the task.
 - Early product problem, opportunity proposal and PRD handoff: `product-patterns/skills/product-planning/SKILL.md`
 - Audience, positioning, message and campaign briefs before CRO: `product-patterns/skills/marketing-planning/SKILL.md`
 - Sales discovery, fit and internal proposal drafts: `product-patterns/skills/sales-proposal/SKILL.md`
+- Game rules, prototypes, balance, playtests and diagnosis: `product-patterns/skills/game-design/SKILL.md`
 
 Business skills load at the artifact stage, before drafting. A resolved work
 route for a product proposal, campaign/positioning brief or prospect proposal

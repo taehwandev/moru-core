@@ -259,6 +259,7 @@ CONCERNS: Dict[str, Tuple[str, ...]] = {
     "product-planning": ("product-patterns/skills/product-planning/SKILL.md", BUSINESS_ARTIFACT_HANDOFF),
     "marketing-planning": ("product-patterns/skills/marketing-planning/SKILL.md", BUSINESS_ARTIFACT_HANDOFF),
     "sales-proposal": ("product-patterns/skills/sales-proposal/SKILL.md", BUSINESS_ARTIFACT_HANDOFF),
+    "game-design": ("product-patterns/skills/game-design/SKILL.md",),
     "marketing": ("product-patterns/skills/growth-conversion-optimization/SKILL.md", "common/skills/public-discovery/SKILL.md"),
     "growth": ("product-patterns/skills/growth-conversion-optimization/SKILL.md", "common/skills/public-discovery/SKILL.md"),
     "conversion": ("product-patterns/skills/growth-conversion-optimization/SKILL.md",),

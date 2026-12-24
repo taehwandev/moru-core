@@ -5,6 +5,7 @@ The following bundled third-party materials retain their original license terms.
 - Wikimap v1.5.0 (MIT), Copyright (c) 2026 Donghyun Ha. Full notice: [LICENSE](scripts/third_party/wikimap/LICENSE).
 - SQLite and bundled read-path dependencies: [original notices](native/checkout-identity/SQLITE-NOTICES.txt).
 - Damir Sokolovsky's [Unslop](https://github.com/heydamir/unslop) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Adapted guidance in [minimal visual design](common/skills/minimal-visual-design/references/current-guidance.md).
+- Ian Schreiber's [Game Design Concepts](https://gamedesignconcepts.wordpress.com/) (2009) ([CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/)), through the [Korean edition and derived skills](https://github.com/bear2u/Game-design-concert-docs) by bear2u. Condensed, translated and adapted in [game design](product-patterns/skills/game-design/references/current-guidance.md); no endorsement implied.
 - Meng To's [Skills](https://github.com/MengTo/Skills), Copyright (c) 2026 Meng To ([MIT](https://github.com/MengTo/Skills/blob/main/LICENSE)). Adapted guidance in [web 3D effects and character selection](platforms/web/skills/web-3d-interaction/references/effects-and-character-selection.md).
 
 ## Meng To's Skills — MIT License

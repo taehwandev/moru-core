@@ -29,6 +29,15 @@ REQUEST_CONCERN_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "game-design",
+        (
+            r"\bgame[\s-]+(?:design|balanc(?:e|ing)|mechanics?|rules?|concept|prototype|feel)\b",
+            r"\bplay-?test(?:s|er|ers|ing)?\b",
+            r"\uac8c\uc784\s*(?:\uae30\ud68d|\ubc38\ub7f0\uc2a4|\uaddc\uce59|\ucee8\uc149|\ub514\uc790\uc778|\ud504\ub85c\ud1a0\ud0c0\uc785)",
+            r"\ud50c\ub808\uc774\s*\ud14c\uc2a4\ud2b8",
+        ),
+    ),
+    (
         "multi-agent",
         (
             r"\borchestrat(?:e|es|ed|ing|ion|or)\b",

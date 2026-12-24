@@ -479,6 +479,40 @@ class BlenderAssetRoutingTests(unittest.TestCase):
                 self.assertNotIn("blender", infer_concerns_from_request(request))
 
 
+class GameDesignRoutingTests(unittest.TestCase):
+    """Game design work can find its card without forcing it on every request."""
+
+    CARD = "product-patterns/skills/game-design/SKILL.md"
+
+    def test_game_design_requests_offer_the_card_as_a_reference(self):
+        from workflow_route import resolve_docs
+
+        for request in (
+            "게임 기획 시작하자",
+            "게임 밸런스 맞춰줘",
+            "Plan a playtest for the tower game",
+            "Review the game design of this prototype",
+        ):
+            with self.subTest(request=request):
+                concerns = infer_concerns_from_request(request)
+                self.assertIn("game-design", concerns)
+                route = resolve_docs("feature", None, concerns, request_classified=True,
+                                     inferred_concerns=concerns, request_text=request)
+                self.assertIn(self.CARD, route["reference_docs"])
+                self.assertNotIn(self.CARD, route["required_docs"])
+
+    def test_explicit_concern_requires_the_card(self):
+        from workflow_route import resolve_docs
+
+        route = resolve_docs("feature", None, ["game-design"], request_classified=True)
+        self.assertIn(self.CARD, route["required_docs"])
+
+    def test_negative_control_game_mentions_do_not_select_the_card(self):
+        for request in ("Game Center 로그인 버그 고쳐", "게임 목록 API 응답 고쳐", "display test results"):
+            with self.subTest(request=request):
+                self.assertNotIn("game-design", infer_concerns_from_request(request))
+
+
 class MultiAgentRoutingTests(unittest.TestCase):
     """A lead that hands work to other agents loads the collaboration rules."""
 
