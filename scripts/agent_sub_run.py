@@ -582,7 +582,7 @@ def _cli_run_status(project: Path, first: str) -> tuple[dict, bool]:
     return run_status(project, first), False
 
 
-def mark_result_read(project: Path, result: dict[str, Any]) -> None:
+def mark_result_read(project: Path, result: dict[str, Any], *, request_snapshot: dict | None = None) -> None:
     """Records that this session read a finished run's result, so Moru Control does not deliver the same report into
     the session again (a duplicate turn and its context). Best effort; only the run's requesting session counts."""
     session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
@@ -600,6 +600,12 @@ def mark_result_read(project: Path, result: dict[str, Any]) -> None:
             or status.get("state") != result["state"] or status.get("continuedBy") not in (None, "")
             or status.get("summary") != result.get("summary")):
         return
+    if request_snapshot is not None:
+        # Dispatch can replace the receipt or any continuation while stdout
+        # blocks or while we read the final run. Recheck just before marking.
+        receipt = request_snapshot["receipt"]
+        if _checked_request_snapshot(project, receipt["reqId"], request_snapshot) is None:
+            return
     try:
         _write_atomic(folder / "result-read.json",
                       {"schema": 1, "runId": run_id, "state": result.get("state"), "sessionId": session, "readAt": _now()})
@@ -738,35 +744,68 @@ def _accepted_request(project: Path, req_id: str, reply: dict[str, Any]) -> dict
     return {"reqId": req_id, "runId": row["runId"], "state": "accepted"}
 
 
-def _cli_request_status(project: Path, req_id: str) -> dict[str, Any]:
+def _checked_request_snapshot(project: Path, req_id: str, reply: dict) -> dict | None:
+    """The processed receipt must still name the first observed run."""
+    if (set(reply) != {"requestSchema", "receipt", "snapshot"}
+            or type(reply["requestSchema"]) is not int or reply["requestSchema"] != 1
+            or type(reply["snapshot"]) is not dict):
+        return None
+    receipt = reply["receipt"]
+    if (type(receipt) is not dict or set(receipt) != {"reqId", "runId", "stamp"}
+            or receipt["reqId"] != req_id or _id_or_none(req_id) != req_id
+            or type(receipt["runId"]) is not str or _id_or_none(receipt["runId"]) != receipt["runId"]):
+        return None
+    stamp = receipt["stamp"]
+    if type(stamp) is not list or len(stamp) != 5 or any(type(n) is not int for n in stamp):
+        return None
+    summary = _checked_run_snapshot(project, receipt["runId"], reply["snapshot"])
+    if summary is None:
+        return None
+    folder = _hq(project) / "sub-requests"
+    try:
+        meta = (folder / f"{req_id}.processed.json").lstat()
+        if (folder.is_symlink() or not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_JSON_BYTES
+                or stamp != [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]):
+            return None
+    except OSError:
+        return None
+    return summary
+
+
+def _cli_request_status(project: Path, req_id: str) -> tuple[dict, dict | None]:
     hq = _hq(project)
     archive = hq / "archive/index.json"
     if archive.exists() or _id_or_none(req_id) != req_id:
-        return request_status(project, req_id)
+        return request_status(project, req_id), None
     reply = _native_read(project, "hq-sub-run-status", dict, kind="request", key=req_id,
-                         waitSchema=1, acceptedSchema=1)
+                         waitSchema=1, acceptedSchema=1, requestSchema=1)
     if reply is None:
-        return request_status(project, req_id)
+        return request_status(project, req_id), None
+    if "requestSchema" in reply or "snapshot" in reply:
+        summary = _checked_request_snapshot(project, req_id, reply)
+        if summary is not None:
+            # Keep local checkout annotations separate from the observation.
+            return dict(summary), reply
+        return request_status(project, req_id), None
     if "acceptedSchema" in reply or "accepted" in reply or "receipt" in reply:
-        return _accepted_request(project, req_id, reply) or request_status(project, req_id)
+        return _accepted_request(project, req_id, reply) or request_status(project, req_id), None
     wait = None
     if "waitSchema" in reply or "wait" in reply:
         wait = _explicit_wait(project, req_id, reply)
         if wait is None:
-            return request_status(project, req_id)
-    elif "runId" in reply and "reqId" not in reply:
-        return reply
+            return request_status(project, req_id), None
     elif (set(reply) == {"reqId", "state", "error"} and reply["reqId"] == req_id
           and reply["state"] == "refused" and isinstance(reply["error"], str) and len(reply["error"]) <= 300):
-        return reply
+        return reply, None
     elif reply != {"reqId": req_id, "state": "pending"}:
-        return request_status(project, req_id)
+        # Older probes sent an unbound run summary for processed requests.
+        return request_status(project, req_id), None
 
     # A receipt or claim may have arrived while the probe was returning.
     folder = hq / "sub-requests"
     if archive.exists() or any((folder / f"{req_id}.{suffix}.json").exists() for suffix in ("processed", "failed")):
-        return request_status(project, req_id)
-    return _queued_status(folder, req_id, wait=wait)
+        return request_status(project, req_id), None
+    return _queued_status(folder, req_id, wait=wait), None
 
 
 def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool = False) -> dict[str, Any]:
@@ -2078,13 +2117,13 @@ def _inbox_history_item(project: Path, session: str | None, item_id: str) -> Any
     return inbox_item(_open_inbox_rows(project, session, item_id), item_id)
 
 
-def _emit_run_result(project: Path, result: dict[str, Any]) -> int:
+def _emit_run_result(project: Path, result: dict[str, Any], *, request_snapshot: dict | None = None) -> int:
     """Only a fully delivered CLI result can suppress a later HQ notification."""
     output = json.dumps(result, ensure_ascii=False) + "\n"
     if sys.stdout.write(output) != len(output):
         raise OSError("incomplete sub run output")
     sys.stdout.flush()
-    mark_result_read(project, result)
+    mark_result_read(project, result, request_snapshot=request_snapshot)
     return 0
 
 
@@ -2132,11 +2171,12 @@ def main(argv: list[str] | None = None) -> int:
 
             result = unstick_request(project, args.req_id)
         elif args.action == "status":
-            snapshot = False
+            request_snapshot = None
             if args.run_id:
                 result, snapshot = _cli_run_status(project, args.run_id)
             else:
-                result = _cli_request_status(project, args.req_id)
+                result, request_snapshot = _cli_request_status(project, args.req_id)
+                snapshot = request_snapshot is not None
             if isinstance(result, dict):
                 run = _id_or_none(result["runId"]) if isinstance(result.get("runId"), str) else None
                 if run and not snapshot:
@@ -2147,7 +2187,7 @@ def main(argv: list[str] | None = None) -> int:
                         result["checkoutRetirement"] = retirement
                 if run and (kept := _checkout_keep_reason(project, run)):
                     result["kept"] = kept
-                return _emit_run_result(project, result)
+                return _emit_run_result(project, result, request_snapshot=request_snapshot)
         elif args.action == "delegate":
             result = _delegate_action(project, args)
         elif args.action == "wait" and args.run_id:

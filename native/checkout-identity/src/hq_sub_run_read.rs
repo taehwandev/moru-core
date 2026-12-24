@@ -14,20 +14,30 @@ const MAX_CHAIN: usize = 20;
 
 // Outer None declines the operation. Inner None means Python sees no record.
 fn record(path: &Path) -> Option<Option<Map<String, Value>>> {
-    Some(stamped_record(path)?.map(|(row, _)| row))
+    Some(stamped_record(path, false)?.map(|(row, _)| row))
 }
 
-fn stamped_record(path: &Path) -> Option<Option<(Map<String, Value>, fs::Metadata)>> {
+fn stamped_record(
+    path: &Path,
+    snapshot: bool,
+) -> Option<Option<(Map<String, Value>, fs::Metadata)>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && meta.len() <= MAX_BYTES => meta,
+        Ok(_) if snapshot => return None,
         Ok(meta) if meta.is_symlink() || meta.is_dir() || meta.len() > MAX_BYTES => {
             return Some(None)
         }
         Err(error) if error.kind() == ErrorKind::NotFound => return Some(None),
         _ => return None,
     };
-    let FileRead::Bytes(bytes) = PythonInputFile::read(path.as_os_str(), MAX_BYTES, false)? else {
-        return None;
+    let bytes = if snapshot {
+        stamped_text(path, &meta)?.0.into_bytes()
+    } else {
+        let FileRead::Bytes(bytes) = PythonInputFile::read(path.as_os_str(), MAX_BYTES, false)?
+        else {
+            return None;
+        };
+        bytes
     };
     match serde_json::from_slice::<Value>(&bytes).ok()? {
         Value::Object(fields) if fields.values().all(lossless) => Some(Some((fields, meta))),
@@ -272,13 +282,47 @@ fn status(hq: &Path, payload: &Value) -> Option<Value> {
     if kind != "request" {
         return None;
     }
+    let snapshot = match payload.get("requestSchema") {
+        None => false,
+        Some(version) if version.as_u64() == Some(1) => true,
+        _ => return None,
+    };
     id(key)?;
     let folder = hq.join("sub-requests");
-    if let Some((done, meta)) = stamped_record(&folder.join(format!("{key}.processed.json")))?
-        .filter(|(item, _)| !item.is_empty())
+    let path = folder.join(format!("{key}.processed.json"));
+    if snapshot {
+        strict_id(key)?;
+        if PythonInputFile::through_descriptor(&path) {
+            return None;
+        }
+        LocalState::safe_path(hq.parent()?.parent()?, &path)?;
+    }
+    if let Some((done, meta)) =
+        stamped_record(&path, snapshot)?.filter(|(item, _)| !item.is_empty())
     {
-        return run_status(hq, done.get("runId")?.as_str()?, false)
-            .or_else(|| accepted_request(hq, payload, &done, &meta));
+        let run = done.get("runId")?.as_str()?;
+        if !snapshot {
+            return run_status(hq, run, false)
+                .or_else(|| accepted_request(hq, payload, &done, &meta));
+        }
+        strict_id(run)?;
+        if done.get("reqId").is_some_and(|v| v.as_str() != Some(key))
+            || done.get("schema").is_some_and(|v| v.as_u64() != Some(1))
+        {
+            return None;
+        }
+        let Some(observation) = run_status(hq, run, true) else {
+            return accepted_request(hq, payload, &done, &meta);
+        };
+        let stamp = receipt_stamp(&meta)?;
+        if receipt_stamp(&fs::symlink_metadata(&path).ok()?)? != stamp {
+            return None;
+        }
+        let mut response = json!({
+            "requestSchema":1, "receipt":{"reqId":key, "runId":run, "stamp":stamp}
+        });
+        response["snapshot"] = observation;
+        return Some(response);
     }
     if let Some(failed) =
         record(&folder.join(format!("{key}.failed.json")))?.filter(|item| !item.is_empty())

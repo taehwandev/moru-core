@@ -80,7 +80,7 @@ class SubRunTests(unittest.TestCase):
     def test_cli_uses_native_answers_for_both_read_operations(self):
         cases = [
             (["status", "--req-id", "req-1"], "hq-sub-run-status",
-             {"kind": "request", "key": "req-1", "waitSchema": 1, "acceptedSchema": 1},
+             {"kind": "request", "key": "req-1", "waitSchema": 1, "acceptedSchema": 1, "requestSchema": 1},
              {"reqId": "req-1", "state": "pending"}),
             (["status", "--run-id", "run-1"], "hq-sub-run-status",
              {"kind": "run", "key": "run-1", "statusSchema": 1}, {"runId": "run-1", "state": "done"}),
@@ -354,7 +354,8 @@ class SubRunTests(unittest.TestCase):
             reply = self._accepted_fixture()
             sub._write_atomic(self.hq / relative, value)
             with patch.object(NativeProbe, "request", return_value={"value": reply}):
-                result = sub._cli_request_status(self.project, "r")
+                result, observation = sub._cli_request_status(self.project, "r")
+            self.assertIsNone(observation)
             self.assertEqual(result, sub.request_status(self.project, "r"))
             self.assertEqual(result["state"], state)
             (self.hq / relative).unlink()
@@ -366,7 +367,7 @@ class SubRunTests(unittest.TestCase):
 
         with (patch.object(NativeProbe, "request", side_effect=publish_archive),
               patch.object(sub, "request_status", return_value={"state": "archived"})):
-            self.assertEqual(sub._cli_request_status(self.project, "r"), {"state": "archived"})
+            self.assertEqual(sub._cli_request_status(self.project, "r"), ({"state": "archived"}, None))
 
     def test_cli_accepted_declines_unbound_or_legacy_replies(self):
         reply = self._accepted_fixture()
@@ -381,13 +382,13 @@ class SubRunTests(unittest.TestCase):
             with (self.subTest(candidate=candidate),
                   patch.object(NativeProbe, "request", return_value={"value": candidate}),
                   patch.object(sub, "request_status", wraps=sub.request_status) as fallback):
-                self.assertEqual(sub._cli_request_status(self.project, "r"), row)
+                self.assertEqual(sub._cli_request_status(self.project, "r"), (row, None))
                 fallback.assert_called_once()
         failed = self.hq / "sub-requests/r.failed.json"
         failed.symlink_to("absent")
         with (patch.object(NativeProbe, "request", return_value={"value": reply}),
               patch.object(sub, "request_status", wraps=sub.request_status) as fallback):
-            self.assertEqual(sub._cli_request_status(self.project, "r"), row)
+            self.assertEqual(sub._cli_request_status(self.project, "r"), (row, None))
             fallback.assert_called_once()
 
     def test_cli_explicit_wait_skips_python_json_and_rechecks_claim_and_receipts(self):
@@ -550,6 +551,94 @@ class SubRunTests(unittest.TestCase):
             meta = (self.hq / "runs" / key / "status.json").lstat()
             observed.append([key, [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]])
         return {"statusSchema": 1, "project": str(self.project), "observed": observed, "summary": summary}
+
+    def request_snapshot_reply(self, chain, summary):
+        receipt = self._accepted_fixture()["receipt"]
+        return {"requestSchema": 1, "receipt": dict(receipt, reqId="r"),
+                "snapshot": self.snapshot_reply(chain, summary)}
+
+    def test_request_snapshot_skips_reparsing_status_and_keeps_annotations(self):
+        self.write_json("runs/one/status.json", {"runId": "one", "continuedBy": "tail"})
+        record = {"runId": "tail", "state": "paused", "usagePause": True, "usage": {"tokens": 4},
+                  "checkoutRetirement": {"state": "kept"}, "private": "x" * 120000}
+        self.write_json("runs/tail/status.json", record)
+        chain = ["one", "tail"]
+        summary = {**sub._run_summary(chain, record), "checkoutRetirement": record["checkoutRetirement"]}
+        reply = self.request_snapshot_reply(chain, summary)
+        with (patch.object(NativeProbe, "request", return_value={"value": reply}) as probe,
+              patch.object(sub, "_read", side_effect=AssertionError("redundant Python read")),
+              patch.object(sub, "_checkout_keep_reason", return_value="unmerged") as kept,
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--req-id", "r"]))
+        probe.assert_called_once()
+        self.assertEqual(1, probe.call_args.args[2]["requestSchema"])
+        kept.assert_called_once_with(self.project, "tail")
+        self.assertEqual(json.dumps(dict(summary, kept="unmerged")) + "\n", out.getvalue())
+        self.assertNotIn("kept", reply["snapshot"]["summary"])
+
+    def test_request_snapshot_rejects_stale_unbound_and_legacy_replies(self):
+        record = {"runId": "one", "state": "running"}
+        self.write_json("runs/one/status.json", record)
+        summary = sub._run_summary(["one"], record)
+        reply = self.request_snapshot_reply(["one"], summary)
+        receipt, snapshot = reply["receipt"], reply["snapshot"]
+
+        def fallback(candidate):
+            expected = sub.request_status(self.project, "r")
+            with (patch.object(NativeProbe, "request", return_value={"value": candidate}),
+                  patch.object(sub, "request_status", wraps=sub.request_status) as read):
+                self.assertEqual(sub._cli_request_status(self.project, "r"), (expected, None))
+                read.assert_called_once_with(self.project, "r")
+
+        for bad in (
+            summary, {"runId": "foreign", "state": "done", "private": "hidden"},
+            dict(reply, requestSchema=True), dict(reply, requestSchema=2), dict(reply, receipt=None),
+            dict(reply, snapshot=None), dict(reply, snapshot=dict(snapshot, project="/other")),
+            dict(reply, snapshot=dict(snapshot, summary=dict(summary, private="hidden"))),
+            *(dict(reply, receipt=dict(receipt, **change)) for change in (
+                {"reqId": "other"}, {"runId": "other"}, {"stamp": [True] * 5}, {"stamp": [0] * 5},
+            )),
+        ):
+            with self.subTest(reply=bad):
+                fallback(bad)
+        sub._write_atomic(self.hq / "runs/one/status.json", dict(record, state="paused"))
+        fallback(reply)
+        reply = self.request_snapshot_reply(["one"], summary)
+        sub._write_atomic(self.hq / "sub-requests/r.processed.json", {"runId": "two"})
+        fallback(reply)
+
+    def test_request_snapshot_rechecks_dispatch_and_continuations_after_flush(self):
+        args = ["--project", str(self.project), "status", "--req-id", "r"]
+        first = self.hq / "runs/one/status.json"
+        path = self.hq / "runs/tail/status.json"
+        marker = path.with_name("result-read.json")
+        record = {"runId": "tail", "state": "done", "summary": "완료", "parentSessionId": "LEAD"}
+        chain = ["one", "tail"]
+        targets = (self.hq / "sub-requests/r.processed.json", first, path)
+        read = sub._read
+        for changed, late in [(target, late) for target in targets for late in (False, True)] + [(None, False)]:
+            sub._write_atomic(first, {"runId": "one", "continuedBy": "tail"})
+            sub._write_atomic(path, record)
+            reply = self.request_snapshot_reply(chain, sub._run_summary(chain, record))
+
+            def flush():
+                self.assertFalse(marker.exists())
+                if changed and not late:
+                    sub._write_atomic(changed, {"runId": "other"})
+
+            def read_status(filename):
+                value = read(filename)
+                if late and filename == path:
+                    sub._write_atomic(changed, {"runId": "other"})
+                return value
+
+            with (self.subTest(changed=changed, late=late), patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD"}),
+                  patch.object(sub, "_read", side_effect=read_status),
+                  patch.object(NativeProbe, "request", return_value={"value": reply}),
+                  redirect_stdout(io.StringIO()) as out, patch.object(out, "flush", side_effect=flush)):
+                self.assertEqual(0, sub.main(args))
+                self.assertEqual(changed is None, marker.exists())
+                self.assertEqual("tail", json.loads(out.getvalue())["runId"])
 
     def test_status_snapshot_skips_python_status_reads_until_a_link_moves(self):
         chain = ["first", "tail"]

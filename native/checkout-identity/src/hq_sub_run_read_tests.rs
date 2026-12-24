@@ -80,6 +80,63 @@ fn direct_status_observes_each_link_and_only_projects_summary_fields() {
 }
 
 #[test]
+fn processed_request_snapshot_binds_dispatch_and_continuation() {
+    let project = TempProject::new("request-snapshot");
+    let relative = "sub-requests/r.processed.json";
+    let receipt = project.path().join(".moru/hq").join(relative);
+    let mut query =
+        json!({"project":project.path(), "kind":"request", "key":"r","acceptedSchema":1});
+    let probe = |q: &Value| read("hq-sub-run-status", q);
+    project.write_hq(relative, &json!({"runId":"first"}));
+    project.write_hq(
+        "runs/first/status.json",
+        &json!({"runId":"first","continuedBy":"tail"}),
+    );
+    project.write_hq(
+        "runs/tail/status.json",
+        &json!({"runId":"tail", "state":"running", "checkoutRetirement":{"state":"kept"},
+            "usage":{"calls":3}, "prompt":"private"}),
+    );
+    project.write_hq("sub-requests/r.failed.json", &json!({"error":"ignored"}));
+    assert_eq!(probe(&query).unwrap()["value"]["runId"], "tail");
+    query["requestSchema"] = json!(true);
+    assert!(probe(&query).is_none());
+    query["requestSchema"] = json!(1);
+    let direct =
+        probe(&json!({"project":project.path(),"kind":"run","key":"first","statusSchema":1}))
+            .unwrap();
+    for done in [
+        json!({"runId":"first"}),
+        json!({"runId":"first","reqId":"r","schema":1,"prompt":"private"}),
+    ] {
+        project.write_hq(relative, &done);
+        let stamp = super::receipt_stamp(&fs::metadata(&receipt).unwrap()).unwrap();
+        let reply = probe(&query).unwrap();
+        assert_eq!(
+            reply["value"],
+            json!({"requestSchema":1,"receipt":{"reqId":"r","runId":"first","stamp":stamp},
+                   "snapshot":direct["value"]})
+        );
+        assert!(!reply.to_string().contains("private"));
+    }
+    for invalid in [
+        json!({"runId":"first","reqId":"elsewhere"}),
+        json!({"runId":"first","schema":false}),
+        json!({"runId":" first "}),
+        json!({"runId":"../first"}),
+    ] {
+        project.write_hq(relative, &invalid);
+        assert!(probe(&query).is_none());
+    }
+    project.write_hq(relative, &json!({"runId":"first"}));
+    project.write_hq("runs/tail/status.json", &json!({"runId":"foreign"}));
+    assert!(probe(&query).is_none());
+    fs::remove_file(&receipt).unwrap();
+    std::os::unix::fs::symlink("missing", &receipt).unwrap();
+    assert!(probe(&query).is_none());
+}
+
+#[test]
 fn keep_exclusions_only_stamp_ordinary_files_without_possible_keys() {
     let project = TempProject::new("keep-filter");
     let folder = project.path().join(".moru/hq/lead-inbox");
