@@ -8,6 +8,7 @@ verification: python3 -m unittest discover -s tests -p test_agent_context_budget
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
@@ -34,13 +35,19 @@ def measure(original: str, delivered: str) -> dict:
 
 
 def bounded_context(text: str, directory: Path, limit: int) -> str:
+    return bounded_context_with_usage(text, directory, limit)[0]
+
+
+def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[str, dict[str, int]]:
+    """Count the same UTF-8 bytes used for the source file and preview."""
     encoded = text.encode("utf-8")
     if len(encoded) <= limit:
-        return text
+        return text, {"originalBytes": len(encoded), "injectedBytes": len(encoded)}
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / (hashlib.sha256(encoded).hexdigest() + ".txt")
     suffix = f"\n\n[Context abbreviated; read the full text at {path}]"
-    remaining = limit - len(suffix.encode("utf-8"))
+    suffix_bytes = len(suffix.encode("utf-8"))
+    remaining = limit - suffix_bytes
     if remaining < 0:
         raise ValueError("context budget is smaller than the reference path")
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
@@ -50,7 +57,9 @@ def bounded_context(text: str, directory: Path, limit: int) -> str:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    return encoded[:remaining].decode("utf-8", errors="ignore") + suffix
+    # A non-final decode leaves a partial last code point unconsumed.
+    preview, consumed = codecs.utf_8_decode(encoded[:remaining], "strict", False)
+    return preview + suffix, {"originalBytes": len(encoded), "injectedBytes": consumed + suffix_bytes}
 
 
 def main() -> None:

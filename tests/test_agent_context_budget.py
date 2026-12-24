@@ -4,10 +4,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from agent_context_budget import bounded_context, measure
+from agent_context_budget import bounded_context, bounded_context_with_usage, measure
 import agent_sub_run as sub
+import agent_sub_run_preflight as preflight
 from support.stable_launcher import _launcher_script_text
 
 
@@ -39,11 +41,71 @@ class ContextBudgetTests(unittest.TestCase):
             self.assertLessEqual(measure(original, preview)["injectedBytes"], 8192)
             self.assertEqual(bounded_context(original, directory, 8192), preview)
 
+    def test_preview_counts_only_complete_utf8_code_points(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "한글"
+            original = "🙂" * 1024
+            for limit in range(512, 516):
+                preview, usage = bounded_context_with_usage(original, directory, limit)
+                self.assertEqual(usage, measure(original, preview))
+                self.assertLessEqual(usage["injectedBytes"], limit)
+                self.assertGreater(usage["injectedBytes"], limit - 4)
+            with self.assertRaises(UnicodeEncodeError):
+                bounded_context_with_usage(original + "\ud800", directory, 512)
+            with self.assertRaises(ValueError):
+                bounded_context_with_usage(original, directory, 1)
+
+    def test_request_excerpt_limits_only_the_first_three_lines(self):
+        for ending in ("\r\n", "\r", "\n", "\u2028"):
+            for length in (399, 400, 401):
+                first = "a\nb\n" + "한" * (length - 4 - len(ending)) + ending
+                expected = first if length <= 400 else first[:398] + " …"
+                self.assertEqual(expected, preflight._request_excerpt(first + "more\n" * 10000))
+
+    def test_preflight_formats_once_and_keeps_exact_worker_usage(self):
+        class Brief(str):
+            def splitlines(self, *args, **kwargs):
+                raise AssertionError("split the entire unbounded brief")
+
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            rules = Path(__file__).resolve().parents[1]
+            evidence = project / "증거.json"
+            render = preflight.format_worker_prompt
+            for original in ("  한글\r\n", "  🙂\r\n" * 10000):
+                with patch.object(preflight, "_start_bound_run", return_value=("abc", evidence)), \
+                        patch.object(preflight, "format_worker_prompt", wraps=render) as formatter:
+                    result = preflight.prepare_sub_run_preflight(
+                        requesting_project=project, target_repo=project, work_dir=project,
+                        rules=rules, runtime="codex", isolation="readonly", prompt=Brief(original),
+                        session_id="bound", rebind_to_runtime_session=True)
+                formatter.assert_called_once()
+                header = render("", result)
+                self.assertTrue(result["prompt"].startswith(header))
+                self.assertEqual(result["contextUsage"], measure(render(original, result), result["prompt"]))
+                if len(original) < 8192:
+                    self.assertEqual(render(original, result), result["prompt"])
+                else:
+                    source, = (project / "context").glob("*.txt")
+                    self.assertIn(str(source), result["prompt"])
+                    self.assertEqual(source.read_bytes(), original.encode())
+                    self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+                    self.assertLessEqual(len(result["prompt"][len(header):].encode()), 8192)
+
     def test_start_records_context_and_budget(self):
+        class Brief(str):
+            encodings = 0
+
+            def encode(self, *args, **kwargs):
+                self.encodings += 1
+                return super().encode(*args, **kwargs)
+
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
-            result = sub.request_sub_run(project, "codex", "한글" * 4000,
+            original = Brief("한글" * 4000)
+            result = sub.request_sub_run(project, "codex", original,
                                          wait_seconds=0, environ={}, usage_budget=100000)
+            self.assertEqual(original.encodings, 1)
             self.assertEqual(result["usageBudget"], {"totalTokens": 100000, "modelCalls": 500})
             self.assertEqual(result["contextUsage"]["originalBytes"], 24000)
             self.assertLessEqual(result["contextUsage"]["injectedBytes"], 8192)

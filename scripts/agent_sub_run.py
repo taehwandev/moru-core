@@ -225,7 +225,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         raise ValueError(f"runtime must be one of {', '.join(RUNTIMES)}")
     if isolation not in ISOLATIONS:
         raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
-    if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
+    if not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
         raise ValueError("brief must be non-empty and at most 20000 characters")
     if effort is not None and effort not in EFFORTS:
         raise ValueError("invalid effort")
@@ -247,15 +247,13 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                                                    command, isolation))
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
-    from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context, measure
+    from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context_with_usage
 
     limits = {**DEFAULT_USAGE_BUDGET, **(usage_budget if isinstance(usage_budget, dict) else
               {"totalTokens": usage_budget} if usage_budget is not None else {})}
     if any(type(limits[key]) is not int or limits[key] <= 0 for key in DEFAULT_USAGE_BUDGET):
         raise ValueError("budget must contain positive token and model call counts")
-    original = prompt
-    prompt = bounded_context(prompt, _hq(project) / "context", BRIEF_BYTES)
-    context_usage = measure(original, prompt)
+    prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
         "display": "terminal" if terminal else "background",
@@ -321,7 +319,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
                      runtime: str | None = None, approved_main_integration: bool = False) -> dict[str, Any]:
     """Continue one chain. An explicit runtime requests a fresh worker in the same worktree."""
     environ = dict(os.environ) if environ is None else environ
-    if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
+    if not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
         raise ValueError("brief must be non-empty and at most 20000 characters")
     chain, status = _status_record(project, run_id)
     last = chain[-1]
@@ -352,15 +350,14 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         _require_main_delivery_approval(inbox_id, app_eff)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
-    from agent_context_budget import BRIEF_BYTES, bounded_context, measure
-    original_prompt = prompt
-    prompt = bounded_context(prompt, _hq(project) / "context", BRIEF_BYTES)
+    from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage
+    prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, **selection, "prompt": prompt,
         "isolation": original.get("isolation") or "worktree", "previousRunId": last,
         "requestingProject": str(project),
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
-        "requestedAt": _now(), "contextUsage": measure(original_prompt, prompt),
+        "requestedAt": _now(), "contextUsage": context_usage,
     }
     if usage_budget is not None:
         request["usageBudget"] = usage_budget

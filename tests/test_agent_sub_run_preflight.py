@@ -96,8 +96,12 @@ class SubRunTargetRequestTests(unittest.TestCase):
             "requestedEffect": "git_write", "approvedEffect": "git_write",
         }), encoding="utf-8")
         self._accept_first(run_id="hqrun-next")
-        res = sub.request_followup(self.project, "hqrun-prev", "Follow up check", environ={}, wait_seconds=3, poll=0.02)
+        brief = "Follow up check\r\n" + "한🙂" * 2000
+        res = sub.request_followup(self.project, "hqrun-prev", brief, environ={}, wait_seconds=3, poll=0.02)
         saved = json.loads((sub_dir / f"{res['reqId']}.json").read_text(encoding="utf-8"))
+        self.assertEqual({"originalBytes": len(brief.encode()), "injectedBytes": len(saved["prompt"].encode())},
+                         saved["contextUsage"])
+        self.assertLessEqual(saved["contextUsage"]["injectedBytes"], 8192)
         self.assertEqual(str(self.project), saved["requestingProject"])
         self.assertEqual(str(self.target), saved["targetRepo"])
         self.assertNotIn("approvedEffect", saved, "follow-up must never inherit approvedEffect from earlier run")

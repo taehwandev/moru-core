@@ -291,6 +291,22 @@ def _bind_discard(marker: Path, run_id: str, worktrees: dict[str, Any]) -> None:
     marker.write_text(json.dumps(binding), encoding="utf-8")
 
 
+def _request_excerpt(prompt: str) -> str:
+    # The extra character detects truncation, including a CRLF straddling the limit.
+    request = "".join(prompt[:401].splitlines(keepends=True)[:3])
+    # A truncated line must not look like a complete discard directive.
+    return request[:398] + " …" if len(request) > 400 else request
+
+
+def _worker_brief(prompt: str, handoff: dict[str, Any], directory: Path) -> tuple[str, dict[str, int]]:
+    from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage
+
+    bounded, usage = bounded_context_with_usage(prompt, directory, BRIEF_BYTES)
+    header = format_worker_prompt("", handoff)
+    header_bytes = len(header.encode("utf-8"))
+    return header + bounded, {key: size + header_bytes for key, size in usage.items()}
+
+
 def prepare_sub_run_preflight(
     *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
     prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
@@ -310,7 +326,7 @@ def prepare_sub_run_preflight(
     moru_runtime = RUNTIME_MAP.get(runtime.strip().lower())
     if not moru_runtime:
         raise ValueError(f"unsupported runtime: {runtime}")
-    if not prompt.strip():
+    if not prompt or prompt.isspace():
         raise ValueError("prompt must be non-empty")
     resolved_req_project = requesting_project.expanduser().resolve()
     resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
@@ -338,14 +354,10 @@ def prepare_sub_run_preflight(
     if not _ID_RE.fullmatch(bound_session_id):
         raise ValueError("invalid session_id")
 
-    request = "".join(prompt.splitlines(keepends=True)[:3])
-    if len(request) > 400:
-        # A truncated line must not look like a complete discard directive.
-        request = request[:398] + " …"
     argv = [
         sys.executable, str(hook_script), "start",
         "--project", str(resolved_work), "--rules", str(resolved_rules), "--command", route_cmd,
-        "--request", request,
+        "--request", _request_excerpt(prompt),
         "--intent", _safe_intent(req_id or "sub-run", intent),
         "--target-summary", (target_summary or f"{resolved_target.name} ({isolation})").strip()[:120],
         "--requested-effect", req_eff, "--runtime", moru_runtime, "--runtime-session-id", bound_session_id,
@@ -411,11 +423,7 @@ def prepare_sub_run_preflight(
         handoff["rawAgentsGrantPath"] = grant_info["grantPath"]
         handoff["rawAgentsGrantTokenFile"] = grant_info["tokenPath"]
         handoff["rawAgentsGrantExpiresAt"] = grant_info["expiresAt"]
-    from agent_context_budget import BRIEF_BYTES, bounded_context, measure
-
-    bounded = bounded_context(prompt, resolved_evidence.parent / "context", BRIEF_BYTES)
-    handoff["prompt"] = format_worker_prompt(bounded, handoff)
-    handoff["contextUsage"] = measure(format_worker_prompt(prompt, handoff), handoff["prompt"])
+    handoff["prompt"], handoff["contextUsage"] = _worker_brief(prompt, handoff, resolved_evidence.parent / "context")
     return handoff
 
 
