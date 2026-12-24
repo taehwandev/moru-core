@@ -373,6 +373,21 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
         self.assertEqual(projects[2:7], [call.args[0][0] for call in local.call_args_list])
         probe.assert_called_once()
 
+    def test_metadata_groups_only_reread_the_oversized_middle_project(self):
+        from agent_observability import _collect_runs
+
+        projects = [ROOT / name for name in ("a", "b", "big", "empty", "z")]
+        states = [str(project / ".moru") for project in projects]
+        runs = [[self._metadata_row("a")], [self._metadata_row("b")], None, [], [self._metadata_row("z")]]
+        groups = [{"index": i, "state_dir": state, "runs": runs[i]} for i, state in enumerate(states)]
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"groups": groups}) as probe,
+              patch("agent_observability._collect_runs_reference", return_value=[self._metadata_row("big")]) as local):
+            rows = _collect_runs(projects)
+        self.assertEqual(["a", "b", "big", "z"], [row["run_id"] for row in rows])
+        probe.assert_called_once_with("--completion-probe", "status-trend-metadata", {"state_dirs": states})
+        local.assert_called_once_with([projects[2]])
+
     def test_metadata_groups_reject_unbound_or_legacy_batches_only_once(self):
         from agent_observability import _collect_runs
 

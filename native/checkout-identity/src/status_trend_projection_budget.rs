@@ -26,8 +26,11 @@ impl ProjectionBudget {
     }
 
     pub(crate) fn reserve_row(&mut self, row: &Value) -> Option<()> {
-        // Preserve the existing allowance of one separator byte per row.
-        self.0 = self.0.checked_sub(1)?;
-        serde_json::to_writer(self, row).ok()
+        // Count the separator and escaped bytes together. A failed write may
+        // have consumed several chunks, but later projects can still fit.
+        let mut pending = Self(self.0.checked_sub(1)?);
+        serde_json::to_writer(&mut pending, row).ok()?;
+        *self = pending;
+        Some(())
     }
 }

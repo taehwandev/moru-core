@@ -119,7 +119,7 @@ pub(super) fn read(
             continue;
         };
         if budget.reserve_row(&result["runs"]).is_none() {
-            break;
+            continue;
         }
         group["runs"] = result["runs"].take();
     }
@@ -190,6 +190,47 @@ mod tests {
         ] {
             assert!(super::read(&bad, |_| panic!("unexpected read")).is_none());
         }
+    }
+
+    #[test]
+    fn oversized_group_keeps_the_remaining_budget_for_later_projects() {
+        let states = [
+            "/a/.moru",
+            "/b/.moru",
+            "/big/.moru",
+            "/empty/.moru",
+            "/z/.moru",
+        ];
+        let mut calls = 0;
+        let result = super::read(&json!({"state_dirs": states}), |source| {
+            calls += 1;
+            let state = source["state_dir"].as_str()?;
+            // Each source fits the 512 KiB per-project cap. The first two
+            // leave less than the escaped size of the third.
+            let work = match state {
+                "/empty/.moru" => return Some(json!({"runs":[]})),
+                "/z/.moru" => "last".to_owned(),
+                "/big/.moru" => "\n한".repeat(20_000),
+                _ => "a".repeat(480_000),
+            };
+            Some(json!({"runs":[["run", {}, {
+                "timestamp":"2026-01-02","work":{"id":work}
+            }, 0, 0]]}))
+        })
+        .unwrap();
+        assert_eq!(calls, states.len());
+        let groups = result["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), states.len());
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(group["index"], i);
+            assert_eq!(group["state_dir"], states[i]);
+        }
+        assert!(groups[0]["runs"].is_array() && groups[1]["runs"].is_array());
+        assert!(groups[2]["runs"].is_null());
+        assert_eq!(groups[3]["runs"], json!([]));
+        assert_eq!(groups[4]["runs"][0]["work_id"], "last");
+        let envelope = json!({"schema_version":1,"result":result});
+        assert!(serde_json::to_vec(&envelope).unwrap().len() < 1024 * 1024);
     }
 
     #[test]
