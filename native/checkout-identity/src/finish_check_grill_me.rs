@@ -145,7 +145,7 @@ impl FinishGrillMe {
     fn truthy(value: Option<&Value>) -> bool {
         match value {
             Some(Value::Bool(true)) => true,
-            Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+            Some(Value::String(s)) => s.trim_matches(Self::space).eq_ignore_ascii_case("true"),
             _ => false,
         }
     }
@@ -168,8 +168,13 @@ impl FinishGrillMe {
         (p == chars.len() || !Self::is_word(chars[p])).then_some(p)
     }
 
+    fn space(c: char) -> bool {
+        // Python str.strip and regex \s also include the four ASCII separators.
+        c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+    }
+
     fn skip_ws(chars: &[char], mut i: usize) -> usize {
-        while i < chars.len() && chars[i].is_whitespace() {
+        while i < chars.len() && Self::space(chars[i]) {
             i += 1;
         }
         i
@@ -203,8 +208,17 @@ impl FinishGrillMe {
         if Self::has_any(&lower, LEGACY_GRILL_FLAGS) {
             return true;
         }
+        if !Self::has_any(
+            &lower,
+            "grill|ask me questions|help define requirements|question drill|그릴미",
+        ) {
+            return false;
+        }
         let c: Vec<char> = lower.chars().collect();
         for i in 0..c.len() {
+            if !matches!(c[i], 'g' | 'a' | 'h' | 'q' | 'r' | 'u' | 'i' | 's' | 'd') {
+                continue;
+            }
             for phrase in [
                 "grill me",
                 "ask me questions",
@@ -246,7 +260,7 @@ impl FinishGrillMe {
             }
         }
         for (pos, _) in lower.match_indices("그릴미") {
-            let after = lower[pos + "그릴미".len()..].trim_start();
+            let after = lower[pos + "그릴미".len()..].trim_start_matches(Self::space);
             if [
                 "해줘",
                 "해주세요",
@@ -277,6 +291,24 @@ impl FinishGrillMe {
         }
         vec!["Grill-Me evidence must name the Grill-Me protocol, skill, or /grilling session and its output; unstructured manual blocker questions alone are not enough".into()]
     }
+}
+
+#[cfg(test)]
+#[test]
+fn intake_matches_python_whitespace_and_keeps_every_request_form() {
+    for text in [
+        "use\u{1f}the\u{1d}grill-me",
+        "그릴미\u{1e}해주세요",
+        "grillme please",
+        "ask me questions",
+        "HELP DEFINE REQUIREMENTS",
+        "question drill",
+        "question_drill: true",
+    ] {
+        assert!(FinishGrillMe::grill_me_requested(text), "{text}");
+    }
+    assert!(FinishGrillMe::truthy(Some(&json!("\u{1c}TrUe"))));
+    assert!(!FinishGrillMe::grill_me_requested("mygrill me"));
 }
 
 #[cfg(test)]

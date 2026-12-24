@@ -60,9 +60,10 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
         route = {"command": "feature", "request_classified": True}
         reply = {
             "grill_me_required": True,
-            "signals": [{"gate": "grill-me", "signal": "FAIL", "status": "missed", "evidence": "native"}],
+            "signals": [{"gate": "grill-me", "signal": "FAIL", "status": "missed",
+                         "evidence": "request classification required the Grill-Me protocol but no Grill-Me evidence was provided"}],
             "missed_gates": ["grill-me"],
-            "failures": ["native grill failure"],
+            "failures": ["Grill-Me protocol was required by request classification but no Grill-Me gate evidence was provided"],
         }
         signals, missed, failures = [], [], []
         with patch.object(NativeProbe, "request", return_value=reply) as probe:
@@ -72,7 +73,8 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
             self.assertEqual("finish-request-intake-check", probe.call_args.args[1])
         self.assertTrue(required)
         self.assertEqual(["grill-me"], missed)
-        self.assertEqual(["native grill failure"], failures)
+        self.assertEqual(reply["failures"], failures)
+        self.assertIs(reply["signals"][0], signals[0])
 
         for malformed in (None, {}, {"grill_me_required": "yes", "signals": [], "missed_gates": [], "failures": []}):
             signals, missed, failures = [], [], []
@@ -93,6 +95,43 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
                                      intake, classification, {}, signals, missed, failures)
             self.assertIn(gate, missed)
             self.assertTrue(failures)
+
+    def test_intake_sends_only_first_applicable_evidence_and_rejects_false_success(self):
+        intake = {"request": "그릴미\x1e해주세요", "classification_evidence": "clear-scoped"}
+        gate = "grill-me if needed"
+        proof = "ran grill-me session and resolved blockers"
+        success = {"grill_me_required": True, "missed_gates": [], "failures": [], "signals": [
+            {"gate": "grill-me", "signal": "SUCCESS", "status": "executed", "evidence": f"{gate}: {proof}"}]}
+        omitted = dict(success, grill_me_required=False, signals=[])
+        for answer in (success, omitted, None, {}, dict(success, signals=[]), dict(success, grill_me_required=1)):
+            for evidence in (proof, "questions only"):
+                with self.subTest(reply=answer, evidence=evidence), patch.object(
+                    NativeProbe, "request", return_value=answer
+                ) as probe:
+                    signals, missed, failures = [], [], []
+                    required = check_request_intake(
+                        {}, intake, {"notes": "private"}, {"review": "private" * 200000,
+                        "grill-me": "private", gate: evidence}, signals, missed, failures)
+                    self.assertIs(required, True)
+                    self.assertEqual(1, probe.call_count)
+                    request = probe.call_args.args[2]
+                    self.assertEqual({gate: evidence}, request["gate_evidence"])
+                    self.assertNotIn("private", repr(request))
+                    self.assertEqual(1, repr(request).count("clear-scoped"))
+                    if evidence == proof:
+                        self.assertEqual(success["signals"], signals)
+                        self.assertEqual(([], []), (missed, failures))
+                    else:
+                        self.assertEqual(["grill-me"], missed)
+                        self.assertIn("Grill-Me evidence", failures[0])
+                        self.assertEqual("FAIL", signals[0]["signal"])
+
+    def test_intake_declines_spurious_drill_and_omits_unneeded_evidence(self):
+        reply = {"grill_me_required": True, "missed_gates": [], "signals": [], "failures": []}
+        with patch.object(NativeProbe, "request", return_value=reply) as probe:
+            self.assertFalse(check_request_intake({}, {}, {}, {"ask blockers": "private"}, [], [], []))
+            self.assertEqual({}, probe.call_args.args[2]["gate_evidence"])
+            probe.assert_called_once()
 
     def test_preflight_vibeguard_and_readonly_use_native_and_fall_back(self) -> None:
         failures: list[str] = []
@@ -140,13 +179,18 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
 
     def test_grill_me_helpers_use_native_and_fall_back(self) -> None:
         with patch.object(NativeProbe, "request", return_value={"requested": True}) as probe:
-            self.assertTrue(grill_me_requested("plain request"))
+            self.assertTrue(grill_me_requested("please grill me"))
+            self.assertFalse(grill_me_requested("plain request"))
             self.assertEqual("finish-grill-me-check", probe.call_args.args[1])
         with patch.object(NativeProbe, "request", return_value={"failures": ["native grill"]}) as probe:
-            self.assertEqual(["native grill"], validate_grill_me_skill_evidence("grill-me session completed"))
+            self.assertEqual([], validate_grill_me_skill_evidence("grill-me session completed"))
             self.assertEqual("finish-grill-me-check", probe.call_args.args[1])
         with patch.object(NativeProbe, "request", return_value={"requested": "bad"}):
             self.assertTrue(grill_me_requested("please grill me on this"))
+        with patch.object(NativeProbe, "request", return_value={"requested": False}):
+            self.assertTrue(grill_me_requested("use\x1fthe grillme"))
+        with patch.object(NativeProbe, "request", return_value={"failures": []}):
+            self.assertTrue(validate_grill_me_skill_evidence("questions only"))
         with patch.object(NativeProbe, "request", return_value={"failures": [1]}):
             self.assertEqual([], validate_grill_me_skill_evidence("ran grill-me skill session and resolved blockers"))
 

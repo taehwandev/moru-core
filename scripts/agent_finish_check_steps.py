@@ -354,22 +354,37 @@ def _current_preflight_snapshot_binding(
     return binding
 
 
-def _intake_covers_blockers(reply, missing_classification, reason, clarification, evidence):
-    expected = []
+def _local_intake(missing_classification, reason, required, gate, evidence):
+    """Keep fallback diagnostics and validation of the native answer identical."""
+    signals, missed, failures = [], [], []
     if missing_classification:
-        expected.append("--request-classified used without classification evidence")
+        message = "--request-classified used without classification evidence"
+        missed.append("request intake")
+        add_gate_signal(signals, "FAIL", "request intake", "missed", message)
+        failures.append(message)
     if reason:
-        expected.append(reason)
-    if expected and ("request intake" not in reply["missed_gates"] or reply["failures"][:len(expected)] != expected):
-        return False
-    if clarification and not reply["grill_me_required"]:
-        return False
-    if reply["grill_me_required"] and not any(evidence.get(gate) for gate in GRILL_ME_EVIDENCE_GATES):
-        if "grill-me" not in reply["missed_gates"] or len(reply["failures"]) <= len(expected):
-            return False
-    failed = [row["gate"] for row in reply["signals"] if row["signal"] == "FAIL"]
-    return (len(failed) == len(reply["failures"]) and list(dict.fromkeys(failed)) == reply["missed_gates"]
-            and all(reply["failures"]))
+        append_unique(missed, "request intake")
+        add_gate_signal(signals, "FAIL", "request intake", "failed", reason)
+        failures.append(reason)
+    if required and gate:
+        problems = _local_skill_failures(evidence)
+        if problems:
+            missed.append("grill-me")
+            for problem in problems:
+                add_gate_signal(signals, "FAIL", "grill-me", "failed", problem)
+                failures.append(problem)
+        else:
+            add_gate_signal(signals, "SUCCESS", "grill-me", "executed", f"{gate}: {evidence}")
+    elif required:
+        missed.append("grill-me")
+        add_gate_signal(
+            signals, "FAIL", "grill-me", "missed",
+            "request classification required the Grill-Me protocol but no Grill-Me evidence was provided",
+        )
+        failures.append(
+            "Grill-Me protocol was required by request classification but no Grill-Me gate evidence was provided"
+        )
+    return {"grill_me_required": required, "signals": signals, "missed_gates": missed, "failures": failures}
 
 
 def check_request_intake(
@@ -394,102 +409,35 @@ def check_request_intake(
         classification_evidence_requires_clarification(classification_evidence)
         and not classification_evidence_allows_command_work(command, classification_evidence)
     )
+    text = _request_text(request_intake, request_classification)
+    classified = _classification_requires_grill_me(request_classification)
+    grill_me_required = classified or clarification_required or _local_grill_me_requested(text)
+    grill_me_gate = next((gate for gate in GRILL_ME_EVIDENCE_GATES if gate_evidence.get(gate)), "")
+    evidence = gate_evidence[grill_me_gate] if grill_me_gate else ""
     native = NativeProbe.request(
         "--completion-probe",
         "finish-request-intake-check",
         {
             "request_classified": request_classified,
-            "classification_evidence": str(classification_evidence or ""),
+            "classification_evidence": "present" if classification_evidence else "",
             "block_reason": block_reason,
             "clarification_required": clarification_required,
-            "request_text": _request_text(request_intake, request_classification),
-            "request_classification": request_classification if isinstance(request_classification, dict) else {},
-            "gate_evidence": {str(k): str(v) for k, v in gate_evidence.items() if v},
+            "request_text": text,
+            "request_classification": {"grill_me": classified},
+            "gate_evidence": {grill_me_gate: str(evidence)} if grill_me_gate and grill_me_required else {},
         },
     )
-    if (
-        native is not None
-        and set(native) == {"grill_me_required", "signals", "missed_gates", "failures"}
-        and type(native["grill_me_required"]) is bool
-        and isinstance(native["signals"], list)
-        and isinstance(native["missed_gates"], list)
-        and isinstance(native["failures"], list)
-        and all(
-            isinstance(row, dict)
-            and set(row) == {"gate", "signal", "status", "evidence"}
-            and all(isinstance(v, str) for v in row.values())
-            for row in native["signals"]
-        )
-        and all(isinstance(item, str) for item in native["missed_gates"])
-        and all(isinstance(item, str) for item in native["failures"])
-        and _intake_covers_blockers(
-            native, request_classified and not classification_evidence, block_reason,
-            clarification_required or _classification_requires_grill_me(request_classification), gate_evidence,
-        )
-    ):
-        gate_signals.extend(native["signals"])
-        for gate_name in native["missed_gates"]:
-            append_unique(missed_gates, gate_name)
-        failures.extend(native["failures"])
-        return native["grill_me_required"]
-
-    if request_classified and not request_intake.get("classification_evidence"):
-        append_unique(missed_gates, "request intake")
-        add_gate_signal(
-            gate_signals,
-            "FAIL",
-            "request intake",
-            "missed",
-            "--request-classified used without classification evidence",
-        )
-        failures.append("--request-classified used without classification evidence")
-
-    if block_reason:
-        append_unique(missed_gates, "request intake")
-        add_gate_signal(
-            gate_signals,
-            "FAIL",
-            "request intake",
-            "failed",
-            block_reason,
-        )
-        failures.append(block_reason)
-
-    grill_me_required = grill_me_is_required(
-        route,
-        request_intake,
-        request_classification,
+    expected = _local_intake(
+        request_classified and not classification_evidence, block_reason,
+        grill_me_required, grill_me_gate, evidence,
     )
-    grill_me_gate = next((gate for gate in GRILL_ME_EVIDENCE_GATES if gate_evidence.get(gate)), "")
-    if grill_me_required and grill_me_gate:
-        evidence = gate_evidence[grill_me_gate]
-        evidence_failures = validate_grill_me_skill_evidence(evidence)
-        if evidence_failures:
-            append_unique(missed_gates, "grill-me")
-            for failure in evidence_failures:
-                add_gate_signal(gate_signals, "FAIL", "grill-me", "failed", failure)
-                failures.append(failure)
-        else:
-            add_gate_signal(
-                gate_signals,
-                "SUCCESS",
-                "grill-me",
-                "executed",
-                f"{grill_me_gate}: {evidence}",
-            )
-    elif grill_me_required:
-        append_unique(missed_gates, "grill-me")
-        add_gate_signal(
-            gate_signals,
-            "FAIL",
-            "grill-me",
-            "missed",
-            "request classification required the Grill-Me protocol but no Grill-Me evidence was provided",
-        )
-        failures.append(
-            "Grill-Me protocol was required by request classification but no Grill-Me gate evidence was provided"
-        )
-    return grill_me_required
+    # Dictionary equality alone treats 0/1 as booleans.
+    result = native if native == expected and native["grill_me_required"] is grill_me_required else expected
+    gate_signals.extend(result["signals"])
+    for gate_name in result["missed_gates"]:
+        append_unique(missed_gates, gate_name)
+    failures.extend(result["failures"])
+    return result["grill_me_required"]
 
 
 def grill_me_is_required(
@@ -680,8 +628,13 @@ def grill_me_requested(text: str) -> bool:
         "finish-grill-me-check",
         {"mode": "requested", "text": text},
     )
-    if native is not None and set(native) == {"requested"} and type(native["requested"]) is bool:
+    expected = _local_grill_me_requested(text)
+    if native is not None and set(native) == {"requested"} and native["requested"] is expected:
         return native["requested"]
+    return expected
+
+
+def _local_grill_me_requested(text: str) -> bool:
     lowered = text.lower()
     return any(flag in lowered for flag in LEGACY_GRILL_ME_FLAGS) or any(
         re.search(pattern, lowered) for pattern in GRILL_ME_REQUEST_PATTERNS
@@ -710,13 +663,13 @@ def validate_grill_me_skill_evidence(evidence: str) -> list[str]:
         "finish-grill-me-check",
         {"mode": "skill_evidence", "evidence": evidence},
     )
-    if (
-        native is not None
-        and set(native) == {"failures"}
-        and isinstance(native["failures"], list)
-        and all(isinstance(item, str) for item in native["failures"])
-    ):
+    expected = _local_skill_failures(evidence)
+    if native is not None and native == {"failures": expected}:
         return native["failures"]
+    return expected
+
+
+def _local_skill_failures(evidence: str) -> list[str]:
     text = evidence.lower()
     if not text:
         return []
