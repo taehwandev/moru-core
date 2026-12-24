@@ -99,13 +99,16 @@ impl TrendSqlite {
             if !wanted.contains(id) {
                 continue;
             }
+            let stamp = stamp::utc(stamp)?;
+            if stamp.is_empty() {
+                continue;
+            }
             let weighted = row.get::<_, Option<f64>>(3).ok()?.unwrap_or(0.0);
-            let total: i64 = row.get(4).ok()?;
-            let reasoning: i64 = row.get(5).ok()?;
+            let total = token_count(row.get_ref(4).ok()?)?;
+            let reasoning = token_count(row.get_ref(5).ok()?)?;
             if !weighted.is_finite() {
                 return None;
             }
-            let stamp = stamp::utc(stamp)?;
             // The report month only limits projection. The reference still
             // decodes and converts events for every known session.
             if selected.is_some_and(|ids| !ids.contains(id)) {
@@ -144,6 +147,21 @@ fn text(cell: ValueRef<'_>) -> Option<&str> {
     }
 }
 
+// Python uses int(value or 0). Keep unusual spellings and wide integers on
+// its path. The upper bound excludes 2^63 because i64::MAX rounds up in f64.
+fn token_count(cell: ValueRef<'_>) -> Option<i64> {
+    match cell {
+        ValueRef::Null => Some(0),
+        ValueRef::Integer(value) => Some(value),
+        ValueRef::Real(value) if value >= i64::MIN as f64 && value < -(i64::MIN as f64) => {
+            Some(value.trunc() as i64)
+        }
+        ValueRef::Text(bytes) if bytes.is_empty() => Some(0),
+        ValueRef::Text(bytes) if bytes.len() <= 20 => std::str::from_utf8(bytes).ok()?.parse().ok(),
+        _ => None,
+    }
+}
+
 const MAX_ROW_BYTES: usize = 512 * 1024;
 
 fn response(rows: Vec<Value>) -> Value {
@@ -161,6 +179,71 @@ fn push_row(rows: &mut Vec<Value>, budget: &mut ProjectionBudget, row: Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spill_counter_casts_never_saturate_or_coerce_unsupported_input() {
+        assert_eq!(token_count(ValueRef::Integer(i64::MAX)), Some(i64::MAX));
+        assert_eq!(token_count(ValueRef::Real(i64::MIN as f64)), Some(i64::MIN));
+        assert_eq!(
+            token_count(ValueRef::Text(b"-9223372036854775808")),
+            Some(i64::MIN)
+        );
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            i64::MAX as f64,
+            -1e20,
+        ] {
+            assert_eq!(token_count(ValueRef::Real(value)), None);
+        }
+        for raw in [
+            "9223372036854775808",
+            "000000000000000000000",
+            "1.0",
+            " 1",
+            "1_1",
+            "２",
+        ] {
+            assert_eq!(token_count(ValueRef::Text(raw.as_bytes())), None);
+        }
+        assert_eq!(token_count(ValueRef::Blob(b"3")), None);
+    }
+
+    #[test]
+    fn spill_casts_only_dated_rows_but_decodes_all_text() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE token_usage_events(run_id, created_at, model,
+             accounting_uncached_input_tokens, accounting_cache_creation_input_tokens,
+             accounting_cache_read_input_tokens, output_tokens, total_tokens,
+             accounting_reasoning_output_tokens);
+             INSERT INTO token_usage_events VALUES
+             ('s','2026-11-01','a',1,0,0,0,12.75,'-03'),
+             ('s','  ','ignored',1,0,0,0,'invalid',1e400),
+             ('s','2026-11-01','b',2,0,0,0,'+14',-1.9),
+             ('s','2026-11-01','c',0,0,0,0,'',NULL),
+             ('other','2026-11-01','d',0,0,0,0,'invalid',NULL);",
+        )
+        .unwrap();
+        let wanted = HashSet::from(["s"]);
+        let rows = TrendSqlite::spill(&db, &wanted, None).unwrap();
+        let stamp = "2026-11-01T00:00:00+00:00";
+        assert_eq!(
+            rows,
+            vec![
+                json!(["s", stamp, "a", 1.0, 12, -3]),
+                json!(["s", stamp, "b", 2.0, 14, -1]),
+                json!(["s", stamp, "c", 0.0, 0, 0]),
+            ]
+        );
+        db.execute(
+            "UPDATE token_usage_events SET total_tokens=CAST(x'ff' AS TEXT) WHERE run_id='other'",
+            [],
+        )
+        .unwrap();
+        assert!(TrendSqlite::spill(&db, &wanted, None).is_none());
+    }
 
     #[test]
     fn session_projection_limits_output_without_skipping_validation() {

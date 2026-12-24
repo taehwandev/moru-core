@@ -43,6 +43,42 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
             self.assertEqual([("a", "first", 1, 2, 0), ("b", "x", 1.5, 3, 1), ("b", "y", 2, 4, 0)],
                              _load_spill_events(Path(__file__), {"s"})["s"])
 
+    def test_spill_counter_types_and_timestamp_filter_match_sqlite_reference(self):
+        from contextlib import closing
+        from agent_observability import _load_spill_events
+
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "spill.sqlite"
+            with closing(sqlite3.connect(db)) as conn:
+                conn.executescript("""
+                    CREATE TABLE token_usage_events(run_id, created_at, model,
+                        accounting_uncached_input_tokens, accounting_cache_creation_input_tokens,
+                        accounting_cache_read_input_tokens, output_tokens, total_tokens,
+                        accounting_reasoning_output_tokens);
+                    INSERT INTO token_usage_events VALUES
+                        ('s','2026-11-01','a',1,0,0,0,12.75,'-03'),
+                        ('s','  ','ignored',1,0,0,0,'invalid',1e400),
+                        ('s','2026-11-01','b',2,0,0,0,'+14',-1.9),
+                        ('s','2026-11-01','c',0,0,0,0,'',NULL),
+                        ('other','2026-11-01','d',0,0,0,0,'invalid',NULL);
+                """)
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = _load_spill_events(db, {"s"})
+                with self.assertRaises(ValueError):
+                    _load_spill_events(db, {"s", "other"})
+            stamp = "2026-11-01T00:00:00+00:00"
+            rows = [["s", stamp, "a", 1.0, 12, -3], ["s", stamp, "b", 2.0, 14, -1],
+                    ["s", stamp, "c", 0.0, 0, 0]]
+            self.assertEqual({"s": [tuple(row[1:]) for row in rows]}, expected)
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value={"rows": rows}),
+                  patch.object(sqlite3, "connect", side_effect=AssertionError)):
+                self.assertEqual(expected, _load_spill_events(db, {"s"}))
+            with closing(sqlite3.connect(db)) as conn:
+                conn.executescript("UPDATE token_usage_events SET total_tokens=CAST(x'ff' AS TEXT) WHERE run_id='other'")
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual({}, _load_spill_events(db, {"s"}))
+
     def test_sqlite_optional_stores_preserve_selection_and_missing_tables(self):
         from agent_observability import _load_codex_threads, _load_spill_events
 
