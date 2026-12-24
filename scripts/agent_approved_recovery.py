@@ -1,15 +1,17 @@
-"""Admit two exact recoveries an owner-approved sub run could not perform.
+"""Admit exact recoveries an owner-approved sub run could not perform.
 
-Owner: moving or removing a dead, empty primary `.git/index.lock`, and
-discarding uncommitted copies in a sibling worktree when the integration
-branch already holds every one of them.
+Owner: moving or removing a dead, empty primary `.git/index.lock`;
+discarding uncommitted copies in a sibling worktree when an integration
+branch already holds every one of them; and discarding the sibling worktrees
+the owner named with `--approved-discard`, whatever they hold uncommitted.
 Allowed imports: stdlib, checkout readers and agent_cleanup_path's Git reader.
 Forbidden imports: claude_pretool_gate, mutation and lifecycle writers.
-Callers/tests: claude_pretool_gate._cleanup_verdict;
+Callers/tests: claude_pretool_gate (_cleanup_verdict, _removal_verdict),
+agent_sub_run and agent_sub_run_preflight (approved_worktrees);
 tests/test_agent_approved_recovery.py.
 Verification: that test module.
 
-Both answer only "admit" or "no opinion". Every unreadable, ambiguous or
+The gate answers are only "admit" or "no opinion". Every unreadable, ambiguous or
 unproven state is "no opinion", so the command keeps its ordinary refusal.
 """
 
@@ -24,10 +26,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from agent_checkout_judgment import default_integration_ref, protected_branch
-from agent_cleanup_path import _git
+from agent_checkout_judgment import default_integration_ref, integration_evidence, protected_branch
+from agent_cleanup_path import _git, validate_path
 
 LOCK_GRACE_SECONDS = 600
+GRANT_KEY = "approvedDiscardWorktrees"
+_INTEGRATION = ("main", "develop")
+_GIT_REDIRECTS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
 _LITERAL = re.compile(r"""[\w./@+: '"-]+""")
 _BUSY = ("index.lock", "MERGE_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply",
          "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer")
@@ -45,11 +50,102 @@ def approved_recovery(cwd, session, command, tokens, lookup, fresh) -> str:
                 return "Verified recovery of an empty index.lock that no Git process holds."
         elif tokens[:2] == ["git", "-C"] and _discard_command(tokens[3:]):
             actor = _granted(cwd, session, lookup, fresh, ("destructive",), route="cleanup")
-            if actor and _duplicate_sibling(actor, Path(tokens[2])):
-                return "Verified discard of sibling worktree changes the integration branch already holds."
+            work = Path(tokens[2])
+            if actor and _idle_sibling(actor, work):
+                if _granted_worktree(actor, session, lookup, tokens[2]):
+                    return "Verified discard in the exact worktree the owner approved."
+                if _held_by_integration(_primary(actor), work):
+                    return "Verified discard of sibling worktree changes the integration branch already holds."
     except _ERRORS:
         pass
     return ""
+
+
+def approved_worktrees(values, target, effect, command, isolation, actor=None) -> dict:
+    """Canonical path -> its branch and tip, for each worktree named by --approved-discard."""
+    if effect != "destructive" or (command or "cleanup") != "cleanup" or isolation != "worktree":
+        raise ValueError("--approved-discard requires --requested-effect destructive --approved-effect destructive "
+                         "and a worktree cleanup")
+    root, found = Path(target), {}
+    try:
+        if root.resolve(strict=True) != root or _primary(root) != root:
+            raise ValueError("target")
+        default = default_integration_ref(root)
+        for value in values:
+            text = value if "/" in value else str(root / ".moru/worktrees" / value)
+            validate_path(text, "destructive", "cleanup", "worktree")
+            work = Path(text)
+            block = _sibling(root, work)
+            branch = next((row[18:] for row in block if row.startswith("branch refs/heads/")), "")
+            if (not block or work == actor or not branch or branch in _INTEGRATION
+                    or branch.startswith("release/") or protected_branch(root, branch, default)):
+                raise ValueError("worktree")
+            found[str(work)] = {"branch": branch, "head": _git(work, "rev-parse", "HEAD")}
+    except _ERRORS as error:
+        raise ValueError("--approved-discard accepts only an exact registered task worktree directly under "
+                         f"{root}/.moru/worktrees, on its own branch, that is not locked, symlinked "
+                         "or the current checkout") from error
+    return found
+
+
+def approved_discard(cwd, session, command, tokens, lookup, fresh) -> str:
+    """The approval sentence for removing a bound worktree, or then its branch, or ""."""
+    try:
+        if (not session or not _LITERAL.fullmatch(command) or shlex.split(command) != tokens
+                or tokens[0] != "git" or _GIT_REDIRECTS & os.environ.keys()):
+            return ""
+        actor = _granted(cwd, session, lookup, fresh, ("destructive",), route="cleanup")
+        if not actor:
+            return ""
+        root, arguments = _primary(actor), tokens[1:]
+        if arguments[0] == "-C":
+            if arguments[1] not in (str(root), str(actor)):
+                return ""
+            arguments = arguments[2:]
+        path = arguments[-1]
+        if arguments[:-1] in (["worktree", "remove"], ["worktree", "remove", "--force"], ["worktree", "remove", "-f"]):
+            if _idle_sibling(actor, Path(path)) and _granted_worktree(actor, session, lookup, path):
+                return "Verified removal of the exact worktree the owner approved."
+        elif arguments[:-1] in (["branch", "-d"], ["branch", "-D"]) and _granted_branch(
+                actor, root, session, lookup, path):
+            return "Verified removal of the approved worktree's integrated branch."
+    except _ERRORS:
+        pass
+    return ""
+
+
+def _grant(actor, session, lookup) -> dict:
+    """The worktrees bound to this exact run at preflight."""
+    evidence = lookup(actor, session)
+    marker = evidence.with_name("sub-run-binding.json")
+    if marker.is_symlink() or not marker.is_file():
+        return {}
+    binding = json.loads(marker.read_text(encoding="utf-8"))
+    if binding.get("coreRunId") != evidence.parent.name or binding.get("workDir") != str(actor):
+        return {}
+    return binding.get(GRANT_KEY) or {}
+
+
+def _granted_worktree(actor, session, lookup, path) -> bool:
+    """The checkout is still the one approved: same branch, no commit since."""
+    bound = _grant(actor, session, lookup).get(path)
+    return bool(bound) and approved_worktrees(
+        [path], _primary(actor), "destructive", "cleanup", "worktree", actor) == {path: bound}
+
+
+def _granted_branch(actor, root, session, lookup, branch) -> bool:
+    """Only after its worktree is gone, and only when an integration branch keeps every commit."""
+    for path, bound in _grant(actor, session, lookup).items():
+        if bound["branch"] != branch:
+            continue
+        listing = _git(root, "worktree", "list", "--porcelain", "-z").split("\0")
+        return (not os.path.lexists(path) and f"worktree {path}" not in listing
+                and f"branch refs/heads/{branch}" not in listing
+                and branch not in _INTEGRATION and not branch.startswith("release/")
+                and not protected_branch(root, branch, default_integration_ref(root))
+                and _git(root, "show-ref", "--verify", "--hash", f"refs/heads/{branch}") == bound["head"]
+                and any(integration_evidence(root, bound["head"], ref) for ref in _integration_refs(root)))
+    return False
 
 
 def _granted(cwd, session, lookup, fresh, effects, route=""):
@@ -167,21 +263,25 @@ def _discard_command(arguments) -> bool:
     return head in (["checkout"], ["clean", "-f"], ["clean", "-fd"], ["clean", "-f", "-d"])
 
 
-def _duplicate_sibling(actor, work) -> bool:
-    root = _primary(actor)
-    if (work.parent != root / ".moru/worktrees" or work == actor or work.resolve(strict=True) != work
+def _sibling(root, work) -> list[str]:
+    """Git's own record of an unlocked task worktree at exactly this path, or []."""
+    if (work.parent != root / ".moru/worktrees" or work.resolve(strict=True) != work
             or not (work / ".git").is_file() or (work / ".git").is_symlink() or _primary(work) != root
             or Path(_git(work, "rev-parse", "--show-toplevel")) != work):
-        return False
+        return []
     blocks = [block.split("\0") for block in
               _git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")]
     fields = next((block for block in blocks if block[0] == f"worktree {work}"), [])
-    if not fields or any(field.startswith(("locked", "prunable")) for field in fields):
+    return [] if any(field.startswith(("locked", "prunable")) for field in fields) else fields
+
+
+def _idle_sibling(actor, work) -> bool:
+    if work == actor or not _sibling(_primary(actor), work):
         return False
     gitdir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
     if any(os.path.lexists(gitdir / name) for name in _BUSY):
         return False
-    return not _in_use(work) and _held_by_integration(root, work)
+    return not _in_use(work)
 
 
 def _in_use(work) -> bool:
@@ -198,20 +298,38 @@ def _in_use(work) -> bool:
             if row["state"] in STALE_RUN_STATES and not all(
                     owner_is_gone(row.get(key)) for key in ("owner", "claim_owner")):
                 return True
-    return any(path.is_relative_to(work) for path in _cwd_paths())
+    return any(path.is_relative_to(work) for path in _cwd_paths()) or _open_files(work)
+
+
+def _open_files(work) -> bool:
+    """Whether another process holds any file open here; an unreadable listing counts as held."""
+    result = subprocess.run(["lsof", "-nP", "-Fpn"], capture_output=True, text=True, errors="replace", timeout=20)
+    if result.returncode or result.stderr.strip() or not result.stdout:
+        return True
+    pid = 0
+    for line in result.stdout.splitlines():
+        if line[:1] == "p":
+            pid = int(line[1:])
+        elif pid != os.getpid() and (line == f"n{work}" or line.startswith(f"n{work}/")):
+            return True
+    return False
+
+
+def _integration_refs(root) -> list[str]:
+    """The default branch plus main and develop, local and published, that exist here."""
+    base = default_integration_ref(root) or ""
+    name = base.removeprefix("refs/remotes/origin/").removeprefix("refs/heads/")
+    names = dict.fromkeys(([name] if name and protected_branch(root, name, base) else []) + list(_INTEGRATION))
+    refs = [ref for item in names for ref in (f"refs/heads/{item}", f"refs/remotes/origin/{item}")]
+    return [ref for ref in refs if _git(root, "for-each-ref", "--format=%(refname)", ref) == ref]
 
 
 def _held_by_integration(root, work) -> bool:
     """Every staged and on-disk version must already exist, at its path, in the integration history."""
-    base = default_integration_ref(root)
-    if not base:
+    # Work landed locally counts before it is published.
+    refs = _integration_refs(root)
+    if not refs:
         return False
-    # Work landed locally counts before it is published: that ref is protected as well.
-    name = base.removeprefix("refs/remotes/origin/").removeprefix("refs/heads/")
-    if not protected_branch(root, name, base):
-        return False
-    refs = [ref for ref in dict.fromkeys((f"refs/heads/{name}", base))
-            if _git(root, "for-each-ref", "--format=%(refname)", ref) == ref]
     # Flags that hide edits from Git would hide them from this check too.
     if any(not row.startswith("H ") for row in _names(work, "ls-files", "-v")):
         return False

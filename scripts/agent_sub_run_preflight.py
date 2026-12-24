@@ -183,7 +183,14 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             f'git -C {shlex.quote(handoff["targetRepo"])} merge --ff-only <full-reviewed-SHA>',
             "Verify main afterwards. A commit alone does not authorize merging. No push or deployment.",
         ])
-    if handoff.get("approvedDiscard"):
+    if handoff.get("approvedDiscardWorktrees"):
+        lines.append("The owner approved discarding these worktrees with their uncommitted work. For each, "
+                     "issue these literal commands separately, then verify both listings:")
+        for path, bound in handoff["approvedDiscardWorktrees"].items():
+            lines.extend([f'git worktree remove --force "{path}"', f'git branch -D "{bound["branch"]}"'])
+        lines.append("A refusal means the worktree is in use, changed since approval, or its branch has "
+                     "unmerged commits. Keep it, continue with the others and report it.")
+    elif handoff.get("approvedDiscard"):
         lines.extend(["Use only the bound discard paths, one literal command at a time from this worker.",
                       'git worktree remove --force "<absolute approved path>"',
                       "Keep branches and stashes. Finish checks the archive and worktree listing."])
@@ -257,6 +264,33 @@ def _start_bound_run(argv, resolved_work, moru_runtime, bound_session_id, hq_run
     return core_run_id, resolved_evidence
 
 
+def _requested_discard(requesting_project: Path, req_id: str | None) -> list[str]:
+    """The worktrees named in the lead's own request file; Moru Control does not pass this field on."""
+    if not req_id or not _ID_RE.fullmatch(req_id):
+        return []
+    path = requesting_project / ".moru" / "hq" / "sub-requests" / f"{req_id}.json"
+    if not path.exists() and not path.is_symlink():
+        return []
+    if path.is_symlink():
+        raise ValueError("sub-request file must not be a symlink")
+    request = json.loads(path.read_text(encoding="utf-8"))
+    values = request.get("approvedDiscard") if isinstance(request, dict) else None
+    if values is None:
+        return []
+    if request.get("reqId") != req_id or not isinstance(values, list) or not all(
+            isinstance(value, str) for value in values):
+        raise ValueError("sub-request approvedDiscard is malformed")
+    return values
+
+
+def _bind_discard(marker: Path, run_id: str, worktrees: dict[str, Any]) -> None:
+    from agent_approved_recovery import GRANT_KEY
+
+    binding = json.loads(marker.read_text(encoding="utf-8"))
+    binding.update({"coreRunId": run_id, GRANT_KEY: worktrees})
+    marker.write_text(json.dumps(binding), encoding="utf-8")
+
+
 def prepare_sub_run_preflight(
     *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
     prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
@@ -294,6 +328,12 @@ def prepare_sub_run_preflight(
         paths = targets(approved_discard, app_eff, route_cmd, isolation)
         if any(Path(path).parent != resolved_work.parent or Path(path) == resolved_work for path in paths):
             raise ValueError("discard requires sibling worktrees")
+    worktrees: dict[str, Any] = {}
+    if named := _requested_discard(resolved_req_project, req_id):
+        from agent_approved_recovery import approved_worktrees
+        if approved_path or approved_discard or allow_raw_agents:
+            raise ValueError("--approved-discard needs its own cleanup run")
+        worktrees = approved_worktrees(named, resolved_target, app_eff, route_cmd, isolation, resolved_work)
     bound_session_id = session_id.strip() if session_id else str(uuid.uuid4())
     if not _ID_RE.fullmatch(bound_session_id):
         raise ValueError("invalid session_id")
@@ -319,8 +359,11 @@ def prepare_sub_run_preflight(
         argv, resolved_work, moru_runtime, bound_session_id, hq_run_id, req_id, base_env, start_timeout_seconds)
     from agent_sub_run_rebind import write_binding_marker
 
-    write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
-                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session), approved_path=approved_path)
+    marker = write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
+                                  runtime=moru_runtime, rebind=bool(rebind_to_runtime_session),
+                                  approved_path=approved_path)
+    if worktrees:
+        _bind_discard(marker, core_run_id, worktrees)
     grant_info: dict[str, Any] | None = None
     if allow_raw_agents:
         if not hq_run_id:
@@ -361,6 +404,8 @@ def prepare_sub_run_preflight(
         handoff["approvedPath"] = approved_path
     if approved_discard:
         bind(handoff, paths)
+    if worktrees:
+        handoff["approvedDiscardWorktrees"] = worktrees
     if grant_info:
         handoff["allowRawAgents"] = True
         handoff["rawAgentsGrantPath"] = grant_info["grantPath"]

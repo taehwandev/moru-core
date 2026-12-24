@@ -104,8 +104,10 @@ A bound, destructive `cleanup` run may discard uncommitted copies in a settled
 sibling under `.moru/worktrees/`. Use one literal `git -C <sibling>` command:
 `restore --staged --worktree -- .`, then `clean -fd -- .` for untracked files.
 The gate admits it only when every staged and on-disk version already exists at
-the same path in the integration branch history and no run or process uses the
-checkout. Then remove the clean worktree without `--force`.
+the same path in the history of the default branch, `main` or `develop` (local or
+`origin`) and no run or process uses the checkout. Then remove the clean worktree
+without `--force`. Drafts found nowhere else need the owner's approval of that exact
+worktree, passed by the lead as `--approved-discard`.
 
 A run approved for `git_write` or `destructive` may move the primary checkout's
 stale lock aside: `mv -n <primary>/.git/index.lock

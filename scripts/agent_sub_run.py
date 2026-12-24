@@ -211,7 +211,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     approved_effect: str | None = None, command: str | None = None, approved_path: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None, effort: str | None = None,
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
-                    emit: Any = None, approved_main_integration: bool = False) -> dict[str, Any]:
+                    emit: Any = None, approved_main_integration: bool = False,
+                    approved_discard: list[str] | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
     instead of writing it (a delegation that starts at once carries it).
 
@@ -238,6 +239,12 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         _require_main_delivery_approval(inbox_id, app_eff)
     from agent_cleanup_path import validate_path
     validate_path(approved_path, app_eff, command or "cleanup", isolation)
+    if approved_discard:
+        from agent_approved_recovery import approved_worktrees
+        if approved_path or terminal or allow_raw_agents:
+            raise ValueError("--approved-discard needs its own background cleanup run")
+        approved_discard = list(approved_worktrees(approved_discard, target_repo or project.resolve(), app_eff,
+                                                   command, isolation))
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context, measure
@@ -265,6 +272,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "approvedEffect": app_eff,
                 "approvedMainIntegration": True if approved_main_integration else None,
                 "approvedPath": approved_path,
+                "approvedDiscard": approved_discard,
                 "moruCommand": _id_or_none(command),
                 "model": model, "effort": effort,
                 "allowRawAgents": True if allow_raw_agents else None}
@@ -1898,6 +1906,9 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start.add_argument("--approved-main-integration", action="store_true",
                        help="record explicit owner approval and require a verified SHA on main at inbox-done")
     start.add_argument("--approved-path", help="one exact absolute directory for destructive cleanup")
+    start.add_argument("--approved-discard", action="append", metavar="PATH_OR_WORKTREE",
+                       help="exact task worktree the owner approved to discard with its uncommitted work "
+                            "(repeatable; path or name under <target>/.moru/worktrees)")
     start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
     start.add_argument("--effort", choices=EFFORTS)
     start.add_argument("--model", help="model id for the sub run (Moru Control accepts only its listed models "
@@ -2083,6 +2094,7 @@ def main(argv: list[str] | None = None) -> int:
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, approved_path=args.approved_path,
+                                          approved_discard=args.approved_discard,
                                           approved_main_integration=args.approved_main_integration,
                                           command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
                                           model=args.model, effort=args.effort, madang_ticket=args.madang_ticket, usage_budget=args.budget)

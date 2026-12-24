@@ -115,6 +115,8 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   - Deleting worktrees, branches or files the owner asked to remove uses
     `--requested-effect destructive --approved-effect destructive`; such a sub run starts Moru's `cleanup`
     route, which needs no tests. Always pass `--target <TARGET_REPO>` naming the repo whose items it removes.
+    For worktrees whose uncommitted drafts the owner approved discarding, add one `--approved-discard
+    <PATH_OR_WORKTREE>` each. Worktrees in use and branches with unmerged commits are still kept.
   - A run whose finish names an exhaustive manifest resolves each listed item with the command that failure
     prints (items outside the request are marked `--remaining preserved --reason "..."`).
   - Pass `--target <TARGET_REPO>` for work in a registered member repository, including research.

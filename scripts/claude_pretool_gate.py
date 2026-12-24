@@ -3398,6 +3398,22 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
     return None
 
 
+def _removal_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
+    """Refuse a removal that loses work unless the owner approved that exact worktree."""
+    tokens = scope.tokens
+    removal = checkout_removal_denial(tokens, scope.effective_cwd, run_cwd=cwd, session={
+        "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")})
+    if not _BROKEN_INSTALL and (("worktree" in tokens and "remove" in tokens)
+                                or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
+        call = (cwd, _BLOCK_SESSION["session_id"], payload["tool_input"]["command"], tokens)
+        removal = discard_denial(removal, *call, scope.syntax_is_simple, session_evidence, evidence_is_fresh)
+        if removal and scope.syntax_is_simple:
+            from agent_approved_recovery import approved_discard
+            if approval := approved_discard(*call, session_evidence, evidence_is_fresh):
+                return _approve(approval)
+    return deny(removal, code="checkout_removal_loses_work") if removal else None
+
+
 def _decide(payload: dict) -> int:
     if not gate_enabled():
         return allow()
@@ -3426,14 +3442,8 @@ def _decide(payload: dict) -> int:
         # Before every approval below, governed project or not: a forced
         # removal is otherwise deferred to a permission flow that cannot see
         # uncommitted work or an open Moru run in the checkout it deletes.
-        removal = checkout_removal_denial(tokens, effective_cwd, run_cwd=cwd, session={
-            "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")})
-        if not _BROKEN_INSTALL and (("worktree" in tokens and "remove" in tokens)
-                                    or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
-            removal = discard_denial(removal, cwd, _BLOCK_SESSION["session_id"], payload["tool_input"]["command"],
-                                     tokens, syntax_is_simple, session_evidence, evidence_is_fresh)
-        if removal:
-            return deny(removal, code="checkout_removal_loses_work")
+        if (verdict := _removal_verdict(payload, cwd, scope)) is not None:
+            return verdict
     if root is None:
         return _foreground_cli_worker_verdict(tool, payload, lambda: _ungoverned_project_verdict(cwd, tokens))
     if tool in BASH_TOOLS and bash_kind == "read_only":
