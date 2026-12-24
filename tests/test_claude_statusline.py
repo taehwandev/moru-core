@@ -85,6 +85,35 @@ class ExplicitEncodingTests(unittest.TestCase):
                     self.assertTrue(result.stdout.endswith(
                         b"it is\n                 given the same payload and its output is kept\n"))
 
+    def test_chain_receives_raw_input_and_keeps_nonzero_stdout(self):
+        payload = '{\r\n"marker": "한글",\r\r\n"n": 5\n}\r'.encode()
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            for raw in (b"", payload):
+                with self.subTest(script=script, raw=raw), tempfile.TemporaryDirectory() as tmp:
+                    received = Path(tmp) / "received"
+                    chain = f"/bin/cat > {shlex.quote(str(received))}; printf 'a\\r\\nb\\r\\r\\nc'; exit 9"
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts" / script), "--chain", chain],
+                        input=raw, env={"NO_COLOR": "1", "PYTHONUTF8": "1"},
+                        capture_output=True, timeout=10, check=True,
+                    )
+                    # Capture before subprocess text mode can hide a CRLF mismatch.
+                    self.assertEqual(raw, received.read_bytes())
+                    self.assertEqual((b"a\nb\n\nc", b""), (result.stdout, result.stderr))
+
+    def test_invalid_chain_output_never_replays_the_command(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            for stream in ("", " >&2"):
+                with self.subTest(script=script, stream=stream), tempfile.TemporaryDirectory() as tmp:
+                    calls = Path(tmp) / "calls"
+                    chain = f"printf x >> {shlex.quote(str(calls))}; printf '\\377'{stream}"
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts" / script), "--chain", chain],
+                        input=b'{"model":"unused"}', env={"NO_COLOR": "1", "PYTHONUTF8": "1"},
+                        capture_output=True, timeout=10,
+                    )
+                    self.assertEqual((1, b"", b"x"), (result.returncode, result.stdout, calls.read_bytes()))
+
     def test_local_stream_profiles(self):
         for script in ("agy_statusline.py", "claude_statusline.py"):
             for encoding in ("UTF8", "UTF_8:strict", "UTF-8", "utf-8:strict", "ascii:ignore",

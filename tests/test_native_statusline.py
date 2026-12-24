@@ -308,13 +308,18 @@ class NativeStatuslineTests(unittest.TestCase):
         actual = self.cli(b"other home payload", HOME=str(other_home), MORU_HOME="")
         self.assertEqual((0, b"other home payload"), (actual.returncode, actual.stdout))
 
-    def test_chain_receives_universal_newlines_and_keeps_nonzero_stdout(self):
-        raw = b'{"model":"M"}\r\n\r'
-        command = "/bin/cat; printf '\\r\\n  suffix\\034 '; exit 7"
-        for backend in ("auto", "python", "rust"):
-            actual = self.cli(raw, "--chain", command, backend=backend)
-            self.assertEqual((0, b'M  {"model":"M"}\n\n\n  suffix'),
-                             (actual.returncode, actual.stdout))
+    def test_chain_preserves_input_and_normalizes_nonzero_stdout(self):
+        raw = b'{\r\n"model":"M"\r\r\n}\r\n\r'
+        for alias in ("agy-statusline", "claude-statusline"):
+            for backend in ("auto", "python", "rust"):
+                received = self.base / f"received-{alias}-{backend}"
+                path = shlex.quote(str(received))
+                command = f"/bin/cat > {path}; /bin/cat < {path}; printf '\\r\\n  suffix\\034 '; exit 7"
+                actual = self.cli(raw, "--chain", command, backend=backend, alias=alias,
+                                  path=self.empty if backend == "rust" else None)
+                self.assertEqual((0, b'M  {\n"model":"M"\n\n}\n\n\n  suffix'),
+                                 (actual.returncode, actual.stdout))
+                self.assertEqual(raw, received.read_bytes())
         actual = self.cli(b'{"model":"M"}', "--chain=printf builtin", path=self.empty)
         self.assertEqual((0, b"M  builtin"), (actual.returncode, actual.stdout))
 

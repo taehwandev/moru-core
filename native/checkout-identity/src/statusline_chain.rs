@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Chain;
 
 impl Chain {
-    pub(crate) fn run(command: &str, input: String) -> Result<String, ()> {
+    pub(crate) fn run(command: &str, input: Vec<u8>) -> Result<String, ()> {
         if Renderer::strip(command).is_empty() {
             return Ok(String::new());
         }
@@ -32,7 +32,7 @@ impl Chain {
         let mut stdin = child.stdin.take().ok_or(())?;
         let writer = tx.clone();
         thread::spawn(move || {
-            let _ = stdin.write_all(input.as_bytes()); // BrokenPipe is ignored by communicate.
+            let _ = stdin.write_all(&input); // BrokenPipe is ignored by communicate.
             drop(stdin);
             let _ = writer.send((0, Ok(Vec::new())));
         });
@@ -61,9 +61,14 @@ impl Chain {
                 }
             }
         }
-        std::str::from_utf8(&output[2]).map_err(|_| ())?;
-        let text = std::str::from_utf8(&output[1]).map_err(|_| ())?;
-        Ok(StatuslineProcess::newlines(text))
+        let [_, stdout, stderr] = output;
+        Self::decode_output(stdout, &stderr)
+    }
+
+    fn decode_output(stdout: Vec<u8>, stderr: &[u8]) -> Result<String, ()> {
+        std::str::from_utf8(stderr).map_err(|_| ())?;
+        let text = String::from_utf8(stdout).map_err(|_| ())?;
+        Ok(StatuslineProcess::newlines(text.into()).into_owned())
     }
 
     fn read<R: Read + Send + 'static>(
@@ -90,5 +95,28 @@ impl Chain {
                 kill(-group, 9);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Chain;
+
+    #[test]
+    fn stdout_reuses_lf_only_storage_and_converts_universal_newlines() {
+        let bytes = "한글\n".repeat(8192).into_bytes();
+        let pointer = bytes.as_ptr();
+        let text = Chain::decode_output(bytes, b"").unwrap();
+        assert_eq!(text.as_ptr(), pointer);
+        assert_eq!(text, "한글\n".repeat(8192));
+        let mixed = Chain::decode_output(b"\ra\r\nb\r\r\n".to_vec(), b"ok").unwrap();
+        assert_eq!(mixed, "\na\nb\n\n");
+        assert_eq!(Chain::decode_output(vec![], b"").unwrap(), "");
+    }
+
+    #[test]
+    fn invalid_bytes_in_either_pipe_still_fail_the_chain() {
+        assert!(Chain::decode_output(vec![0xff], b"ok").is_err());
+        assert!(Chain::decode_output(b"ok".to_vec(), b"\xff").is_err());
     }
 }

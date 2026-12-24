@@ -58,11 +58,7 @@ impl StatuslineProcess {
         let Some(text) = Self::decode_input(&raw, encoding.as_deref()) else {
             return Self::python_input(launcher, args, &raw);
         };
-        let text = if text.contains('\r') {
-            Cow::Owned(Self::newlines(&text))
-        } else {
-            text
-        };
+        let text = Self::newlines(text);
         let mine = if grok {
             GrokStatusline::render(&text, &home, color, Self::grok_usage)
                 .and_then(|line| Self::with_grok_overlays(line, &home, color))
@@ -73,7 +69,11 @@ impl StatuslineProcess {
             return Self::python_input(launcher, args, &raw);
         };
         if !Renderer::strip(chain).is_empty() {
-            let Ok(chained) = Chain::run(chain, text.into_owned()) else {
+            // On Unix sys.stdin preserves CR and CRLF. A nonempty chain
+            // reaches here only for valid UTF-8 with no encoding override.
+            // Keep the renderer's normalized view separate from its input.
+            drop(text);
+            let Ok(chained) = Chain::run(chain, raw) else {
                 return 1; // Do not replay a chain after a decode failure.
             };
             let suffix = Renderer::strip(&chained);
@@ -333,15 +333,37 @@ impl StatuslineProcess {
         }
     }
 
-    pub(crate) fn newlines(text: &str) -> String {
-        text.replace("\r\n", "\n").replace('\r', "\n")
+    pub(crate) fn newlines(text: Cow<'_, str>) -> Cow<'_, str> {
+        let mut parts = text.split('\r');
+        let first = parts.next().unwrap_or_default();
+        if first.len() == text.len() {
+            return text;
+        }
+        let mut normalized = String::with_capacity(text.len());
+        normalized.push_str(first);
+        for part in parts {
+            normalized.push('\n');
+            normalized.push_str(part.strip_prefix('\n').unwrap_or(part));
+        }
+        Cow::Owned(normalized)
     }
 }
 
 #[cfg(test)]
 mod encoding_tests {
     use super::StatuslineProcess;
+    use std::borrow::Cow;
     use std::ffi::OsStr;
+
+    #[test]
+    fn normalizing_input_preserves_raw_bytes_for_replay() {
+        for raw in ["", "한글\n", "\r", "\r\n\n", "a\r\r\nb\nc\r끝\r"] {
+            let decoded = StatuslineProcess::decode_input(raw.as_bytes(), None).unwrap();
+            let text = StatuslineProcess::newlines(decoded);
+            assert_eq!(text.as_ref(), raw.replace("\r\n", "\n").replace('\r', "\n"));
+            assert_eq!(matches!(text, Cow::Borrowed(_)), !raw.contains('\r'));
+        }
+    }
 
     #[test]
     fn explicit_decoding_keeps_valid_replacement_characters_and_defers_unknown_modes() {
