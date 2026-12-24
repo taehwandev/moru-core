@@ -31,16 +31,43 @@ struct Host {
     servers: BTreeMap<String, Value>,
 }
 
+// IgnoredAny consumes nested history iteratively. Python still applies its
+// recursion and integer limits there. Leave syntax checks to serde_json.
+fn bounded_settings(text: &str) -> Option<()> {
+    let mut bytes = text.bytes();
+    let mut quoted = false;
+    let mut depth = 0usize;
+    let mut digits = 0usize;
+    while let Some(byte) = bytes.next() {
+        if quoted {
+            match byte {
+                b'\\' => {
+                    bytes.next()?;
+                }
+                b'"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        digits = if byte.is_ascii_digit() { digits + 1 } else { 0 };
+        match byte {
+            b'"' => quoted = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        if depth >= 128 || digits > 640 {
+            return None;
+        }
+    }
+    Some(())
+}
+
 fn registration(text: &str, query: &Query<'_>) -> Option<&'static str> {
-    // Python can reject long integer tokens even in settings we skip.
-    if !text.trim_start().starts_with('{')
-        || text
-            .as_bytes()
-            .split(|byte| !byte.is_ascii_digit())
-            .any(|digits| digits.len() > 640)
-    {
+    if !text.trim_start().starts_with('{') {
         return None;
     }
+    bounded_settings(text)?;
     let host: Host = serde_json::from_str(text).ok()?;
     let record = match host.servers.get(query.name) {
         None | Some(Value::Null) => return Some("missing_registration"),
@@ -107,6 +134,32 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_history_respects_nesting_without_counting_quoted_content() {
+        let query = Query {
+            name: "device",
+            command: "/a/python",
+            entrypoint: "/b/host.py",
+            stamp: Value::Null,
+        };
+        let mut host = json!({"mcpServers":{"device":{
+            "command":query.command, "args":["-B",query.entrypoint]
+        }}});
+        host["history"] = json!(format!("\\\"{}{}\\", "[{".repeat(2000), "7".repeat(641)));
+        assert_eq!(registration(&host.to_string(), &query), Some("registered"));
+        let nested = |n| {
+            let body = format!("{}0{}", "[".repeat(n), "]".repeat(n));
+            let text = format!(
+                r#"{{"history":{body},"mcpServers":{}}}"#,
+                host["mcpServers"]
+            );
+            registration(&text, &query)
+        };
+        assert_eq!(nested(126), Some("registered"));
+        assert_eq!(nested(127), None);
+        assert_eq!(nested(2000), None);
+    }
 
     #[test]
     fn stdio_matches_exact_command_arguments_and_empty_environment() {

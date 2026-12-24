@@ -209,6 +209,21 @@ class DeviceMcpSetupTests(unittest.TestCase):
             env = _process_environment('--completion-probe', 'device-mcp-registration')
             self.assertEqual({'HOME', 'MORU_HOME'}, env.keys())
 
+    def test_deep_history_is_blocked_before_health_even_with_matching_server(self):
+        config = self._claude_config()
+        original = config.read_text()
+        depth = sys.getrecursionlimit() + 1
+        nested = '[' * depth + '0' + ']' * depth
+        config.write_text('{"other":' + nested + ',' + original[1:])
+        with (patch.object(NativeProbe, 'request', return_value=None) as probe,
+              patch('device_mcp.DeviceMcpSetup', return_value=self.setup),
+              patch.object(self.setup, '_healthy') as health,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(1, _main(['status', '--runtime', 'claude', '--registry', str(self.registry)]))
+        self.assertEqual('blocked', json.loads(out.getvalue())['status'])
+        probe.assert_called_once()
+        health.assert_not_called()
+
     def test_unbound_or_stale_registration_reverts_to_host_file(self):
         config = self._claude_config()
         missing = {'name': self.setup.name, 'registration': 'missing_registration'}
