@@ -45,6 +45,46 @@ fn windows_keep_first_cwd_and_compare_offsets_preserving_original_zone() {
     assert_eq!(value["row"]["project_dir"], "project");
 }
 #[test]
+fn long_streams_keep_the_original_offsets_of_equal_endpoints() {
+    for reverse in [false, true] {
+        let report = OverheadSession::measure_with("x", &[], &[Json::Null, Json::Null], |visit| {
+            for i in 0..10_000 {
+                let micros = if reverse { 10_000 - i } else { i + 1 };
+                visit(&format!(
+                    r#"{{"timestamp":"2026-12-01T09:00:00.{micros:06}+09:00"}}"#
+                ))?;
+            }
+            visit(r#"{"timestamp":"2026-12-01T00:00:00.000001Z"}"#)?;
+            visit(r#"{"timestamp":"2026-12-01T00:00:00.010000Z"}"#)
+        })
+        .unwrap();
+        let row = &report["row"];
+        assert_eq!(row["first_ts"], "2026-12-01T09:00:00.000001+09:00");
+        assert_eq!(row["last_ts"], "2026-12-01T09:00:00.010000+09:00");
+        let keys: Vec<_> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(keys
+            .windows(4)
+            .any(|w| w == ["cwd", "first_ts", "last_ts", "tools"]));
+    }
+}
+
+#[test]
+fn no_accepted_timestamps_leave_both_keys_null() {
+    let window = [json!("2026-12-01T00:00:00Z"), Json::Null];
+    for text in ["", r#"{"timestamp":"2026-11-30T23:59:59Z"}"#] {
+        let report = OverheadSession::measure("x", text, &[], &window).unwrap();
+        for field in ["first_ts", "last_ts"] {
+            assert_eq!(report["row"].get(field), Some(&Json::Null));
+        }
+    }
+}
+
+#[test]
 fn timestamp_invalid_and_unknown_grammar_are_distinct() {
     assert!(matches!(
         OverheadStamp::parse("2026-11-06T+00:00"),

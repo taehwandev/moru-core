@@ -72,6 +72,11 @@ impl OverheadSession {
             }
             Some(())
         })?;
+        // Keep the original key positions and move each timestamp into the row only once.
+        if let Some(first) = tally.first {
+            tally.row["first_ts"] = Json::String(first.iso);
+            tally.row["last_ts"] = Json::String(tally.last?.iso);
+        }
         let mut total = 0i64;
         for field in [
             "tok_input",
@@ -173,18 +178,16 @@ impl Tally<'_> {
                         return Some(());
                     }
                 }
-                if self.first.as_ref().map_or(Some(true), |first| {
-                    stamp.compare(first).map(|o| o == Ordering::Less)
-                })? {
+                if let Some(first) = &self.first {
+                    if stamp.compare(first)? == Ordering::Less {
+                        self.first = Some(stamp);
+                    } else if stamp.compare(self.last.as_ref()?)? == Ordering::Greater {
+                        self.last = Some(stamp);
+                    }
+                } else {
                     self.first = Some(stamp.clone());
-                }
-                if self.last.as_ref().map_or(Some(true), |last| {
-                    stamp.compare(last).map(|o| o == Ordering::Greater)
-                })? {
                     self.last = Some(stamp);
                 }
-                self.row["first_ts"] = json!(self.first.as_ref()?.iso);
-                self.row["last_ts"] = json!(self.last.as_ref()?.iso);
             }
         }
         match entry["type"].as_str() {

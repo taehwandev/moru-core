@@ -72,6 +72,17 @@ class OverheadReportTests(unittest.TestCase):
                 self.assertEqual(names.pop(), "child.jsonl")
             self.assertCountEqual(names, ["inside.jsonl", "other.jsonl", "old.jsonl", "direct.jsonl"])
 
+    def test_session_timestamp_ties_retain_first_offsets_in_both_directions(self):
+        from claude_transcript_overhead import SessionTally, new_shared_counters
+
+        endpoints = ["2026-12-01T09:00:00.000001+09:00", "2026-12-01T09:00:00.010000+09:00"]
+        for order in (endpoints, endpoints[::-1]):
+            tally = SessionTally("x", [], new_shared_counters())
+            for stamp in [*order, "2026-12-01T00:00:00.000001Z", "2026-12-01T00:00:00.010000Z"]:
+                tally.add({"timestamp": stamp})
+            row = tally.finish()
+            self.assertEqual(endpoints, [row[key].isoformat() for key in ("first_ts", "last_ts")])
+
     def test_session_batch_validates_every_row_before_updating_counters(self):
         from claude_transcript_overhead import SessionTally, new_shared_counters
         from support.native_overhead import NativeOverhead
