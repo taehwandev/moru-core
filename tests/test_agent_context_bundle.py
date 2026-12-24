@@ -103,6 +103,40 @@ class TestAgentContextBundle(unittest.TestCase):
                     result = ContextBundleCompiler._select_memory(root, terms, memory_file=path)
                     self.assertEqual(expected, [row["id"] for row in result])
 
+    def test_weighted_terms_keep_late_perfect_scores_and_empty_query_order(self):
+        records = [
+            {"id": "expired", "review_on": "2026-12-23", "summary": "src 한글"},
+            {"id": "archived", "status": "archived", "summary": "src 한글"},
+            {"id": "empty", "summary": "  "},
+            {"id": "single", "summary": "한글"},
+            *({"id": key, "summary": "src"} for key in ("a", "b", "c")),
+        ]
+        terms = ["한글", "src", "SRC", "  "]
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "scripts.agent_context_bundle._native_memory", return_value=None
+        ):
+            root = Path(directory)
+            path = root / "memory.json"
+
+            def selected(query):
+                rows = ContextBundleCompiler._select_memory(
+                    root, query, memory_file=path, today_iso="2026-12-24"
+                )
+                return [row["id"] for row in rows]
+
+            path.write_text(json.dumps(records))
+            self.assertEqual(["a", "b", "c"], selected(terms))
+            records.extend([
+                {"id": "first", "summary": "한글", "source_path": "SRC"},
+                {"id": "second", "summary": "src 한글", "review_on": "2026-12-24"},
+                {"id": "third", "summary": "src", "applies_when": "한글"},
+                {"id": "later", "summary": "src 한글"},
+            ])
+            path.write_text(json.dumps(records))
+            self.assertEqual(["first", "second", "third"], selected(terms))
+            for query in ([], ["  "]):
+                self.assertEqual(["single", "a", "b"], selected(query))
+
     def test_enforces_memory_item_and_char_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

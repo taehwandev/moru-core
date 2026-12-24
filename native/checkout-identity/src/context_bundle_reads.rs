@@ -8,6 +8,7 @@ use crate::{
     python_text::PythonText,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
@@ -57,20 +58,29 @@ fn worker(document: &PyValue, id: &str) -> Option<Value> {
 }
 
 fn memory(document: &PyValue, terms: &[Value], today: &str) -> Option<Vec<Value>> {
-    let mut lowered = Vec::with_capacity(terms.len());
-    for term in terms {
-        let term = term.as_str()?;
-        if !term.trim_matches(PythonText::whitespace).is_empty() {
-            lowered.push(PythonText::lowercase(term));
-        }
-    }
-    let terms = lowered;
     let rows = document
         .as_array()
         .or_else(|| document["records"].as_array());
+    select_items(rows.into_iter().flatten(), terms, today)
+}
+
+fn select_items<'a>(
+    rows: impl Iterator<Item = &'a PyValue>,
+    terms: &[Value],
+    today: &str,
+) -> Option<Vec<Value>> {
+    // Python counts every query occurrence, even when two terms lowercase alike.
+    let mut weights = HashMap::<String, usize>::new();
+    for term in terms {
+        let term = term.as_str()?;
+        if !term.trim_matches(PythonText::whitespace).is_empty() {
+            *weights.entry(PythonText::lowercase(term)).or_default() += 1;
+        }
+    }
+    let max_score = weights.values().sum::<usize>().max(1);
     const LIMIT: usize = 3;
     let mut ranked: Vec<(usize, &PyValue, String)> = Vec::with_capacity(LIMIT);
-    for row in rows.into_iter().flatten() {
+    for row in rows {
         if !row.is_object() || row["status"].as_str() == Some("archived") {
             continue;
         }
@@ -85,7 +95,7 @@ fn memory(document: &PyValue, terms: &[Value], today: &str) -> Option<Vec<Value>
         if body.is_empty() {
             continue;
         }
-        let score = if terms.is_empty() {
+        let score = if weights.is_empty() {
             1
         } else {
             // Python interpolates an explicit None but defaults missing keys to "".
@@ -94,10 +104,11 @@ fn memory(document: &PyValue, terms: &[Value], today: &str) -> Option<Vec<Value>
             let applies = search_field("applies_when");
             let source = search_field("source_path");
             let haystack = PythonText::lowercase(&format!("{body} {applies} {source}"));
-            terms
+            weights
                 .iter()
-                .filter(|term| haystack.contains(term.as_str()))
-                .count()
+                .filter(|(term, _)| haystack.contains(term.as_str()))
+                .map(|(_, weight)| weight)
+                .sum::<usize>()
         };
         if score > 0 {
             // Insert after equal scores to preserve Python's stable ordering.
@@ -107,6 +118,10 @@ fn memory(document: &PyValue, terms: &[Value], today: &str) -> Option<Vec<Value>
                     ranked.pop();
                 }
                 ranked.insert(index, (score, row, body.to_owned()));
+                // The last slot can no longer be displaced, even by a later tie.
+                if ranked.len() == LIMIT && ranked[LIMIT - 1].0 == max_score {
+                    break;
+                }
             }
         }
     }
@@ -257,6 +272,42 @@ mod tests {
             let ids: Vec<Value> = selected.iter().map(|item| item["id"].clone()).collect();
             assert_eq!(Value::Array(ids), expected);
         }
+    }
+
+    #[test]
+    fn repeated_terms_keep_weight_and_stop_only_at_three_perfect_scores() {
+        let doc = PyValue::from(json!([
+            {"id":"expired","review_on":"2026-12-23","summary":"src 한글"},
+            {"id":"archived","status":"archived","summary":"src 한글"},
+            {"id":"empty","summary":"  "},
+            {"id":"single","summary":"한글"},
+            {"id":"a","summary":"src"},
+            {"id":"b","summary":"src"},
+            {"id":"c","summary":"src"},
+            {"id":"first","summary":"한글","source_path":"SRC"},
+            {"id":"second","summary":"src 한글","review_on":"2026-12-24"},
+            {"id":"third","summary":"src","applies_when":"한글"},
+            {"id":"later","summary":"src 한글"}
+        ]));
+        let terms = [json!("한글"), json!("src"), json!("SRC"), json!("  ")];
+        let rows = doc.as_array().unwrap();
+        let today = "2026-12-24";
+        let ids = |items: Vec<Value>| {
+            Value::Array(items.into_iter().map(|item| item["id"].clone()).collect())
+        };
+        let partial = select_items(rows.iter().take(7), &terms, today).unwrap();
+        assert_eq!(ids(partial), json!(["a", "b", "c"]));
+        let mut pending = rows.iter();
+        let matches = select_items(pending.by_ref(), &terms, today).unwrap();
+        assert_eq!(ids(matches), json!(["first", "second", "third"]));
+        assert_eq!(pending.next().unwrap()["id"].as_str(), Some("later"));
+        for query in [&terms[..0], &terms[3..]] {
+            let mut pending = rows.iter();
+            let first = select_items(pending.by_ref(), query, today).unwrap();
+            assert_eq!(ids(first), json!(["single", "a", "b"]));
+            assert_eq!(pending.next().unwrap()["id"].as_str(), Some("c"));
+        }
+        assert!(memory(&doc, &[json!("src"), Value::Null], today).is_none());
     }
 
     #[test]
