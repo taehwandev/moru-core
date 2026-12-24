@@ -1,4 +1,5 @@
 """Active next advice through the real launcher, with no interpreter available."""
+import fcntl
 import json
 from pathlib import Path
 import shutil
@@ -29,6 +30,92 @@ class NativeNextActiveTests(unittest.TestCase):
     def snapshot(self):
         return {str(p.relative_to(self.project)): p.read_bytes()
                 for p in (self.project / ".moru").rglob("*") if p.is_file()}
+
+    def test_large_first_batch_without_python_then_reconcile_real_execution(self):
+        from test_agent_verification_receipts import ReceiptFixture
+        self.project = self.base / "first batch 한글"
+        self.project.mkdir()
+        run = ReceiptFixture(self.project, gates=["tests", "review hook"])
+        self.evidence = run.path
+        selectors = [f"test_target_{i:02}" for i in range(68)]
+        for name in selectors:
+            (self.project / "tests" / f"{name}.py").write_text(
+                "import unittest\nclass Case(unittest.TestCase):\n    def test_ok(self): pass\n")
+        ledger = self.evidence.with_name("gate-evidence.json")
+        self.assertFalse(ledger.exists())
+        for first in (True, False):
+            if not first:
+                self.assertEqual(0, run.run(selectors[:64]))
+                self.assertTrue(ledger.is_file())
+            before = self.snapshot()
+            for output in ("json", "markdown"):
+                with self.subTest(first=first, output=output):
+                    reference = self.call(output, backend="python")
+                    self.assertEqual(0, reference.returncode, reference.stderr)
+                    if output == "json":
+                        value = json.loads(reference.stdout)
+                        self.assertEqual(value["next_step"], "verify")
+                        self.assertEqual(value["verification"]["next_verify_batch"],
+                                         selectors[:64] if first else selectors[64:])
+                        self.assertEqual(value["verification"]["remaining_test_selectors"],
+                                         selectors[64:] if first else [])
+                    self.assertEqual(result(reference), result(self.call(output)))
+                    native = self.call(output, no_python=True)
+                    if first:
+                        self.assertEqual(result(reference), result(native))
+                    else:
+                        self.assertEqual(127, native.returncode)
+            self.assertEqual(before, self.snapshot())
+
+    def test_large_batch_declines_ambiguous_history_even_without_passed_gates(self):
+        tests = self.project / "tests"
+        tests.mkdir()
+        for index in range(65):
+            (tests / f"test_case_{index:02}.py").touch()
+        ledger = self.evidence.with_name("gate-evidence.json")
+        for contents in (None, "{}", "{", '{"entries":[{"gate":"tests","status":"FAIL"}]}'):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    ledger.symlink_to("missing-ledger")
+                else:
+                    ledger.write_text(contents)
+                before = self.snapshot()
+                self.assertEqual(result(self.call(backend="python")), result(self.call()))
+                self.assertEqual(127, self.call(no_python=True).returncode)
+                self.assertEqual(before, self.snapshot())
+                ledger.unlink()
+        alias = self.evidence.with_name("alias.json")
+        alias.symlink_to(self.evidence)
+        self.evidence = alias
+        self.assertEqual(result(self.call(backend="python")), result(self.call()))
+        self.assertEqual(127, self.call(no_python=True).returncode)
+
+    def test_large_explicit_batch_requires_both_available_locks_and_resolvable_rules(self):
+        tests = self.project / "tests"
+        tests.mkdir()
+        for index in range(65):
+            (tests / f"test_case_{index:02}.py").touch()
+        self.assertEqual(0, self.call(no_python=True).returncode)
+        for name in (".state.lock.lock", ".run-registry.json.lock"):
+            lock = self.project / ".moru" / name
+            with self.subTest(lock=name), lock.open("rb") as stream:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(127, self.call(no_python=True).returncode)
+            lock.unlink()
+            self.assertEqual(127, self.call(no_python=True).returncode)
+            self.assertFalse(lock.exists())
+            lock.symlink_to(self.evidence)
+            self.assertEqual(127, self.call(no_python=True).returncode)
+            lock.unlink()
+            lock.touch()
+        preflight = json.loads(self.evidence.read_text())
+        for rules in ("bad\x00path", {"invalid": 1}, str(self.base / "missing")):
+            with self.subTest(rules=rules):
+                self.evidence.write_text(json.dumps(dict(preflight, rules=rules)))
+                self.assertEqual(127, self.call(no_python=True).returncode)
+                self.assertEqual(result(self.call(backend="python")), result(self.call()))
+        self.evidence.write_text(json.dumps(dict(preflight, rules=str(self.project))))
+        self.assertEqual(result(self.call(backend="python")), result(self.call(no_python=True)))
 
     def test_initial_active_advice_all_decision_branches_without_python(self):
         cases = [

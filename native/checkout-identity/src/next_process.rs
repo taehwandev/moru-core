@@ -11,13 +11,14 @@ mod paths;
 #[path = "next_session.rs"]
 pub(crate) mod session;
 use crate::{
+    callback_state::LocalState as State,
     next_verification::{StdinGuard, Verification, VerificationSelectors},
     pretool_guard::CallbackGuard,
     python_json::{InputDiagnostic, PythonJson},
     python_text::PythonUtf8,
     text::Text,
 };
-use std::{env, ffi::OsString, io::Write, path::Path};
+use std::{env, ffi::OsString, fs, io::Write, os::unix::fs::MetadataExt, path::Path};
 pub(crate) struct NextProcess;
 impl NextProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
@@ -38,7 +39,8 @@ impl NextProcess {
 }
 fn execute(launcher: &OsString, args: &[OsString]) -> Option<(i32, String, bool)> {
     let core = CallbackGuard::root(launcher, "git")?;
-    let parsed = cli::NextCli::parse(args, &env::current_dir().ok()?)?;
+    let cwd = env::current_dir().ok()?;
+    let parsed = cli::NextCli::parse(args, &cwd)?;
     if let Some(exit) = parsed.exit {
         if !cli::NextCli::plain_exit(exit.2) {
             return None;
@@ -49,9 +51,9 @@ fn execute(launcher: &OsString, args: &[OsString]) -> Option<(i32, String, bool)
     let home = paths::NextPaths::home()?;
     let home = home.as_path();
     let project = paths::NextPaths::project(&parsed.project, home)?;
-    let explicit = match parsed.evidence {
-        Some(path) => match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => Some(paths::NextPaths::existing(&path)?),
+    let explicit = match &parsed.evidence {
+        Some(path) => match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => Some(paths::NextPaths::existing(path)?),
             Ok(_) => None,
             Err(e)
                 if matches!(
@@ -71,6 +73,14 @@ fn execute(launcher: &OsString, args: &[OsString]) -> Option<(i32, String, bool)
     };
     let verification = Verification::discover(&project)?;
     if let Some(evidence) = evidence {
+        // Do not infer absence through an explicit alias that could be retargeted.
+        if !verification.remaining_selectors.is_empty()
+            && parsed
+                .evidence
+                .is_some_and(|path| cwd.join(path) != evidence)
+        {
+            return None;
+        }
         let text = selected(
             &project,
             &evidence,
@@ -101,7 +111,27 @@ fn selected(
     verification: &Verification,
     core: &Path,
 ) -> Option<String> {
-    let preflight_bytes = std::fs::read(&evidence).ok()?;
+    let ledger = paths::NextPaths::ledger(evidence)?;
+    let first_batch = if verification.remaining_selectors.is_empty() {
+        None
+    } else {
+        // ExecutionReceipts reads active bindings under both locks, in this
+        // order. Hold them through the final snapshot, including explicit paths.
+        let state = project.join(".moru");
+        State::safe_path(&state, evidence)?;
+        let project_lock = State::lock(&state.join(".state.lock.lock"))?;
+        let registry_lock = State::lock(&state.join(".run-registry.json.lock"))?;
+        Some((
+            project_lock,
+            registry_lock,
+            absent_ledger_snapshot(evidence, &ledger)?,
+        ))
+    };
+    let preflight_bytes = if first_batch.is_some() {
+        State::read(evidence, 1024 * 1024)?.into_bytes()
+    } else {
+        fs::read(evidence).ok()?
+    };
     let source = match PythonUtf8::decode(&preflight_bytes) {
         Ok(source) => source,
         Err(error) => {
@@ -133,13 +163,19 @@ fn selected(
             ));
         }
     };
-    // Active large selections still need Python's execution receipt reconciliation.
-    if !verification.remaining_selectors.is_empty() {
-        return None;
-    }
-    let ledger = paths::NextPaths::ledger(evidence)?;
-    let recorded = ledger::NextLedger::read(&evidence, &ledger, &preflight, &preflight_bytes)?;
-    advice::NextAdvice::render(
+    // Even a ledger with no accepted gates can carry failed or interrupted
+    // executions. Leave all such histories to Python's receipt reconciliation.
+    let recorded = if first_batch.is_some() {
+        // The reference constructs the receipt reader, including resolving
+        // its rules path, even when the ledger has not yet been created.
+        if let Some(rules) = preflight.get("rules").filter(|v| PythonJson::truthy(v)) {
+            paths::NextPaths::existing(Path::new(rules.as_str()?))?;
+        }
+        Default::default()
+    } else {
+        ledger::NextLedger::read(evidence, &ledger, &preflight, &preflight_bytes)?
+    };
+    let text = advice::NextAdvice::render(
         &project,
         &evidence,
         &preflight,
@@ -148,7 +184,29 @@ fn selected(
         &home.join(".moru/bin/moru-hook"),
         &recorded,
         Some(core),
-    )
+    )?;
+    if let Some((_, _, snapshot)) = &first_batch {
+        if absent_ledger_snapshot(evidence, &ledger)? != *snapshot {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+// Check both sides of selection, including directory changes from a transient
+// ledger replacement. Never follow a dangling ledger link as a missing file.
+fn absent_ledger_snapshot(evidence: &Path, ledger: &Path) -> Option<[(u64, u64, i64, i64); 2]> {
+    let directory = fs::symlink_metadata(evidence.parent()?).ok()?;
+    let file = fs::symlink_metadata(evidence).ok()?;
+    if !directory.is_dir() || !file.is_file() || paths::NextPaths::existing(evidence)? != evidence {
+        return None;
+    }
+    match fs::symlink_metadata(ledger) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(
+            [directory, file].map(|meta| (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())),
+        ),
+        _ => None,
+    }
 }
 
 fn stable_syntax_error(source: &str) -> Option<String> {
@@ -214,6 +272,30 @@ fn render(project: &str, copyable: &str, verification: &Verification, format: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_batch_declines_a_new_ledger_or_replaced_preflight() {
+        let root = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("moru-first-batch-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let evidence = root.join("worker.json");
+        let ledger = paths::NextPaths::ledger(&evidence).unwrap();
+        assert_eq!(ledger, root.join("worker-gate-evidence.json"));
+        fs::write(&evidence, "{}").unwrap();
+        let snapshot = || absent_ledger_snapshot(&evidence, &ledger);
+        let before = snapshot().unwrap();
+        assert_eq!(snapshot(), Some(before));
+        fs::write(&ledger, "{}").unwrap();
+        assert_eq!(snapshot(), None);
+        fs::remove_file(&ledger).unwrap();
+        let replacement = root.join("replacement");
+        fs::write(&replacement, "{}").unwrap();
+        fs::rename(replacement, &evidence).unwrap();
+        assert_ne!(snapshot().unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn json_preserves_python_spacing_unicode_and_empty_verification() {
         assert_eq!(
