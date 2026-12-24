@@ -237,18 +237,51 @@ class _Registry:
         if once:
             lab["once"] = True
 
-    def link(self, rows: list[dict]) -> None:
+    def link(self, rows: list[dict]) -> dict[str, dict] | None:
         """Remembers each worker's sessionId from the rows and forgets the workers no longer open. An empty list (an
-        app still restoring its sessions) forgets nothing."""
+        app still restoring its sessions) forgets nothing. Return a complete verified batch for the reuse pass."""
 
         if not rows:
-            return
+            return None
+        batch = _native_worker_rows(rows, self.labs)
         for run_id, lab in list(self.labs.items()):
-            row = _row_for(rows, run_id, lab)
+            row = batch[run_id] if batch is not None else _row_for(rows, run_id, lab)
             if row is None:
                 del self.labs[run_id]
             elif row.get("sessionId"):
                 lab["sessionId"] = str(row["sessionId"])
+        return batch
+
+
+_RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,96}")
+
+
+def _native_worker_rows(rows: list[dict], labs: dict[str, dict]) -> dict[str, dict] | None:
+    """Replace two nested scans only for large, complete and unambiguous run ID matches."""
+    if len(labs) > len(rows) or len(rows) > 4096 or len(labs) * len(rows) < 65536:
+        return None
+    if any(type(row) is not dict for row in rows):
+        return None
+    row_ids = [row.get("runId") for row in rows]
+    if (any(type(key) is not str or not _RUN_ID.fullmatch(key) for key in (*labs, *row_ids))
+            or len(set(row_ids)) != len(row_ids)):
+        return None
+    reply = NativeProbe.request("--completion-probe", "lab-continuation-task", {
+        "run_ids": list(labs), "row_ids": row_ids,
+    })
+    if type(reply) is not dict or set(reply) != {"indices"}:
+        return None
+    indices = reply["indices"]
+    if type(indices) is not list or len(indices) != len(labs):
+        return None
+    # A native hint cannot transfer ownership or prune a missing worker. Validate
+    # every match against the original session list before changing the registry.
+    batch = {}
+    for run_id, index in zip(labs, indices):
+        if type(index) is not int or not 0 <= index < len(rows) or rows[index].get("runId") != run_id:
+            return None
+        batch[run_id] = rows[index]
+    return batch
 
 
 def _row_for(rows: list[dict], run_id: str, lab: dict | None = None) -> dict | None:
@@ -272,14 +305,14 @@ def _reusable_from_rows(rows: list[dict], registry: _Registry, runtime: str, mod
     workers to its continuation "Title (n)") whose agent still runs. A given model or folder must match; never the
     user's own sessions, a Lab from before workers became terminals, or a one-off worker."""
 
-    registry.link(rows)
+    batch = registry.link(rows)
     matched: list[tuple[str, dict]] = []
     for run_id, lab in registry.labs.items():
         if not lab.get("terminal") or lab.get("once") or lab.get("runtime") != runtime:
             continue
         if (model and lab.get("model") != model) or (folder and lab.get("folder") != folder):
             continue
-        row = _row_for(rows, run_id, lab)
+        row = batch[run_id] if batch is not None else _row_for(rows, run_id, lab)
         # A terminal whose agent exited lists as "terminal": typing the prompt there would run it in the shell.
         if row is None or row.get("lab") or row.get("agent") != runtime or row.get("state") != "idle" \
                 or row.get("typing"):

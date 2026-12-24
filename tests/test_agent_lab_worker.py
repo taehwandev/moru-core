@@ -428,6 +428,66 @@ class LabWorkerTests(unittest.TestCase):
     def _opened_any(self) -> bool:
         return any("run" in c["args"] and "task" in c["args"] for c in self.calls())
 
+    def _worker_batch(self):
+        registry = worker._Registry(Path(self.tmp.name) / "batch.json")
+        registry.labs = {f"run-{i}": {"runtime": "codex", "terminal": True, "prompts": ["private"]}
+                         for i in range(256)}
+        rows = [{"runId": f"run-{i}", "sessionId": f"session-{i}", "agent": "codex",
+                 "state": "idle", "reply": "private"} for i in reversed(range(256))]
+        return registry, rows
+
+    def test_worker_batch_reuses_verified_positions_without_two_sets_of_scans(self) -> None:
+        registry, rows = self._worker_batch()
+        baseline, _ = self._worker_batch()
+        rows[0]["agent"] = "terminal"
+        rows[1]["state"] = "busy"
+        rows[2]["typing"] = True
+        rows[3]["lab"] = True
+        with patch.object(worker.NativeProbe, "request", return_value=None), \
+                patch.object(worker, "_row_for", wraps=worker._row_for) as scans:
+            old = worker._reusable_from_rows(rows, baseline, "codex", None, None)
+            self.assertEqual(scans.call_count, 512)
+        reply = {"indices": list(reversed(range(256)))}
+        with patch.object(worker.NativeProbe, "request", return_value=reply) as probe, \
+                patch.object(worker, "_row_for", side_effect=AssertionError("rescanned")):
+            new = worker._reusable_from_rows(rows, registry, "codex", None, None)
+        probe.assert_called_once_with("--completion-probe", "lab-continuation-task",
+                                      {"run_ids": list(registry.labs), "row_ids": [row["runId"] for row in rows]})
+        self.assertEqual(new, old)
+        self.assertEqual([key for key, _ in new], [f"run-{i}" for i in range(252)])
+        self.assertEqual(registry.labs, baseline.labs)
+        self.assertEqual(registry.labs["run-255"]["sessionId"], "session-255")
+
+    def test_worker_batch_rejects_malformed_and_cross_worker_replies_before_linking(self) -> None:
+        valid = list(reversed(range(256)))
+        for reply in (None, {}, {"indices": True}, {"indices": valid, "extra": 1}, {"indices": valid[:-1]},
+                      *({"indices": valid[:-1] + [bad]} for bad in (False, 0.0, -1, 256, 1))):
+            registry, rows = self._worker_batch()
+            with self.subTest(reply=reply), patch.object(worker.NativeProbe, "request", return_value=reply):
+                self.assertIsNone(registry.link(rows))
+                self.assertEqual(registry.labs["run-255"]["sessionId"], "session-255")
+
+    def test_worker_batch_keeps_restore_duplicate_and_small_list_semantics(self) -> None:
+        with patch.object(worker.NativeProbe, "request") as probe:
+            registry, rows = self._worker_batch()
+            registry.labs["run-255"]["sessionId"] = "session-255"
+            rows[0].pop("runId")
+            rows[1]["runId"] = rows[2]["runId"]
+            registry.link(rows)
+            self.assertIn("run-255", registry.labs)
+            self.assertNotIn("run-254", registry.labs)
+            self.assertEqual(registry.labs["run-253"]["sessionId"], "session-254")
+            registry, rows = self._worker_batch()
+            registry.link([rows[0], *rows])
+            self.assertEqual(len(registry.labs), 256)
+            # The old search never even inspects a malformed trailing row
+            # when every run has matched earlier.
+            registry.link([*rows, None])
+            self.assertEqual(len(registry.labs), 256)
+            registry.link(rows[:1])
+            self.assertEqual(list(registry.labs), ["run-255"])
+            probe.assert_not_called()
+
     def test_an_idle_worker_of_the_runtime_takes_even_unrelated_work_while_the_task_has_room(self) -> None:
         os.environ["FAKE_ADE_IDLE"] = "1"
         self._remember("블로그 글 교정")
