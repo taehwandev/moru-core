@@ -17,6 +17,119 @@ from native_pretool_support import environment, prepare
 
 
 class SkillBundleMigrationTests(unittest.TestCase):
+    def test_apply_uses_one_preview_and_ordered_python_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "common/card.md"
+            skill = root / "common/skills/card/SKILL.md"
+            reference = skill.parent / "references/current-guidance.md"
+            source.parent.mkdir()
+            original = "# 카드\n[asset](../asset.txt#part)\n"
+            rewritten = "# 카드\n[asset](../../../../asset.txt#part)\n"
+            (root / "asset.txt").touch()
+            for preserved in (None, "# Preserved\n", ""):
+                for keep in (False, True):
+                    with self.subTest(preserved=preserved, keep=keep), patch.object(migration, "ROOT", root):
+                        current = original if preserved is None else migration.STUB_MARKER
+                        source.write_text(current)
+                        if preserved is not None:
+                            reference.write_text(preserved)
+                        relative = "common/card.md"
+                        paths = {"source": relative, "skill": skill.relative_to(root).as_posix(),
+                                 "reference": reference.relative_to(root).as_posix()}
+                        rendered = migration._render_reference(
+                            relative, paths["skill"], paths["reference"], original if preserved is None else preserved, keep,
+                        )
+                        plan = {**paths, "skill_text": rendered["skill"], "stub_text": rendered["stub"],
+                                "reference_text": rewritten if preserved is None else None}
+                        writes = []
+                        with (patch.object(migration.NativeProbe, "request", return_value=plan) as request,
+                              patch.object(migration, "_rewrite_links_reference", side_effect=AssertionError("links")),
+                              patch.object(migration, "_render_reference", side_effect=AssertionError("render")),
+                              patch.object(Path, "write_text", lambda path, data, encoding: writes.append((path, data))),
+                              patch.object(Path, "unlink", lambda path: writes.append((path, None)))):
+                            migration.migrate_doc(source, keep_stub=keep)
+                        request.assert_called_once_with("--completion-probe", "skill-bundle-render", {
+                            "mode": "preview", "root": str(root), "source": relative,
+                            "text": current, "preserved": preserved, "keep_stub": keep,
+                        })
+                        expected = [(reference, rewritten)] if preserved is None else []
+                        self.assertEqual(expected + [(skill, rendered["skill"]), (source, rendered["stub"])], writes)
+
+    def test_apply_rejects_wrong_or_malformed_preview_without_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "common/card.md"
+            skill = root / "common/skills/card/SKILL.md"
+            reference = skill.parent / "references/current-guidance.md"
+            source.parent.mkdir()
+            (root / "asset.txt").touch()
+            original = "# Card\n[asset](../asset.txt#one)\n[url](https://example.org)\n"
+            rewritten = original.replace("../asset.txt", "../../../../asset.txt")
+            valid = {"source": "common/card.md", "skill": "common/skills/card/SKILL.md",
+                     "reference": "common/skills/card/references/current-guidance.md",
+                     "skill_text": migration.skill_text("common/skills/card/SKILL.md", "Card"),
+                     "stub_text": None, "reference_text": rewritten}
+            for reply in (
+                None, [], {"skill": "legacy", "stub": None}, {**valid, "extra": False},
+                {key: value for key, value in valid.items() if key != "stub_text"},
+                *({**valid, key: "wrong.md"} for key in ("source", "skill", "reference")),
+                {**valid, "skill_text": 1}, {**valid, "skill_text": "# Stale\n"},
+                {**valid, "skill_text": "# Card\n\ud800"}, {**valid, "stub_text": ""},
+                {**valid, "reference_text": None}, {**valid, "reference_text": ""},
+                {**valid, "reference_text": rewritten.replace("[asset]", "[different]")},
+                *({**valid, "reference_text": rewritten.replace("../../../../asset.txt", target)}
+                  for target in ("https://example.org", "//example.org", "/absolute", "#only")),
+                {**valid, "reference_text": rewritten.replace("#one", "#two")},
+                {**valid, "reference_text": rewritten.replace("example.org", "example.com")},
+            ):
+                with self.subTest(reply=reply), patch.object(migration, "ROOT", root):
+                    source.write_text(original)
+                    with (patch.object(migration.NativeProbe, "request", return_value=reply) as request,
+                          patch.object(migration, "_render_reference", wraps=migration._render_reference) as fallback):
+                        migration.migrate_doc(source)
+                    request.assert_called_once()
+                    fallback.assert_called_once()
+                    self.assertEqual(rewritten, reference.read_text())
+                    self.assertEqual(valid["skill_text"], skill.read_text())
+                    self.assertFalse(source.exists())
+                    self.assertFalse((root / "wrong.md").exists())
+
+    def test_apply_malformed_preview_cannot_overwrite_preserved_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "common/card.md"
+            reference = root / "common/skills/card/references/current-guidance.md"
+            reference.parent.mkdir(parents=True)
+            reference.write_text("# Preserved\n")
+            source.write_text(migration.STUB_MARKER)
+            reply = {"source": "common/card.md", "skill": "common/skills/card/SKILL.md",
+                     "reference": "common/skills/card/references/current-guidance.md",
+                     "skill_text": "# Preserved\n", "stub_text": migration.STUB_MARKER + "\n# Preserved\n",
+                     "reference_text": "overwrite"}
+            with (patch.object(migration, "ROOT", root),
+                  patch.object(migration.NativeProbe, "request", return_value=reply) as request,
+                  patch.object(migration, "_rewrite_links_reference", side_effect=AssertionError("links"))):
+                migration.migrate_doc(source, keep_stub=True)
+            request.assert_called_once()
+            self.assertEqual("# Preserved\n", reference.read_text())
+            self.assertIn("compatibility-entrypoint", source.read_text())
+
+    def test_apply_preserves_source_if_skill_write_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "common/card.md"
+            skill = root / "common/skills/card/SKILL.md"
+            skill.mkdir(parents=True)
+            source.write_text("# Card\n")
+            with (patch.object(migration, "ROOT", root),
+                  patch.object(migration.NativeProbe, "request", return_value=None) as request,
+                  self.assertRaises(IsADirectoryError)):
+                migration.migrate_doc(source)
+            request.assert_called_once()
+            self.assertEqual("# Card\n", source.read_text())
+            self.assertEqual("# Card\n", (skill.parent / "references/current-guidance.md").read_text())
+
     def test_dry_run_uses_single_native_plan_without_python_file_reads(self):
         plan = {"source": "common/card.md", "skill": "common/skills/card/SKILL.md",
                 "reference": "common/skills/card/references/current-guidance.md",

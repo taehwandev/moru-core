@@ -100,6 +100,10 @@ def bundle_paths(relative: str) -> tuple[str, str]:
 def preview_doc(source: Path, *, keep_stub: bool = False) -> dict:
     relative = source.relative_to(ROOT).as_posix()
     skill, reference = bundle_paths(relative)
+    return _document_plan(source, relative, skill, reference, keep_stub)
+
+
+def _document_plan(source: Path, relative: str, skill: str, reference: str, keep_stub: bool) -> dict:
     current = source.read_text(encoding="utf-8")
     target = ROOT / reference
     preserved = target.read_text(encoding="utf-8") if STUB_MARKER in current and target.exists() else None
@@ -108,10 +112,7 @@ def preview_doc(source: Path, *, keep_stub: bool = False) -> dict:
         "text": current, "preserved": preserved, "keep_stub": keep_stub,
     })
     identity = {"source": relative, "skill": skill, "reference": reference}
-    if (result is not None and all(result.get(key) == value for key, value in identity.items())
-            and type(result.get("skill_text")) is str
-            and "stub_text" in result and type(result["stub_text"]) is (str if keep_stub else type(None))
-            and "reference_text" in result and type(result["reference_text"]) is (str if preserved is None else type(None))):
+    if _valid_plan(result, identity, current, preserved, keep_stub):
         return result
     original = current if preserved is None else preserved
     rendered = _render_reference(relative, skill, reference, original, keep_stub)
@@ -119,6 +120,54 @@ def preview_doc(source: Path, *, keep_stub: bool = False) -> dict:
         **identity, "skill_text": rendered["skill"], "stub_text": rendered["stub"],
         "reference_text": _rewrite_links_reference(current, source, target) if preserved is None else None,
     }
+
+
+def _valid_plan(plan: dict | None, identity: dict, current: str, preserved: str | None, keep_stub: bool) -> bool:
+    if (type(plan) is not dict or plan.keys() != identity.keys() | {"skill_text", "stub_text", "reference_text"}
+            or any(plan[key] != value for key, value in identity.items())):
+        return False
+    skill, stub, reference = plan["skill_text"], plan["stub_text"], plan["reference_text"]
+    if (type(skill) is not str or type(stub) is not (str if keep_stub else type(None))
+            or type(reference) is not (str if preserved is None else type(None))):
+        return False
+    # Reject unpaired JSON surrogates before opening any destination for writing.
+    try:
+        for text in (skill, stub, reference):
+            if text is not None:
+                text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    original = current if preserved is None else preserved
+    heading = "# " + extract_title(original, Path(identity["source"]).stem) + "\n"
+    if heading not in skill or (keep_stub and (STUB_MARKER not in stub or heading not in stub)):
+        return False
+    return preserved is not None or _preserves_body(current, reference)
+
+
+def _preserves_body(current: str, rewritten: str) -> bool:
+    """Only local Markdown destinations may change. Never resolve the same files twice."""
+    if current == rewritten:
+        return True
+    start = cursor = 0
+    for match in MARKDOWN_LINK_RE.finditer(current):
+        prefix = current[start:match.start(2)]
+        if not rewritten.startswith(prefix, cursor):
+            return False
+        cursor += len(prefix)
+        end = rewritten.find(")", cursor)
+        if end <= cursor:
+            return False
+        raw, changed = match[2], rewritten[cursor:end]
+        if raw != changed:
+            target, anchor = split_target(raw.strip())
+            replacement, suffix = split_target(changed)
+            if (suffix != anchor or replacement.startswith(("/", "<", "\\")) or replacement != replacement.strip()
+                    or any(char in replacement for char in "\r\n\t\0")
+                    or any(not path or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", path)
+                           for path in (target, replacement))):
+                return False
+        start, cursor = match.end(), end + 1
+    return current[start:] == rewritten[cursor:]
 
 
 def migrate_doc(source: Path, *, keep_stub: bool = False) -> None:
@@ -130,24 +179,12 @@ def migrate_doc(source: Path, *, keep_stub: bool = False) -> None:
     skill.parent.mkdir(parents=True, exist_ok=True)
     reference.parent.mkdir(parents=True, exist_ok=True)
 
-    current_text = source.read_text(encoding="utf-8")
-    if STUB_MARKER in current_text and reference.exists():
-        original_text = reference.read_text(encoding="utf-8")
-    else:
-        original_text = current_text
-        reference.write_text(rewrite_links(original_text, source, reference), encoding="utf-8")
-
-    rendered = NativeProbe.request("--completion-probe", "skill-bundle-render", {
-        "source": relative, "skill": skill_relative, "reference": reference_relative,
-        "text": original_text, "keep_stub": keep_stub,
-    })
-    stub_type = str if keep_stub else type(None)
-    if (rendered is None or set(rendered) != {"skill", "stub"}
-            or type(rendered["skill"]) is not str or type(rendered["stub"]) is not stub_type):
-        rendered = _render_reference(relative, skill_relative, reference_relative, original_text, keep_stub)
-    skill.write_text(rendered["skill"], encoding="utf-8")
+    plan = _document_plan(source, relative, skill_relative, reference_relative, keep_stub)
+    if plan["reference_text"] is not None:
+        reference.write_text(plan["reference_text"], encoding="utf-8")
+    skill.write_text(plan["skill_text"], encoding="utf-8")
     if keep_stub:
-        source.write_text(rendered["stub"], encoding="utf-8")
+        source.write_text(plan["stub_text"], encoding="utf-8")
     else:
         source.unlink()
 
