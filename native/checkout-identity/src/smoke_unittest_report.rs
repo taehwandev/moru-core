@@ -12,11 +12,12 @@ use std::{
     io::{self, Read},
 };
 
+const LIMIT: usize = 256 * 1024;
+
 pub(super) fn run(launcher: &OsStr) -> i32 {
     if CallbackGuard::root(launcher, "agent_unittest_result.py").is_none() {
         return 125;
     }
-    const LIMIT: usize = 256 * 1024;
     let mut input = Vec::new();
     if io::stdin()
         .take((LIMIT + 1) as u64)
@@ -32,8 +33,64 @@ pub(super) fn run(launcher: &OsStr) -> i32 {
     i32::from(serde_json::to_writer(io::stdout().lock(), &report).is_err())
 }
 
+fn expand_events(events: &mut [Value], table: &Value) -> Option<()> {
+    let prefixes = table.as_array()?;
+    if prefixes.is_empty()
+        || prefixes.len() >= events.len()
+        || (prefixes.len() == 1 && prefixes[0] == "")
+    {
+        return None;
+    }
+    let mut unique = BTreeSet::new();
+    for prefix in prefixes {
+        let prefix = prefix.as_str()?;
+        if (!prefix.is_empty() && !prefix.ends_with('.'))
+            || prefix.chars().count() > 512
+            || !unique.insert(prefix)
+        {
+            return None;
+        }
+    }
+
+    // Mirror Python's retained character budget, independently of the byte
+    // cap on the compact wire. The table is in order of first occurrence.
+    let mut remaining = LIMIT;
+    let mut next = 0;
+    for event in events {
+        let [passed, index, suffix] = event.as_array()?.as_slice() else {
+            return None;
+        };
+        let passed = passed.as_bool()?;
+        let index = usize::try_from(index.as_u64()?).ok()?;
+        let prefix = prefixes.get(index)?.as_str()?;
+        let suffix = suffix.as_str()?;
+        if index > next || suffix.contains('.') {
+            return None;
+        }
+        if index == next {
+            next += 1;
+        }
+        let chars = prefix.chars().count() + suffix.chars().count();
+        if chars > 512 {
+            return None;
+        }
+        remaining = remaining.checked_sub(chars)?;
+        *event = Value::Array(vec![
+            Value::Bool(passed),
+            Value::String(format!("{prefix}{suffix}")),
+        ]);
+    }
+    (next == prefixes.len()).then_some(())
+}
+
 fn report(input: &[u8]) -> Option<Value> {
-    let data: Value = serde_json::from_slice(input).ok()?;
+    let mut data: Value = serde_json::from_slice(input).ok()?;
+    if data["events"].as_array()?.len() > 4096 {
+        return None;
+    }
+    if let Some(table) = data.as_object_mut()?.remove("prefixes") {
+        expand_events(data["events"].as_array_mut()?, &table)?;
+    }
     let tests_run = data["tests_run"].as_u64()?;
     let skipped = data["skipped_methods"].as_u64()?;
     let expected = data["expected_failures"].as_u64()?;
@@ -41,7 +98,7 @@ fn report(input: &[u8]) -> Option<Value> {
         && tests_run.saturating_sub(skipped).saturating_sub(expected) > 0;
     let events = data["events"].as_array()?;
     let selectors = data["selectors"].as_array()?;
-    if events.len() > 4096 || selectors.len() > 64 {
+    if selectors.len() > 64 {
         return None;
     }
     let selectors = selectors
@@ -99,6 +156,71 @@ fn report(input: &[u8]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_events_keep_original_order_and_labels_after_truncation() {
+        let mut data = json!({"tests_run":3003, "successful":false, "skipped_methods":0,
+            "expected_failures":0, "skip_events":2, "selectors":["suite", "suite.Case", "끝.사례"]});
+        let prefix = format!("suite.Case.{}.", "문".repeat(30));
+        let mut events = (0..3000)
+            .map(|i| json!([true, 0, format!("test_{i}")]))
+            .collect::<Vec<_>>();
+        events.extend([
+            json!([false, 1, "사례"]),
+            json!([true, 2, "plain"]),
+            json!([false, 0, "last"]),
+        ]);
+        data["events"] = Value::Array(events);
+        data["prefixes"] = json!([prefix, "끝.", ""]);
+        let compact = serde_json::to_vec(&data).unwrap();
+        assert!(compact.len() <= LIMIT);
+        let result = report(&compact).unwrap();
+        assert_eq!(result["passed_count"], 3001);
+        assert_eq!(result["ids_complete"], false);
+        assert_eq!(result["passed_ids"][0], format!("{prefix}test_0"));
+        assert_eq!(
+            result["failed_selectors"],
+            json!(["suite", "suite.Case", "끝.사례"])
+        );
+        assert_eq!(result["passed_selectors"], json!(["suite", "suite.Case"]));
+    }
+
+    #[test]
+    fn compact_events_reject_unknown_or_unused_prefixes_and_excess_expansion() {
+        let mut data = json!({"tests_run":3, "successful":true, "skipped_methods":0,
+            "expected_failures":0, "selectors":[], "prefixes":["a.", "b."],
+            "events":[[true, 0, "x"], [true, 0, "y"], [true, 1, "z"]]});
+        for table in [
+            json!(null),
+            json!([]),
+            json!(["a.", "a."]),
+            json!(["a", "b."]),
+            json!(["a.", 1]),
+        ] {
+            data["prefixes"] = table;
+            assert!(report(&serde_json::to_vec(&data).unwrap()).is_none());
+        }
+        data["prefixes"] = json!(["a.", "b."]);
+        for row in [
+            json!([true, "z"]),
+            json!([true, true, "z"]),
+            json!([true, 0, "z"]),
+            json!([true, 2, "z"]),
+            json!([true, 1, "x.z"]),
+            json!([true, 1, "x".repeat(511)]),
+        ] {
+            data["events"][2] = row;
+            assert!(report(&serde_json::to_vec(&data).unwrap()).is_none());
+        }
+        data["prefixes"] = json!([format!("{}.", "문".repeat(510))]);
+        data["events"] = json!(vec![json!([true, 0, "t"]); 512]);
+        assert!(report(&serde_json::to_vec(&data).unwrap()).is_some());
+        data["events"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([true, 0, "t"]));
+        assert!(report(&serde_json::to_vec(&data).unwrap()).is_none());
+    }
 
     #[test]
     fn wide_receipt_keeps_exact_and_dotted_labels_after_truncation() {

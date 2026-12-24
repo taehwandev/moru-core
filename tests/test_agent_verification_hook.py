@@ -89,8 +89,42 @@ class UnittestEventProjectionTests(unittest.TestCase):
                     invoke.assert_called_once()
                     wire = invoke.call_args.kwargs["input"]
                     self.assertLessEqual(len(wire), 256 * 1024)
-                    self.assertEqual(len(json.loads(wire)["events"]), count)
+                    self.assertNotIn("prefixes", json.loads(wire))
+                    self.assertEqual(json.loads(wire)["events"], [list(event) for event in events])
                     self.assertIn("끝.사례".encode(), wire)
+
+    def test_compact_report_binds_original_ids_and_replays_only_evidence_on_decline(self):
+        import agent_unittest_result as runner
+        prefix = "suite.Case." + "문" * 30 + "."
+        events = [(True, f"{prefix}test_{i}") for i in range(3000)]
+        events.extend([(False, "끝.사례"), (True, "plain"), (False, prefix + "last")])
+        self.assertGreater(len(json.dumps(events, ensure_ascii=False).encode()), 256 * 1024)
+        expected = runner._receipt_evidence(self._projection(events, native=False))
+        self.assertFalse(expected["ids_complete"])
+        self.assertEqual(expected["failed_selectors"], ["suite", "suite.Case", "끝", "끝.사례"])
+        for code, reply in ((0, expected), (125, None), (0, dict(expected, failed_selectors=[])),
+                            (0, dict(expected, passed_ids=expected["passed_ids"][::-1]))):
+            result = self._projection(events)
+            done = subprocess.CompletedProcess([], code, json.dumps(reply), "")
+            with (self.subTest(code=code, valid=reply is expected),
+                  patch.object(runner.subprocess, "run", return_value=done) as invoke):
+                self.assertEqual(runner._receipt_evidence(result), expected)
+                self.assertEqual(result.events is None, reply is not expected)
+                invoke.assert_called_once()
+                wire = invoke.call_args.kwargs["input"]
+                self.assertLessEqual(len(wire), 256 * 1024)
+                payload = json.loads(wire)
+                self.assertEqual(payload["prefixes"], [prefix, "끝.", ""])
+                self.assertEqual([(passed, payload["prefixes"][index] + suffix)
+                                  for passed, index, suffix in payload["events"]], events)
+
+    def test_compact_request_still_over_budget_never_launches(self):
+        import agent_unittest_result as runner
+        events = [(True, "suite." + "한" * 45)] * 2048
+        with patch.object(runner.subprocess, "run") as invoke:
+            expected = runner._receipt_evidence(self._projection(events, native=False))
+            self.assertEqual(runner._receipt_evidence(self._projection(events)), expected)
+            invoke.assert_not_called()
 
     def test_excess_events_escaped_bytes_and_overlong_ids_never_launch(self):
         import agent_unittest_result as runner

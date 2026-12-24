@@ -151,18 +151,36 @@ def _bound_report(report, result):
                     for i, prefix in enumerate(("passed", "failed"))))
 
 
+def _encode_request(payload):
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def _report_request(result):
     names = result.selected_names
     if (len(result.events) > _MAX_REPORT_EVENTS or type(names) not in (list, tuple) or len(names) > 64
             or any(type(name) is not str or len(name) > 240 for name in names)):
         return None
     try:
-        request = json.dumps({
+        payload = {
             "tests_run": result.testsRun, "successful": result.wasSuccessful(),
             "skipped_methods": result.skipped_methods, "skip_events": len(result.skipped),
             "expected_failures": len(result.expectedFailures),
             "selectors": names, "events": result.events,
-        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        }
+        request = _encode_request(payload)
+        if len(request) <= _MAX_REPORT_BYTES:
+            return request
+
+        # Only oversized requests need the prefix table. Keep original IDs in
+        # result.events for independent reply checks and older runner fallback.
+        prefixes, events = {}, []
+        for passed, value in result.events:
+            module, dot, method = value.rpartition(".")
+            index = prefixes.setdefault(module + dot, len(prefixes))
+            events.append((passed, index, method))
+        if len(prefixes) == len(events) or not any(prefixes):
+            return None
+        request = _encode_request({**payload, "prefixes": list(prefixes), "events": events})
     except (ValueError, TypeError, RecursionError):
         return None
     return request if len(request) <= _MAX_REPORT_BYTES else None
