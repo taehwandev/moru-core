@@ -37,6 +37,68 @@ MAX_STATE_KEYS = 256
 STATE: dict[str, dict] = {}  # hook state kept here so the checked session cannot rewrite its own rounds
 
 
+def _archive_shape(row):
+    """Expose only the ordered widths of a plain JSON row, never field names or values."""
+    if type(row) is not dict or not 1 <= len(row) <= 16:
+        return None
+    shape = []
+    for key, value in row.items():
+        if type(key) is not str:
+            return None
+        if type(value) is str:
+            shape.append(None)
+        elif type(value) is list and len(value) <= 16 and all(type(v) is str for v in value):
+            shape.append(len(value))
+        else:
+            return None
+    return shape
+
+
+def _archive_fields(row, quote):
+    fields = []
+    for key, value in row.items():
+        fields.append(quote(key))
+        if type(value) is str:
+            fields.append(quote(value))
+        else:
+            fields.extend(map(quote, value))
+    return tuple(fields)
+
+
+def _native_archive(rows, ensure_ascii):
+    if type(rows) is not list or not 1024 <= len(rows) <= 4096 or not verify.NativeProbe.available():
+        return None
+    shape = _archive_shape(rows[0])
+    if not shape or any(_archive_shape(row) != shape for row in rows):
+        return None
+    reply = verify.NativeProbe.request("--completion-probe", "page-verify-output",
+                                       {"mode": "archive_row", "shape": shape})
+    if type(reply) is not dict or set(reply) != {"row"}:
+        return None
+    layout = reply["row"]
+    # Only punctuation and anonymous slots are allowed. Prove exact indentation
+    # and field order once with a tiny local sample before formatting real rows.
+    if type(layout) is not str or len(layout) > 4096 or set(layout) - set(" \n{}[]:,\0"):
+        return None
+    sample = {str(i): "" if n is None else [""] * n for i, n in enumerate(shape)}
+    fields = _archive_fields(sample, json.encoder.encode_basestring_ascii)
+    template = layout.replace("\0", "%s")
+    if layout.count("\0") != len(fields) or template % fields != json.dumps([sample], indent=2)[2:-2]:
+        return None
+    quote = json.encoder.encode_basestring_ascii if ensure_ascii else json.encoder.encode_basestring
+    chunks = ["[\n"]
+    for row in rows:
+        chunks.append(template % _archive_fields(row, quote))
+        chunks.append(",\n")
+    chunks[-1] = "\n]"
+    return "".join(chunks)
+
+
+def _archive_text(rows, *, ensure_ascii=True):
+    text = _native_archive(rows, ensure_ascii)
+    return text if text is not None else json.dumps(rows, indent=2, ensure_ascii=ensure_ascii)
+
+
 def keep_round(keep_dir: Path, body: dict, results: list) -> None:
     """A copy of what one judgement saw and answered, on the service side, for the people running the check."""
 
@@ -45,8 +107,8 @@ def keep_round(keep_dir: Path, body: dict, results: list) -> None:
     for name, data in (body.get("images") or {}).items():
         (folder / Path(name).name).write_bytes(base64.b64decode(data))
     (folder / "evidence.json").write_text(json.dumps(body.get("evidence"), indent=2), encoding="utf-8")
-    (folder / "items.json").write_text(json.dumps(body.get("items"), indent=2), encoding="utf-8")
-    (folder / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    (folder / "items.json").write_text(_archive_text(body.get("items")), encoding="utf-8")
+    (folder / "results.json").write_text(_archive_text(results, ensure_ascii=False), encoding="utf-8")
 
 
 def make_handler(token: str, *, derive=None, judge=None, keep_dir: Path | None = None):

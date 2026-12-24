@@ -636,6 +636,7 @@ class RemoteJudgeTests(unittest.TestCase):
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), judge_service.make_handler("tok", derive=derive, judge=judge))
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -669,6 +670,77 @@ class RemoteJudgeTests(unittest.TestCase):
             judge_service.keep_round(Path(tmp), body, [{"id": "x", "verdict": "pass"}])
             kept = sorted(p.name for p in next(Path(tmp).iterdir()).iterdir())
         self.assertEqual(["00-initial.jpg", "evidence.json", "items.json", "results.json"], kept)
+
+    def test_large_archive_reuses_anonymous_rows_with_exact_escaping_and_order(self):
+        import judge_service
+
+        values = ['A\n"%s\\\0한글', "🌕"]
+        items = [{"field": "one", "proof": values, "none": []},
+                 {"다른 키": "two", "steps": values[::-1], "empty": []}] * 512
+        results = [{"id": "same", "reason": values[0]}, {"reason": values[1], "id": "same"}] * 512
+        body = {"items": items, "evidence": {"steps": ["private"]}}
+        expected = {"items": json.dumps(items, indent=2), "results": json.dumps(results, indent=2, ensure_ascii=False),
+                    "evidence": json.dumps(body["evidence"], indent=2)}
+        layouts = [
+            {"row": "  {\n    \0: \0,\n    \0: [\n      \0,\n      \0\n    ],\n    \0: []\n  }"},
+            {"row": "  {\n    \0: \0,\n    \0: \0\n  }"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(verify.NativeProbe, "available", return_value=True), \
+                unittest.mock.patch.object(verify.NativeProbe, "request", side_effect=layouts) as probe, \
+                unittest.mock.patch.object(json, "dumps", wraps=json.dumps) as dumps:
+            judge_service.keep_round(Path(tmp), body, results)
+            folder = next(Path(tmp).iterdir())
+            for name, text in expected.items():
+                self.assertEqual(text.encode(), (folder / f"{name}.json").read_bytes())
+            self.assertFalse(any(c.args[0] is items or c.args[0] is results for c in dumps.call_args_list))
+            self.assertEqual(probe.call_args_list, [
+                unittest.mock.call("--completion-probe", "page-verify-output", {"mode": "archive_row", "shape": shape})
+                for shape in ([None, 2, 0], [None, None])
+            ])
+
+    def test_archive_declines_bad_layouts_without_losing_or_reordering_rows(self):
+        import judge_service
+
+        rows = [{"id": str(i)} for i in range(1024)]
+        expected = json.dumps(rows, indent=2)
+        valid = "  {\n    \0: \0\n  }"
+        with unittest.mock.patch.object(verify.NativeProbe, "available", return_value=True), \
+                unittest.mock.patch.object(verify.NativeProbe, "request") as probe:
+            for reply in (None, [], {"row": 3}, {"row": valid, "extra": 1}, {"row": "%s" + valid},
+                          {"row": valid[1:]}, {"row": valid + "\0"}, {"row": " " * 4097}):
+                with self.subTest(reply=repr(reply)[:45]):
+                    probe.return_value = reply
+                    self.assertEqual(expected, judge_service._archive_text(rows))
+            self.assertEqual(8, probe.call_count)
+
+    def test_archive_does_not_probe_small_irregular_or_unavailable_batches(self):
+        import judge_service
+
+        rows = [{"id": "dup"}] * 1024
+        with unittest.mock.patch.object(verify.NativeProbe, "available", return_value=True) as available, \
+                unittest.mock.patch.object(verify.NativeProbe, "request") as probe:
+            for batch in (rows[:-1], rows * 4 + rows[:1], rows + [{"id": []}], rows + [{"id": None}],
+                          [{"id": ["z"] * 17}] * 1024, [{"id": [1]}] * 1024, [{2: "id"}] * 1024):
+                self.assertEqual(json.dumps(batch, indent=2), judge_service._archive_text(batch))
+            available.return_value = False
+            self.assertEqual(json.dumps(rows, indent=2), judge_service._archive_text(rows))
+            probe.assert_not_called()
+
+    def test_archive_failure_preserves_earlier_writes_in_order(self):
+        import judge_service
+
+        body = {"items": [{"id": "x"}], "evidence": {"steps": []}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(verify.NativeProbe, "available", return_value=True), \
+                unittest.mock.patch.object(verify.NativeProbe, "request") as probe:
+            with self.assertRaises(TypeError):
+                judge_service.keep_round(Path(tmp), body, [{"id": object()}] * 1024)
+            folder = next(Path(tmp).iterdir())
+            for name in ("items", "evidence"):
+                self.assertEqual(json.dumps(body[name], indent=2), (folder / f"{name}.json").read_text())
+            self.assertFalse((folder / "results.json").exists())
+            probe.assert_not_called()
 
     def test_the_url_a_container_uses_to_reach_its_host_is_allowed(self):
         with unittest.mock.patch.dict("os.environ", {"MORU_VERIFY_JUDGE_URL": "http://host.docker.internal:1"}, clear=False):

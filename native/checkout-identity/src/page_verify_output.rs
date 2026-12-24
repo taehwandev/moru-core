@@ -7,6 +7,8 @@ use crate::page_verify_offline::{probe as offline, slot_table};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[path = "page_verify_output/archive_row.rs"]
+mod archive_row;
 #[path = "page_verify_verdict_groups.rs"]
 mod verdict_groups;
 
@@ -108,6 +110,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("cli_plan" | "cli_slots", 2) => {
             cli_plan(payload.get("rows")?.as_array()?, mode == "cli_slots")
         }
+        ("archive_row", 2) => archive_row::render(payload.get("shape")?.as_array()?),
         ("round_slots", 2) => slotted_round(payload.get("rows")?.as_array()?),
         ("large_round" | "round" | "cli" | "retry" | "final", 2) => {
             let rows = payload.get("rows")?.as_array()?;

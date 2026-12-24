@@ -787,9 +787,9 @@
       "id": "scripts/page_verify/judge_service.py",
       "inventory_id": 55,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust renders anonymous row layouts for large uniform item and verdict archives. Python verifies the layout, binds keys and values, keeps irregular rows and writes in order. Port HTTP service and CLI behavior, authorization, state operations and judge orchestration. Verify native and installed parity.",
       "verification": {}
     },
     {
