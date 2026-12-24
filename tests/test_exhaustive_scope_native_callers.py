@@ -18,14 +18,54 @@ import agent_exhaustive_scope as scope
 from support.native_probe_transport import NativeProbe
 
 
-def _completed(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess[str]:
+def _completed(stdout: str | bytes, returncode: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args=["git"], returncode=returncode, stdout=stdout, stderr="")
 
 
 class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
+    def test_real_worktree_ids_survive_enumeration_and_reconciliation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+            git("init", "-b", "main")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-m", "fixture")
+            paths = [base / name for name in ("plain", "plain ", "line\nbreak", "한글\u2028path")]
+            for path in paths:
+                git("worktree", "add", "--detach", str(path), "main")
+            expected = sorted(map(str, paths))
+            evidence = base / "preflight.json"
+            with patch.object(NativeProbe, "request", return_value=None):
+                listed = scope.enumerate_worktrees(repo)
+                self.assertEqual(expected, listed)
+                data = scope.create_manifest(evidence, kind="worktrees", items=listed)
+                self.assertEqual(expected, list(data["items"]))
+                for path in listed:
+                    scope.record_item_status(evidence, path, "verified_done")
+                fresh = scope.enumerate_worktrees(paths[0])
+                report = scope.reconcile_manifest(evidence, current_items=fresh)
+                self.assertEqual(expected, list(report.unexamined_ids))
+
+    def test_nul_worktree_probe_and_fallback_preserve_raw_paths(self):
+        raw = ("worktree /main\0\0worktree /a \0locked note\nworktree /fake\0\0"
+               "worktree /a\0\0worktree /b\r\nc\0\0")
+        expected = ["/a", "/a ", "/b\r\nc"]
+        with patch.object(scope.subprocess, "run", return_value=_completed(raw.encode())) as git:
+            for reply in (None, {"worktrees": expected}, {"worktrees": [False]}):
+                with patch.object(NativeProbe, "request", return_value=reply) as probe:
+                    self.assertEqual(expected, scope.enumerate_worktrees(Path("/main")))
+                    self.assertEqual(["--porcelain", "-z"], git.call_args.args[0][-2:])
+                    probe.assert_called_once_with("--completion-probe", "exhaustive-worktree-porcelain",
+                                                  {"porcelain_z": raw})
+
     def test_reference_splitlines_and_python_whitespace(self):
         cases = [
-            (scope.enumerate_worktrees, "worktree /root\r\nworktree /한글\x1f\u2028worktree /a\x1cworktree /a",
+            (scope.enumerate_worktrees, "worktree /root\r\nworktree /한글\x1f\u2028worktree /a\x1cworktree /a".encode(),
              ["/a", "/한글"]),
             (scope.enumerate_merged_branches, "* main\v+ active\u2029\x1ftopic\x1f\r\nother", ["other", "topic"]),
         ]
@@ -43,8 +83,12 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             "worktree /repo/wt-b\n"
         )
         expected = ["/repo/wt-a", "/repo/wt-b"]
+
+        def old_git(cmd, **kwargs):
+            return _completed(b"", 129) if cmd[-1] == "-z" else _completed(porcelain.encode())
+
         with (
-            patch.object(scope.subprocess, "run", return_value=_completed(porcelain)),
+            patch.object(scope.subprocess, "run", side_effect=old_git),
             patch.object(NativeProbe, "request", return_value={"worktrees": expected}) as probe,
         ):
             self.assertEqual(scope.enumerate_worktrees(Path("/repo/primary")), expected)
@@ -74,7 +118,7 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
 
         oversized = "worktree /repo/primary\nworktree /repo/wt-a\n" + ("# pad\n" * 50_000)
         with (
-            patch.object(scope.subprocess, "run", return_value=_completed(oversized)),
+            patch.object(scope.subprocess, "run", return_value=_completed(oversized.encode())),
             patch.object(NativeProbe, "request") as probe,
         ):
             self.assertEqual(scope.enumerate_worktrees(Path("/repo")), ["/repo/wt-a"])

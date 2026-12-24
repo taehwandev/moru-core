@@ -67,7 +67,9 @@ def _native_string_list(operation: str, payload: dict, key: str) -> list[str] | 
 def _native_worktrees(stdout: str) -> list[str] | None:
     if len(stdout.encode("utf-8")) > _NATIVE_MAX_STDOUT_BYTES:
         return None
-    return _native_string_list("exhaustive-worktree-porcelain", {"stdout": stdout}, "worktrees")
+    # Older readers must decline NUL records instead of seeing one long line.
+    key = "porcelain_z" if "\0" in stdout else "stdout"
+    return _native_string_list("exhaustive-worktree-porcelain", {key: stdout}, "worktrees")
 
 
 def _native_merged_branches(stdout: str) -> list[str] | None:
@@ -102,20 +104,25 @@ def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
 
 def enumerate_worktrees(project: Path) -> list[str]:
     """Deterministically list linked (non-primary) worktrees for a git repository."""
-    proc = subprocess.run(
-        ["git", "-C", str(project), "worktree", "list", "--porcelain"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
+    command = ["git", "-C", str(project), "worktree", "list", "--porcelain"]
+    # Binary capture avoids universal newline conversion inside a path.
+    proc = subprocess.run([*command, "-z"], capture_output=True, check=False, timeout=10)
+    if proc.returncode == 129:  # Older Git without worktree list -z.
+        proc = subprocess.run(command, capture_output=True, check=False, timeout=10)
     if proc.returncode != 0:
         return []
-    native = _native_worktrees(proc.stdout)
+    stdout = proc.stdout.decode("utf-8")
+    native = _native_worktrees(stdout)
     if native is not None:
         return native
+    if "\0" in stdout:
+        # Each record starts with one worktree field. A locked reason may
+        # contain arbitrary lines, including text starting with "worktree ".
+        records = (record for record in stdout.split("\0\0") if record.startswith("worktree "))
+        next(records, None)  # Primary checkout.
+        return sorted({record.partition("\0")[0].removeprefix("worktree ") for record in records})
     paths: list[str] = []
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("worktree "):
             paths.append(line.split(" ", 1)[1].strip())
     if len(paths) <= 1:
@@ -223,7 +230,9 @@ def create_manifest(
     batch_size: int = 4,
 ) -> dict:
     """Create and persist a machine-enumerated exhaustive manifest beside preflight.json."""
-    unique_items = list(dict.fromkeys(str(item).strip() for item in items if str(item).strip()))
+    unique_items = list(dict.fromkeys(
+        str(item) if kind == "worktrees" else str(item).strip() for item in items if str(item).strip()
+    ))
     payload = {
         "schema_version": 1,
         "kind": kind,

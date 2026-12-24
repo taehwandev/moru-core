@@ -23,6 +23,24 @@ pub(crate) fn decide(operation: &str, payload: &Value) -> Option<Value> {
 }
 
 fn worktrees(payload: &Value) -> Option<Value> {
+    if let Some(listing) = payload.get("porcelain_z") {
+        let raw = listing.as_str()?;
+        if payload.as_object()?.len() != 1 || raw.len() > MAX_STDOUT_BYTES || !raw.ends_with("\0\0")
+        {
+            return None;
+        }
+        let mut linked = BTreeSet::new();
+        for (index, record) in raw.split_terminator("\0\0").enumerate() {
+            let path = record.split('\0').next()?.strip_prefix("worktree ")?;
+            if index >= MAX_ENTRIES || path.is_empty() {
+                return None;
+            }
+            if index != 0 {
+                linked.insert(path);
+            }
+        }
+        return Some(json!({"worktrees": linked.into_iter().collect::<Vec<_>>() }));
+    }
     let stdout = bounded_stdout(payload)?;
     let mut line_count = 0usize;
     let mut paths = Vec::new();
@@ -142,6 +160,26 @@ mod tests {
             None
         );
         assert_eq!(decide("unknown", &json!({ "stdout": stdout })), None);
+    }
+
+    #[test]
+    fn nul_delimited_worktrees_keep_exact_names_and_ignore_embedded_headers() {
+        let raw = concat!(
+            "worktree /primary\0HEAD abc\0\0",
+            "worktree /path \0locked detail\nworktree /fake\0\0",
+            "worktree /path\0\0",
+            "worktree /path \0\0",
+            "worktree /가\r\n나\u{2028}다\0detached\0\0",
+        );
+        let operation = "exhaustive-worktree-porcelain";
+        assert_eq!(
+            decide(operation, &json!({"porcelain_z":raw})),
+            Some(json!({"worktrees":["/path", "/path ", "/가\r\n나\u{2028}다"]}))
+        );
+        for bad in ["worktree /path\0", "HEAD abc\0\0", "worktree \0\0"] {
+            assert!(decide(operation, &json!({"porcelain_z":bad})).is_none());
+        }
+        assert!(decide(operation, &json!({"porcelain_z":raw,"stdout":raw})).is_none());
     }
 
     #[test]
