@@ -14,8 +14,12 @@ pub(super) mod response_budget;
 
 pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
+    let wide = long && input.get("wide") == Some(&Value::Bool(true));
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
-    let expected = 1 + usize::from(!long && partial) + usize::from(input.get("nodes").is_some());
+    let expected = 1
+        + usize::from(wide)
+        + usize::from(!long && partial)
+        + usize::from(input.get("nodes").is_some());
     let field = if long { "long_texts" } else { "texts" };
     let texts = input.get(field)?.as_array()?;
     if input.as_object()?.len() != expected || texts.is_empty() || texts.len() > 16 {
@@ -23,11 +27,15 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     }
     let mut rows = Vec::with_capacity(texts.len());
     let mut total = 0;
+    let mut short_count = 0;
+    let limit = if wide { 163_840 } else { 81_920 };
     for text in texts {
         let text = text.as_str()?;
         let doc = Document::new(text, long)?;
         total += doc.size;
-        if long && total > 81_920 {
+        short_count += usize::from(doc.size <= 8192);
+        // Wide mode reserves six JSON bytes per character, excluding surrogate pairs.
+        if (long && total > limit) || (wide && text.chars().any(|c| c > '\u{ffff}')) {
             return None;
         }
         let envelope = doc.frontmatter();
@@ -60,6 +68,9 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
             Value::Array(links),
             removed,
         ]));
+    }
+    if wide && (total <= 81_920 || short_count == 0 || short_count == texts.len()) {
+        return None;
     }
     let mut result = json!({});
     result["rows"] = Value::Array(rows);
@@ -299,6 +310,29 @@ mod tests {
         assert!(
             super::validate(&json!({"long_texts":["x".repeat(50000),"x".repeat(40000)]})).is_none()
         );
+    }
+
+    #[test]
+    fn wide_mixed_batches_preserve_references_and_bound_the_opt_in() {
+        let tail = format!("{} `guide.md`", "가".repeat(65_525));
+        let texts = json!([tail, "node", "한".repeat(65_536), "나".repeat(32_764)]);
+        let input = json!({"long_texts":texts, "wide":true, "nodes":[1]});
+        let result = super::validate(&input).unwrap();
+        assert_eq!(result["rows"].as_array().unwrap().len(), 4);
+        assert_eq!(result["references"][0]["inline"], json!(["guide.md"]));
+        assert_eq!(result["nodes"][0][1]["body_lines"], 1);
+        for bad in [
+            json!({"long_texts":texts}),
+            json!({"long_texts":texts, "wide":1}),
+            json!({"long_texts":texts, "wide":true, "partial":true}),
+            json!({"texts":["short"], "wide":true}),
+            json!({"long_texts":["x".repeat(50_000), "x".repeat(40_000)], "wide":true}),
+            json!({"long_texts":["x".repeat(65_537), "x".repeat(40_000), "a"], "wide":true}),
+            json!({"long_texts":["x".repeat(65_536), "y".repeat(65_536), "z".repeat(32_768), "a"], "wide":true}),
+            json!({"long_texts":["x".repeat(50_000), "y".repeat(40_000), "🌱"], "wide":true}),
+        ] {
+            assert!(super::validate(&bad).is_none());
+        }
     }
 
     #[test]

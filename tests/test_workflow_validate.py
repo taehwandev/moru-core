@@ -527,6 +527,78 @@ class DocValidationTransportTests(unittest.TestCase):
             self.assertEqual([row[1] for row in rows], texts)
             self.assertEqual([{"long_texts": texts}] + ([{"texts": texts[::2]}] if decline else []), calls)
 
+    def test_wide_mixed_batch_keeps_nodes_and_exact_references_in_one_request(self):
+        docs = ["docs/long.md", "area/nodes/card.md", "docs/b.md", "docs/c.md"]
+        paths = [ROOT / doc for doc in docs]
+        texts = ["가" * 65525 + " `guide.md`", "node", "문" * 65536, "다" * 32764]
+        self.assertEqual(163840, sum(map(len, texts)))
+        empty = {"inline": [], "links": [], "relations": []}
+        inline = dict(empty, inline=["guide.md"])
+        facts = [0, {"use_when": False, "skip_when": False, "verification": False, "body_lines": 1}, []]
+        reply = {"rows": [[[1, 0, False], None, [], []]] * 4, "nodes": [facts],
+                 "references": [inline, empty, empty, empty]}
+        saved = {}
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", return_value=reply) as probe:
+            rows = list(workflow_validate._markdown_documents(paths, saved))
+        probe.assert_called_once_with("--workflow-query-probe", "markdown-validation-batch",
+                                      {"long_texts": texts, "wide": True, "nodes": [1]})
+        self.assertLess(len(json.dumps(probe.call_args.args[2])), 1024 * 1024)
+        self.assertEqual(paths, [row[0] for row in rows])
+        self.assertEqual(saved[(docs[0], texts[0])], inline)
+        self.assertEqual(saved[(docs[1], texts[1])], (empty, facts))
+        # Omitted literals and missing node facts must force fresh graph checks.
+        saved.clear()
+        bad = dict(reply, references=[empty] * 4, nodes=[])
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", return_value=bad):
+            list(workflow_validate._markdown_documents(paths, saved))
+        self.assertEqual(saved, {(doc, text): empty for doc, text in zip(docs[2:], texts[2:])})
+
+    def test_wide_mixed_decline_retries_split_groups_and_only_disables_wide(self):
+        page = ["a" * 45000, "문" * 45000] + ["short"] * 14
+        paths = [ROOT / ("area/nodes" if i % 16 == 2 else "docs") / f"{i}.md" for i in range(32)]
+        for bad in (None, {"rows": []}, {"rows": [None] * 16, "unknown": []}):
+            calls = []
+
+            def request(protocol, operation, payload):
+                self.assertEqual("markdown-validation-batch", operation)
+                calls.append(dict(payload))
+                if "wide" in payload:
+                    return bad
+                texts = payload.get("texts") or payload["long_texts"]
+                return {"rows": [[[1, 0, False], None, [], []] for _ in texts]}
+
+            with self.subTest(reply=bad), patch.object(workflow_validate, "_read_markdown", side_effect=page * 2), \
+                    patch.object(workflow_validate.NativeProbe, "request", side_effect=request):
+                rows = list(workflow_validate._markdown_documents(paths, {}))
+            split = [{"texts": page[2:], "nodes": [0]}, {"long_texts": page[:1]}, {"long_texts": page[1:2]}]
+            self.assertEqual([{"long_texts": page, "wide": True, "nodes": [2]}] + split * 2, calls)
+            self.assertEqual([row[1] for row in rows], page * 2)
+            self.assertTrue(all(row[-1] == [] for row in rows))
+
+    def test_wide_mixed_invalid_row_cannot_hide_removed_option(self):
+        paths = [ROOT / "docs" / f"{i}.md" for i in range(3)]
+        texts = ["a" * 45000 + "\n--gate", "b" * 45000, "short"]
+        reply = {"rows": [[[1, 0, False], None, [], []]] * 3}
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", return_value=reply) as probe:
+            rows = list(workflow_validate._markdown_documents(paths, {}))
+        probe.assert_called_once_with("--workflow-query-probe", "markdown-validation-batch",
+                                      {"long_texts": texts, "wide": True})
+        self.assertEqual([None, [], []], [row[-1] for row in rows])
+        with patch.object(workflow_validate.NativeProbe, "request", return_value=None):
+            errors = workflow_validate.removed_cli_option_failures(Path("docs/0.md"), rows[0][1])
+        self.assertEqual(["docs/0.md:2: removed CLI option --gate; use gate or gate-batch"], errors)
+
+    def test_wide_mixed_budget_rejects_surrogate_pairs_and_excess_characters(self):
+        for texts in (["a" * 50000, "b" * 50000, "🌱", "x"],
+                      ["가" * 65536, "b" * 65536, "c" * 32767, "d", "e"]):
+            with self.subTest(lengths=list(map(len, texts))):
+                groups = list(workflow_validate._markdown_batches(texts, set()))
+                self.assertEqual(["texts"] + ["long_texts"] * (len(texts) - 2), [mode for mode, _ in groups])
+                self.assertEqual(list(range(len(texts))), sorted(i for _, group in groups for i in group))
+
     def test_short_documents_split_only_when_surrogate_pairs_exceed_budget(self):
         paths = [ROOT / "docs" / f"row-{i}.md" for i in range(32)]
         texts = ["🌱" * 8192] * 16 + ["문" * 8192] * 16

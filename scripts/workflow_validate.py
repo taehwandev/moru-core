@@ -912,6 +912,31 @@ def _markdown_groups(texts, *, long):
         yield group
 
 
+def _markdown_batches(texts, unsupported):
+    """Try one mixed request first. A declined mode only disables that mode for this validation."""
+    eligible = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 65536}
+    lengths = list(map(len, eligible.values()))
+    if "long_texts" not in unsupported and lengths and min(lengths) <= 8192 < max(lengths):
+        total = sum(lengths)
+        if total <= 81920:
+            yield "long_texts", eligible
+            if "long_texts" not in unsupported:
+                return
+        # At most six ensure_ascii bytes per character leaves room for the
+        # envelope and node indices within the existing 1 MiB transport.
+        elif (total <= 163840 and "wide" not in unsupported
+              and not any(re.search(r"[\U00010000-\U0010ffff]", text) for text in eligible.values())):
+            yield "wide", eligible
+            if "wide" not in unsupported:
+                return
+    for mode in ("texts", "long_texts"):
+        for group in _markdown_groups(texts, long=mode == "long_texts"):
+            if mode in unsupported:
+                break
+            if mode == "long_texts" or len(group) >= 2:
+                yield mode, group
+
+
 def _markdown_documents(paths, references):
     pending = iter(paths)
     unsupported = set()
@@ -919,46 +944,32 @@ def _markdown_documents(paths, references):
         errors = [[] for _ in batch]
         texts = [_read_markdown(path, path.relative_to(ROOT), error) for path, error in zip(batch, errors)]
         prepared = {}
-        eligible = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 65536}
-        lengths = list(map(len, eligible.values()))
-        mixed = ("long_texts" not in unsupported and lengths and min(lengths) <= 8192 < max(lengths)
-                 and sum(lengths) <= 81920)
-        modes = ((True, "long_texts"), (False, "texts")) if mixed else ((False, "texts"), (True, "long_texts"))
-        for long, field in modes:
-            if mixed and not long and "long_texts" not in unsupported:
-                break
-            if field in unsupported:
-                continue
-            groups = [eligible] if mixed and long else _markdown_groups(texts, long=long)
-            for group in groups:
-                if not long and len(group) < 2:
-                    continue
-                payload = {field: list(group.values())}
-                if not long and any(text.count("](") > 256 for text in group.values()):
-                    payload["partial"] = True
-                nodes = []
-                node_mode = (field, "nodes", "partial" in payload)
-                if (not long or mixed) and node_mode not in unsupported:
-                    nodes = [slot for slot, (i, text) in enumerate(group.items())
-                             if text and len(text) <= 8192
-                             and is_node_doc(batch[i].relative_to(ROOT).as_posix())]
-                    if nodes:
-                        payload["nodes"] = nodes
+        for mode, group in _markdown_batches(texts, unsupported):
+            payload = {"long_texts" if mode == "wide" else mode: list(group.values())}
+            if mode == "wide":
+                payload["wide"] = True
+            elif mode == "texts" and any(text.count("](") > 256 for text in group.values()):
+                payload["partial"] = True
+            nodes = []
+            node_mode = (mode, "nodes", "partial" in payload)
+            if node_mode not in unsupported:
+                nodes = [slot for slot, (i, text) in enumerate(group.items())
+                         if text and len(text) <= 8192 and is_node_doc(batch[i].relative_to(ROOT).as_posix())]
+                if nodes:
+                    payload["nodes"] = nodes
+            reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
+            if nodes and reply is None and mode != "wide":
+                unsupported.add(node_mode)
+                payload.pop("nodes")
                 reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
-                if nodes and reply is None:
-                    unsupported.add(node_mode)
-                    payload.pop("nodes")
-                    reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
-                rows = (reply["rows"] if type(reply) is dict
-                        and set(reply) in ({"rows"}, {"rows", "references"}, {"rows", "references", "nodes"}) else None)
-                if not isinstance(rows, list) or len(rows) != len(group):
-                    if "partial" in payload:
-                        continue
-                    unsupported.add(field)
-                    break
-                prepared.update((i, row) for (i, text), row in zip(group.items(), rows)
-                                if _markdown_row(text, row))
-                _remember_references(references, batch, group, reply.get("references"), nodes, reply.get("nodes"))
+            rows = (reply["rows"] if type(reply) is dict
+                    and set(reply) in ({"rows"}, {"rows", "references"}, {"rows", "references", "nodes"}) else None)
+            if not isinstance(rows, list) or len(rows) != len(group):
+                if "partial" not in payload:
+                    unsupported.add(mode)
+                continue
+            prepared.update((i, row) for (i, text), row in zip(group.items(), rows) if _markdown_row(text, row))
+            _remember_references(references, batch, group, reply.get("references"), nodes, reply.get("nodes"))
         fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):
             row = prepared[i] if i in prepared else next(fallback)
