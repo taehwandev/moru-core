@@ -111,13 +111,74 @@ pub(crate) fn targets(payload: &Value) -> Option<Value> {
         .collect::<Option<Vec<_>>>()?;
     let collected = Verification::collect_targets(project, &paths)?;
     let paths = inventory.unwrap_or(paths);
-    serde_json::from_str(&Verification::from_collected(project, paths, collected)?.json()).ok()
+    let verification = Verification::from_collected(project, paths, collected)?;
+    discovery_reply(project, verification, payload.get("active"))
+}
+
+fn discovery_reply(
+    project: &Path,
+    mut verification: Verification,
+    active: Option<&Value>,
+) -> Option<Value> {
+    // The caller checks discovery independently, including its original unittest
+    // commands. Larger selections still require live receipt reconciliation.
+    let mut reply: Value = serde_json::from_str(&verification.json()).ok()?;
+    if let Some(context) = active {
+        if context.as_object()?.len() != 3 {
+            return None;
+        }
+        let launcher = context.get("launcher")?.as_str()?;
+        let rules = context.get("rules")?.as_str()?;
+        let evidence = context.get("evidence_path")?.as_str()?;
+        if !verification.next_batch.is_empty() && verification.remaining_selectors.is_empty() {
+            let command =
+                verification.apply_active_verify(launcher, project.to_str()?, rules, evidence)?;
+            reply["advice"] = serde_json::json!({
+                "verify_command":command,
+                "suggested_commands":verification.commands,
+                "batch_status":verification.batch_status,
+            });
+        }
+    }
+    Some(reply)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn active_advice_only_for_a_single_nonempty_batch() {
+        let context = json!({"launcher":"local hook","rules":"/rules","evidence_path":"a b"});
+        let root = Path::new("/project");
+        let test_command = "PYTHONPATH=tests:scripts python3 -B -m unittest tests.test_a";
+        for count in [0, 1, 64, 65] {
+            let selectors: Vec<_> = (0..count).map(|i| format!("test_{i}")).collect();
+            let verification = Verification {
+                next_batch: selectors.iter().take(64).cloned().collect(),
+                remaining_selectors: selectors.iter().skip(64).cloned().collect(),
+                selectors,
+                commands: vec!["compile".into(), test_command.into()],
+                ..Default::default()
+            };
+            let plain = discovery_reply(root, verification.clone(), None).unwrap();
+            let mut active = discovery_reply(root, verification, Some(&context)).unwrap();
+            let advice = active.as_object_mut().unwrap().remove("advice");
+            assert_eq!(plain, active);
+            assert_eq!(advice.is_some(), matches!(count, 1 | 64));
+            if let Some(advice) = advice {
+                let command = advice["verify_command"].as_str().unwrap();
+                assert!(command.starts_with(
+                    "'local hook' verify --project /project --rules /rules --evidence 'a b' "
+                ));
+                assert_eq!(command.matches("--test-selector ").count(), count);
+                assert_eq!(advice["suggested_commands"], json!(["compile", command]));
+                assert_eq!(advice["batch_status"], Value::Null);
+            }
+        }
+        assert!(discovery_reply(root, Verification::default(), Some(&json!({}))).is_none());
+    }
 
     #[test]
     fn framework_status_proves_no_python_candidates_after_rename_and_filtering() {

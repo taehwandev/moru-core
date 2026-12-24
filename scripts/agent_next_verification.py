@@ -69,12 +69,30 @@ def _bound_test_path(tests_dir: Path, rel_under_tests: tuple[str, ...], selector
     return selector, None
 
 
-def discover_verification_targets(project: Path, paths: list[str], *, porcelain: str | None = None) -> dict[str, Any]:
+def discover_verification_targets(
+    project: Path, paths: list[str], *, porcelain: str | None = None, active: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Map changed paths to directory-relative selectors, commands, and explicit omissions."""
     resolved = project.expanduser().resolve()
-    native = _discover_native_targets(resolved, paths, porcelain)
+    native = _discover_native_targets(resolved, paths, porcelain, active)
     if native is not None:
         return native
+    return _with_active_advice(_local_targets(resolved, paths), resolved, active, None)
+
+
+def _with_active_advice(result, resolved, active, advice):
+    if active is not None and result["next_verify_batch"] and not result["remaining_test_selectors"]:
+        result = result.copy()
+        # An old or declining launcher needs no second request: the same local
+        # comparison both checks prepared advice and supplies its fallback.
+        apply_active_verify_advice(
+            result, project=resolved, launcher=active["launcher"], rules=active["rules"],
+            evidence_path=Path(active["evidence_path"]), prepared=advice if type(advice) is dict else {},
+        )
+    return result
+
+
+def _local_targets(resolved: Path, paths: list[str]) -> dict[str, Any]:
     tests_dir = resolved / "tests"
     compile_targets: list[str] = []
     selectors: list[str] = []
@@ -189,7 +207,9 @@ def _discovery_commands(resolved: Path, compile_batch: list[str], matched_module
     return commands
 
 
-def _discover_native_targets(project: Path, paths: list[str], porcelain: str | None) -> dict[str, Any] | None:
+def _discover_native_targets(
+    project: Path, paths: list[str], porcelain: str | None, active: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     if not NativeProbe.available():
         return None
     mixed = len(paths) > _PROBE_PATH_LIMIT
@@ -232,10 +252,15 @@ def _discover_native_targets(project: Path, paths: list[str], porcelain: str | N
         source = {"mixed_status": {"porcelain": porcelain, "python_paths": targets}}
     else:
         source = {"porcelain": porcelain} if bounded_status else {"paths": paths}
-    native = NativeProbe.request("--completion-probe", "next-verification-targets", {
-        "project": str(project), **source,
-    })
-    return _validate_discovery_reply(native, paths, project)
+    if active is not None:
+        source["active"] = {key: active[key] for key in ("launcher", "rules", "evidence_path")}
+    native = NativeProbe.request("--completion-probe", "next-verification-targets", {"project": str(project), **source})
+    advice = None
+    if active is not None and type(native) is dict and "advice" in native:
+        native = native.copy()
+        advice = native.pop("advice")
+    result = _validate_discovery_reply(native, paths, project)
+    return _with_active_advice(result, project, active, advice) if result is not None else None
 
 
 def _validate_discovery_reply(native: Any, paths: list[str], project: Path) -> dict[str, Any] | None:

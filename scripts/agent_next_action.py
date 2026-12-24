@@ -60,13 +60,15 @@ def _status_paths(output: str) -> list[str]:
     return sorted(dict.fromkeys(paths))
 
 
-def suggest_verification_targets(project: Path, changed_paths: list[str] | None = None) -> dict[str, Any]:
+def suggest_verification_targets(
+    project: Path, changed_paths: list[str] | None = None, *, active: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Map changed files to the nearest unit test selectors and fast verification commands."""
     resolved = project.expanduser().resolve()
     if changed_paths is not None:
-        return discover_verification_targets(resolved, changed_paths)
+        return discover_verification_targets(resolved, changed_paths, active=active)
     status = _read_status(resolved)
-    return discover_verification_targets(resolved, _status_paths(status), porcelain=status)
+    return discover_verification_targets(resolved, _status_paths(status), porcelain=status, active=active)
 
 
 def pending_observed_batch(project: Path, rules: Path, evidence_path: Path) -> tuple[int, list[str]]:
@@ -135,10 +137,8 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
     resolved = project.expanduser().resolve()
     launcher = str(stable_launcher_path())
     preflight_path = _find_active_preflight(resolved, evidence)
-    verification = suggest_verification_targets(resolved)
-
     if preflight_path is None:
-        return _no_active_advice(launcher, resolved, verification)
+        return _no_active_advice(launcher, resolved, suggest_verification_targets(resolved))
 
     try:
         preflight = json.loads(preflight_path.read_text(encoding="utf-8"))
@@ -164,6 +164,10 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
     remaining = [gate for gate in gates if not recorded.get(gate)]
     loaded_skills = sorted(skill_ids_from_doc_paths(required_docs_for_route(route) or []))
     rules_root = str(preflight.get("rules") or ROOT)
+    active = None
+    if "tests" in remaining:
+        active = {"launcher": launcher, "rules": rules_root, "evidence_path": str(preflight_path)}
+    verification = suggest_verification_targets(resolved, active=active)
     reconciled = reconcile_verify_batches(verification, project=resolved, rules=rules_root,
                                          evidence_path=preflight_path,
                                          launcher=launcher if "tests" in gates else None)
@@ -171,9 +175,11 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
         remaining = [gate for gate in gates if gate == 'tests' or gate not in recorded]
     verify_cmd = None
     if "tests" in remaining:
-        verify_cmd = verification.get("verify_command") if reconciled else apply_active_verify_advice(
-            verification, launcher=launcher, project=resolved, rules=rules_root, evidence_path=preflight_path,
-        )
+        verify_cmd = verification.get("verify_command")
+        if not reconciled and verification["remaining_test_selectors"]:
+            verify_cmd = apply_active_verify_advice(
+                verification, launcher=launcher, project=resolved, rules=rules_root, evidence_path=preflight_path,
+            )
 
     if not remaining:
         next_step = "finish"
