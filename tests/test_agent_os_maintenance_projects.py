@@ -38,6 +38,7 @@ from agent_run_registry import (  # noqa: E402
     _expired_run_ids_reference, recover_stale_runs, retention_protected_run_ids, settle_expired_runs,
 )
 from native_pretool_support import environment, prepare  # noqa: E402
+from support.native_probe_transport import NativeProbe  # noqa: E402
 
 _spec = importlib_util.spec_from_file_location(
     "agent_os_maintenance_cli", SCRIPTS / "agent-os-maintenance.py"
@@ -103,6 +104,118 @@ def _snapshot(root: Path) -> dict[str, bytes]:
         str(path.relative_to(root)): path.read_bytes() if path.is_file() else b"<dir>"
         for path in sorted(root.rglob("*"))
     }
+
+
+class MaintenanceInputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.fixture = ProjectFixture(Path(directory.name).resolve() / "project")
+        self.project = self.fixture.root
+        self.path = self.project / ".moru" / "run-registry.json"
+        self.old = "2024-01-01T00:00:00+00:00"
+        self.finished = {"run_id": "done", "state": "completed", "updated_at": self.old}
+        for patcher in (patch.object(NativeProbe, "available", return_value=True),
+                        patch("agent_run_registry._safe_event")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_large_registry_projects_claim_and_regular_owners_and_keeps_original_rows(self) -> None:
+        owner = {"pid": 17, "start_token": "token"}
+        claim = {"pid": 21, "start_token": ""}
+        recently_stale = _iso(2 * 3600)
+        extra = "x" * (1024 * 1024)
+        self.fixture.records = [
+            self.finished,
+            {"run_id": "old", "state": "blocked", "updated_at": self.old, "owner": {**owner, "note": extra}},
+            {"run_id": "claim", "state": "claiming", "updated_at": self.old, "owner": owner,
+             "claim_owner": {**claim, "note": "private"}, "resume_generation": 3},
+            {"run_id": "held", "state": "paused", "updated_at": recently_stale, "owner": owner},
+        ]
+        self.fixture._write_registry()
+        self.assertGreater(self.path.stat().st_size, 1024 * 1024)
+        with patch.object(NativeProbe, "request", side_effect=[
+            {"recovered": [2], "held": [3]}, {"indexes": [1]}, {"indexes": [3]},
+        ]) as request, patch("agent_run_registry._sweep_stale_runs_reference", side_effect=AssertionError), \
+             patch("agent_run_registry._expired_run_ids_reference", side_effect=AssertionError), \
+             patch("agent_run_registry._protected_run_ids_reference", side_effect=AssertionError):
+            recovered = recover_stale_runs(self.project)
+            self.assertEqual(["claim"], [row["run_id"] for row in recovered])
+            self.assertEqual(["old"], settle_expired_runs(self.project, retention_seconds=60))
+            self.assertEqual({"held"}, retention_protected_run_ids(self.project))
+        recovery, settlement, protection = [call.args for call in request.call_args_list]
+        self.assertEqual(["maintenance-recover-runs", "maintenance-settlement", "maintenance-protected-runs"],
+                         [args[1] for args in (recovery, settlement, protection)])
+        for _, _, payload in (recovery, settlement, protection):
+            self.assertLess(len(json.dumps(payload)), 2048)
+            self.assertNotIn("note", json.dumps(payload))
+        self.assertEqual([
+            {}, {}, {"state": "claiming", "updated_at": self.old, "claim_owner": claim},
+            {"state": "paused", "updated_at": recently_stale, "owner": owner},
+        ], recovery[2]["records"])
+        self.assertEqual({"run_id": "old", "state": "blocked", "updated_at": self.old, "owner": owner},
+                         settlement[2]["records"][1])
+        self.assertEqual("failed", settlement[2]["records"][2]["state"])
+        self.assertEqual("cancelled", protection[2]["records"][1]["state"])
+        self.assertEqual(owner, protection[2]["records"][1]["owner"])
+        stored = json.loads(self.path.read_text())["runs"]
+        self.assertEqual(extra, stored[1]["owner"]["note"])
+        self.assertEqual({"pid": 21, "start_token": "", "note": "private"}, stored[2]["claim_owner"])
+        self.assertEqual(3, stored[2]["resume_generation"])
+
+    def test_no_probe_when_no_state_can_recover_or_settle(self) -> None:
+        self.fixture.records = [self.finished, {**self.finished, "state": "cancelled", "run_id": "cancel"}]
+        self.fixture._write_registry()
+        with patch.object(NativeProbe, "request") as request:
+            self.assertEqual([], recover_stale_runs(self.project))
+            self.assertEqual([], settle_expired_runs(self.project, retention_seconds=60))
+        request.assert_not_called()
+
+    def test_unprojectable_values_keep_reference_behavior(self) -> None:
+        for values in ({"owner": "unexpected"}, {"owner": {"pid": True}},
+                       {"owner": {"pid": "21"}}, {"owner": {"start_token": []}},
+                       {"updated_at": None}, {"run_id": 1}, {"state": None}):
+            with self.subTest(values=values), patch.object(NativeProbe, "request") as request:
+                self.fixture.records = [{**self.finished, "state": "failed", **values}]
+                self.fixture._write_registry()
+                expected = [] if "updated_at" in values or "state" in values else [str(values.get("run_id", "done"))]
+                self.assertEqual(expected, settle_expired_runs(self.project, retention_seconds=60, apply=False))
+                self.assertEqual(set(), retention_protected_run_ids(self.project))
+                request.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "live owner checks require POSIX")
+    def test_malformed_claim_owner_does_not_silently_become_ownerless(self) -> None:
+        self.fixture.records = [{**self.finished, "state": "claiming", "updated_at": _iso(2 * 3600),
+                                 "claim_owner": {"pid": str(os.getpid())}}]
+        self.fixture._write_registry()
+        with patch.object(NativeProbe, "request") as request:
+            self.assertEqual([], recover_stale_runs(self.project))
+        request.assert_not_called()
+        self.assertEqual({"done": "claiming"}, self.fixture.registry())
+
+    def test_invalid_recovery_indexes_keep_ineligible_records_untouched(self) -> None:
+        self.fixture.records = [self.finished, {**self.finished, "state": "running", "run_id": "stale"}]
+        for reply in (None, ["held", "recovered"], {"held": [], "recovered": [0]},
+                      {"held": [1], "recovered": [1]}, {"held": [], "recovered": [True]},
+                      {"held": [2], "recovered": []}, {"held": [1, 1], "recovered": []}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply) as request:
+                self.fixture._write_registry()
+                self.assertEqual(["stale"], [row["run_id"] for row in recover_stale_runs(self.project)])
+                self.assertEqual({"done": "completed", "stale": "failed"}, self.fixture.registry())
+                request.assert_called_once()
+
+    def test_invalid_retention_indexes_and_missing_protection_use_reference(self) -> None:
+        self.fixture.records = [self.finished, {**self.finished, "state": "interrupted", "run_id": "old"},
+                                {"state": "claiming", "run_id": "held"}]
+        self.fixture._write_registry()
+        before = _snapshot(self.project)
+        for reply in (None, ["indexes"], {"indexes": [0]}, {"indexes": [-1]}, {"indexes": [3]},
+                      {"indexes": [False]}, {"indexes": [1, 1]}, {"indexes": [1, 0]}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply) as request:
+                self.assertEqual(["old"], settle_expired_runs(self.project, retention_seconds=60, apply=False))
+                self.assertEqual({"held"}, retention_protected_run_ids(self.project))
+                self.assertEqual(2, request.call_count)
+        self.assertEqual(before, _snapshot(self.project))
 
 
 class MaintenanceProjectTests(unittest.TestCase):

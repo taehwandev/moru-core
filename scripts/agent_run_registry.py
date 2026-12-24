@@ -1085,27 +1085,76 @@ def _expired_run_ids(
     return _expired_run_ids_reference(runs, cutoff, moment)
 
 
+def _maintenance_run_rows(runs: list, operation: str) -> list[dict] | None:
+    """Keep original positions for native indexes, without sending unrelated registry data."""
+    recovering = operation == "maintenance-recover-runs"
+    settling = operation == "maintenance-settlement"
+    rows = []
+    for run in runs:
+        if not isinstance(run, dict) or type(run.get("state")) is not str:
+            return None
+        state = run["state"]
+        if ((recovering and state not in CLAIM_HOLDING_RUN_STATES)
+                or (settling and state not in RETENTION_SETTLEABLE_RUN_STATES)):
+            rows.append({})
+            continue
+        row: dict[str, Any] = {"state": state}
+        if not recovering:
+            if type(run.get("run_id")) is not str or not run["run_id"]:
+                return None
+            row["run_id"] = run["run_id"]
+            # Holding runs are unconditionally protected, independent of their heartbeat.
+            if state in CLAIM_HOLDING_RUN_STATES:
+                rows.append(row)
+                continue
+        if type(run.get("updated_at")) is not str:
+            return None
+        row["updated_at"] = run["updated_at"]
+        key = "claim_owner" if state == CLAIMING_RUN_STATE else "owner"
+        owner = run.get(key)
+        if owner is not None:
+            if not isinstance(owner, dict):
+                return None
+            pid, token = owner.get("pid"), owner.get("start_token")
+            if pid is not None and (type(pid) is not int or not -(2**31) <= pid < 2**31):
+                return None
+            if token is not None and type(token) is not str:
+                return None
+            row[key] = {field: owner[field] for field in ("pid", "start_token") if field in owner}
+        rows.append(row)
+    return rows
+
+
+def _valid_maintenance_indexes(indexes: Any, rows: list[dict]) -> bool:
+    return (type(indexes) is list
+            and all(type(i) is int and 0 <= i < len(rows) and rows[i] for i in indexes)
+            and indexes == sorted(set(indexes)))
+
+
 def _native_retention_run_ids(operation: str, runs: list, moment: datetime, **fields) -> list[str] | None:
     from support.native_probe_transport import NativeProbe
 
     if not runs or moment.tzinfo is not timezone.utc or not NativeProbe.available():
         return None
+    rows = _maintenance_run_rows(runs, operation)
+    if rows is None:
+        return None
+    if not any(rows):
+        return []
     result = NativeProbe.request("--completion-probe", operation, {
-        "records": runs, "moment": moment.isoformat(),
+        "records": rows, "moment": moment.isoformat(),
         "owner_window": RETENTION_LIVE_OWNER_WINDOW_SECONDS, **fields,
     })
-    if result is None or set(result) != {"indexes"}:
+    if type(result) is not dict or set(result) != {"indexes"}:
         return None
     indexes = result["indexes"]
-    if (type(indexes) is not list
-            or any(type(index) is not int or not 0 <= index < len(runs) for index in indexes)
-            or indexes != sorted(set(indexes))):
+    if not _valid_maintenance_indexes(indexes, rows):
         return None
-    chosen = [runs[index] for index in indexes]
-    if any(not isinstance(run, dict) or type(run.get("run_id")) is not str or not run["run_id"]
-           for run in chosen):
-        return None
-    return [run["run_id"] for run in chosen]
+    if operation == "maintenance-protected-runs":
+        selected = set(indexes)
+        if any(row["state"] in CLAIM_HOLDING_RUN_STATES and i not in selected for i, row in enumerate(rows)):
+            return None
+    return [runs[index]["run_id"] for index in indexes]
 
 
 def _expired_run_ids_reference(
@@ -1524,18 +1573,20 @@ def _native_stale_run_plan(
         ceiling = now - timedelta(seconds=stale_after_seconds * LIVE_OWNER_GRACE_MULTIPLIER)
     except OverflowError:
         return None
+    rows = _maintenance_run_rows(runs, "maintenance-recover-runs")
+    if rows is None:
+        return None
+    if not any(rows):
+        return [], []
     result = NativeProbe.request("--completion-probe", "maintenance-recover-runs", {
-        "records": runs, "holding": sorted(CLAIM_HOLDING_RUN_STATES), "claiming": CLAIMING_RUN_STATE,
+        "records": rows, "holding": sorted(CLAIM_HOLDING_RUN_STATES), "claiming": CLAIMING_RUN_STATE,
         "cutoff": cutoff.isoformat(), "ceiling": ceiling.isoformat(),
     })
-    if result is None or set(result) != {"recovered", "held"}:
+    if type(result) is not dict or set(result) != {"recovered", "held"}:
         return None
     recovered, held = result["recovered"], result["held"]
-    for group in (recovered, held):
-        if (type(group) is not list
-                or any(type(index) is not int or not 0 <= index < len(runs) for index in group)
-                or group != sorted(set(group))):
-            return None
+    if not all(_valid_maintenance_indexes(group, rows) for group in (recovered, held)):
+        return None
     if set(recovered).intersection(held):
         return None
     return [runs[index] for index in recovered], [runs[index] for index in held]
