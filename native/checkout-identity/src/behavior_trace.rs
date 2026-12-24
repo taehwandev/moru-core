@@ -12,19 +12,40 @@ impl BehaviorTrace {
         let obj = input.as_object().ok_or("invalid_input")?;
         validate_root_keys(obj)?;
         validate_schema_version(obj.get("schema_version"))?;
-        let provider = validate_provider(obj.get("provider"))?;
-        let case_id = validate_case_id(obj.get("case_id"))?;
-        let raw_events = validate_events_slice(obj.get("events"))?;
-        let events = normalize_events(raw_events)?;
+        let events = obj
+            .get("events")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        Self::from_events(
+            obj.get("provider").and_then(Value::as_str),
+            obj.get("case_id").and_then(Value::as_str),
+            events.iter().map(|item| {
+                let ev = item.as_object().ok_or("invalid_event")?;
+                parse_event_fields(ev)
+            }),
+        )
+    }
 
-        Ok(json!({
+    // Both readers enforce their own root and event-key schemas. Keep field
+    // access lazy so invalid labels and event bounds precede per-event errors.
+    pub(crate) fn from_events<'a>(
+        provider: Option<&str>,
+        case_id: Option<&str>,
+        raw: impl ExactSizeIterator<Item = Result<(&'a str, Option<&'a str>), &'static str>>,
+    ) -> Result<Value, &'static str> {
+        let provider = validate_provider(provider)?;
+        let case_id = validate_case_id(case_id)?;
+        let events = normalize_events(raw)?;
+        let mut trace = json!({
             "schema_version": 1,
             "runs": [{
                 "provider": provider,
                 "case_id": case_id,
-                "events": events
+                "events": null
             }]
-        }))
+        });
+        trace["runs"][0]["events"] = Value::Array(events);
+        Ok(trace)
     }
 }
 
@@ -46,15 +67,15 @@ fn validate_schema_version(value: Option<&Value>) -> Result<(), &'static str> {
     }
 }
 
-fn validate_provider(value: Option<&Value>) -> Result<&str, &'static str> {
-    match value.and_then(Value::as_str) {
+fn validate_provider(value: Option<&str>) -> Result<&str, &'static str> {
+    match value {
         Some(p) if matches!(p, "codex" | "claude" | "agy") => Ok(p),
         _ => Err("invalid_provider"),
     }
 }
 
-fn validate_case_id(value: Option<&Value>) -> Result<&str, &'static str> {
-    let s = value.and_then(Value::as_str).ok_or("invalid_case_id")?;
+fn validate_case_id(value: Option<&str>) -> Result<&str, &'static str> {
+    let s = value.ok_or("invalid_case_id")?;
     let valid_len = (1..=MAX_CASE_ID_LEN).contains(&s.len());
     let valid_chars = s
         .bytes()
@@ -65,22 +86,18 @@ fn validate_case_id(value: Option<&Value>) -> Result<&str, &'static str> {
     Ok(s)
 }
 
-fn validate_events_slice(value: Option<&Value>) -> Result<&[Value], &'static str> {
-    let arr = value.and_then(Value::as_array).ok_or("invalid_events")?;
-    if !(1..=MAX_EVENTS_LEN).contains(&arr.len()) {
+fn normalize_events<'a>(
+    raw_events: impl ExactSizeIterator<Item = Result<(&'a str, Option<&'a str>), &'static str>>,
+) -> Result<Vec<Value>, &'static str> {
+    if !(1..=MAX_EVENTS_LEN).contains(&raw_events.len()) {
         return Err("invalid_events");
     }
-    Ok(arr.as_slice())
-}
-
-fn normalize_events(raw_events: &[Value]) -> Result<Vec<Value>, &'static str> {
     let last_idx = raw_events.len() - 1;
     let mut out = Vec::with_capacity(raw_events.len());
     let mut saw_final = false;
 
-    for (idx, item) in raw_events.iter().enumerate() {
-        let ev = item.as_object().ok_or("invalid_event")?;
-        let (event_type, status) = parse_event_fields(ev)?;
+    for (idx, item) in raw_events.enumerate() {
+        let (event_type, status) = item?;
         if event_type == "review.finished" {
             if saw_final || idx != last_idx {
                 return Err("invalid_final_position");

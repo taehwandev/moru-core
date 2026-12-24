@@ -30,6 +30,20 @@ def _projection_limits():
         yield code, json.dumps(journal, ensure_ascii=False).encode()
 
 
+def _oversized_event_cases():
+    events = [{'event_type': 'review.prompt_submitted'} for _ in range(2048)]
+    events.append({'event_type': 'review.finished', 'status': 'ok'})
+    journal = {'phase': 'finished', 'runtime_path': 'x', 'runtime_digest': 'x',
+               'events': events, 'status': 'ok'}
+    yield 'native_trace_rejected', json.dumps(journal).encode()
+    events[0]['event_type'] = '한' * 700000
+    yield 'review_trace_too_large', json.dumps(journal, ensure_ascii=False).encode()
+    events[-1]['content'] = 'private'
+    yield 'review_event_schema_invalid', json.dumps(journal, ensure_ascii=False).encode()
+    journal['status'] = 'blocked'
+    yield 'review_receipt_mismatch', json.dumps(journal, ensure_ascii=False).encode()
+
+
 class BehaviorTraceTests(unittest.TestCase):
     def record(self):
         helper = journal_fixture.ReviewJournalTests()
@@ -94,6 +108,23 @@ class BehaviorTraceTests(unittest.TestCase):
                     else:
                         run.assert_not_called()
 
+    def test_python_oversized_event_list_error_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / 'trace.json'
+            for error, raw in _oversized_event_cases():
+                self.assertLess(len(raw), 4 * 1024 * 1024)
+                record.write_bytes(raw)
+                failure = subprocess.CompletedProcess([], 2, b'', b'rejected')
+                with self.subTest(error=error), patch('agent_behavior_trace._native_export_command', return_value=None), \
+                        patch('agent_behavior_trace.subprocess.run', return_value=failure) as run:
+                    with self.assertRaisesRegex(ValueError, f'^{error}$'):
+                        export_review(record, provider='agy', case_id='case', native_executable=sys.executable)
+                    if error == 'native_trace_rejected':
+                        run.assert_called_once()
+                        self.assertEqual(len(json.loads(run.call_args.kwargs['input'])['events']), 2049)
+                    else:
+                        run.assert_not_called()
+
     def test_exact_api_errors_do_not_replay_the_record(self):
         for error in ('review_record_too_large', 'review_evidence_incomplete',
                       'review_receipt_mismatch', 'review_event_schema_invalid',
@@ -145,6 +176,7 @@ class BehaviorTraceTests(unittest.TestCase):
                 **original, 'status': 'unknown',
                 'events': [{'event_type': 'review.finished', 'status': 'unknown'}]}).encode()),
             *_projection_limits(),
+            *_oversized_event_cases(),
         )
         for error, raw in cases:
             record.write_bytes(raw)

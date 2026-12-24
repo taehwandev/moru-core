@@ -240,6 +240,23 @@ fn rejects_malformed_types_versions_providers_and_event_bounds() {
 }
 
 #[test]
+fn rejects_invalid_labels_and_count_before_reading_any_event() {
+    for (provider, case, expected) in [
+        (None, None, "invalid_provider"),
+        (Some("agy"), None, "invalid_case_id"),
+        (Some("agy"), Some("case"), "invalid_events"),
+    ] {
+        let rows = (0..2049usize)
+            .map(|_| Ok(("unread", None)))
+            .inspect(|_| panic!("unexpected event read"));
+        assert_eq!(
+            BehaviorTrace::from_events(provider, case, rows),
+            Err(expected)
+        );
+    }
+}
+
+#[test]
 fn validates_case_id_charset_and_length_bounds() {
     let max_id = "a".repeat(80);
     let ok_input = make_input(

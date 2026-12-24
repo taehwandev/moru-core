@@ -7,7 +7,6 @@ use crate::{
     behavior_trace::BehaviorTrace,
     python_json::{PythonJson, Value},
 };
-use serde_json::json;
 use std::{
     borrow::Cow,
     ffi::OsString,
@@ -131,31 +130,30 @@ impl BehaviorReview {
         provider: &str,
         case_id: &str,
     ) -> Result<serde_json::Value, Failure> {
-        let mut output = Vec::new();
-        for event in Self::verified_events(journal)? {
-            let event = event.as_object().ok_or(Failure::Invalid)?;
-            let kind = event
-                .get("event_type")
-                .and_then(Value::as_str)
-                .ok_or(Failure::Invalid)?;
-            let mut row = json!({"event_type": kind});
-            if let Some(status) = event.get("status") {
-                row["status"] = json!(status.as_str().ok_or(Failure::Invalid)?);
-            }
-            output.push(row);
-        }
-        let input = json!({"schema_version": 1, "provider": provider,
-            "case_id": case_id, "events": output});
-        BehaviorTrace::normalize(&input).map_err(|_| {
+        let events = Self::verified_events(journal)?;
+        let fields = events
+            .iter()
+            .map(|event| event_fields(event).ok_or("invalid_event"));
+        BehaviorTrace::from_events(Some(provider), Some(case_id), fields).map_err(|_| {
             // The reference checks json.dumps byte length before invoking the probe.
             // Accepted traces have bounded ASCII labels. Only rejections need a size check.
-            match ascii_request_size(&input) {
+            match ascii_request_size(provider, case_id, events) {
                 Some(size) if size > MAX_BYTES => Failure::Api("review_trace_too_large"),
                 Some(_) => Failure::Api("native_trace_rejected"),
                 None => Failure::Invalid,
             }
         })
     }
+}
+
+fn event_fields(event: &Value) -> Option<(&str, Option<&str>)> {
+    let row = event.as_object()?;
+    let kind = row.get("event_type")?.as_str()?;
+    let status = match row.get("status") {
+        None => None,
+        Some(value) => Some(value.as_str()?),
+    };
+    Some((kind, status))
 }
 
 // Match json.loads(bytes) encoding detection. Ill-formed code units keep the
@@ -204,16 +202,35 @@ fn json_bytes(raw: &[u8]) -> Option<Cow<'_, str>> {
     }
 }
 
-// JSON punctuation, quotes and control escapes already match json.dumps. With
-// ensure_ascii=True, DEL and each non-ASCII UTF-16 unit occupy six ASCII bytes.
-fn ascii_request_size(input: &serde_json::Value) -> Option<u64> {
-    let spaced = String::from_utf8(python_spacing(input)).ok()?;
-    Some(
-        spaced
-            .encode_utf16()
-            .map(|unit| if unit < 127 { 1 } else { 6 })
-            .sum(),
-    )
+// Count json.dumps' default separators and ensure_ascii escapes in place.
+// Check even late fields for non-string values before reporting a size error.
+fn ascii_request_size(provider: &str, case_id: &str, events: &[Value]) -> Option<u64> {
+    let header = r#"{"schema_version": 1, "provider": "", "case_id": "", "events": []}"#;
+    let mut size = header.len() as u64 + ascii_content_size(provider) + ascii_content_size(case_id);
+    for (index, event) in events.iter().enumerate() {
+        let (kind, status) = event_fields(event)?;
+        if index > 0 {
+            size += 2; // ", "
+        }
+        size += ascii_content_size(kind);
+        size += match status {
+            None => r#"{"event_type": ""}"#.len() as u64,
+            Some(status) => {
+                r#"{"event_type": "", "status": ""}"#.len() as u64 + ascii_content_size(status)
+            }
+        };
+    }
+    Some(size)
+}
+
+fn ascii_content_size(text: &str) -> u64 {
+    text.chars()
+        .map(|ch| match ch {
+            '\\' | '"' | '\x08' | '\t' | '\n' | '\x0c' | '\r' => 2,
+            ' '..='~' => 1,
+            _ => 6 * ch.len_utf16() as u64,
+        })
+        .sum()
 }
 
 // Preserve key order and use the public Python CLI's json.dumps separators.

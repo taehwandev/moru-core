@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 fn record() -> Value {
     PythonJson::parse(r#"{"phase":"finished","runtime_path":true,"runtime_digest":NaN,"status":"ok","events":[{"event_type":"review.record_initialized"},{"event_type":"review.finished","status":"ok"}],"response":"private"}"#).unwrap()
@@ -28,29 +29,62 @@ fn rejects_receipt_mismatch_invalid_provider_and_invalid_case() {
 
 #[test]
 fn counts_python_ascii_escapes_and_default_separators() {
-    let value = json!({"a": ["\u{7f}", "한", "😃", "\n", "\"\\,:"]});
-    let expected = br#"{"a": ["\u007f", "\ud55c", "\ud83d\ude03", "\n", "\"\\,:"]}"#;
-    assert_eq!(ascii_request_size(&value), Some(expected.len() as u64));
+    let events = [
+        Value::from(json!({"event_type": "한😃\x7f\n\"\\,:\x08\t\x0c\r\x01"})),
+        Value::from(json!({"event_type": "review.finished", "status": "ok"})),
+    ];
+    let expected = br#"{"schema_version": 1, "provider": "agy", "case_id": "case", "events": [{"event_type": "\ud55c\ud83d\ude03\u007f\n\"\\,:\b\t\f\r\u0001"}, {"event_type": "review.finished", "status": "ok"}]}"#;
+    assert_eq!(
+        ascii_request_size("agy", "case", &events),
+        Some(expected.len() as u64)
+    );
 }
 
 #[test]
 fn projected_size_precedes_normalizer_rejection_only_for_text_events() {
     let mut journal = json!({"phase":"finished", "runtime_path":"x", "runtime_digest":"x",
         "status":"ok", "events":[{"event_type": "한".repeat(700_000)},
+                                  {"event_type":"review.prompt_submitted"},
                                   {"event_type":"review.finished","status":"ok"}]});
     assert!(matches!(
         BehaviorReview::normalize(&Value::from(journal.clone()), "agy", "case"),
         Err(Failure::Api("review_trace_too_large"))
     ));
-    journal["events"][0]["status"] = json!(false);
+    journal["events"][1]["status"] = json!(false);
     assert!(matches!(
         BehaviorReview::normalize(&Value::from(journal.clone()), "agy", "case"),
         Err(Failure::Invalid)
+    ));
+    journal["events"][2]["content"] = json!("private");
+    assert!(matches!(
+        BehaviorReview::normalize(&Value::from(journal.clone()), "agy", "case"),
+        Err(Failure::Api("review_event_schema_invalid"))
     ));
     journal["status"] = json!("blocked");
     assert!(matches!(
         BehaviorReview::normalize(&Value::from(journal), "agy", "case"),
         Err(Failure::Api("review_receipt_mismatch"))
+    ));
+}
+
+#[test]
+fn journal_uses_the_shared_event_count_bound() {
+    let mut events = vec![json!({"event_type":"review.prompt_submitted"}); 2047];
+    events.push(json!({"event_type":"review.finished", "status":"ok"}));
+    let mut journal = json!({"phase":"finished", "runtime_path":"x", "runtime_digest":"x",
+        "status":"ok", "events":events});
+    let result = BehaviorReview::normalize(&Value::from(journal.clone()), "agy", "case")
+        .unwrap_or_else(|_| panic!("valid journal rejected"));
+    let rows = result["runs"][0]["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 2048);
+    assert_eq!(rows[2047], json!({"kind": "final", "status": "ok"}));
+    journal["events"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"event_type":"review.prompt_submitted"}));
+    assert!(matches!(
+        BehaviorReview::normalize(&Value::from(journal), "agy", "case"),
+        Err(Failure::Api("native_trace_rejected"))
     ));
 }
 
