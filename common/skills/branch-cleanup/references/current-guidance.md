@@ -98,6 +98,20 @@ directories, recognize Unity `.utmp/` beside tracked
 `settings.gradle.kts` also identifies a root `.gradle/` cache. Store evidence
 outside these generated directories, in run-owned paths that can be archived.
 
+## Uncommitted Copies And Stale Index Locks
+
+A bound, destructive `cleanup` run may discard uncommitted copies in a settled
+sibling under `.moru/worktrees/`. Use one literal `git -C <sibling>` command:
+`restore --staged --worktree -- .`, then `clean -fd -- .` for untracked files.
+The gate admits it only when every staged and on-disk version already exists at
+the same path in the integration branch history and no run or process uses the
+checkout. Then remove the clean worktree without `--force`.
+
+A run approved for `git_write` or `destructive` may move the primary checkout's
+stale lock aside: `mv -n <primary>/.git/index.lock
+<primary>/.git/index.lock.stale-<id>`. The lock must be empty, over ten minutes
+old and held by no Git process. Any other `.git` path stays refused.
+
 ## Cleanup Archives
 
 Run `python3 <MORU_ROOT>/scripts/agent_retire_archives.py <project>` (add

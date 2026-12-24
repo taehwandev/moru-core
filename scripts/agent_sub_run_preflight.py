@@ -193,6 +193,9 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             "issue separate literal commands from this worker. Never use a shell loop, chain or substitution.",
             'git -C "<target repo>" worktree remove "<absolute registered path>"',
             'git -C "<target repo>" branch -d "<verified branch>"',
+            "If a settled sibling holds only uncommitted copies already in the integration branch, discard them first:",
+            'git -C "<absolute registered path>" restore --staged --worktree -- .',
+            'git -C "<absolute registered path>" clean -fd -- .',
             "Substitute actual values before calling. Recheck the branch tip after successful removal. "
             "Preserve dirty, active, locked or unverified work and required recovery evidence. "
             "Continue independent targets and verify both listings.",

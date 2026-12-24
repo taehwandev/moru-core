@@ -3371,6 +3371,12 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
         if approved_removal(cwd, str(payload.get("session_id") or ""), command, tokens,
                             session_evidence, evidence_is_fresh):
             return _approve("Verified exact destructive cleanup in a sibling worktree.")
+    if tokens[:1] in (["mv"], ["rm"], ["git"]) and scope.syntax_is_simple:
+        from agent_approved_recovery import approved_recovery
+        recovered = approved_recovery(cwd, str(payload.get("session_id") or ""), command, tokens,
+                                      session_evidence, evidence_is_fresh)
+        if recovered:
+            return _approve(recovered)
     if tokens:
         if not (("worktree" in tokens and "remove" in tokens)
                 or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
