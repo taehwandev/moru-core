@@ -16,6 +16,29 @@ use std::{
 pub(crate) struct PythonInputFile;
 impl PythonInputFile {
     pub(crate) fn read(path: &OsStr, limit: u64, report_oversize: bool) -> Option<FileRead> {
+        let file = match Self::open_regular(path, limit, report_oversize)? {
+            Ok(file) => file,
+            Err(outcome) => return Some(outcome),
+        };
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > limit {
+            return report_oversize.then_some(FileRead::TooLarge);
+        }
+        Some(FileRead::Bytes(bytes))
+    }
+
+    /// The extra byte lets the caller detect growth past the limit after opening.
+    pub(crate) fn bounded_reader(path: &OsStr, limit: u64) -> Option<impl Read> {
+        let file = Self::open_regular(path, limit, false)?.ok()?;
+        Some(file.take(limit.checked_add(1)?))
+    }
+
+    fn open_regular(
+        path: &OsStr,
+        limit: u64,
+        report_oversize: bool,
+    ) -> Option<Result<fs::File, FileRead>> {
         let original = Path::new(path);
         let lexical = if original.is_absolute() {
             original.to_owned()
@@ -28,7 +51,7 @@ impl PythonInputFile {
         // Check the original spelling first: file/ must retain ENOTDIR, not resolve to file.
         let before = match fs::metadata(original) {
             Ok(meta) => meta,
-            Err(error) => return Self::lookup_error(path, error),
+            Err(error) => return Self::lookup_error(path, error).map(Err),
         };
         if (!before.is_file() && !before.is_dir()) || (!report_oversize && before.len() > limit) {
             return None;
@@ -58,7 +81,7 @@ impl PythonInputFile {
                 {
                     return None;
                 }
-                return Self::error(path, error.raw_os_error()?);
+                return Self::error(path, error.raw_os_error()?).map(Err);
             }
         };
         let opened = file.metadata().ok()?;
@@ -66,17 +89,12 @@ impl PythonInputFile {
             return None;
         }
         if opened.is_dir() {
-            return Self::error(path, libc::EISDIR);
+            return Self::error(path, libc::EISDIR).map(Err);
         }
         if !opened.is_file() {
             return None;
         }
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > limit {
-            return report_oversize.then_some(FileRead::TooLarge);
-        }
-        Some(FileRead::Bytes(bytes))
+        Some(Ok(file))
     }
 
     fn descriptor_path(path: &Path) -> bool {
@@ -162,6 +180,17 @@ impl PythonInputFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_reader_defers_while_buffered_reader_keeps_directory_error() {
+        let directory = OsStr::new(".");
+        assert!(PythonInputFile::bounded_reader(directory, 1024 * 1024).is_none());
+        let Some(FileRead::Error(message)) = PythonInputFile::read(directory, 1024 * 1024, false)
+        else {
+            panic!("directory error must retain the original path");
+        };
+        assert!(message.ends_with(": '.'"));
+    }
+
     #[test]
     fn opaque_missing_path_matches_python_repr() {
         use std::os::unix::ffi::OsStrExt;

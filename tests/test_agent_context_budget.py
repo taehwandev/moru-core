@@ -50,6 +50,23 @@ class ContextBudgetTests(unittest.TestCase):
 
 
 class ContextBudgetLauncherTests(unittest.TestCase):
+    def test_python_cli_counts_large_context_across_chunk_boundaries(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_context_budget.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "context.txt"
+            block = b"x" * ((16 << 10) - 1)
+            data = (block + b"\r\n" + "한🙂\ré\r\n".encode()) * 65
+            path.write_bytes(data)
+            result = subprocess.run([sys.executable, str(script), str(path)], capture_output=True, check=True)
+            size = len(data) - 2 * 65
+            self.assertEqual(result.stdout, f'{{"originalBytes": {size}, "injectedBytes": {size}}}\n'.encode())
+            self.assertEqual(path.read_bytes(), data)
+            path.write_bytes(data + b"\xf0\x9f\x99")
+            invalid = subprocess.run([sys.executable, str(script), str(path)], capture_output=True)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn(b"UnicodeDecodeError", invalid.stderr)
+            self.assertEqual(invalid.stdout, b"")
+
     def test_dash_and_negative_names_are_files_without_separator(self):
         script = Path(__file__).resolve().parents[1] / "scripts/agent_context_budget.py"
         with tempfile.TemporaryDirectory() as folder:

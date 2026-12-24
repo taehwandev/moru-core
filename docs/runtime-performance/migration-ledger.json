@@ -1077,7 +1077,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "context-budget; direct Python CLI",
-      "remaining": "Rust measures UTF-8 files up to 1 MiB with universal newlines. Python retains direct CLI handling, unsupported inputs, usage budget parsing and context storage. Verify portable and installed execution.",
+      "remaining": "Rust streams regular UTF-8 files up to 8 MiB through a fixed buffer and counts bytes after universal newline conversion. Python retains direct CLI handling, unsupported inputs, usage budget parsing and context storage. Verify portable and installed execution.",
       "verification": {}
     },
     {
@@ -1176,6 +1176,7 @@
     "scripts/support/core_profile_setup.py",
     "scripts/workflow_core_profile.py",
     "scripts/agent_app_worker.py",
+    "scripts/agent_approved_recovery.py",
     "scripts/agent_sub_run.py",
     "scripts/support/native_memory_context.py",
     "scripts/agent_behavior_eval.py",
@@ -1222,6 +1223,7 @@
     "scripts/agent_delegation_plan.py",
     "scripts/agent_delivery_retention.py",
     "scripts/agent_directory_fingerprint.py",
+    "scripts/agent_disk_headroom.py",
     "scripts/agent_doctor.py",
     "scripts/agent_evidence_inputs.py",
     "scripts/agent_evidence_references.py",

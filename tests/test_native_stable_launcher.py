@@ -288,6 +288,50 @@ class NativeStableLauncherTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"UnicodeDecodeError", result.stderr)
 
+    def test_context_budget_streams_through_limit_and_defers_unsafe_inputs(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        source = self.base / "context.txt"
+        alias = self.base / "alias"
+        alias.symlink_to(source.name)
+        data = bytearray(b"x" * (8 << 20))
+        boundary = 16 << 10
+        for text in ("\r\n", "é", "한", "🙂"):
+            token = text.encode()
+            for split in range(1, len(token)):
+                start = boundary - split
+                data[start:start + len(token)] = token
+                boundary += 16 << 10
+        data[-3:] = b"\r\r\n"
+        source.write_bytes(data)
+        args = ("context-budget", str(alias))
+        expected = self.run_cli(*args, backend="python")
+        actual = self.run_cli(*args, path=empty)
+        self.assertEqual((0, b""), (expected.returncode, expected.stderr))
+        self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+        self.assertEqual(source.read_bytes(), data)
+
+        stub = self.base / "python3"
+        stub.write_text('#!/bin/sh\nshift\necho "$*"\nexit 7\n')
+        stub.chmod(0o755)
+
+        def deferred(path):
+            result = self.run_cli("context-budget", str(path), backend="rust", path=self.base)
+            self.assertEqual((7, f"context-budget {path}\n".encode(), b""),
+                             (result.returncode, result.stdout, result.stderr))
+
+        # The cap applies before newline conversion, even when normalized text fits.
+        source.write_bytes(data + b"x")
+        deferred(alias)
+        for invalid in (b"\xf0\x9f\x99", b"\xf0\x9f\x99\xff"):
+            source.write_bytes(b"x" * ((2 << 20) - 1) + invalid)
+            deferred(source)
+        deferred(self.base)
+        deferred(self.base / "missing")
+        fifo = self.base / "pipe"
+        os.mkfifo(fifo)
+        deferred(fifo)
+
     def test_checkout_fast_path_and_python_rollback_match(self):
         for root in (self.git.main, self.git.linked, self.git.detached):
             with self.subTest(root=root.name):
