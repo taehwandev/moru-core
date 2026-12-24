@@ -213,6 +213,24 @@ class MuseToolPolicyTests(unittest.TestCase):
         self.assertEqual("deny", decision)
         self.assertEqual([("Write", "report.md")], [(sent["tool_name"], sent["tool_input"]["file_path"]) for sent in gated])
 
+    def test_worker_queries_return_an_empty_verdict_only_for_exact_names(self):
+        import muse_hook_adapter
+
+        with patch.object(muse_hook_adapter, "_run_gate", side_effect=AssertionError("unexpected gate")):
+            for name in ("subagent_status", "subagent_read_result", "subagent_wait", "work_status", "work_list",
+                         "Subagent_Status", "WORK_LIST"):
+                with self.subTest(name=name):
+                    self.assertIn(name.lower(), muse_hook_adapter.READ_ONLY_TOOLS)
+                    self.assertEqual({}, muse_hook_adapter._pre_tool({
+                        "hook_event_name": "PreToolUse", "tool_name": name,
+                        "tool_input": {"path": "README.md"},
+                    }))
+        for name in ("subagent_status_update", "subagent_read_result_v2", "subagent_wait ", "work_status_write"):
+            with self.subTest(name=name):
+                decision, gated = self.decide(name, {"path": "README.md"})
+                self.assertEqual("deny", decision)
+                self.assertEqual(["Write"], [sent["tool_name"] for sent in gated])
+
     def test_read_only_roles_have_no_shell_and_say_so(self):
         for name in ("moru-explorer", "moru-reviewer"):
             text = (ROOT / "templates" / "muse-agents" / f"{name}.md.template").read_text()

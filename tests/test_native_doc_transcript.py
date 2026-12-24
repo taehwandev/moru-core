@@ -307,7 +307,9 @@ class NativeDocTranscriptTests(unittest.TestCase):
             return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
                                "tool_input": {"path": "README.md"}}).encode()
 
-        for name in ("read_file", "READ", "search", "Search_Files", "glob", "grep"):
+        for name in ("read_file", "READ", "search", "Search_Files", "glob", "grep",
+                     "subagent_status", "subagent_read_result", "subagent_wait", "work_status", "work_list",
+                     "Subagent_Status", "WORK_LIST"):
             with self.subTest(name=name):
                 self.assertEqual((0, b"{}\n", b""), invoke(request(name)))
         read = request("read_file")
@@ -320,6 +322,11 @@ class NativeDocTranscriptTests(unittest.TestCase):
         for raw in (
             request("write_file"), request("bash_input"), request("code_exec"), request("workflow"),
             request("artifact"), request("mcp__gh__get_issue"), request(" read"), request(None),
+            request("subagent_spawn"), request("subagent_send_message"), request("subagent_cancel"),
+            request("work_stop"), request("subagent_status_update"), request("subagent_read_result_v2"),
+            request("subagent_wait "), request("work_status_write"),
+            request("work_list").replace(b"PreToolUse", b"Stop"),
+            b'{"hook_event_name":"PreToolUse","tool_name":"subagent_status","tool_name":"subagent_cancel"}',
             b'{"hook_event_name":"PreToolUse","tool_name":"read","tool_name":"write_file"}',
             read.replace(b"PreToolUse", b"Stop"), read[:-1], read + b"\xff", boundary + b" ",
             read[:-1] + b',"n":' + b"9" * 641 + b"}",

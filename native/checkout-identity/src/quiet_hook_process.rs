@@ -70,7 +70,17 @@ fn known_read(raw: &[u8]) -> Option<bool> {
     let name = payload.get("tool_name")?.as_str()?;
     Some(matches!(
         name.to_ascii_lowercase().as_str(),
-        "read_file" | "read" | "search" | "search_files" | "glob" | "grep"
+        "read_file"
+            | "read"
+            | "search"
+            | "search_files"
+            | "glob"
+            | "grep"
+            | "subagent_status"
+            | "subagent_read_result"
+            | "subagent_wait"
+            | "work_status"
+            | "work_list"
     ))
 }
 
