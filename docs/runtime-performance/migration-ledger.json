@@ -183,7 +183,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-mailbox",
-      "remaining": "Port mailbox packets, send/receive/status, claims, acknowledgements and recovery.",
+      "remaining": "Rust counts supported inbox packets for status. A targeted query can return an empty list only after checking the locked queues. Python still handles uncertain packets, nonempty targeted queries, sending, receiving, claims, acknowledgements and recovery. Verify native and installed status.",
       "verification": {}
     },
     {
@@ -274,7 +274,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "mailbox-hook",
-      "remaining": "Port changed guidance, nonempty inbox delivery, acknowledgement and task continuation effects.",
+      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
       "verification": {}
     },
     {
@@ -365,7 +365,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agy-statusline",
-      "remaining": "Shared native JSON values preserve exact integers, nonfinite values, ordered container coercion and Unicode numeric strings; typed invalid-JSON outcomes preserve empty statusline and chain behavior natively. Close valid unsupported surrogate/depth boundaries, live numeric exceptions, CLI and encoding gaps and verify full native default execution; supporting Python callers remain owned scope.",
+      "remaining": "The shared JSON reader preserves exact integers, nonfinite values, ordered container coercion and Unicode numeric strings. The native chain passes the original UTF-8 input to the configured command and normalizes its output. Help and option errors follow the build interpreter. Retain the Python path for unsupported encoding, surrogate, depth and numeric cases. Verify default behavior on both hosts and after installation.",
       "verification": {}
     },
     {
@@ -374,7 +374,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Shared compaction/alignment transcript scans are native. Port session/project resolution, checkpoint/claim/binding, brief/render/delivery state and all remaining adapter/support logic. No completed-unit claim.",
+      "remaining": "Rust scans compaction and alignment transcripts and skips only the marked compact SessionStart callback. Python retains session and project resolution, checkpoints, claims, binding, brief delivery and other adapter behavior. Verify launcher registration and callback parity on installed hosts.",
       "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
     },
     {
@@ -399,7 +399,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-statusline",
-      "remaining": "Shared native JSON values preserve exact integers, nonfinite values, ordered container coercion and Unicode numeric strings; typed invalid-JSON outcomes preserve empty statusline and chain behavior natively. Close valid unsupported surrogate/depth boundaries, live numeric exceptions, CLI and encoding gaps and verify full native default execution; supporting Python callers remain owned scope.",
+      "remaining": "The shared JSON reader preserves exact integers, nonfinite values, ordered container coercion and Unicode numeric strings. The native chain passes the original UTF-8 input to the configured command and normalizes its output. Help and option errors follow the build interpreter. Retain the Python path for unsupported encoding, surrogate, depth and numeric cases. Verify default behavior on both hosts and after installation.",
       "verification": {}
     },
     {
@@ -527,7 +527,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "experience-eval and direct CLI",
-      "remaining": "Broaden malformed encoding, interpreter-dependent syntax and ambiguous argparse diagnostics beyond the stable native profile. Keep the direct Python reference path and historical engine option. Verify Linux and actual installed acceptance.",
+      "remaining": "Rust follows the build interpreter when an ambiguous long option competes with leading help. Cover remaining argument, malformed encoding and interpreter-dependent syntax cases. Keep the direct Python reference path and historical engine option. Verify portable and installed execution.",
       "verification": {
         "metrics": "The default engine sends read-only synthetic observations through one guarded Rust request for per-case and aggregate metrics. Focused parity covers report order, raw Unicode character counts, listing exclusions, absent denominators, and existing Python fallback.",
         "fixture_schema": "The default engine loads, parses and validates bounded fixture files in one guarded Rust request with the Python Unicode and integer limits. Parity covers duplicate key order, signed zero, exact first validation errors, and fallback for file, decoding, oversized and numerically unsupported cases.",
@@ -542,7 +542,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Guarded pre-interpreter admission and same-PID exec are native for exact source-bound candidates and executable absolute selections. Python retains unittest discovery, imports, result/receipt semantics, CLI and safe compatibility bootstrap; owned adapter/parent flow and portable/installed acceptance remain open.",
+      "remaining": "Rust supports guarded execution of exact source-bound candidates and summarizes projected unittest events within 4,096 events and 256 KiB. Python retains discovery, imports, receipt decisions, unsupported reports, CLI and compatibility bootstrap. Verify parent integration and installed execution on both hosts.",
       "verification": {"native_admission": "40 Python cases (14 actual admission/process plus26 existing verification cases with candidate available),2 Rust latch tests,1 independent actual-unittest holdout and5 relocated empty-PATH probes passed. Stable unavailable interpreters preserve original exit/diagnostics, invalid argv preserves pre-spawn exception; post-selection race fails closed without relaunch. Exact602-source debug artifact reused across worktrees. No timing, release, actual installation or Linux claim; see native-unittest-admission.md."},
       "supporting_sources": ["scripts/support/native_unittest_admission.py"]
     },
@@ -719,7 +719,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "smoke-checks; direct Python compatibility CLI",
-      "remaining": "Port the hook/search subprocesses, preserve unsupported environment behavior, and verify portable and installed execution.",
+      "remaining": "Rust checks the expected weak-alignment rejection and a real document hit in an isolated smoke project. The hook and search subprocesses still call Python. Port those calls, preserve unsupported environment behavior and verify portable and installed execution.",
       "verification": {
         "local": "moru-hook smoke-checks starts the source-bound Rust engine directly for supported inputs. Rust owns disposable Git setup and cleanup and the built-in gate fixture. The ordered hook and search subprocesses still call Python; the direct Python CLI remains available."
       }
@@ -831,7 +831,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Python argparse with source-bound private native offline export",
-      "remaining": "Rust reads bounded ordinary UTF8 journals, validates receipts/events and normalizes/prints directly. Complete Python argparse/library execution, alternate executable and unsupported encoding/depth/profile behavior, unit23 caller closure and both-host/installed delivery. Keep explicit original compatibility and no-provider/no-write boundaries. See native-behavior-review.md.",
+      "remaining": "Rust reads bounded UTF-8 journals, validates receipts and events, and renders the offline review directly from borrowed events. Port argument parsing, remaining library callers including unit 23, and unsupported executable, encoding and depth cases. Keep the exporter read-only and provider-free. Verify both hosts and installed delivery. See native-behavior-review.md.",
       "verification": {
         "offline_export": "PASS:21 Python cases,11 focused Rust cases and4 relocated empty-PATH probes. Byte-identical272e553f CLI oracle, actual source-bound one-process selection, fixed failure/privacy/no-replay and rollback controls hold.617 source inputs and4 installed-runtime/configuration hashes are checked. No provider/model call, release bundle, Linux acceptance or actual activation; unit58 stays partial. See native-behavior-review.md."
       }
@@ -842,7 +842,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct status/settle CLI and moru-hook pending-publication status/settle",
-      "remaining": "Port the remaining settle argument and receipt profiles, registry compatibility and caller admission, upstream Git observation orchestration, and status cases requiring full continuation admission. Preserve exact failures, Finish and Stop imports, and no authority to publish. Verify both supported hosts and installed acceptance.",
+      "remaining": "Rust status reads only the checkpoint and state fields for display after verifying receipt shape, run and exact evidence bytes. Settlement still requires the full receipt. Port the remaining settle argument and receipt profiles, registry compatibility and caller admission, upstream Git observation orchestration, and status cases requiring full continuation admission. Preserve exact failures, Finish and Stop imports, and no authority to publish. Verify both supported hosts and installed acceptance.",
       "verification": {
         "staged_v1_capture": "PASS: source-bound macOS debug capture uses one Rust probe for staged index and base tree identities. The probe runs with an empty PATH and matches Python hashes for reordered rows, empty trees, Unicode without normalization, duplicate rows and escaped path characters. Conflicting stages and malformed metadata retain Python errors. At this checkpoint the receipt format, Git reads, commit matching and settlement stayed with Python.",
         "staged_v1_search": "PASS: source-bound macOS debug observer delegates ordered rev-list and tree matching to Rust for ordinary UTF-8 Git output. Real Git tests check cached-match precedence, a wrong cached digest, the first matching candidate, the 64th and 65th candidates, missing Git, and the injected Python reader. The native search is read-only and does not fetch.",
@@ -958,7 +958,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
-      "remaining": "Rust handles bounded status, inbox reads and compact previews. Python retains command parsing, history fallback, request writes, stopping and done markers. Verify native CLI and installed behavior.",
+      "remaining": "Rust reads bounded inboxes, initial acceptance and explicit waits, and can reuse a checked status snapshot across continuations. Python rechecks file identity, handles history fallback and owns command parsing, request writes, checkout retirement, stopping and completion. Verify native CLI and installed behavior.",
       "verification": {}
     },
     {
@@ -976,7 +976,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "grok-statusline; direct Python status line",
-      "remaining": "The generated launcher renders ordinary payload-only Grok status lines in Rust, including model, location, context, session cost and token totals. Python retains transcript-adjacent session usage, plan cache and rate-limit overlays, timer refresh and exceptional inputs. Installed and cross-host verification remain pending.",
+      "remaining": "Rust renders ordinary Grok status lines and reads bounded local session usage, cached plan windows and rate-limit markers. Python retains refresh, exceptional inputs and compatibility paths. Verify native fallback, cache expiry and installed behavior on both hosts.",
       "verification": {
         "local": "Synthetic Grok statusline fixtures match the Python entrypoint with an empty PATH, including color and short-line output. Refresh, session-file lookup and local overlay fixtures confirm compatibility fallback."
       }
@@ -987,7 +987,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "context-bundle; direct Python CLI",
-      "remaining": "Rust assembles ordinary context bundles and optional worker slices. Python retains direct CLI parsing and unsupported selections. Verify portable and installed execution.",
+      "remaining": "Rust handles ordinary launcher arguments and assembles bounded worker context. It parses the full memory document and can stop scoring after three maximum scores. Python checks projected results, keeps the direct CLI and handles unsupported selections. Verify portable and installed execution.",
       "verification": {}
     },
     {
@@ -1032,7 +1032,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "muse-hook; direct Python CLI",
-      "remaining": "Rust handles a guarded subset of Muse pre-tool reads with an empty verdict. Python retains unsupported tools, all gate calls and Stop handling. Verify native callback replay and installed behavior.",
+      "remaining": "Rust returns an empty verdict for recognized Muse file searches and worker status, result, wait and list queries. This grants no approval. Python retains other tools, gate calls and Stop handling. Verify native callback replay and installed behavior.",
       "verification": {}
     },
     {
@@ -1041,7 +1041,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI; private --shell-run-v1 native supervisor",
-      "remaining": "Port CLI setup and notification, and verify end-to-end parity and installed delivery for supported shell runs.",
+      "remaining": "Rust supervises supported shell runs and can watch a live status file, reusing identical bytes within one wait. Python rechecks directory identity, final status and deadlines, reads logs and handles notification and CLI setup. Verify end-to-end parity and installed delivery.",
       "verification": {}
     },
     {
@@ -1059,7 +1059,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust reads bounded terminal background receipts including settled launch failures, renders worker open instructions and returns successful wait replies with denial notices or failure summaries on stderr. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
+      "remaining": "Rust reads bounded terminal background receipts including settled runner and runtime launch failures, renders worker open instructions and returns successful wait replies with denial notices or failure summaries on stderr. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
       "verification": {}
     },
     {
@@ -1086,7 +1086,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust selects bounded remaining manifest entries in source order. Python verifies the ordered prefix and retains explicit choices, state transitions, error handling and writes. Verify installed CLI parity.",
+      "remaining": "Rust reads bounded NUL-delimited worktree and merged-branch inventories and selects remaining manifest entries in source order. Python runs Git, filters protected names, verifies the ordered prefix and owns status changes, reconciliation and writes. Verify native and installed CLI parity, including exact names and older Git fallback.",
       "verification": {}
     },
     {
@@ -1095,7 +1095,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust computes exclusion witnesses for large mixed HQ graphs. Python verifies every edge and retains eligibility, fallback, filesystem checks, archive writes and restore. Verify transported and installed execution.",
+      "remaining": "Rust computes exclusion witnesses for up to 16,384 connected candidates and batches of 128 to 32,768 links. Python keeps isolated candidates out of the request, verifies every edge and retains eligibility, fallback, filesystem checks, archive writes and restore. Verify transported and installed execution.",
       "verification": {}
     },
     {
@@ -1104,7 +1104,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust checks bounded multi-file tree membership for archive previews after batched Git hashing. Python retains actual retirement, owner and integration checks, runtime records and fallback. Verify native preview parity.",
+      "remaining": "Rust checks 4 to 128 requested object IDs in archive previews while validating the complete tree listing within 1 MiB. Python retains Git hashing, actual retirement, owner and integration checks, runtime records and fallback. Verify native preview parity.",
       "verification": {}
     },
     {
