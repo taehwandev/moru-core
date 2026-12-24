@@ -1320,6 +1320,10 @@ def _declared_read_indices(tokens: list[str], offset: int, cwd: Path | None = No
         # Running Moru's trusted shell-run supervisor reads that script;
         # --project, wrapped operands after --, and redirections stay governed.
         return [offset, offset + shell_run_index]
+    lab_worker_index = _moru_cli_script_index(tokens, "agent_lab_worker.py", cwd)
+    if lab_worker_index is not None:
+        # Running the trusted worker CLI reads that script; --folder, --prompt-file and redirections stay governed.
+        return [offset, offset + lab_worker_index]
     if _is_cleanup_script_invocation(tokens, cwd):
         # Executing the installed script reads it. Its checkout and evidence
         # operands, as well as any shell redirections, remain governed.
@@ -1513,6 +1517,22 @@ _SHELL_RUN_HELP_ARGS = (
 def _shell_run_cli_script_index(tokens: list[str], cwd: Path | None = None) -> int | None:
     """Index of trusted `scripts/agent_shell_run.py` in `tokens`, or None."""
 
+    return _moru_cli_script_index(tokens, "agent_shell_run.py", cwd)
+
+
+def _lab_worker_follows(tokens: list[str], cwd: Path | None = None) -> bool:
+    """Whether the trusted worker CLI only follows one worker: it changes no project, only worker records."""
+
+    index = _moru_cli_script_index(tokens, "agent_lab_worker.py", cwd)
+    if index is None or tokens[index + 1:index + 2] not in (["wait"], ["status"]):
+        return False
+    valued = {"--run", "--timeout"} if tokens[index + 1] == "wait" else {"--run"}
+    return allowlisted_cli_args(tokens[index + 2:], flags=frozenset(), valued=frozenset(valued))
+
+
+def _moru_cli_script_index(tokens: list[str], name: str, cwd: Path | None = None) -> int | None:
+    """Index of the trusted Moru script `name` that a Python runs in `tokens`, or None."""
+
     if len(tokens) < 2 or not _python_interpreter(tokens[0]):
         return None
     script_index = 2 if tokens[1:2] == ["-B"] else 1
@@ -1521,7 +1541,7 @@ def _shell_run_cli_script_index(tokens: list[str], cwd: Path | None = None) -> i
     script = Path(tokens[script_index]).expanduser()
     if not script.is_absolute():
         script = (cwd or Path.cwd()) / script
-    return script_index if _is_trusted_moru_script(script, "agent_shell_run.py") else None
+    return script_index if _is_trusted_moru_script(script, name) else None
 
 
 def _is_moru_control_cli(tokens: list[str]) -> bool:
@@ -1748,6 +1768,8 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
     shell_run_index = _shell_run_cli_script_index(command, cwd)
     if shell_run_index is not None and (command[shell_run_index + 1:] in _SHELL_RUN_HELP_ARGS
                                         or command[shell_run_index + 1:shell_run_index + 2] == ["wait"]):
+        return "read_only"
+    if _lab_worker_follows(command, cwd):
         return "read_only"
     figma_effect = figma_command_effect(command, cwd)
     if figma_effect is not None:

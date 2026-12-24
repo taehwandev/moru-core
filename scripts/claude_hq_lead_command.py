@@ -4,11 +4,16 @@ A leader may not change anything itself, so the commands that hand work out must
 the actions below, on the leader's own primary checkout, spelled literally. Request and brief text may
 arrive on stdin from a quoted here-document or one literal `printf`/`echo` pipe; nothing else may surround it.
 
+Any session in a linked worktree may also read and record HQ state of that worktree's own primary checkout: these
+actions write only `<project>/.moru/hq`. Actions that change a checkout or hand out work stay with the leader.
+
 Owner: HQ leader shell admission. Allowed imports: stdlib, shell syntax and
-classification, project registry reader, leader identity reader. Forbidden
-imports: HQ writers, Git operations and runtime execution.
-Callers/tests: claude_pretool_gate, tests/test_claude_pretool_target_protection.py.
-Verification: python3 -m unittest tests.test_claude_pretool_target_protection.
+classification, project registry reader, leader identity reader, worktree
+repository identity. Forbidden imports: HQ writers, Git
+operations and runtime execution.
+Callers/tests: claude_pretool_gate, tests/test_claude_pretool_target_protection.py,
+tests/test_claude_pretool_worktree_hq.py.
+Verification: python3 -m unittest tests.test_claude_pretool_target_protection tests.test_claude_pretool_worktree_hq.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from claude_bash_readonly import _is_hq_lead_cli, _trusted_installed_executable
 from claude_bash_syntax import (
     SHELL_PUNCTUATION, _find_unquoted_heredoc, single_quote_masked, starts_comment, unmodelled_operator,
 )
+from claude_worktree_gate import same_git_repository
 from moru_project_leader import leader_project
 
 HQ_MARK_READ = "hq_mark_read"
@@ -32,6 +38,8 @@ HQ_CLOSE_RECEIPT = "hq_close_receipt"
 HQ_LEAD_CONTROL = "hq_lead_control"
 HQ_RECEIPT_KINDS = frozenset({HQ_MARK_READ, HQ_CLOSE_RECEIPT, HQ_LEAD_CONTROL})
 _SHELL_EXPANSION = re.compile(r"[$`~*?\[\]{}!()\r\n]")
+_DOUBLE_QUOTED = re.compile(r'"[^"]*"')
+_QUOTED_LITERALS = re.compile(r"[~*?\[\]{}!()\r\n]")
 _RUNTIMES = frozenset({"claude", "codex", "agy", "grok"})
 _EFFECTS = frozenset({"read", "local_write", "git_write", "external_write", "destructive"})
 _EFFECT_CHOICES = {"--requested-effect": _EFFECTS, "--approved-effect": _EFFECTS}
@@ -58,6 +66,21 @@ _CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] =
     ),
     "hand": (frozenset(), frozenset({"--for", "--session", "--brief-file"}), "--brief-file"),
     "stop": (frozenset(), frozenset({"--run", "--run-id", "--shell-run"}), None),
+}
+# Receipt actions of a linked worktree: (flags, valued options, options that may read stdin).
+_WORKTREE_RECEIPTS: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str]]] = {
+    "inbox-done": (
+        frozenset({"--record-only"}),
+        frozenset({"--id", "--summary", "--summary-file", "--proof-file", "--state", "--handed-to", "--direct",
+                   "--accept-unfinished", "--keep-checkout"}),
+        frozenset({"--summary-file", "--proof-file"}),
+    ),
+    "inbox-wait": (
+        frozenset({"--cancel"}),
+        frozenset({"--id", "--question", "--resolve", "--answer", "--option", "--kind", "--why", "--issue"}),
+        frozenset(),
+    ),
+    "report": (frozenset(), frozenset({"--for", "--session", "--summary-file"}), frozenset({"--summary-file"})),
 }
 
 
@@ -150,6 +173,25 @@ def _effect(action: str, args: list[str]) -> str | None:
     return None
 
 
+def _worktree_effect(action: str, args: list[str], *, fed: bool) -> str | None:
+    """The effect of an action that reads or records HQ state only; None for every other action."""
+    if action not in _WORKTREE_RECEIPTS:
+        return None if fed or action not in {"inbox", "status", "wait"} else _effect(action, args)
+    flags, valued, stdin_options = _WORKTREE_RECEIPTS[action]
+    checked = list(args)
+    reads_stdin = False
+    for index, token in enumerate(args):
+        option, equals, value = token.partition("=")
+        if option in stdin_options and (value if equals else "".join(args[index + 1:index + 2])) == "-":
+            # `-` is stdin, which the option grammar below would read as another option.
+            checked[index if equals else index + 1] = f"{option}=stdin" if equals else "stdin"
+            reads_stdin = True
+    if fed and not reads_stdin:
+        return None
+    choices = {"--state": frozenset({"done", "failed"}), "--kind": frozenset({"decision", "action"})}
+    return HQ_CLOSE_RECEIPT if allowlisted_cli_args(checked, flags=flags, valued=valued, choices=choices) else None
+
+
 def _literal_writer(tokens: list[str]) -> bool:
     """Whether a pipe's left side is one command that only prints its literal words.
 
@@ -204,6 +246,28 @@ def _leader_root(raw: str, cwd: Path | None) -> Path | None:
     return None
 
 
+def _worktree_primary(raw: str, cwd: Path | None) -> Path | None:
+    """The primary checkout `raw` names when `cwd` is inside a linked worktree of that same repository."""
+    try:
+        project = Path(raw)
+        if cwd is None or not cwd.is_absolute() or not project.is_absolute():
+            return None
+        project, current = project.resolve(strict=True), cwd.resolve(strict=True)
+        if not (project / ".git").is_dir() or (project / ".git").is_symlink():
+            return None
+        checkout = next((folder for folder in (current, *current.parents) if os.path.lexists(folder / ".git")), None)
+        if checkout is None or not (checkout / ".git").is_file() or (checkout / ".git").is_symlink():
+            return None
+        return project if same_git_repository(checkout, project) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _shell_active(command: str) -> str:
+    """The command with quoted literals blanked; `$` and a backquote stay active inside double quotes."""
+    return _DOUBLE_QUOTED.sub(lambda found: _QUOTED_LITERALS.sub("x", found[0]), single_quote_masked(command))
+
+
 def _without_stdin_heredoc(command: str) -> tuple[str, bool] | None:
     """The command line and whether a here-document feeds it; None for any shape the shell could read differently.
 
@@ -226,13 +290,13 @@ def _without_stdin_heredoc(command: str) -> tuple[str, bool] | None:
 
 
 def hq_lead_effect(command: str, *, cwd: Path | None = None) -> tuple[str, Path] | None:
-    """Prove a literal invocation against this session's current or registered primary root."""
+    """Prove a literal invocation against this session's own primary root: as its leader or from its worktree."""
     if "agent_sub_run.py" not in command or (split := _without_stdin_heredoc(command)) is None:
         return None
     command, fed = split
     # A comment hides its quotes from the shell but not from the lexer below.
     if (command.endswith("\\") or starts_comment(command)
-            or _SHELL_EXPANSION.search(single_quote_masked(command))):
+            or _SHELL_EXPANSION.search(_shell_active(command))):
         return None
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
@@ -262,22 +326,19 @@ def hq_lead_effect(command: str, *, cwd: Path | None = None) -> tuple[str, Path]
     if not equals:
         project = tokens[3]
     action, *args = tokens[3 if equals else 4:]
+    recorded = _worktree_effect(action, args, fed=fed)
     if action in _CONTROL_ACTIONS:
         kind = _control_effect(action, args, fed=fed)
     else:
-        if fed and action == "inbox-done":
+        proof = [index for index, token in enumerate(args)
+                 if token == "--proof-file=-" or args[index:index + 2] == ["--proof-file", "-"]]
+        if fed and action == "inbox-done" and proof:
             # Only literal stdin proof. Keep the receipt grammar and record-only check intact.
-            if "--proof-file=-" in args:
-                args.remove("--proof-file=-")
-            elif "--proof-file" in args:
-                index = args.index("--proof-file")
-                if args[index + 1:index + 2] != ["-"]:
-                    return None
-                del args[index:index + 2]
-            else:
-                return None
+            del args[proof[0]:proof[0] + (1 if "=" in args[proof[0]] else 2)]
             fed = False
         kind = None if fed else _effect(action, args)
     if kind and (root := _leader_root(project, cwd)) is not None:
         return kind, root
+    if recorded and (root := _worktree_primary(project, cwd)) is not None:
+        return recorded, root
     return None
