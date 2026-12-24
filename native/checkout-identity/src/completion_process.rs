@@ -322,6 +322,8 @@ mod lesson_compaction_merge;
 mod lesson_compaction_preview;
 #[path = "live_web_edit_log.rs"]
 pub(crate) mod live_web_edit_log;
+#[path = "device_mcp_registration.rs"]
+mod device_mcp_registration;
 #[path = "live_device_report.rs"]
 mod live_device_report;
 #[path = "live_web_edit_hook.rs"]
@@ -854,6 +856,7 @@ impl CompletionProcess {
             Some("structure-removal-matching") => structure_removal_matching::StructureRemovalMatching::compare(&payload),
             Some("structure-removal-inputs") => structure_removal_inputs::StructureRemovalInputs::probe(&payload),
             Some("structure-removal-analysis") => structure_removal_analysis::StructureRemovalAnalysis::probe(&payload),
+            Some("device-mcp-registration") => device_mcp_registration::probe(&payload),
             Some("live-device-status-snapshot") => {
                 live_device_report::LiveDeviceReport::status(&payload)
             }

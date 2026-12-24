@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from urllib.parse import urlsplit
 from support.global_state import global_state_dir
@@ -59,8 +60,9 @@ class DeviceMcpSetup:
         code = 'import importlib; [importlib.import_module(n) for n in ' + repr(self.modules) + ']'
         return self._run([str(self.python), '-I', '-B', '-c', code], check=False).returncode == 0
 
-    def status(self):
-        registration = self._registration()
+    def status(self, *, probe_registration=False):
+        registration = (_host_registration(self, probe=True)
+                        if probe_registration and self.runtime == 'claude' else self._registration())
         if registration in {'missing_runtime', 'registration_conflict'}:
             return registration
         if not self.checkout.is_dir():
@@ -129,7 +131,34 @@ class DeviceMcpSetup:
             lock.unlink()
 
 
-def _host_registration(self):
+def _probe_registration(setup, config):
+    """Only the read-only CLI can delegate a large, default-host lookup."""
+    if setup.env or 'claude_config' in setup.spec:
+        return None
+    try:
+        before = config.lstat()
+        if not stat.S_ISREG(before.st_mode) or not 256 * 1024 <= before.st_size <= 16 * 1024 * 1024:
+            return None
+        from support.native_probe_transport import NativeProbe
+        stamp = [before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns]
+        reply = NativeProbe.request('--completion-probe', 'device-mcp-registration', {
+            'name': setup.name, 'command': str(setup.python), 'entrypoint': str(setup.entrypoint),
+            'stamp': stamp,
+        })
+        if (type(reply) is not dict or set(reply) != {'name', 'registration'}
+                or reply['name'] != setup.name
+                or reply['registration'] not in ('registered', 'registration_conflict', 'missing_registration')):
+            return None
+        after = config.lstat()
+        if (stat.S_ISREG(after.st_mode)
+                and stamp == [after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns]):
+            return reply['registration']
+    except OSError:
+        pass
+    return None
+
+
+def _host_registration(self, *, probe=False):
     if self.runtime == 'codex':
         if not shutil.which('codex'):
             return 'missing_runtime'
@@ -147,6 +176,8 @@ def _host_registration(self):
         if not shutil.which('claude'):
             return 'missing_runtime'
         config = Path(self.spec.get('claude_config', str(Path.home() / '.claude.json'))).expanduser()
+        if probe and (registration := _probe_registration(self, config)) is not None:
+            return registration
         data = json.loads(config.read_text(encoding='utf-8')) if config.exists() else {}
         record = data.get('mcpServers', {}).get(self.name)
         if record is None:
@@ -165,7 +196,8 @@ def _main(argv=None):
     args = parser.parse_args(argv)
     try:
         setup = DeviceMcpSetup(args.registry, args.runtime)
-        result = setup.ensure() if args.action == 'ensure' else {'status': setup.status(), 'runtime': args.runtime}
+        result = (setup.ensure() if args.action == 'ensure'
+                  else {'status': setup.status(probe_registration=True), 'runtime': args.runtime})
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(json.dumps({'status': 'blocked', 'reason': str(exc)}))
         return 1

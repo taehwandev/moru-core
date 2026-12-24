@@ -1,6 +1,8 @@
 """Installation repair stays bounded, explicit and idempotent across hosts."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +13,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from device_mcp import DeviceMcpSetup, _main
+from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class DeviceMcpSetupTests(unittest.TestCase):
@@ -166,6 +169,85 @@ class DeviceMcpSetupTests(unittest.TestCase):
             self.registry.write_text(json.dumps({**self.spec, **update}))
             with self.assertRaises(ValueError):
                 DeviceMcpSetup(self.registry, 'codex')
+
+    def _claude_config(self):
+        self.setup.runtime = 'claude'
+        home = patch.object(Path, 'home', return_value=self.root)
+        home.start()
+        self.addCleanup(home.stop)
+        config = self.root / '.claude.json'
+        config.write_text(json.dumps({'history': 'x' * 262144, 'mcpServers': {
+            self.setup.name: self.setup._expected(),
+        }}))
+        return config
+
+    def test_large_claude_cli_lookup_limits_payload_and_keeps_health_check(self):
+        config = self._claude_config()
+        meta = config.stat()
+        for lookup, healthy, expected in (
+            ('registered', True, 'ready'),
+            ('registered', False, 'missing_installation'),
+            ('missing_registration', True, 'missing_registration'),
+            ('registration_conflict', True, 'registration_conflict'),
+        ):
+            reply = {'name': self.setup.name, 'registration': lookup}
+            with (self.subTest(expected=expected),
+                  patch.object(NativeProbe, 'request', return_value=reply) as probe,
+                  patch('device_mcp.DeviceMcpSetup', return_value=self.setup),
+                  patch.object(self.setup, '_healthy', return_value=healthy) as health,
+                  patch.object(Path, 'read_text', side_effect=AssertionError('reparsed config')),
+                  contextlib.redirect_stdout(io.StringIO()) as out):
+                code = _main(['status', '--runtime', 'claude', '--registry', str(self.registry)])
+            self.assertEqual(int(expected != 'ready'), code)
+            self.assertEqual({'status': expected, 'runtime': 'claude'}, json.loads(out.getvalue()))
+            self.assertEqual(int(lookup != 'registration_conflict'), health.call_count)
+            probe.assert_called_once_with('--completion-probe', 'device-mcp-registration', {
+                'name': self.setup.name, 'command': str(self.setup.python), 'entrypoint': str(self.setup.entrypoint),
+                'stamp': [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns],
+            })
+        with patch.dict('os.environ', {'HOME': str(self.root), 'UNRELATED': 'ignored'}, clear=True):
+            env = _process_environment('--completion-probe', 'device-mcp-registration')
+            self.assertEqual({'HOME', 'MORU_HOME'}, env.keys())
+
+    def test_unbound_or_stale_registration_reverts_to_host_file(self):
+        config = self._claude_config()
+        missing = {'name': self.setup.name, 'registration': 'missing_registration'}
+        with patch.object(self.setup, '_healthy', return_value=True):
+            for result in (None, {}, dict(missing, name='other'), dict(missing, extra=True),
+                           dict(missing, registration='ready'), dict(missing, registration=[])):
+                with patch.object(NativeProbe, 'request', return_value=result) as probe:
+                    self.assertEqual('ready', self.setup.status(probe_registration=True))
+                    probe.assert_called_once()
+
+            def replace(*args):
+                config.write_text('{}')
+                return dict(missing, registration='registered')
+
+            with patch.object(NativeProbe, 'request', side_effect=replace):
+                self.assertEqual('missing_registration', self.setup.status(probe_registration=True))
+
+    def test_setup_custom_environment_and_unbounded_inputs_skip_native_lookup(self):
+        config = self._claude_config()
+        with (patch.object(self.setup, '_healthy', return_value=True),
+              patch.object(NativeProbe, 'request', side_effect=AssertionError('unexpected probe'))):
+            self.assertFalse(self.setup.ensure()['changed'])
+            with patch.dict(self.setup.spec, {'claude_config': str(config)}):
+                self.assertEqual('ready', self.setup.status(probe_registration=True))
+            with patch.dict(self.setup.env, {'MODE': 'fixture'}):
+                self.assertEqual('registration_conflict', self.setup.status(probe_registration=True))
+            with patch('device_mcp.shutil.which', return_value=None):
+                self.assertEqual('missing_runtime', self.setup.status(probe_registration=True))
+            target = config.rename(self.root / 'other')
+            config.symlink_to(target)
+            self.assertEqual('ready', self.setup.status(probe_registration=True))
+            config.unlink()
+            self.assertEqual('missing_registration', self.setup.status(probe_registration=True))
+            config.write_text('{}')
+            self.assertEqual('missing_registration', self.setup.status(probe_registration=True))
+            with config.open('r+b') as stream:
+                stream.truncate(16 * 1024 * 1024 + 1)
+            with patch.object(Path, 'read_text', return_value='{}'):
+                self.assertEqual('missing_registration', self.setup.status(probe_registration=True))
 
 
 if __name__ == '__main__':

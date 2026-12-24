@@ -582,9 +582,9 @@
       "id": "scripts/device-mcp.py",
       "inventory_id": 38,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust checks bounded large default Claude registrations for status with an empty expected environment. Python owns the CLI, registry, other host lookups, health checks, setup and fallback. Verify native and installed parity.",
       "verification": {}
     },
     {
