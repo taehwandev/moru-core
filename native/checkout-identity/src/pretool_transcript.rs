@@ -91,44 +91,50 @@ fn latest(payload: &Value) -> Option<Option<Value>> {
     if file.take(512 * 1024 + 1).read_to_end(&mut raw).is_err() {
         return Some(None);
     }
-    if raw.len() > 512 * 1024
-        || String::from_utf8_lossy(&raw).chars().any(|c| {
-            matches!(
-                c,
-                '\r' | '\u{b}'
-                    | '\u{c}'
-                    | '\u{1c}'
-                    | '\u{1d}'
-                    | '\u{1e}'
-                    | '\u{85}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-            )
-        })
-    {
+    if raw.len() > 512 * 1024 {
         return None;
     }
-    for line in raw.rsplit(|byte| *byte == b'\n') {
-        if ![
-            b"\"custom_tool_call\"".as_slice(),
-            b"\"function_call\"".as_slice(),
-        ]
-        .iter()
-        .any(|kind| line.windows(kind.len()).any(|window| window == *kind))
-        {
-            continue;
+    latest_record(&raw)
+}
+
+fn latest_record(raw: &[u8]) -> Option<Option<Value>> {
+    // UTF-8 replacement cannot introduce a marker or splitlines boundary.
+    // Scan backwards only through the newest marked line. The empty segment
+    // between CR and LF cannot contain a marker.
+    let mut end = raw.len();
+    let mut start = 0;
+    let mut marked = false;
+    for i in (0..raw.len()).rev() {
+        let suffix = &raw[i..end];
+        let width = match raw[i] {
+            b'\n' | b'\r' | 0x0b | 0x0c | 0x1c..=0x1e => 1,
+            0xc2 if suffix.starts_with(b"\xc2\x85") => 2,
+            0xe2 if suffix.starts_with(b"\xe2\x80\xa8") || suffix.starts_with(b"\xe2\x80\xa9") => 3,
+            b'"' => {
+                marked |= suffix.starts_with(b"\"custom_tool_call\"")
+                    || suffix.starts_with(b"\"function_call\"");
+                continue;
+            }
+            _ => continue,
+        };
+        if marked {
+            start = i + width;
+            break;
         }
-        // A cut multibyte prefix in an older line is harmless. Invalid bytes in
-        // the selected record retain Python replacement/coercion via replay.
-        let row: Value = serde_json::from_str(std::str::from_utf8(line).ok()?).ok()?;
-        let row = row.as_object()?;
-        return Some(
-            row.get("payload")
-                .filter(|value| value.is_object())
-                .cloned(),
-        );
+        end = i;
     }
-    Some(None)
+    if !marked {
+        return Some(None);
+    }
+    // Replay invalid bytes and malformed candidates. Never try an older call.
+    let line = std::str::from_utf8(&raw[start..end]).ok()?;
+    let mut row: Value = serde_json::from_str(line).ok()?;
+    Some(
+        row.as_object_mut()?
+            .get_mut("payload")
+            .filter(|value| value.is_object())
+            .map(Value::take),
+    )
 }
 
 // Match the legacy first cmd/workdir regex in each exec_command chunk. This
@@ -176,6 +182,39 @@ fn space(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newest_marker_uses_python_line_breaks_even_after_a_cut_prefix() {
+        let record = serde_json::json!({"type":"custom_tool_call","input":"한글"});
+        let row = serde_json::json!({"payload":record}).to_string();
+        for sep in [
+            "\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}",
+            "\u{2028}", "\u{2029}",
+        ] {
+            let mut tail = b"\x80{\"type\":\"function_call\"".to_vec();
+            tail.extend_from_slice(format!("{sep}{row}{sep}{{}}\r\n").as_bytes());
+            assert_eq!(latest_record(&tail), Some(Some(record.clone())));
+        }
+        assert_eq!(latest_record(row.as_bytes()), Some(Some(record)));
+    }
+
+    #[test]
+    fn malformed_latest_marker_replays_and_escaped_markers_are_ignored() {
+        let older = br#"{"payload":{"type":"function_call"}}"#.as_slice();
+        for newer in [
+            b"\r{\"type\":\"custom_tool_call\"".as_slice(),
+            b"\n{\"payload\":{\"type\":\"function_call\",\"text\":\"\xff\"}}",
+            b"\x1f{\"payload\":{\"type\":\"custom_tool_call\"}}",
+        ] {
+            assert_eq!(latest_record(&[older, newer].concat()), None);
+        }
+        let escaped = br#"{"text":"\"custom_tool_call\" \u2028 \"function_call\""}"#;
+        assert_eq!(latest_record(escaped), Some(None));
+        assert_eq!(
+            latest_record(&[older, b"\r", escaped].concat()),
+            Some(Some(serde_json::json!({"type":"function_call"})))
+        );
+    }
+
     #[test]
     fn first_properties_match_quoted_unquoted_and_legacy_comment_shapes() {
         assert_eq!(

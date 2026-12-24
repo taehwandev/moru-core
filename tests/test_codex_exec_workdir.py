@@ -85,6 +85,28 @@ class ExecWorkdirTests(unittest.TestCase):
         newer = _code_call('tools.exec_command({cmd:"ls"})')
         self.assertIsNone(exec_workdir(self._payload("pwd", older, newer)))
 
+    def test_python_line_boundaries_and_cut_tail_keep_the_newest_call(self) -> None:
+        payload = self._payload("pwd")
+        path = Path(payload["transcript_path"])
+        row = json.dumps(_code_call(f'tools.exec_command({{cmd:"pwd", workdir:"{self.worktree}"}})'))
+        escaped = json.dumps({"note": '"function_call" \u2028 "custom_tool_call"'})
+        for sep in ("\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(sep=sep):
+                tail = f'"function_call"{sep}{row}{sep}{escaped}\r\n'.encode()
+                # The tail starts one byte into a three-byte code point.
+                path.write_bytes("한".encode() + b"x" * (512 * 1024 - len(tail) - 2) + tail)
+                self.assertEqual(str(self.worktree), exec_workdir(payload))
+
+    def test_latest_bad_marker_never_recovers_an_older_workdir(self) -> None:
+        payload = self._payload("pwd")
+        path = Path(payload["transcript_path"])
+        older = json.dumps(_code_call(f'tools.exec_command({{cmd:"pwd", workdir:"{self.worktree}"}})')).encode()
+        for tail in (b'\r{"type":"custom_tool_call"', b'\x1f{"type":"function_call"}',
+                     b'\n{"payload":{"type":"function_call","arguments":"\xff"}}'):
+            with self.subTest(tail=tail):
+                path.write_bytes(older + tail)
+                self.assertIsNone(exec_workdir(payload))
+
     def test_an_unreadable_transcript_falls_back(self) -> None:
         payload = {"tool_input": {"command": "pwd"}, "transcript_path": str(self.base / "missing.jsonl")}
         self.assertIsNone(exec_workdir(payload))
