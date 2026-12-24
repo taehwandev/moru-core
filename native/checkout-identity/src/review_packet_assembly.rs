@@ -771,9 +771,14 @@ fn compact_normalized_rows(mut envelope: Value) -> Option<Vec<u8>> {
 fn normalize_lines(input: Value) -> Option<Value> {
     let (texts, compact) = match (input.get("texts"), input.get("texts_b64")) {
         (Some(rows), None) => (rows.as_array()?, false),
-        (None, Some(rows)) if matches!(rows.as_array()?.len(), 1 | 2) => (rows.as_array()?, true),
+        (None, Some(rows)) => (rows.as_array()?, true),
         _ => return None,
     };
+    // Only explicit context files can share a larger request. A diff
+    // always refers to one old/new pair, never to a batch of contexts.
+    if !(1..=25).contains(&texts.len()) || (texts.len() > 2 && input.get("change").is_some()) {
+        return None;
+    }
     let mut lines = Vec::with_capacity(texts.len());
     for text in texts {
         let decoded;
@@ -783,6 +788,9 @@ fn normalize_lines(input: Value) -> Option<Value> {
         } else {
             text.as_str()?
         };
+        if texts.len() > 2 && (raw.is_empty() || raw.len() > 256 * 1024) {
+            return None;
+        }
         let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
         lines.push(
             normalized
@@ -950,6 +958,29 @@ mod tests {
         );
         assert_eq!(runs[0][169_999], json!(["x", 2]));
         assert_eq!(runs[0][170_001], json!(169_999));
+    }
+
+    #[test]
+    fn context_batches_preserve_order_and_decline_diff_or_oversize_inputs() {
+        let encoded = json!(["7ZWc6riADQrwn5iADQ", "YWJj", "7ZWc6riACmFiYwo"]);
+        assert_eq!(
+            normalize_lines(json!({"texts_b64":encoded})),
+            Some(json!({"lines":[["한글","😀"],["abc"],["한글","abc"]]}))
+        );
+        let full = vec!["YQ"; 25];
+        assert_eq!(
+            normalize_lines(json!({"texts_b64":full})),
+            Some(json!({"lines":vec![vec!["a"];25]}))
+        );
+        for bad in [
+            json!({"texts_b64":encoded, "change":{}}),
+            json!({"texts_b64":vec!["YQ";26]}),
+            json!({"texts":["a","b","c"],"change":{}}),
+            json!({"texts":["a","b","c".repeat(256 * 1024 + 1)]}),
+            json!({"texts_b64":["YQ","YQ","YWJj".repeat(87382)]}),
+        ] {
+            assert!(normalize_lines(bad).is_none());
+        }
     }
 
     #[test]

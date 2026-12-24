@@ -307,6 +307,59 @@ class AssemblyTests(unittest.TestCase):
             self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
             self.assertEqual(sum(c.args[1] == "normalize-lines" for c in request.call_args_list), 2)
 
+    def test_context_batches_preserve_order_and_recover_stale_or_missing_rows(self):
+        texts = ["def left():\r\n    return '한🙂'\r\ndef right(): pass\r\n",
+                 "def middle():\r    return 'middle'\r", "def last(): pass"]
+        for name, text in zip(("a.py", "b.py", "c.py"), texts):
+            self.write(name, text)
+        fixture.git(self.root, "add", "a.py", "b.py", "c.py")
+        contexts = ["a.py:left", "big.py:missing", "b.py:middle", "a.py:right", "c.py:last"]
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(
+                NativeProbe, "request", return_value=None):
+            expected = ReviewPacket.build(self.root, ["notes.txt"], contexts=contexts)
+        self.assertEqual([s["symbol"] for s in expected["contexts"]], ["left", "middle", "right", "last"])
+        rows = [text.splitlines() for text in texts]
+        for reply in ({"lines": rows}, {"line_runs": rows}, None, {"lines": rows[::-1]},
+                      {"lines": rows[:-1]}, {"lines": [rows[0], ["\n".join(rows[1])], rows[2]]},
+                      {"lines": rows, "change": {}}):
+            calls = []
+
+            def respond(_, operation, payload):
+                if operation == "normalize-lines" and "change" not in payload:
+                    calls.append(payload)
+                    return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond)):
+                self.assertEqual(ReviewPacket.build(self.root, ["notes.txt"], contexts=contexts), expected)
+            self.assertEqual(calls, [{"texts": tuple(texts)}])
+
+    def test_context_batches_bound_compact_utf8_and_skip_retries_on_decline(self):
+        packet = fixture.packet_module
+        texts = [f"def f(): return {i}\r\n# " + "🙂" * 62500 for i in range(4)]
+        loaded = {f"{i}.py": ({}, text, None, None) for i, text in enumerate(texts)}
+        specs = [(path, "f") for path in loaded]
+        for decline in (True, False):
+            cache, batches = {}, []
+
+            def respond(_, operation, payload):
+                self.assertEqual(operation, "normalize-lines")
+                self.assertLessEqual(len(json.dumps(payload)), 1024 * 1024)
+                self.assertEqual(set(payload), {"texts" if batches else "texts_b64"})
+                batch = (list(payload["texts"]) if "texts" in payload else
+                         [base64.b64decode(item + "==").decode() for item in payload["texts_b64"]])
+                batches.append(batch)
+                if not decline:
+                    return {"lines": [text.splitlines() for text in batch]}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(packet, "_lines", wraps=packet._lines) as local):
+                packet._prepare_context_rows(specs, loaded, cache)
+            self.assertEqual(batches, [texts[:3], texts[3:]])
+            self.assertEqual(local.call_count, 4 if decline else 0)
+            self.assertEqual([cache[path][1] for path in loaded], [text.splitlines() for text in texts])
+
     def test_changed_nested_body_is_borrowed_even_when_its_owner_is_omitted(self):
         before = ("# unrelated-marker\n" + "\n" * 9 + "def outer():\n    # " + "x" * 8000 + "\n" * 9
                   + "    @wrapper\n    def inner():\n        return 'old'\n    return inner\n")

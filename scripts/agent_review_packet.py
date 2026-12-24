@@ -172,6 +172,42 @@ def _source_lines(*texts):
     return _normalized_rows(texts, None)[0]
 
 
+def _prepare_context_rows(specs, loaded, context_rows):
+    # Only normalize files with a selected symbol. Changed files already
+    # supplied both the index and the normalized rows during diff selection.
+    pending = {}
+    for rel, symbol in specs:
+        current = loaded[rel][1]
+        if rel not in context_rows:
+            context_rows[rel] = (_Context.index(current) if current is not None else None, None)
+        index, rows = context_rows[rel]
+        if rows is None and index is not None and symbol in index:
+            pending[rel] = current
+
+    def consume(batch):
+        for rel, rows in zip(batch, _source_lines(*batch.values())):
+            context_rows[rel] = (context_rows[rel][0], rows)
+
+    # Reserve the complete compact JSON envelope, including quotes and separators.
+    batch, size = {}, len('{"texts_b64": []}')
+    for rel, text in pending.items():
+        cost = 4 + (4 * len(text.encode("utf-8")) + 2) // 3
+        if batch and (size + cost > _MAX_BYTES or len(batch) == _MAX_FILES):
+            consume(batch)
+            batch, size = {}, len('{"texts_b64": []}')
+        batch[rel] = text
+        size += cost
+    if batch:
+        consume(batch)
+
+
+def _matches_context_rows(text, rows):
+    if bool(rows) != bool(text) or any("\r" in line or "\n" in line for line in rows):
+        return False
+    joined = "\n".join(rows) + ("\n" if text.endswith(("\r", "\n")) else "")
+    return joined == text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _expand_normalized_rows(text, runs):
     if type(runs) is not list:
         return None
@@ -209,7 +245,7 @@ def _normalized_rows(texts, change):
         request["change"] = change
     # A non-BMP scalar takes twelve bytes in the transport's ASCII JSON.
     # An old normalizer requires "texts", so it declines the compact form.
-    if (any(not text.isascii() or "\r" in text for text in texts) and NativeProbe.available()
+    if ((change is None or any(not text.isascii() or "\r" in text for text in texts)) and NativeProbe.available()
             and len(json.dumps(request)) > _MAX_BYTES):
         try:
             request["texts_b64"] = [base64.b64encode(text.encode()).rstrip(b"=").decode("ascii")
@@ -218,6 +254,8 @@ def _normalized_rows(texts, change):
             return [_lines(text) for text in texts], None
         del request["texts"]
     reply = NativeProbe.request("--review-packet-probe", "normalize-lines", request)
+    if change is None and (type(reply) is not dict or set(reply) not in ({"lines"}, {"line_runs"})):
+        return [_lines(text) for text in texts], None
     if isinstance(reply, dict) and "line_runs" in reply:
         groups = reply["line_runs"]
         if (not set(reply) - {"line_runs", "change"} and type(groups) is list
@@ -228,7 +266,8 @@ def _normalized_rows(texts, change):
         return [_lines(text) for text in texts], None
     rows = reply.get("lines") if isinstance(reply, dict) else None
     if (isinstance(rows, list) and len(rows) == len(texts)
-            and all(isinstance(group, list) and all(isinstance(line, str) for line in group) for group in rows)):
+            and all(isinstance(group, list) and all(isinstance(line, str) for line in group) for group in rows)
+            and (change is not None or all(_matches_context_rows(text, group) for text, group in zip(texts, rows)))):
         return rows, reply.get("change")
     return [_lines(text) for text in texts], None
 
@@ -648,20 +687,16 @@ class ReviewPacket:
             sources.extend(sections)
             if deferred:
                 deferred_rows[rel] = new
+        _prepare_context_rows(specs, loaded, context_rows)
         for rel, symbol in specs:
             entry, current, _, reason = loaded[rel]
             if all(item["path"] != rel for item in files):
                 files.append(dict(entry, role="context"))
-            if rel not in context_rows:
-                context_rows[rel] = (_Context.index(current) if current is not None else None, None)
             index, rows = context_rows[rel]
             if index is None or symbol not in index:
                 why = reason if current is None else "unsupported_syntax" if index is None else "symbol_not_found"
                 fixed.append(_omit("context", rel, why, symbol))
             else:
-                if rows is None:
-                    rows = _source_lines(current)[0]
-                    context_rows[rel] = (index, rows)
                 sources.append(_explicit_context(entry, symbol, index[symbol], rows, sources, deferred_rows))
         contracts, gaps = _collect_contracts(root, head, loaded, files, selections, combined_diff,
                                             combined_snapshot=combined_snapshot)
