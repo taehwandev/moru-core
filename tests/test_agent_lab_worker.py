@@ -641,22 +641,32 @@ class LabWorkerTests(unittest.TestCase):
         entry.chmod(0o755)
         for name in ("moru-hook-native", "python3"):
             stub = root / name
-            stub.write_text(f'#!/bin/sh\necho "{name}"\n')
+            stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{name}" "$@"\n')
             stub.chmod(0o755)
         run = "bgw-abcdef012345"
         exact = ("status", "--run", run)
         wait = ("wait", "--run", run)
         inspect = ("open", "--run", run)
-        for args in (exact, (*exact, "extra"), ("status", "--run", run[:-1]), ("status", "--run", run + "0"),
-                     ("status", "--run", "bgw-Abcdef012345"), ("status", "--run", "bgw-123456789ab/"),
-                     ("status", "--run", "visible"), ("status", "--run=" + run), wait, (*wait, "--timeout", "0"),
-                     ("wait", "--run", "visible"), ("wait", "--run", run + "0"),
-                     ("send", "--run", run), inspect, (*inspect, "extra"), ("open", "--run", "visible"),
-                     ("start",), ()):
+        inline = "--run=" + run
+        supported = (exact, wait, inspect, ("status", inline), ("wait", inline), ("open", inline),
+                     (*wait, "--timeout", "60"), (*wait, "--timeout=1"),
+                     ("wait", inline, "--timeout", "9999"), ("wait", inline, "--timeout=60"))
+        declined = ((*exact, "extra"), ("status", "--run", run[:-1]), ("status", "--run", run + "0"),
+                    ("status", "--run", "bgw-Abcdef012345"), ("status", "--run", "bgw-123456789ab/"),
+                    ("status", "--run", "visible"), ("status", inline, "--timeout=1"),
+                    ("wait", "--run", "visible"), ("wait", "--run", run + "0"), ("wait", inline, inline),
+                    ("send", "--run", run), (*inspect, "extra"), ("open", "--run", "visible"),
+                    ("open", inline, "--timeout", "1"), ("wait", "--run", inline), ("wait", "--run"),
+                    (*wait, "--timeout=2", "--timeout=3"), ("wait", inline, "--timeout"),
+                    ("wait", "--timeout", "60", inline), ("start",), ())
+        bad_timeouts = ("0", "01", "10000", "1.2", "2e3", "-1", "+1", "1 2", "a", "")
+        for args in (*supported, *declined, *((*wait, "--timeout", t) for t in bad_timeouts),
+                     *(("wait", inline, "--timeout=" + t) for t in bad_timeouts)):
             with self.subTest(args=args):
                 done = subprocess.run([str(entry), "worker", *args], env={"PATH": str(root)},
                                       text=True, capture_output=True, check=True, timeout=5)
-                self.assertEqual("moru-hook-native\n" if args in (exact, wait, inspect) else "python3\n", done.stdout)
+                backend = "moru-hook-native" if args in supported else "python3"
+                self.assertEqual([backend, str(entry), "worker", *args], done.stdout.splitlines())
 
     def test_background_open_uses_current_launcher_and_quotes_session_without_launching(self) -> None:
         root = Path(self.tmp.name)
@@ -696,10 +706,11 @@ class LabWorkerTests(unittest.TestCase):
         for state, answer in (("done", "작업\n"), ("done", ""), ("failed", "do not print")):
             (folder / "status.json").write_text(json.dumps({**row, "state": state}))
             (folder / "final.json").write_text(json.dumps({"answer": answer}))
-            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
-                code = worker.main(["wait", "--run", run], environ={"MORU_LAB_WORKER_HOME": str(home)})
             expected = (0, (answer or "요약") + notice, "") if state == "done" else (1, "", "moru-hook worker: 요약\n")
-            self.assertEqual(expected, (code, out.getvalue(), err.getvalue()))
+            for args in (["--run", run], ["--run", run, "--timeout", "60"], ["--run=" + run, "--timeout=60"]):
+                with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                    code = worker.main(["wait", *args], environ={"MORU_LAB_WORKER_HOME": str(home)})
+                self.assertEqual(expected, (code, out.getvalue(), err.getvalue()))
 
     def test_background_worker_without_answer_uses_summary_but_never_invents_reply(self) -> None:
         home = Path(self.tmp.name) / "workers"

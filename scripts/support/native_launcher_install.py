@@ -91,18 +91,35 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                     esac
                     ;;
                 worker)
-                    if [ "$#" -ne 4 ] || [ "${3-}" != --run ]; then
-                        exec python3 "$0" "$@"
-                    fi
-                    case "$2" in
-                        status|wait|open) ;;
-                        *) exec python3 "$0" "$@" ;;
-                    esac
-                    case "$4" in
-                        bgw-*[!0123456789abcdef]*) exec python3 "$0" "$@" ;;
-                        bgw-????????????) ;;
-                        *) exec python3 "$0" "$@" ;;
-                    esac
+                    moru_worker_id() {
+                        case "$1" in
+                            bgw-*[!0123456789abcdef]*) return 1 ;;
+                            bgw-????????????) return 0 ;;
+                            *) return 1 ;;
+                        esac
+                    }
+                    # Shift only the function arguments. Replay always gets the original argv.
+                    moru_worker_query() {
+                        case "${2-}" in
+                            status|open)
+                                case "$#:${3-}" in 4:--run|3:--run=*) ;; *) return 1 ;; esac ;;
+                            wait) ;;
+                            *) return 1 ;;
+                        esac
+                        case "${3-}" in
+                            --run) moru_worker_id "${4-}" || return 1; shift 4 ;;
+                            --run=*) moru_worker_id "${3#--run=}" || return 1; shift 3 ;;
+                            *) return 1 ;;
+                        esac
+                        [ "$#" -eq 0 ] && return 0
+                        case "$#:$1" in
+                            2:--timeout) shift ;;
+                            1:--timeout=*) set -- "${1#--timeout=}" ;;
+                            *) return 1 ;;
+                        esac
+                        case "$1" in ''|0*|*[!0123456789]*|?????*) return 1 ;; esac
+                    }
+                    moru_worker_query "$@" || exec python3 "$0" "$@"
                     ;;
                 loop)
                     if [ "${2-}" != status ]; then

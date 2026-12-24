@@ -1059,7 +1059,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust reads bounded terminal background receipts including settled runner and runtime launch failures, renders worker open instructions and returns successful wait replies with denial notices or failure summaries on stderr. Python retains direct worker execution, live status and PID recovery, other waits, send and lifecycle. Verify installed CLI and active-state fallback.",
+      "remaining": "Rust reads bounded terminal background receipts, including settled runner and runtime launch failures, renders worker open instructions and returns wait replies with denial notices or failure summaries on stderr. Exact run selectors and bounded positive integer timeouts for terminal waits are supported. Python retains worker execution, live status, other waits, send, recovery and lifecycle. Verify the installed CLI.",
       "verification": {}
     },
     {

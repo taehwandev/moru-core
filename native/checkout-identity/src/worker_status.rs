@@ -20,14 +20,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
-    let [action, flag, id] = args else {
-        return None;
+fn query(args: &[OsString]) -> Option<(&str, &str)> {
+    let (action, options) = args.split_first()?;
+    let action = action.to_str()?;
+    let (id, rest) = match options {
+        [flag, value, rest @ ..] if flag == "--run" => (value.to_str()?, rest),
+        [inline, rest @ ..] => (inline.to_str()?.strip_prefix("--run=")?, rest),
+        _ => return None,
     };
-    let id = id.to_str()?;
     let suffix = id.strip_prefix("bgw-")?;
-    if (action != "status" && action != "wait" && action != "open")
-        || flag != "--run"
+    if !matches!(action, "status" | "wait" | "open")
         || suffix.len() != 12
         || !suffix
             .bytes()
@@ -35,6 +37,27 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
+    if !rest.is_empty() {
+        // Only a positive wait reaches Python's first terminal receipt read.
+        // Active records still replay with the original timeout.
+        let timeout = match rest {
+            [flag, value] if flag == "--timeout" => value.to_str()?,
+            [inline] => inline.to_str()?.strip_prefix("--timeout=")?,
+            _ => return None,
+        };
+        if action != "wait"
+            || !(1..=4).contains(&timeout.len())
+            || timeout.starts_with('0')
+            || !timeout.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+    Some((action, id))
+}
+
+pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
+    let (action, id) = query(args)?;
     CallbackGuard::root(launcher, "worker")?;
     if !PythonEncoding::utf8() {
         return None;
@@ -364,4 +387,45 @@ fn wait_answer(row: &Value) -> Option<String> {
         "{answer}\n\n[moru-hook worker] Permission was refused in the background for: {names}. \
          Approve it and `send` a follow-up, or rerun the worker with --visible."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_worker_queries_with_bounded_positive_waits() {
+        let id = "bgw-012345abcdef";
+        let inline = format!("--run={id}");
+        for action in ["status", "open", "wait"] {
+            for base in [vec![action, "--run", id], vec![action, &inline]] {
+                let args: Vec<_> = base.into_iter().map(OsString::from).collect();
+                assert_eq!(query(&args), Some((action, id)));
+                for tail in [
+                    vec!["--timeout", "60"],
+                    vec!["--timeout=1"],
+                    vec!["--timeout=9999"],
+                ] {
+                    let mut full = args.clone();
+                    full.extend(tail.into_iter().map(OsString::from));
+                    assert_eq!(query(&full), (action == "wait").then_some((action, id)));
+                }
+            }
+        }
+        for tail in [
+            vec!["--timeout=0"],
+            vec!["--timeout", "-1"],
+            vec!["--timeout=1.0"],
+            vec!["--timeout=01"],
+            vec!["--timeout=10000"],
+            vec!["--timeout="],
+            vec!["--timeout=1", "--timeout=2"],
+            vec!["--run", id],
+            vec!["extra"],
+        ] {
+            let mut args = vec![OsString::from("wait"), OsString::from(&inline)];
+            args.extend(tail.into_iter().map(OsString::from));
+            assert!(query(&args).is_none());
+        }
+    }
 }
