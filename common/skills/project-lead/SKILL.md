@@ -187,8 +187,8 @@ verify, then re-measure.
 
 Sub runs report their results automatically when this session is free.
 End your turn after delegating work. Never run `wait` in the foreground
-because it delays new requests until your turn ends. To check progress without
-blocking, use `wait --for <REQUEST_ID> --timeout 0`. If you must wait, such as
+(goal mode excepted, below) because it delays new requests until your turn
+ends. To check progress without blocking, use `wait --for <REQUEST_ID> --timeout 0`. If you must wait, such as
 when the owner asks you to hold your reply until a run finishes, run `wait` in
 the background so new requests can still reach you:
 
@@ -196,6 +196,13 @@ the background so new requests can still reach you:
 $CLI wait --for <REQUEST_ID>
 $CLI wait --run <RUN_ID> [--timeout <SECONDS>]
 ```
+
+Exception: in Codex goal mode, ending the turn only starts the next one, so
+"end your turn" becomes polling. When nothing but running sub runs remains, run
+one foreground `wait --for <REQUEST_ID>` with its default time limit. Set
+`yield_time_ms` to 300000 on the `@exec` pragma, `wait` and empty `write_stdin`:
+each returns as soon as the job ends, while every short wait rereads the whole
+chat. Never read `.moru/hq/runs/*/status.json` in a loop.
 
 If a sub Lab pauses for CEO permission, `wait` continues to track the run
 through the continuation until the time limit is reached.

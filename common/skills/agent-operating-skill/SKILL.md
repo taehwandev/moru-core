@@ -45,11 +45,12 @@ resume state for interruption, scope change or handoff.
 
 Continue any authorized, independent work that remains despite passes or pending
 decisions. Wait on the existing handle only when its result is needed.
-Hooks deny raw builds and suites. Submit the suggested command once for separate approval:
+Hooks deny raw builds and suites. Submit the suggested command once for approval:
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --heavy --name check -- COMMAND`
 Single tests skip queues, not memory limits. For results run
-`agent_shell_run.py wait --id RUN_DIR` once with a long tool timeout; never
-poll status.json. Read output.log before retries. Match MORU_BUILD_SLOTS.
+`agent_shell_run.py wait --id RUN_DIR` once with a long tool timeout (Codex:
+`yield_time_ms` 300000, not 1000); never poll.
+Read output.log before retries. Match MORU_BUILD_SLOTS.
 Checks queue separately, outside timeout. Slots free at 1h; jobs continue.
 For multi-minute jobs run from project root
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
@@ -61,7 +62,7 @@ Before reporting, reconcile the full user-requested scope against results and
 do not narrow the original scope to the last approved subset. Distinguish
 partials, unchecked items and verified blockers.
 Native optional `work.requirements` maps outcomes to stable IDs, owners, gates
-and artifacts. Keep IDs and revise on change. Judge observed results.
+and artifacts. Keep IDs and revise on change.
 Coverage cannot prove completeness, correctness or authority.
 See `docs/runtime-performance/native-completion-evidence.md`.
 

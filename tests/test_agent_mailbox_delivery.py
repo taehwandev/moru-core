@@ -413,6 +413,7 @@ class SessionDeliveryTests(unittest.TestCase):
         text = " ".join(json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"].split())
         self.assertIn("reconcile the full user-requested scope", text)
         self.assertIn("do not narrow the original scope to the last approved subset", text)
+        self.assertIn("Codex: `yield_time_ms` 300000, not 1000", text)
 
     def test_the_prompt_hook_shows_each_message_with_its_id_once(self):
         packet = self.send(body="Please review the gate change.")
