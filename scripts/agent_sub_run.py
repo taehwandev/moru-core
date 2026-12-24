@@ -857,11 +857,36 @@ def _cli_request_status(project: Path, req_id: str) -> tuple[dict, dict | None]:
     return _queued_status(folder, req_id, wait=wait), None
 
 
+def _wait_for_run_change(project: Path, chain: list[str], expected: dict, deadline: float, now: float) -> None:
+    """Only skip intermediate polls. Never use the probe to return a result."""
+    reply = None
+    try:
+        (_hq(project) / "archive/index.json").lstat()
+    except FileNotFoundError:
+        reply = _native_read(project, "hq-sub-run-status", dict, kind="run", key=chain[0], statusSchema=1)
+    except OSError:
+        pass  # Uncertain archive visibility requires the original history reader.
+    # Charge the one probe against the current one-second poll interval.
+    delay = now + 1.0 - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+    while reply is not None and time.monotonic() < deadline:
+        summary = _checked_run_snapshot(project, chain[0], reply)
+        if (summary is None or summary != expected
+                or [key for key, _ in reply["observed"]] != chain):
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(1.0, remaining))
+
+
 def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool = False) -> dict[str, Any]:
     """Wait through permission continuations, retaining the last state on timeout."""
     if not _id_or_none(run_id):
         raise ValueError("invalid run id")
     deadline = time.monotonic() + max(0.0, timeout)
+    attempted = False
     while True:
         chain, status = _read_run_chain(project, run_id)
         if status:
@@ -874,9 +899,21 @@ def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool
             result = {"runId": chain[-1], "state": "accepted"}
         else:
             raise ValueError("no such run in this project")
-        remaining = deadline - time.monotonic()
+        now = time.monotonic()
+        remaining = deadline - now
         if remaining <= 0:
             return {**result, "timedOut": True}
+        # The probe may take up to ten seconds. Leave short, single-run,
+        # incomplete, archived and cycle-truncated waits on the direct reader.
+        if (not attempted and remaining >= 11 and len(chain) > 1
+                and status and not status.get("continuedBy") and result.get("runId") == chain[-1]
+                and type(result.get("state")) is str and _id_or_none(run_id) == run_id):
+            attempted = True
+            expected = result
+            if isinstance(status.get("checkoutRetirement"), dict):
+                expected = {**result, "checkoutRetirement": status["checkoutRetirement"]}
+            _wait_for_run_change(project, chain, expected, deadline, now)
+            continue
         time.sleep(min(1.0, remaining))
 
 

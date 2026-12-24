@@ -101,7 +101,7 @@ fn run_status(hq: &Path, first: &str, snapshot: bool) -> Option<Value> {
             let meta = fs::symlink_metadata(&path).ok()?;
             let (text, stamp) = stamped_text(&path, &meta)?;
             let row: Map<String, Value> = serde_json::from_str(&text).ok()?;
-            if !row.values().all(lossless) || row.get("runId")?.as_str()? != run.as_str() {
+            if row.get("runId")?.as_str()? != run.as_str() {
                 return None;
             }
             observed.push(json!([run, stamp]));
@@ -153,6 +153,18 @@ fn run_status(hq: &Path, first: &str, snapshot: bool) -> Option<Value> {
             output.insert("firstRunId".into(), json!(first));
         }
         let pause = status.get("usagePause");
+        // Snapshot reads project only the last run. Fractional heartbeat
+        // timestamps are common, but never appear in this projection. Keep
+        // the exact-number requirement on everything returned or interpreted.
+        if snapshot
+            && (!output.values().all(lossless)
+                || pause.is_some_and(|value| !lossless(value))
+                || status
+                    .get("checkoutRetirement")
+                    .is_some_and(|value| !lossless(value)))
+        {
+            return None;
+        }
         let waiting = match status.get("state").and_then(Value::as_str) {
             Some("permission_needed") => {
                 Some("the CEO's answer in the CEO Room; the run goes on by itself once answered")

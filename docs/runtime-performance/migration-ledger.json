@@ -958,7 +958,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
-      "remaining": "Rust reads bounded inboxes, initial acceptance and explicit waits, and can reuse a checked status snapshot across continuations. Python rechecks file identity, handles history fallback and owns command parsing, request writes, checkout retirement, stopping and completion. Verify native CLI and installed behavior.",
+      "remaining": "Rust reads bounded inboxes and chains, initial acceptance and explicit waits. A validated snapshot can avoid intermediate JSON reads during long multi-link waits. Python rechecks file identity, owns authoritative terminal and timeout reads, history fallback, commands, writes, checkout retirement and stopping. Verify native CLI and installed behavior.",
       "verification": {}
     },
     {

@@ -631,6 +631,103 @@ class SubRunTests(unittest.TestCase):
             observed.append([key, [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]])
         return {"statusSchema": 1, "project": str(self.project), "observed": observed, "summary": summary}
 
+    def _wait_fixture(self):
+        chain = ["first", "middle", "tail"]
+        for key, following in zip(chain, chain[1:]):
+            self.write_json(f"runs/{key}/status.json", {"runId": key, "continuedBy": following})
+        tail = {"runId": "tail", "state": "running", "usage": {"calls": 1},
+                "heartbeat": 1.25, "checkoutRetirement": {"state": "kept"}}
+        self.write_json("runs/tail/status.json", tail)
+        summary = {**sub._run_summary(chain, tail), "checkoutRetirement": tail["checkoutRetirement"]}
+        return self.snapshot_reply(chain, summary)
+
+    def _poll_chain(self, reply, *, timeout=12.25, update=None, probe_seconds=0):
+        clock = 0.0
+
+        def advance(seconds):
+            nonlocal clock
+            self.assertTrue(0 < seconds <= 1)
+            clock += seconds
+            if update:
+                update(clock)
+
+        def probe(*args, **kwargs):
+            nonlocal clock
+            clock += probe_seconds
+            return reply
+
+        with (patch.object(sub.time, "monotonic", side_effect=lambda: clock),
+              patch.object(sub.time, "sleep", side_effect=advance),
+              patch.object(sub, "_native_read", side_effect=probe) as native,
+              patch.object(sub, "_read", wraps=sub._read) as reads):
+            result = sub.wait_run(self.project, "first", timeout=timeout)
+        self.assertLessEqual(native.call_count, 1)
+        return result, clock, reads.call_count, native
+
+    def test_run_wait_skips_intermediate_reads_and_refreshes_at_deadline(self):
+        reply = self._wait_fixture()
+        result, elapsed, reads, probe = self._poll_chain(reply, probe_seconds=0.25)
+        probe.assert_called_once_with(self.project, "hq-sub-run-status", dict,
+                                      kind="run", key="first", statusSchema=1)
+        self.assertEqual(12.25, elapsed)
+        self.assertEqual(6, reads)  # First and final authoritative reads of all three links.
+        self.assertEqual({**sub.run_status(self.project, "first"), "timedOut": True}, result)
+        self.assertNotIn("checkoutRetirement", result)
+
+    def test_run_wait_invalidates_any_link_and_does_not_reprobe(self):
+        for changed in ("first", "middle", "tail"):
+            with self.subTest(changed=changed):
+                reply = self._wait_fixture()
+
+                def change(tick):
+                    if tick == 5:
+                        sub._write_atomic(self.hq / f"runs/{changed}/status.json",
+                                          {"runId": changed, "state": "done", "summary": "new"})
+
+                result, elapsed, reads, probe = self._poll_chain(reply, update=change)
+                self.assertEqual((changed, "done", "new"), (result["runId"], result["state"], result["summary"]))
+                self.assertEqual(5, elapsed)
+                self.assertEqual(4 + ["first", "middle", "tail"].index(changed), reads)
+                probe.assert_called_once()
+
+    def test_run_wait_rejects_partial_malformed_stale_and_terminal_hints(self):
+        reply = self._wait_fixture()
+        first, middle, tail = reply["observed"]
+        for hint in (None, {}, reply["summary"], dict(reply, observed=[first, tail]),
+                     dict(reply, observed=[first, middle, ["tail", [0] * 5]]),
+                     dict(reply, summary={**reply["summary"], "state": "done"})):
+            with self.subTest(hint=hint):
+                result, elapsed, reads, probe = self._poll_chain(hint)
+                self.assertEqual(("running", True), (result["state"], result["timedOut"]))
+                self.assertEqual((12.25, 42), (elapsed, reads))
+                probe.assert_called_once()
+
+    def test_run_wait_keeps_direct_short_cycle_archive_and_missing_status_behavior(self):
+        reply = self._wait_fixture()
+        self._poll_chain(reply, timeout=2)[3].assert_not_called()
+        self.write_json("runs/tail/status.json", {"runId": "tail", "state": "running", "continuedBy": "first"})
+        self._poll_chain(reply)[3].assert_not_called()
+        reply = self._wait_fixture()
+
+        def archive(tick):
+            if tick == 1:
+                self.write_json("archive/index.json", {})
+
+        result, _, reads, probe = self._poll_chain(reply, update=archive)
+        self.assertTrue(result["timedOut"])
+        self.assertEqual(42, reads)
+        probe.assert_called_once()
+        self._poll_chain(reply)[3].assert_not_called()
+        (self.hq / "archive/index.json").unlink()
+
+        def missing(tick):
+            if tick == 2:
+                (self.hq / "runs/tail/status.json").unlink()
+
+        result, _, _, probe = self._poll_chain(reply, update=missing)
+        self.assertEqual({"runId": "tail", "state": "accepted", "timedOut": True}, result)
+        probe.assert_called_once()
+
     def request_snapshot_reply(self, chain, summary):
         receipt = self._accepted_fixture()["receipt"]
         return {"requestSchema": 1, "receipt": dict(receipt, reqId="r"),

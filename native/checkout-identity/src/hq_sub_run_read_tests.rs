@@ -73,10 +73,36 @@ fn direct_status_observes_each_link_and_only_projects_summary_fields() {
         json!({"runId":"b","continuedBy":"missing"}),
         json!({"runId":"elsewhere"}),
         json!({"runId":"b","usage":1.5}),
+        json!({"runId":"b","state":"paused","usagePause":0.0}),
+        json!({"runId":"b","checkoutRetirement":{"stamp":0.25}}),
+        json!({"runId":"b","summary":[{"duration":0.25}]}),
+        json!({"runId":"b","continuedBy":0.0}),
     ] {
         project.write_hq("runs/b/status.json", &invalid);
         assert!(read("hq-sub-run-status", &request).is_none());
     }
+}
+
+#[test]
+fn only_snapshot_reads_ignore_unprojected_fractional_heartbeat_fields() {
+    let project = TempProject::new("fractional-heartbeat");
+    project.write_hq(
+        "runs/a/status.json",
+        &json!({"runId":"a","continuedBy":"b","heartbeat":1.25}),
+    );
+    project.write_hq(
+        "runs/b/status.json",
+        &json!({"runId":"b","state":"running","details":{"heartbeat":2.25},"usage":{"calls":1}}),
+    );
+    let mut query = json!({"project":project.path(),"kind":"run","key":"a"});
+    assert!(read("hq-sub-run-status", &query).is_none());
+    query["statusSchema"] = json!(1);
+    let result = read("hq-sub-run-status", &query).unwrap();
+    let summary = &result["value"]["summary"];
+    assert_eq!(summary["runId"], "b");
+    assert_eq!(summary["usage"]["calls"], 1);
+    assert!(summary.get("details").is_none());
+    assert_eq!(result["value"]["observed"].as_array().unwrap().len(), 2);
 }
 
 #[test]
