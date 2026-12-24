@@ -75,7 +75,8 @@ def _native_worktrees(stdout: str) -> list[str] | None:
 def _native_merged_branches(stdout: str) -> list[str] | None:
     if len(stdout.encode("utf-8")) > _NATIVE_MAX_STDOUT_BYTES:
         return None
-    return _native_string_list("exhaustive-merged-branches", {"stdout": stdout}, "branches")
+    key = "merged_z" if "\0" in stdout else "stdout"
+    return _native_string_list("exhaustive-merged-branches", {key: stdout}, "branches")
 
 
 def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
@@ -133,19 +134,29 @@ def enumerate_worktrees(project: Path) -> list[str]:
 
 def enumerate_merged_branches(project: Path) -> list[str]:
     """Deterministically list merged local branches excluding current and protected main/master."""
+    # Ask Git to omit names for HEAD and every linked checkout. A leading +
+    # is legal in a branch name, and display columns/colors are user settings.
+    layout = "%(if)%(HEAD)%(worktreepath)%(then)%(else)%(refname:lstrip=2)%(end)%00"
     proc = subprocess.run(
-        ["git", "-C", str(project), "branch", "--merged"],
+        ["git", "-C", str(project), "for-each-ref", "--merged=HEAD", f"--format={layout}", "refs/heads/"],
         capture_output=True,
         text=True,
         check=False,
         timeout=10,
     )
+    if proc.returncode in (128, 129):  # Older Git without the worktreepath atom.
+        proc = subprocess.run(
+            ["git", "-C", str(project), "branch", "--no-column", "--no-color", "--merged"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
     if proc.returncode != 0:
         return []
     protected = {"main", "master"}
     native = _native_merged_branches(proc.stdout)
     if native is not None:
         return [branch for branch in native if branch not in protected]
+    if "\0" in proc.stdout:
+        return sorted(set(proc.stdout.split("\0\n")) - protected - {""})
     branches: list[str] = []
     for raw in proc.stdout.splitlines():
         line = raw.strip()
@@ -230,9 +241,9 @@ def create_manifest(
     batch_size: int = 4,
 ) -> dict:
     """Create and persist a machine-enumerated exhaustive manifest beside preflight.json."""
-    unique_items = list(dict.fromkeys(
-        str(item) if kind == "worktrees" else str(item).strip() for item in items if str(item).strip()
-    ))
+    exact = kind in {"worktrees", "merged_branches"}
+    names = (str(item) if exact else str(item).strip() for item in items)
+    unique_items = list(dict.fromkeys(name for name in names if name))
     payload = {
         "schema_version": 1,
         "kind": kind,

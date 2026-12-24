@@ -124,11 +124,61 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             self.assertEqual(scope.enumerate_worktrees(Path("/repo")), ["/repo/wt-a"])
             probe.assert_not_called()
 
+    def test_real_merged_refs_keep_unicode_and_plus_without_including_checked_out_branches(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                                "-c", "user.email=fixture@example.test", *args], check=True, capture_output=True)
+
+            git("init", "-b", "current")
+            git("commit", "--allow-empty", "-m", "fixture")
+            expected = sorted(["+kept", "topic", "topic\u00a0", "split\u2028name", "group/topic"])
+            for name in (*expected, "main", "master", "busy"):
+                git("branch", name)
+            git("worktree", "add", str(base / "active"), "busy")
+            git("switch", "-c", "not-merged")
+            git("commit", "--allow-empty", "-m", "different")
+            git("switch", "current")
+            git("config", "color.branch", "always")
+            git("config", "column.branch", "always")
+            evidence = base / "preflight.json"
+            with patch.object(NativeProbe, "request", return_value=None):
+                listed = scope.enumerate_merged_branches(repo)
+                self.assertEqual(expected, listed)
+                data = scope.create_manifest(evidence, kind="merged_branches", items=listed)
+                self.assertEqual(expected, list(data["items"]))
+                for name in listed:
+                    scope.record_item_status(evidence, name, "verified_done")
+                fresh = scope.enumerate_merged_branches(repo)
+                report = scope.reconcile_manifest(evidence, current_items=fresh)
+                self.assertEqual(expected, list(report.unexamined_ids))
+
+    def test_nul_merged_refs_keep_exact_names_on_both_paths(self):
+        raw = "\0\nz\u00a0\0\nz\0\n+kept\0\nsplit\u2028name\0\nmain\0\nmaster\0\nz\0\n\0\n"
+        expected = ["+kept", "split\u2028name", "z", "z\u00a0"]
+        with patch.object(scope.subprocess, "run", return_value=_completed(raw)):
+            for reply in (None, {"branches": ["main", "master", *expected]}, {"branches": [False]}):
+                with patch.object(NativeProbe, "request", return_value=reply) as probe:
+                    self.assertEqual(expected, scope.enumerate_merged_branches(Path("/repo")))
+                    probe.assert_called_once_with("--completion-probe", "exhaustive-merged-branches",
+                                                  {"merged_z": raw})
+
     def test_enumerate_merged_branches_keeps_protected_filter_in_python_and_falls_back(self) -> None:
         branch_stdout = "* main\n+ feat/active\n  zeta\n  master\n  main\n  alpha\n  zeta\n\n"
         expected = ["alpha", "zeta"]
+
+        def old_git(cmd, **kwargs):
+            if "for-each-ref" in cmd:
+                return _completed("", 128)
+            self.assertEqual(["branch", "--no-column", "--no-color", "--merged"], cmd[-4:])
+            return _completed(branch_stdout)
+
         with (
-            patch.object(scope.subprocess, "run", return_value=_completed(branch_stdout)),
+            patch.object(scope.subprocess, "run", side_effect=old_git),
             patch.object(
                 NativeProbe,
                 "request",

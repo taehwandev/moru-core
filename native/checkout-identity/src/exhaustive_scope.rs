@@ -61,6 +61,24 @@ fn worktrees(payload: &Value) -> Option<Value> {
 }
 
 fn merged_branches(payload: &Value) -> Option<Value> {
+    if let Some(listing) = payload.get("merged_z") {
+        let raw = listing.as_str()?;
+        if payload.as_object()?.len() != 1 || raw.len() > MAX_STDOUT_BYTES || !raw.ends_with("\0\n")
+        {
+            return None;
+        }
+        let mut branches = BTreeSet::new();
+        for (index, name) in raw.split_terminator("\0\n").enumerate() {
+            if index >= MAX_LINES || name.contains(['\0', '\r', '\n']) {
+                return None;
+            }
+            // Empty records are checked-out refs. The caller filters protected names.
+            if !name.is_empty() {
+                branches.insert(name);
+            }
+        }
+        return Some(json!({"branches": branches.into_iter().collect::<Vec<_>>() }));
+    }
     let stdout = bounded_stdout(payload)?;
     let mut line_count = 0usize;
     let mut branches = BTreeSet::new();
@@ -204,6 +222,20 @@ mod tests {
             ),
             Some(json!({"branches":["a","b"]}))
         );
+    }
+
+    #[test]
+    fn raw_merged_names_preserve_plus_unicode_whitespace_and_order() {
+        let operation = "exhaustive-merged-branches";
+        let raw = "\0\nz\u{a0}\0\nz\0\n+kept\0\nsplit\u{2028}name\0\nmain\0\nz\0\n\0\n";
+        assert_eq!(
+            decide(operation, &json!({"merged_z":raw})),
+            Some(json!({"branches":["+kept", "main", "split\u{2028}name", "z", "z\u{a0}"]}))
+        );
+        for bad in ["a\0", "a\0b\0\n", "a\nb\0\n", "a\rb\0\n"] {
+            assert!(decide(operation, &json!({"merged_z":bad})).is_none());
+        }
+        assert!(decide(operation, &json!({"merged_z":raw, "stdout":raw})).is_none());
     }
 
     #[test]
