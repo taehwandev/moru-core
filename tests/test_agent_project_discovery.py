@@ -18,6 +18,30 @@ from agent_project_search import default_registry_path
 
 
 class AgentProjectDiscoveryTests(unittest.TestCase):
+    @patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python", "MORU_PROJECT_SEARCH_ROOTS": ""})
+    def test_repeated_separators_after_tilde_keep_the_home_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            home, other = base / "home", base / "outside"
+            inside = home / other.relative_to(other.anchor)
+            for project in (inside, other):
+                project.mkdir(parents=True)
+                (project / "AGENTS.md").touch()
+            registry = base / "registry.json"
+            raw = "~/" + str(other)
+            registry.write_text(json.dumps({"projects": [{"root": "$TEST_TARGET", "aliases": ["launch"]}]}))
+            with patch.dict(os.environ, {"HOME": str(home), "TEST_TARGET": raw}):
+                for request, cwd, source in (
+                    (f"edit {raw}", other, "request_path"),
+                    ("launch", other, "registry"),
+                    ("continue", Path("~//" + str(other)), "cwd"),
+                ):
+                    with self.subTest(source=source):
+                        result = discover_projects(request, cwd, registry_path=registry)
+                        self.assertEqual("selected", result.status)
+                        self.assertEqual(inside, result.selected.path)
+                        self.assertIn(source, result.selected.sources)
+
     def test_default_registry_uses_moru_state_home(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"MORU_STATE_HOME": directory, "MORU_PROJECT_REGISTRY": ""}):

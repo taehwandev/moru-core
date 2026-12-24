@@ -54,6 +54,23 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         # Preserve the generated launcher's existing soft-fail convention.
         self.parity(["--request", "진행", "--cwd", str(self.workspace)], MORU_HOOK_SOFT_FAIL="1")
 
+    def test_repeated_separators_after_tilde_never_select_the_absolute_suffix(self):
+        other = self.project_at("outside")
+        home = self.base / "home"
+        inside = home / other.relative_to(other.anchor)
+        inside.mkdir(parents=True)
+        (inside / "AGENTS.md").touch()
+        registry = self.base / "registry.json"
+        registry.write_text(json.dumps({"projects": [{"root": "$TEST_TARGET", "aliases": ["launch"]}]}))
+        for prefix in ("~/", "~//"):
+            raw = prefix + str(other)
+            for request, cwd in ((f"edit {raw}", str(other)), ("launch", str(other)), ("continue", raw)):
+                with self.subTest(prefix=prefix, request=request):
+                    done = self.parity(["--request", request, "--cwd", cwd,
+                                        "--registry", str(registry), "--format", "json"],
+                                       HOME=str(home), TEST_TARGET=raw)
+                    self.assertEqual(str(inside), json.loads(done.stdout)["selected_project"]["path"])
+
     def test_scan_markers_ranking_ambiguity_and_generic_names(self):
         for name, marker in (("alpha-proj", ".git"), ("beta", "package.json"),
                              ("한글😀", ".agents/README.md"), ("web", "Cargo.toml")):

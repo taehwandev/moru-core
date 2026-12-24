@@ -55,9 +55,10 @@ impl DiscoveryFs {
     pub(crate) fn expand(path: &Path) -> Option<PathBuf> {
         let text = path.to_str()?;
         if text == "~" || text.starts_with("~/") {
-            return Some(
-                PathBuf::from(env::var_os("HOME")?).join(text.strip_prefix("~/").unwrap_or("")),
-            );
+            // Match Path(...).expanduser(): consume the entire separator run.
+            // Joining a still-absolute suffix would silently discard HOME.
+            let suffix = path.strip_prefix("~").ok()?;
+            return Some(PathBuf::from(env::var_os("HOME")?).join(suffix));
         }
         if text.starts_with('~') || text.contains('$') {
             return None;

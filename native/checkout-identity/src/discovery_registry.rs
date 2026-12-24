@@ -163,15 +163,10 @@ impl Registry {
 
     pub(crate) fn path(raw: &str) -> Option<PathBuf> {
         let expanded = expand_vars(raw)?;
-        if expanded == "~" || expanded.starts_with("~/") {
-            return Some(python_path(
-                &PathBuf::from(env::var_os("HOME")?)
-                    .join(expanded.strip_prefix("~/").unwrap_or("")),
-            ));
-        }
         if expanded.starts_with('~') {
-            return None;
-        } // Named-user lookup stays Python-owned.
+            // As for explicit paths, named-user lookup stays Python-owned.
+            return Some(python_path(&Fs::expand(Path::new(&expanded))?));
+        }
         Some(python_path(Path::new(&expanded)))
     }
 }
