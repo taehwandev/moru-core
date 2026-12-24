@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from agent_delegation_plan import validate_delegation_plan_evidence
 from agent_execution_capsule import capsule_path_for_evidence, read_execution_capsule
@@ -197,6 +198,15 @@ def check_required_gates(
     return required_gates, missed_gates, gate_policy_failures
 
 
+@dataclass
+class _IntakeCheck:
+    """Share only the wire data for one binding probe, never a policy decision."""
+
+    payload: dict
+    attempted: bool = False
+    reply: dict | None = None
+
+
 def route_gate_capsule_binding_failures(
     route: dict[str, Any],
     project: Path,
@@ -204,6 +214,8 @@ def route_gate_capsule_binding_failures(
     evidence_path: Path,
     gate_evidence: dict[str, str],
     gate_evidence_ledger: dict[str, Any],
+    *,
+    intake: _IntakeCheck | None = None,
 ) -> list[str]:
     """Bind every completed gate to one capsule and validate source docs when required."""
 
@@ -214,56 +226,28 @@ def route_gate_capsule_binding_failures(
     preflight = read_preflight(evidence_path, failures=[])
     snapshot = preflight.get("execution_snapshot") if isinstance(preflight, dict) else None
     capsule_binding = _current_execution_capsule_binding(
-        capsule,
-        route=route,
-        preflight=preflight,
-        evidence_path=evidence_path,
+        capsule, route=route, preflight=preflight, evidence_path=evidence_path,
     )
-    snapshot_binding = _current_preflight_snapshot_binding(
-        snapshot,
-        route=route,
-        preflight=preflight,
-    )
+    snapshot_binding = _current_preflight_snapshot_binding(snapshot, route=route, preflight=preflight)
     failures: list[str] = []
     expected_binding: str | None = None
     if SOURCE_DOCS_GATE in required_gates:
-        documented_updates = documented_required_doc_updates(
-            evidence_path=evidence_path,
-            route=route,
-        )
+        documented_updates = documented_required_doc_updates(evidence_path=evidence_path, route=route)
+        context = dict(project=project, rules=rules, evidence_path=evidence_path, route=route,
+                       documented_updates=documented_updates)
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
         if capsule_binding:
-            capsule_failures = validate_source_docs_binding(
-                capsule,
-                project=project,
-                rules=rules,
-                evidence_path=evidence_path,
-                route=route,
-                documented_updates=documented_updates,
-            )
+            capsule_failures = validate_source_docs_binding(capsule, **context)
             if not capsule_failures:
                 expected_binding = capsule_binding
             elif snapshot_binding:
-                failures = validate_preflight_snapshot(
-                    snapshot if isinstance(snapshot, dict) else {},
-                    project=project,
-                    evidence_path=evidence_path,
-                    rules=rules,
-                    route=route,
-                    documented_updates=documented_updates,
-                )
+                failures = validate_preflight_snapshot(snapshot, **context)
                 if not failures:
                     expected_binding = snapshot_binding
             else:
                 failures = capsule_failures
         else:
-            failures = validate_preflight_snapshot(
-                snapshot if isinstance(snapshot, dict) else {},
-                project=project,
-                evidence_path=evidence_path,
-                rules=rules,
-                route=route,
-                documented_updates=documented_updates,
-            )
+            failures = validate_preflight_snapshot(snapshot, **context)
             if not failures:
                 expected_binding = snapshot_binding
         if failures:
@@ -276,10 +260,14 @@ def route_gate_capsule_binding_failures(
     completed = list(dict.fromkeys(gate for gate in required_gates if gate_evidence.get(gate)))
     observed = [bindings.get(gate) if isinstance(bindings.get(gate), str) else None
                 for gate in completed]
-    native = NativeProbe.request(
-        "--completion-probe", "finish-gate-bindings-check",
-        {"completed_bindings": observed, "expected_binding": expected_binding},
-    )
+    payload = {"completed_bindings": observed, "expected_binding": expected_binding}
+    if intake is not None:
+        payload["intake"] = intake.payload
+    native = NativeProbe.request("--completion-probe", "finish-gate-bindings-check", payload)
+    if intake is not None:
+        # An old runtime may decline the larger request. Do not probe twice.
+        intake.attempted = True
+        intake.reply = native.get("intake") if isinstance(native, dict) else None
     positions = native.get("mismatches") if isinstance(native, dict) else None
     # A partial or stale reply must never clear an unbound gate.
     expected = [i for i, value in enumerate(observed) if value != expected_binding]
@@ -395,6 +383,8 @@ def check_request_intake(
     gate_signals: list[dict[str, str]],
     missed_gates: list[str],
     failures: list[str],
+    *,
+    bind_capsule: Callable[[_IntakeCheck], None] | None = None,
 ) -> bool:
     request_classified = bool(route.get("request_classified") or request_intake.get("request_classified"))
     question_resolution_route = route.get("command") in QUESTION_ROUTE_COMMANDS
@@ -414,18 +404,19 @@ def check_request_intake(
     grill_me_required = classified or clarification_required or _local_grill_me_requested(text)
     grill_me_gate = next((gate for gate in GRILL_ME_EVIDENCE_GATES if gate_evidence.get(gate)), "")
     evidence = gate_evidence[grill_me_gate] if grill_me_gate else ""
-    native = NativeProbe.request(
-        "--completion-probe",
-        "finish-request-intake-check",
-        {
-            "request_classified": request_classified,
-            "classification_evidence": "present" if classification_evidence else "",
-            "block_reason": block_reason,
-            "clarification_required": clarification_required,
-            "request_text": text,
-            "request_classification": {"grill_me": classified},
-            "gate_evidence": {grill_me_gate: str(evidence)} if grill_me_gate and grill_me_required else {},
-        },
+    check = _IntakeCheck({
+        "request_classified": request_classified,
+        "classification_evidence": "present" if classification_evidence else "",
+        "block_reason": block_reason,
+        "clarification_required": clarification_required,
+        "request_text": text,
+        "request_classification": {"grill_me": classified},
+        "gate_evidence": {grill_me_gate: str(evidence)} if grill_me_gate and grill_me_required else {},
+    })
+    if bind_capsule is not None:
+        bind_capsule(check)
+    native = check.reply if check.attempted else NativeProbe.request(
+        "--completion-probe", "finish-request-intake-check", check.payload,
     )
     expected = _local_intake(
         request_classified and not classification_evidence, block_reason,

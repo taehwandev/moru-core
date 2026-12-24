@@ -162,7 +162,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-finish-check",
-      "remaining": "Port finish admission, freshness, gate reconciliation and all completion decisions.",
+      "remaining": "Rust checks ordinary gate bindings and normalized request intake in one request. Python verifies both locally and retains fallback. Port finish admission, freshness, gate reconciliation and all completion decisions. Verify native and installed parity.",
       "verification": {}
     },
     {

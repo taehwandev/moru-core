@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import unittest
 from pathlib import Path
@@ -22,8 +23,104 @@ from agent_finish_check_steps import (
 )
 from support.native_probe_transport import NativeProbe, _process_environment
 
+SPEC = importlib.util.spec_from_file_location("finish_probe_checks", SCRIPTS / "agent-finish-check.py")
+assert SPEC and SPEC.loader
+finish = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(finish)
+
 
 class FinishCheckStepsNativeCallersTest(unittest.TestCase):
+    def _evaluate(self, route, intake, evidence, ledger, binding, reply):
+        failures = []
+        with (
+            patch.object(finish, "_validated_gate_evidence", return_value=(evidence, ledger)),
+            patch.object(finish, "canonical_skill_ids", return_value=set()),
+            patch.object(finish, "check_required_gates", return_value=(route["gates"], [], [])),
+            patch.object(steps, "read_execution_capsule", return_value={}),
+            patch.object(steps, "read_preflight", return_value={}),
+            patch.object(steps, "_current_execution_capsule_binding", return_value=binding),
+            patch.object(steps, "_current_preflight_snapshot_binding", return_value=None),
+            patch.object(NativeProbe, "request", return_value=reply) as probe,
+        ):
+            _, _, signals, _, missed, policy, required = finish._evaluate_route_gates(
+                route=route, project=ROOT, rules=ROOT, evidence_path=ROOT / "preflight.json",
+                preflight={"request_intake": intake}, delegation_plan=None, failures=failures,
+            )
+        probe.assert_called_once()
+        return probe.call_args.args, (signals, missed, policy, required, failures)
+
+    def test_combined_probe_preserves_binding_and_intake_failures_in_order(self):
+        route = {"gates": ["tests", "review", "review"], "command": "feature",
+                 "request_classified": True, "request_classification": {"grill_me": True}}
+        cleared = {"grill_me_required": False, "signals": [], "missed_gates": [], "failures": []}
+        for reply in (None, {}, {"mismatches": []}, {"mismatches": [0, 1], "intake": []},
+                      {"mismatches": [1, 0], "intake": cleared}, {"mismatches": [False, 1]}):
+            args, (signals, missed, policy, required, failures) = self._evaluate(
+                route, {}, {"tests": "private", "review": "private"},
+                {"capsule_bindings": {"tests": "old"}}, "current", reply,
+            )
+            self.assertEqual("finish-gate-bindings-check", args[1])
+            self.assertEqual(["old", None], args[2]["completed_bindings"])
+            self.assertNotIn("private", repr(args))
+            self.assertEqual(["request intake", "grill-me"], missed)
+            self.assertIs(required, True)
+            self.assertEqual([f"gate evidence for {g} is not bound to the current execution capsule"
+                              for g in ("tests", "review")], policy)
+            self.assertEqual(policy, failures[:2])
+            self.assertEqual("--request-classified used without classification evidence", failures[2])
+            self.assertIn("Grill-Me protocol", failures[-1])
+            self.assertEqual(["execution capsule", "execution capsule"], [s["gate"] for s in signals[:2]])
+            self.assertEqual("request intake", signals[2]["gate"])
+            self.assertEqual("grill-me", signals[-1]["gate"])
+
+    def test_combined_probe_validates_strict_boolean_and_limits_private_evidence(self):
+        proof = "ran grill-me session and resolved blockers"
+        route = {"gates": ["tests"], "request_classification": {"grill_me": True, "notes": "private"}}
+        signal = {"gate": "grill-me", "signal": "SUCCESS", "status": "executed",
+                  "evidence": f"grill-me: {proof}"}
+        for flag in (True, 1):
+            reply = {"grill_me_required": flag, "signals": [signal], "missed_gates": [], "failures": []}
+            args, (signals, missed, policy, required, failures) = self._evaluate(
+                route, {}, {"tests": "private", "ask blockers": "private", "grill-me": proof},
+                {"capsule_bindings": {"tests": "current"}}, "current", {"mismatches": [], "intake": reply},
+            )
+            self.assertEqual("finish-gate-bindings-check", args[1])
+            self.assertEqual({"grill-me": proof}, args[2]["intake"]["gate_evidence"])
+            self.assertNotIn("private", repr(args))
+            self.assertEqual(([signal], [], [], []), (signals, missed, policy, failures))
+            self.assertIs(required, True)
+            self.assertEqual(flag is True, signals[0] is signal)
+
+    def test_empty_completed_set_batches_and_missing_binding_uses_one_intake_probe(self):
+        for gates, binding, combined in ((["tests"], "current", True), ([], "current", False),
+                                         (["tests"], None, False)):
+            args, (signals, missed, policy, required, failures) = self._evaluate(
+                {"gates": gates}, {}, {}, {}, binding, None,
+            )
+            if combined:
+                self.assertEqual("finish-gate-bindings-check", args[1])
+                self.assertEqual([], args[2]["completed_bindings"])
+            else:
+                self.assertEqual("finish-request-intake-check", args[1])
+            self.assertIs(required, False)
+            self.assertEqual([], missed)
+            self.assertEqual(policy, failures)
+            self.assertEqual(int(binding is None), len(signals))
+
+    def test_invalid_source_docs_cannot_be_cleared_by_combining_intake(self):
+        route = {"gates": [steps.SOURCE_DOCS_GATE]}
+        with patch.object(steps, "documented_required_doc_updates", return_value={}), \
+                patch.object(steps, "validate_source_docs_binding", return_value=["stale"]) as validate:
+            args, (signals, _, policy, _, failures) = self._evaluate(
+                route, {}, {}, {}, "current", {"mismatches": []},
+            )
+        validate.assert_called_once_with({}, project=ROOT, rules=ROOT, evidence_path=ROOT / "preflight.json",
+                                         route=route, documented_updates={})
+        self.assertEqual("finish-request-intake-check", args[1])
+        self.assertEqual(["stale"], failures)
+        self.assertEqual(failures, policy)
+        self.assertEqual("execution capsule", signals[0]["gate"])
+
     def test_capsule_binding_checks_reject_omitted_and_reordered_failures(self):
         route = {"gates": ["tests", "review", "absent", "review", "commit"]}
         evidence = {"tests": "private", "review": "ok", "commit": "ok"}

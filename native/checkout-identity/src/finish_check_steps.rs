@@ -152,7 +152,7 @@ impl FinishCheckSteps {
 
     fn gate_bindings(payload: &Value) -> Option<Value> {
         let obj = payload.as_object()?;
-        if obj.len() == 2 {
+        if obj.len() == 2 || obj.len() == 3 {
             let completed = obj.get("completed_bindings")?.as_array()?;
             let expected = obj.get("expected_binding")?.as_str()?;
             let mut mismatches = Vec::new();
@@ -161,7 +161,11 @@ impl FinishCheckSteps {
                     mismatches.push(index);
                 }
             }
-            return Some(json!({"mismatches": mismatches}));
+            let mut result = json!({"mismatches": mismatches});
+            if obj.len() == 3 {
+                result["intake"] = FinishGrillMe::request_intake(obj.get("intake")?)?;
+            }
+            return Some(result);
         }
         if obj.len() != 4 {
             return None;
@@ -195,5 +199,42 @@ impl FinishCheckSteps {
             }
         }
         Some(json!({"failures": failures}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_bindings_validate_optional_intake_and_keep_standalone_result() {
+        let mut request = json!({
+            "completed_bindings": ["old", "current", null],
+            "expected_binding": "current"
+        });
+        let probe = |input: &Value| FinishCheckSteps::probe("finish-gate-bindings-check", input);
+        let mut expected = json!({"mismatches": [0, 2]});
+        assert_eq!(probe(&request), Some(expected.clone()));
+        let intake = json!({
+            "request_classified": true,
+            "classification_evidence": "",
+            "block_reason": null,
+            "clarification_required": false,
+            "request_text": "",
+            "request_classification": {"grill_me": true},
+            "gate_evidence": {}
+        });
+        expected["intake"] =
+            FinishCheckSteps::probe("finish-request-intake-check", &intake).unwrap();
+        assert_eq!(
+            expected["intake"]["missed_gates"],
+            json!(["request intake", "grill-me"])
+        );
+        request["intake"] = intake;
+        assert_eq!(probe(&request), Some(expected));
+        request["intake"]["request_classified"] = json!(1);
+        assert_eq!(probe(&request), None);
+        request["intake"] = Value::Null;
+        assert_eq!(probe(&request), None);
     }
 }
