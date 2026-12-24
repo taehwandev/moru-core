@@ -48,6 +48,18 @@ def store_packet(root, packet):
     return path
 
 
+def store_boundary_packets(root, packet):
+    limit = 32 * 1024 + 4096
+    # Whitespace after the JSON object is valid. Only the extra byte
+    # distinguishes the oversized packet from the admitted one.
+    for letter, size in (("a", limit), ("b", limit + 1)):
+        data = dict(packet, message_id=letter * 32, body="한글\uFFFD")
+        path = store_packet(root, data)
+        path.write_bytes(json.dumps(data, ensure_ascii=False).encode().ljust(size))
+    store_packet(root, dict(packet, message_id="c"*32)).write_bytes(b'{"body":"\xe2\x82')
+    store_packet(root, dict(packet, recipient="codex")).write_bytes(b"\xff")
+
+
 def invalid_run_fields():
     return (
         dict(project_fingerprint="0"*64), dict(source_run_id="0"*32), dict(evidence_fingerprint="F"*64),
@@ -58,6 +70,29 @@ def invalid_run_fields():
 
 
 class MailboxStatusOracleTests(unittest.TestCase):
+    def test_invalid_bytes_and_packet_size_reject_before_sampling_clocks(self):
+        from agent_mailbox_store import MailboxStore
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "project"
+            project.mkdir()
+            with patch.dict(os.environ, environment(base), clear=True):
+                local = MailboxStore(project)
+                reference = ReferenceMailboxStore(project)
+                run = "1"*32
+                store_boundary_packets(local.root / "runs" / run, run_packet(project, run, pending=True))
+                store_boundary_packets(reference.root, result_packet(reference.repository_id))
+                before = snapshot(base, project)
+                for store, pending, reads in ((local, 1, 2), (reference, 0, 1)):
+                    with self.subTest(store=store), patch.object(store, "_clock", wraps=store._clock) as clock:
+                        self.assertEqual(store.status("claude"), dict(
+                            runtime="claude", pending=pending, expired=1-pending, acked=0, rejected=2))
+                        self.assertEqual(reads, clock.call_count)
+                        self.assertEqual(store.status("codex"), dict(
+                            runtime="codex", pending=0, expired=0, acked=0, rejected=1))
+                        self.assertEqual(reads, clock.call_count)
+                self.assertEqual(before, snapshot(base, project))
+
     def test_ack_counts_match_names_without_parsing_receipts(self):
         from agent_mailbox_store import MailboxStore
         with tempfile.TemporaryDirectory() as temp:
@@ -447,6 +482,26 @@ class NativeMailboxStatusTests(unittest.TestCase):
         self.assertEqual(0, expected.returncode, expected.stderr)
         self.assertEqual(4, json.loads(expected.stdout)["acked"])
         self.assertEqual(result(expected), result(self.call(PATH=str(self.empty))))
+
+    def test_definite_rejections_count_in_both_stores_and_preserve_fallback(self):
+        run = "1"*32
+        root = self.local / "runs" / run
+        packet = run_packet(self.project, run, pending=True)
+        store_boundary_packets(root, packet)
+        store_boundary_packets(self.store.root, result_packet(self.store.repository_id))
+        self.receipts(root, 1)
+        self.assertEqual(self.parity(), dict(runtime="claude", pending=1, expired=1, acked=1, rejected=4))
+        self.assertEqual(self.parity(self.args(json_output=False)),
+                         b"claude: pending=1 expired=1 acked=1 rejected=4\n")
+        self.assertEqual(self.parity(self.args("codex")),
+                         dict(runtime="codex", pending=0, expired=0, acked=0, rejected=2))
+        # Malformed JSON in a valid UTF-8 file still requires Python.
+        path = store_packet(root, dict(packet, message_id="d"*32))
+        path.write_bytes(b"{broken")
+        self.assertEqual(5, json.loads(self.fallback().stdout)["rejected"])
+        path.unlink()
+        path.symlink_to("c"*32 + ".json")
+        self.assertEqual(1, self.fallback().returncode)
 
     def test_reference_packets_count_natively_and_malformed_replays_without_changes(self):
         from datetime import datetime, timezone

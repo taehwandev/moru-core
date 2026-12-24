@@ -15,6 +15,11 @@ use std::{
 
 pub(crate) struct MailboxStatusState;
 
+enum PacketStatus {
+    Expires(i64),
+    Rejected,
+}
+
 enum Binding<'a> {
     Reference(&'a str),
     Run {
@@ -55,7 +60,7 @@ impl MailboxStatusState {
         Some(directories)
     }
 
-    pub(crate) fn legacy(project: &Path, runtime: &str) -> Option<(usize, usize, usize)> {
+    pub(crate) fn legacy(project: &Path, runtime: &str) -> Option<(usize, usize, usize, usize)> {
         let mut acked = 0;
         let mut packets = Vec::new();
         for run in Self::run_directories(project)? {
@@ -72,18 +77,23 @@ impl MailboxStatusState {
             }
         }
         if packets.is_empty() {
-            return Some((0, 0, acked));
+            return Some((0, 0, acked, 0));
         }
         // Unlike repository-wide references, these records belong to one checkout and run.
         let digest = format!("{:x}", Sha256::digest(project.to_str()?.as_bytes()));
         let mut pending = 0;
         let mut expired = 0;
+        let mut rejected = 0;
         for (path, run_id) in packets {
             let binding = Binding::Run {
                 project_digest: &digest,
                 run_id: &run_id,
             };
-            let expires = Self::expiry(&path, binding, runtime)?;
+            let PacketStatus::Expires(expires) = Self::packet_status(&path, binding, runtime)?
+            else {
+                rejected += 1;
+                continue;
+            };
             let now = Self::now_micros()?;
             // Python samples the legacy expiry and pending counters separately.
             // Defer a near-boundary packet to that exact clock behavior.
@@ -96,7 +106,7 @@ impl MailboxStatusState {
                 pending += 1;
             }
         }
-        Some((pending, expired, acked))
+        Some((pending, expired, acked, rejected))
     }
 
     fn now_micros() -> Option<i64> {
@@ -112,45 +122,57 @@ impl MailboxStatusState {
         state: &Path,
         repository: &str,
         runtime: &str,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<(usize, usize, usize, usize)> {
         let root = state.join("agent-mailbox").join(repository);
         State::safe_path(state, &root)?;
         let inbox = root.join("inbox").join(runtime);
-        let mut pending = 0;
-        let mut expired = 0;
+        let mut expiries = Vec::new();
+        let mut rejected = 0;
         for path in Self::json_paths(state, &inbox)? {
-            let expires = Self::expiry(&path, Binding::Reference(repository), runtime)?;
-            if expires <= Self::now_micros()? {
-                expired += 1;
-            } else {
-                pending += 1;
+            match Self::packet_status(&path, Binding::Reference(repository), runtime)? {
+                PacketStatus::Rejected => rejected += 1,
+                PacketStatus::Expires(expires) => expiries.push(expires),
             }
         }
+        // The reference store reads all packets before sampling its clock.
+        let mut expired = 0;
+        for expires in &expiries {
+            expired += usize::from(*expires <= Self::now_micros()?);
+        }
         let acked = Self::json_count(state, &root.join("acked").join(runtime))?;
-        Some((pending, expired, acked))
+        Some((expiries.len() - expired, expired, acked, rejected))
     }
 
-    fn expiry(path: &Path, binding: Binding<'_>, runtime: &str) -> Option<i64> {
+    fn packet_status(path: &Path, binding: Binding<'_>, runtime: &str) -> Option<PacketStatus> {
         const BODY_LIMIT: usize = 32 * 1024;
         const FILE_LIMIT: usize = BODY_LIMIT + 4096;
+        let id = path.file_stem()?.to_str()?;
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .ok()?;
-        if !file.metadata().ok()?.is_file() {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
             return None;
+        }
+        // Both Python readers reject these two cases before interpreting
+        // JSON. IO errors and uncertain schemas still defer the whole status.
+        if meta.len() > FILE_LIMIT as u64 {
+            return Some(PacketStatus::Rejected);
         }
         let mut bytes = Vec::new();
         file.take((FILE_LIMIT + 1) as u64)
             .read_to_end(&mut bytes)
             .ok()?;
-        if bytes.len() > FILE_LIMIT {
+        if bytes.len() as u64 != meta.len() {
             return None;
         }
-        let packet: Value = serde_json::from_slice(&bytes).ok()?;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Some(PacketStatus::Rejected);
+        };
+        let packet: Value = serde_json::from_str(text).ok()?;
         let fields = packet.as_object()?;
-        let id = path.file_stem()?.to_str()?;
         let body = fields.get("body")?.as_str()?;
         let version = fields.get("schema_version")?.as_u64()?;
         let mut expected = match binding {
@@ -214,7 +236,7 @@ impl MailboxStatusState {
         let expires = Self::utc_micros(fields.get("expires_at")?.as_str()?)?;
         (1..=604_800_000_000)
             .contains(&(expires - created))
-            .then_some(expires)
+            .then_some(PacketStatus::Expires(expires))
     }
 
     fn identifier(value: &str, limit: usize, colon: bool) -> bool {

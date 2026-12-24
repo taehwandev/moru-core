@@ -133,16 +133,21 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
         cwd.join(expanded)
     };
     let state = Fs::resolve(absolute.parent()?)?.join(absolute.file_name()?);
-    let (local_pending, local_expired, local_acked) = Status::legacy(&project, runtime)?;
+    let (local_pending, local_expired, local_acked, local_rejected) =
+        Status::legacy(&project, runtime)?;
     let repository = CardRepository::mailbox_key(&project)?;
-    let (pending, expired, reference_acked) = Status::reference(&state, &repository, runtime)?;
+    let (pending, expired, reference_acked, rejected) =
+        Status::reference(&state, &repository, runtime)?;
     let pending = local_pending + pending;
     let expired = local_expired + expired;
     let acked = local_acked + reference_acked;
+    let rejected = local_rejected + rejected;
     Some(if view == View::Json {
-        format!("{{\"acked\": {acked}, \"expired\": {expired}, \"pending\": {pending}, \"rejected\": 0, \"runtime\": \"{runtime}\"}}\n")
+        format!("{{\"acked\": {acked}, \"expired\": {expired}, \"pending\": {pending}, \"rejected\": {rejected}, \"runtime\": \"{runtime}\"}}\n")
     } else {
-        format!("{runtime}: pending={pending} expired={expired} acked={acked} rejected=0\n")
+        format!(
+            "{runtime}: pending={pending} expired={expired} acked={acked} rejected={rejected}\n"
+        )
     })
 }
 
