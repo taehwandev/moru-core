@@ -1,9 +1,10 @@
 //! Owner: read-only mailbox status counts.
-//! Allowed: std, JSON, libc UTC conversion, existing safe-path and filesystem readers.
+//! Allowed: std, JSON, sha2, libc UTC conversion, existing safe-path and filesystem readers.
 //! Forbidden: packet delivery/consumption, receipts, locks, writes or caches.
 //! Callers/tests: mailbox_status_process; native mailbox-status and bundle tests.
 use crate::{callback_state::LocalState as State, discovery_fs::DiscoveryFs as Fs};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -14,17 +15,25 @@ use std::{
 
 pub(crate) struct MailboxStatusState;
 
+enum Binding<'a> {
+    Reference(&'a str),
+    Run {
+        project_digest: &'a str,
+        run_id: &'a str,
+    },
+}
+
 impl MailboxStatusState {
-    pub(crate) fn legacy(project: &Path, runtime: &str) -> Option<usize> {
+    pub(crate) fn legacy(project: &Path, runtime: &str) -> Option<(usize, usize, usize)> {
         let root = project.join(".moru/agent-mailbox");
         State::safe_path(project, &root)?;
         if !Fs::exists(&root)? {
-            return Some(0);
+            return Some((0, 0, 0));
         }
         let runs = root.join("runs");
         State::safe_path(project, &runs)?;
         if !Fs::exists(&runs)? {
-            return Some(0);
+            return Some((0, 0, 0));
         }
         let mut directories = Vec::new();
         for entry in fs::read_dir(runs).ok()? {
@@ -45,16 +54,55 @@ impl MailboxStatusState {
             }
         }
         let mut acked = 0;
+        let mut packets = Vec::new();
         for run in directories {
-            if Self::json_count(project, &run.join("inbox").join(runtime))? != 0 {
-                return None; // Canonical Python owns every packet and its errors.
+            let run_id = run.file_name()?.to_str()?;
+            for path in Self::json_paths(project, &run.join("inbox").join(runtime))? {
+                packets.push((path, run_id.to_owned()));
+                if packets.len() > 128 {
+                    return None;
+                }
             }
             acked += Self::json_count(project, &run.join("acked").join(runtime))?;
             if acked > 128 {
                 return None;
             }
         }
-        Some(acked)
+        if packets.is_empty() {
+            return Some((0, 0, acked));
+        }
+        // Unlike repository-wide references, these records belong to one checkout and run.
+        let digest = format!("{:x}", Sha256::digest(project.to_str()?.as_bytes()));
+        let mut pending = 0;
+        let mut expired = 0;
+        for (path, run_id) in packets {
+            let binding = Binding::Run {
+                project_digest: &digest,
+                run_id: &run_id,
+            };
+            let expires = Self::expiry(&path, binding, runtime)?;
+            let now = Self::now_micros()?;
+            // Python samples the legacy expiry and pending counters separately.
+            // Defer a near-boundary packet to that exact clock behavior.
+            if expires.abs_diff(now) <= 1_000_000 {
+                return None;
+            }
+            if expires <= now {
+                expired += 1;
+            } else {
+                pending += 1;
+            }
+        }
+        Some((pending, expired, acked))
+    }
+
+    fn now_micros() -> Option<i64> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_micros()
+            .try_into()
+            .ok()
     }
 
     pub(crate) fn reference(
@@ -68,12 +116,8 @@ impl MailboxStatusState {
         let mut pending = 0;
         let mut expired = 0;
         for path in Self::json_paths(state, &inbox)? {
-            let expires = Self::reference_expiry(&path, repository, runtime)?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()?
-                .as_micros();
-            if expires <= i64::try_from(now).ok()? {
+            let expires = Self::expiry(&path, Binding::Reference(repository), runtime)?;
+            if expires <= Self::now_micros()? {
                 expired += 1;
             } else {
                 pending += 1;
@@ -83,7 +127,7 @@ impl MailboxStatusState {
         Some((pending, expired, acked))
     }
 
-    fn reference_expiry(path: &Path, repository: &str, runtime: &str) -> Option<i64> {
+    fn expiry(path: &Path, binding: Binding<'_>, runtime: &str) -> Option<i64> {
         const BODY_LIMIT: usize = 32 * 1024;
         const FILE_LIMIT: usize = BODY_LIMIT + 4096;
         let file = fs::OpenOptions::new()
@@ -105,7 +149,32 @@ impl MailboxStatusState {
         let fields = packet.as_object()?;
         let id = path.file_stem()?.to_str()?;
         let body = fields.get("body")?.as_str()?;
-        let mut expected = 9;
+        let version = fields.get("schema_version")?.as_u64()?;
+        let mut expected = match binding {
+            Binding::Reference(repository) => {
+                if version != 2 || fields.get("repository_id")?.as_str()? != repository {
+                    return None;
+                }
+                9
+            }
+            Binding::Run {
+                project_digest,
+                run_id,
+            } => {
+                let evidence = fields.get("evidence_fingerprint")?.as_str()?;
+                if version != 1
+                    || fields.get("project_fingerprint")?.as_str()? != project_digest
+                    || fields.get("source_run_id")?.as_str()? != run_id
+                    || evidence.len() != 64
+                    || !evidence
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return None;
+                }
+                11
+            }
+        };
         for (key, limit, colon) in [("moru_session_id", 128, false), ("dedupe_key", 160, true)] {
             if let Some(value) = fields.get(key) {
                 // Only canonical writer output. Whitespace and malformed
@@ -117,13 +186,11 @@ impl MailboxStatusState {
             }
         }
         if fields.len() != expected
-            || fields.get("schema_version")?.as_u64()? != 2
             || fields.get("message_id")?.as_str()? != id
             || id.len() != 32
             || !id
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || fields.get("repository_id")?.as_str()? != repository
             || fields.get("recipient")?.as_str()? != runtime
             || !matches!(
                 fields.get("sender")?.as_str()?,

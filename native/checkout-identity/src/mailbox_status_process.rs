@@ -96,10 +96,12 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
         cwd.join(expanded)
     };
     let state = Fs::resolve(absolute.parent()?)?.join(absolute.file_name()?);
-    let legacy = Status::legacy(&project, runtime)?;
+    let (local_pending, local_expired, local_acked) = Status::legacy(&project, runtime)?;
     let repository = CardRepository::key(&project)?;
     let (pending, expired, reference_acked) = Status::reference(&state, &repository, runtime)?;
-    let acked = legacy + reference_acked;
+    let pending = local_pending + pending;
+    let expired = local_expired + expired;
+    let acked = local_acked + reference_acked;
     Some(if json {
         format!("{{\"acked\": {acked}, \"expired\": {expired}, \"pending\": {pending}, \"rejected\": 0, \"runtime\": \"{runtime}\"}}\n")
     } else {

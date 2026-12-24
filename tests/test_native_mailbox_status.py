@@ -29,6 +29,34 @@ def result_packet(repository):
                 moru_session_id="session.A-1", dedupe_key="result:1")
 
 
+def run_packet(project, run_id, *, message_id="a"*32, pending=False):
+    packet = result_packet("unused")
+    del packet["repository_id"]
+    packet.update(schema_version=1, message_id=message_id, source_run_id=run_id,
+                  project_fingerprint=hashlib.sha256(str(project.resolve()).encode()).hexdigest(),
+                  evidence_fingerprint="f"*64)
+    if pending:
+        packet.update(created_at="2099-01-01T09:00:00.123456+09:00",
+                      expires_at="2099-01-08T00:00:00.123456+00:00")
+    return packet
+
+
+def store_packet(root, packet):
+    path = root / "inbox" / packet["recipient"] / (packet["message_id"] + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(packet))
+    return path
+
+
+def invalid_run_fields():
+    return (
+        dict(project_fingerprint="0"*64), dict(source_run_id="0"*32), dict(evidence_fingerprint="F"*64),
+        dict(schema_version=2), dict(message_id="0"*32), dict(recipient="codex"), dict(sender="unknown"),
+        dict(kind="unsupported"), dict(body="\x1c"), dict(moru_session_id="bad:id"), dict(dedupe_key="/"*5),
+        dict(repository_id="unexpected"), dict(expires_at="2000-01-01T00:00:00+00:00"),
+    )
+
+
 class MailboxStatusOracleTests(unittest.TestCase):
     def test_bound_tool_precedes_inherited_ids_and_explicit_runtime_wins(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -58,6 +86,25 @@ class MailboxStatusOracleTests(unittest.TestCase):
             self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
             output = subprocess.check_output([*command, "--project=--json", "--json"], cwd=base, env=env)
             self.assertEqual(json.loads(output)["runtime"], "codex")
+
+    def test_run_packet_status_validates_bindings_and_remains_read_only(self):
+        from agent_mailbox_store import MailboxStore
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "프로젝트"
+            store = MailboxStore(project)
+            run_a, run_b = "1"*32, "2"*32
+            packet = run_packet(project, run_a)
+            path = store_packet(store.root / "runs" / run_a, packet)
+            store_packet(store.root / "runs" / run_b, run_packet(project, run_b, pending=True))
+            before = snapshot(base, project)
+            self.assertEqual(store.status("claude"), dict(runtime="claude", pending=1, expired=1, acked=0, rejected=0))
+            self.assertEqual(before, snapshot(base, project))
+            for changes in invalid_run_fields():
+                with self.subTest(changes=changes):
+                    path.write_text(json.dumps({**packet, **changes}))
+                    self.assertEqual(store.status("claude"),
+                                     dict(runtime="claude", pending=1, expired=0, acked=0, rejected=1))
 
     def test_reference_result_metadata_validation(self):
         from agent_mailbox_reference import _read_reference_packet
@@ -312,6 +359,47 @@ class NativeMailboxStatusTests(unittest.TestCase):
             self.assertEqual(1, self.parity()["expired"])
         path.write_text(json.dumps(dict(packet, moru_session_id="bad:id")))
         self.assertEqual(1, json.loads(self.fallback().stdout)["rejected"])
+
+    def test_valid_run_packets_contribute_to_combined_status_without_delivery(self):
+        run_a, run_b = "1"*32, "2"*32
+        root = self.local / "runs" / run_a
+        packet = run_packet(self.project, run_a)
+        store_packet(root, packet)
+        later = run_packet(self.project, run_b, pending=True)
+        del later["dedupe_key"], later["moru_session_id"]
+        store_packet(self.local / "runs" / run_b, later)
+        store_packet(root, {**packet, "recipient": "codex"})
+        store_packet(self.store.root, result_packet(self.store.repository_id))
+        self.receipts(root, 2)
+        self.receipts(self.store.root, 1)
+        self.assertEqual(self.parity(), dict(runtime="claude", pending=1, expired=2, acked=3, rejected=0))
+        self.assertEqual(self.parity(self.args("codex"))["expired"], 1)
+        self.parity(self.args(json_output=False))
+
+    def test_uncertain_run_packet_defers_whole_status_to_python(self):
+        run = "1"*32
+        packet = run_packet(self.project, run)
+        root = self.local / "runs" / run
+        path = store_packet(root, packet)
+        store_packet(root, run_packet(self.project, run, message_id="b"*32, pending=True))
+        for changes in invalid_run_fields():
+            with self.subTest(changes=changes):
+                path.write_text(json.dumps({**packet, **changes}))
+                self.assertEqual(json.loads(self.fallback().stdout),
+                                 dict(runtime="claude", pending=1, expired=0, acked=0, rejected=1))
+        path.unlink()
+        path.symlink_to("b"*32 + ".json")
+        self.assertEqual(self.fallback().returncode, 1)
+
+    def test_run_inbox_limit_is_aggregate_and_independent_of_acks(self):
+        for run in ("1"*32, "2"*32):
+            root = self.local / "runs" / run
+            self.receipts(root, 64)
+            for index in range(64):
+                store_packet(root, run_packet(self.project, run, message_id=f"{index:032x}"))
+        self.assertEqual(self.parity(), dict(runtime="claude", pending=0, expired=128, acked=128, rejected=0))
+        store_packet(root, run_packet(self.project, run))
+        self.assertEqual(self.fallback().returncode, 1)
 
     def test_legacy_inbox_any_json_replays_canonical_rejection(self):
         inbox = self.local / "runs" / ("a" * 32) / "inbox/claude"
