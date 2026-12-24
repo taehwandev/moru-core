@@ -52,6 +52,29 @@ class ExperienceEvaluationTests(unittest.TestCase):
                                _recall=lambda project, scope, **context: context["records"],
                                recall_lines=lines)
 
+    def _kana_fixture(self):
+        fixture = copy.deepcopy(self.fixture)
+        fixture["records"][0]["body"] = "「ガイド」を読み、てすと。"
+        fixture["cases"][0]["request"] = "ガイド てすと"
+        return self.load(fixture)
+
+    def test_reference_kana_and_dash_paths_and_leading_help(self):
+        self._kana_fixture()
+        for word in ("-", "-2", "-.5", "-1.5"):
+            with self.subTest(word=word), patch.object(
+                    evaluator, "_default_report", return_value="{}") as report, redirect_stdout(io.StringIO()):
+                self.assertEqual(0, evaluator.main(["--fixture", word]))
+                report.assert_called_once_with(Path(word))
+        with patch.object(evaluator, "_default_report") as report, redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as result:
+            evaluator.main(["--help", "--unsupported", "--fixture"])
+        self.assertEqual(0, result.exception.code)
+        report.assert_not_called()
+        output = io.StringIO()
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), redirect_stdout(output):
+            self.assertEqual(0, evaluator.main(["--fixture", str(self.path)]))
+        self.assertEqual(["0000000000000001"], json.loads(output.getvalue())["cases"][0]["rendered_ids"])
+
     def test_metrics_count_rendered_context_instead_of_all_ranked_candidates(self):
         rendered = ["0000000000000001", "0000000000000003"]
         report = evaluator.evaluate(self.engine(rendered), self.load(), ROOT)
@@ -346,6 +369,16 @@ class ExperienceEvaluationTests(unittest.TestCase):
                 self.assertEqual(expected, native)
                 inputs = json.loads(native[1])["inputs"]
                 self.assertEqual(str(evaluator.DEFAULT_FIXTURE.resolve()), inputs["fixture"]["path"])
+        self._kana_fixture()
+        for arg in ("-", "-2", "-.5", "-1.5"):
+            (project / arg).symlink_to(self.path)
+            args = ["--fixture", arg]
+            expected = invoke(args, selected_path=with_python, zone="UTC0", backend="python")
+            self.assertEqual(0, expected[0], expected[2])
+            self.assertEqual(expected, invoke(args, selected_path=empty, zone="UTC0"))
+        help_args = ["--help", "--unsupported", "--fixture"]
+        self.assertEqual(invoke(help_args, selected_path=with_python, zone="UTC0", backend="python"),
+                         invoke(help_args, selected_path=empty, zone="UTC0"))
         dotted = copy.deepcopy(self.fixture)
         dotted["records"][0]["body"] = "Inspect src/codec..v2.py"
         dotted["cases"][0]["request"] = "Review src/codec..v2.py"

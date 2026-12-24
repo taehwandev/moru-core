@@ -13,6 +13,7 @@ use crate::{
     pretool_guard::CallbackGuard,
     python_encoding::PythonEncoding,
     python_input_file::{FileRead, PythonInputFile},
+    python_text::PythonText,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -59,7 +60,9 @@ impl ExperienceCli {
             return None;
         }
         let root = CallbackGuard::root(launcher, ENTRY)?;
-        if let [arg] = args {
+        // A leading help action exits argparse before any fixture or engine
+        // is opened, including when a later flag is unknown.
+        if let Some(arg) = args.first() {
             if matches!(arg.to_str()?, "-h" | "--h" | "--he" | "--hel" | "--help") {
                 return plain_help().map(Ok);
             }
@@ -228,7 +231,9 @@ fn fixture_path(root: &Path, args: &[OsString]) -> Option<Result<PathBuf, String
                 let Some(value) = words.next() else {
                     return Some(Err(format!("argument {name}: expected one argument")));
                 };
-                value.to_str().filter(|word| !word.starts_with('-'))?
+                value
+                    .to_str()
+                    .filter(|word| PythonText::ordinary_option_value(word))?
             }
         };
         if path.starts_with("//") {
@@ -289,7 +294,7 @@ fn plain_help() -> Option<String> {
 
 fn portable_text(value: &Value) -> bool {
     // The launcher cannot query the runtime interpreter's Unicode database.
-    // These established Latin, CJK and Hangul code points have stable term,
+    // These established Latin, CJK, kana and Hangul code points have stable term,
     // case and whitespace classifications across the supported interpreters.
     fn text(value: &str) -> bool {
         !unstable_dotted_component(value)
@@ -298,6 +303,11 @@ fn portable_text(value: &Value) -> bool {
                     || matches!(
                         ch,
                         '\u{00a0}'..='\u{00ff}'
+                            | '\u{3001}'..='\u{3002}'
+                            | '\u{300c}'..='\u{300f}'
+                            | '\u{3041}'..='\u{3096}'
+                            | '\u{3099}'..='\u{309f}'
+                            | '\u{30a0}'..='\u{30ff}'
                             | '\u{4e00}'..='\u{9fa5}'
                             | '\u{ac00}'..='\u{d7a3}'
                     )
@@ -327,6 +337,26 @@ fn provenance(path: &Path) -> Option<Value> {
         return None;
     };
     snapshot(path, &bytes)
+}
+
+#[test]
+fn kana_and_unambiguous_dash_paths_keep_the_native_profile() {
+    assert!(portable_text(
+        &json!({"body":"「ガイド」を読み、てすと。か\u{3099}"})
+    ));
+    assert!(!portable_text(&json!({"body":"\u{3097}"})));
+    assert!(!portable_text(&json!({"request":"src/..かな"})));
+    for word in ["-", "-2", "-.5", "-1.5"] {
+        let args = ["--fixture".into(), OsString::from(word)];
+        assert_eq!(
+            fixture_path(Path::new("."), &args).unwrap().unwrap(),
+            Path::new(word)
+        );
+    }
+    for option in ["--help", "--engine-root", "-1e4", "--"] {
+        let args = ["--fixture".into(), OsString::from(option)];
+        assert!(fixture_path(Path::new("."), &args).is_none());
+    }
 }
 
 fn snapshot(path: &Path, bytes: &[u8]) -> Option<Value> {

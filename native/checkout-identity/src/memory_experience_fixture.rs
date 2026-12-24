@@ -6,7 +6,7 @@ use crate::{
     memory_record::MemoryRecord,
     memory_terms::MemoryTerms,
     python_input_file::{FileRead, PythonInputFile},
-    python_json::{InputDiagnostic, Number as PythonNumber, PythonJson, Value as PythonValue},
+    python_json::{InputDiagnostic, PythonJson},
     python_text::{PythonText, PythonUtf8},
     text::Text,
 };
@@ -78,7 +78,7 @@ impl ExperienceFixture {
         let text = Text::universal_newlines(decoded);
         let digit_limit = Some(digit_limit);
         match PythonJson::parse_with_diagnostic(&text, digit_limit, Some(false)) {
-            Ok(Some(decoded)) => wire_value(&decoded).map(|fixture| Ok((fixture, bytes))),
+            Ok(Some(decoded)) => PythonJson::into_wire(decoded).map(|fixture| Ok((fixture, bytes))),
             Err(InputDiagnostic::Syntax(error)) if diagnostics => {
                 // The launcher cannot assume the consumer's JSON diagnostic profile.
                 match PythonJson::parse_with_diagnostic(&text, digit_limit, Some(true)) {
@@ -131,35 +131,6 @@ impl ExperienceFixture {
         }
         Ok(())
     }
-}
-
-fn wire_value(value: &PythonValue) -> Option<Value> {
-    // The existing JSON transport can round-trip finite floats and integers
-    // that fit its numeric envelope. Larger and nonfinite values stay in Python.
-    Some(match value {
-        PythonValue::Null => Value::Null,
-        PythonValue::Bool(value) => Value::Bool(*value),
-        PythonValue::String(value) => Value::String(value.clone()),
-        PythonValue::Number(PythonNumber::Integer(digits)) => Value::Number(
-            digits
-                .parse::<i64>()
-                .map(serde_json::Number::from)
-                .or_else(|_| digits.parse::<u64>().map(serde_json::Number::from))
-                .ok()?,
-        ),
-        PythonValue::Number(PythonNumber::Float(value)) => {
-            Value::Number(serde_json::Number::from_f64(*value)?)
-        }
-        PythonValue::Array(items) => {
-            Value::Array(items.iter().map(wire_value).collect::<Option<_>>()?)
-        }
-        PythonValue::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(key, value)| Some((key.clone(), wire_value(value)?)))
-                .collect::<Option<_>>()?,
-        ),
-    })
 }
 
 fn validate_record<'a>(
