@@ -168,25 +168,39 @@ def ready_line(project: Path, name: str, since: float) -> Optional[str]:
     return None
 
 
-def _live_line(name: str, items: list[dict]) -> str:
-    ready = next((item for item in reversed(items) if _kind(item) == "ready"), None)
+def _live_line(name: str, last: dict, ready: Optional[dict], preparation: Optional[dict]) -> str:
+    if preparation is not None:
+        return describe(name, preparation, [])
     app = ready["event"].get("package", "?") if ready else "?"
-    return f"{name}: Live on for {app}, last {_kind(items[-1])} {items[-1].get('time', '?')}"
+    return f"{name}: Live on for {app}, last {_kind(last)} {last.get('time', '?')}"
 
 
-def armed_status(project: Path, devices: list[dict]) -> int:
+def _log_absent_or_empty(project: Path) -> bool:
+    try:
+        metadata = events_log(project).stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_size == 0
+
+
+def armed_status(project: Path, devices: list[dict], *, after_empty_check: bool = False) -> int:
     """``status`` when Moru armed Live: this worktree's devices as before, the others by owner."""
-    live = live_devices(read_events(project))
+    live = None
     codes = []
     for device in devices:
         name = f"{device.get('platform')} {device.get('device')}"
-        if live_device_arm.owned_by(device, project) and name in live:
-            preparation = _preparation_result(live[name])
-            print(describe(name, preparation, live[name]) if preparation else _live_line(name, live[name]))
-            codes.append(PROBLEM_EXIT if preparation else 0)
+        mine = live_device_arm.owned_by(device, project)
+        if mine and live is None:
+            # The app may have appended events during the armed-device lookup.
+            live = {} if after_empty_check and _log_absent_or_empty(project) else _status_rows(project)
+        if mine and live is not None and name in live:
+            last, ready, preparation = live[name]
+            print(_live_line(name, last, ready, preparation))
+            codes.append(PROBLEM_EXIT if preparation is not None else 0)
         else:
             print(live_device_arm.describe(device, project))
-            mine = live_device_arm.owned_by(device, project)
             codes.append(ARMED_EXIT)
     return next((code for code in (PROBLEM_EXIT, ARMED_EXIT) if code in codes), 0)
 
@@ -209,31 +223,41 @@ def _select_rows(operation: str, groups: list, width: int, **query) -> Optional[
 
 
 def _status_snapshot(project: Path) -> Optional[dict[str, tuple[dict, Optional[dict], Optional[dict]]]]:
-    if not NativeProbe.available():
-        return None
     try:
+        if not NativeProbe.available():
+            return None
         metadata = events_log(project).stat()
         if not stat.S_ISREG(metadata.st_mode) or not metadata.st_size:
             return None
+        reply = NativeProbe.request("--completion-probe", "live-device-status-snapshot", {"project": str(project)})
     except OSError:
         return None
-    reply = NativeProbe.request("--completion-probe", "live-device-status-snapshot", {"project": str(project)})
-    devices = reply.get("devices") if reply is not None else None
-    if type(devices) is not list:
+    if type(reply) is not dict or set(reply) != {"devices"} or type(reply["devices"]) is not list:
         return None
     decoded = {}
-    for rows in devices:
-        if type(rows) is not list or len(rows) != 3 or type(rows[0]) is not str:
+    for rows in reply["devices"]:
+        if (type(rows) is not list or len(rows) != 3 or type(rows[0]) is not str
+                or any(line is not None and type(line) is not str for line in rows)):
             return None
         try:
             last, ready, preparation = [json.loads(line) if line is not None else None for line in rows]
         except (ValueError, TypeError, RecursionError):
             return None
         if any(type(entry) is not dict or type(entry.get("event")) is not dict
-               for entry in (last, ready, preparation) if entry is not None) or last is None:
+               or type(entry.get("device", "?")) is not str or type(entry.get("platform", "?")) is not str
+               or type(entry["event"].get("event", "")) is not str
+               for line, entry in zip(rows, (last, ready, preparation)) if line is not None):
             return None
         name = f"{last.get('platform', '?')} {last.get('device', '?')}"
         if name in decoded or _kind(last) == "stopped":
+            return None
+        if any(entry.get(key, "?") != last.get(key, "?")
+               for entry in (ready, preparation) if entry is not None for key in ("platform", "device")):
+            return None
+        if ((ready is not None and _kind(ready) != "ready")
+                or (preparation is not None and _preparation_result([preparation]) is None)
+                or (_kind(last) == "ready" and (rows[0] != rows[1] or preparation is not None))
+                or (_preparation_result([last]) is not None and rows[0] != rows[2])):
             return None
         decoded[name] = last, ready, preparation
     return decoded
@@ -300,11 +324,8 @@ def status(project: Path, args: argparse.Namespace) -> int:
     elif not live:
         print("Live is off")
     else:
-        for name, (last, ready, preparation) in live.items():
-            if preparation is not None:
-                print(describe(name, preparation, []))
-            else:
-                print(_live_line(name, [ready, last] if ready is not None else [last]))
+        for name, row in live.items():
+            print(_live_line(name, *row))
     problem = any(preparation is not None for _, _, preparation in live.values())
     return PROBLEM_EXIT if problem else 0 if live else MISSING_EXIT
 
@@ -314,7 +335,7 @@ def check(project: Path, args: argparse.Namespace) -> int:
     armed = live_device_arm.armed_devices(project)
     if not live and armed and not args.json:
         # Live runs, but not from this worktree: the save cannot have reached the app.
-        return armed_status(project, armed)
+        return armed_status(project, armed, after_empty_check=True)
     if not live:
         print(json.dumps({"status": "off", "devices": {}}) if args.json else "Live is off")
         return MISSING_EXIT

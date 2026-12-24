@@ -131,6 +131,87 @@ class LiveDeviceTests(unittest.TestCase):
                     self.assertEqual(self.run_cli("status", *options), expected)
                 self.assertEqual(expected[0], live_device.PROBLEM_EXIT)
 
+    def test_armed_status_projects_once_in_armed_order_and_respects_owners(self) -> None:
+        self.start_both()
+        self.log("android", "emulator-5554", "t3", {"event": "applied"})
+        self.log("ios", "SIM-1", "t4", {"event": "failed", "reason": "prepare", "detail": "build\nignored"})
+        self.log("ios", "SIM-2", "t5", {"event": "preparing"})
+        android, ios, applied, failed, foreign = live_device.events_log(self.project).read_text().splitlines()
+        reply = {"devices": [[applied, android, None], [failed, ios, failed], [foreign, None, foreign]]}
+        other = str(self.project / "other")
+        armed = [
+            {"platform": "ios", "device": "SIM-2", "owner": other},
+            {"platform": "ios", "device": "SIM-1", "owner": str(self.project)},
+            {"platform": "android", "device": "emulator-5554", "owner": str(self.project)},
+        ]
+        with patch.object(live_device.live_device_arm, "armed_devices", return_value=armed):
+            with patch.object(live_device.NativeProbe, "available", return_value=False):
+                expected = self.run_cli("status")
+            self.assertEqual(expected[0], live_device.PROBLEM_EXIT)
+            self.assertEqual(expected[1].splitlines(), [
+                f"ios SIM-2: Live runs from {other}; run live_device.py start to bring it to this worktree (no reinstall)",
+                "ios SIM-1: failed t4 (no files); reason: prepare; detail: build",
+                "android emulator-5554: Live on for dev.moru.market, last applied t3",
+            ])
+            with (patch.object(live_device.NativeProbe, "available", return_value=True),
+                  patch.object(live_device.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(live_device, "read_events", side_effect=AssertionError("unexpected Python read"))):
+                self.assertEqual(self.run_cli("status"), expected)
+                probe.assert_called_once_with("--completion-probe", "live-device-status-snapshot",
+                                              {"project": str(self.project)})
+                armed[:] = armed[:1]
+                self.assertEqual(self.run_cli("status"), (live_device.ARMED_EXIT, expected[1].splitlines()[0]))
+                self.assertEqual(probe.call_count, 1)
+                code, output = self.run_cli("status", "--json")
+                self.assertEqual(code, live_device.PROBLEM_EXIT)
+                self.assertEqual(list(json.loads(output)), ["android emulator-5554", "ios SIM-1", "ios SIM-2"])
+
+    def test_armed_status_bad_or_foreign_snapshot_falls_back_to_log(self) -> None:
+        self.start_both()
+        self.log("android", "emulator-5554", "t3", {"event": "preparing"})
+        android, ios, preparing = live_device.events_log(self.project).read_text().splitlines()
+        armed = [{"platform": "android", "device": "emulator-5554", "owner": str(self.project)}]
+        with (patch.object(live_device.live_device_arm, "armed_devices", return_value=armed),
+              patch.object(live_device.NativeProbe, "available", return_value=True)):
+            for reply in (None, [], {"project": "/other", "devices": []},
+                          {"devices": [[preparing, ios, preparing]]},
+                          {"devices": [[android, android, preparing]]},
+                          {"devices": [[preparing, android, None]]},
+                          {"devices": [[android, android, "null"]]},
+                          {"devices": [[preparing, android, "{"]]}):
+                with (self.subTest(reply=reply), patch.object(live_device.NativeProbe, "request", return_value=reply),
+                      patch.object(live_device, "read_events", wraps=live_device.read_events) as read):
+                    self.assertEqual(self.run_cli("status"), (
+                        live_device.PROBLEM_EXIT, "android emulator-5554: preparing t3 (no files)"))
+                    read.assert_called_once_with(self.project)
+            with patch.object(live_device.NativeProbe, "request", side_effect=OSError("probe unavailable")):
+                self.assertEqual(self.run_cli("status")[0], live_device.PROBLEM_EXIT)
+
+    def test_armed_check_reuses_empty_log_but_observes_new_events(self) -> None:
+        armed = [{"platform": "ios", "device": "SIM-1", "owner": str(self.project), "state": "armed"}]
+        path = live_device.events_log(self.project)
+        with (patch.object(live_device.live_device_arm, "armed_devices", return_value=armed),
+              patch.object(live_device.NativeProbe, "available", return_value=True),
+              patch.object(live_device.NativeProbe, "request") as probe):
+            for empty in (False, True):
+                if empty:
+                    path.parent.mkdir(parents=True)
+                    path.touch()
+                with patch.object(live_device, "read_events", wraps=live_device.read_events) as read:
+                    self.assertEqual(self.run_cli("check"), (
+                        live_device.ARMED_EXIT, "ios SIM-1: Live runs from this worktree (armed)"))
+                    read.assert_called_once_with(self.project)
+            probe.assert_not_called()
+
+        def append_before_answer(project):
+            self.log("ios", "SIM-1", "t1", {"event": "failed", "reason": "prepare"})
+            return armed
+
+        with (patch.object(live_device.live_device_arm, "armed_devices", side_effect=append_before_answer),
+              patch.object(live_device.NativeProbe, "available", return_value=False)):
+            self.assertEqual(self.run_cli("check"), (
+                live_device.PROBLEM_EXIT, "ios SIM-1: failed t1 (no files); reason: prepare"))
+
     def test_status_never_launches_a_probe_for_missing_or_empty_event_log(self) -> None:
         with (patch.object(live_device.NativeProbe, "available", return_value=True),
               patch.object(live_device.NativeProbe, "request") as probe):
