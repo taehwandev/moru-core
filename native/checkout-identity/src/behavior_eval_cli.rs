@@ -271,7 +271,7 @@ impl BehaviorEvalCli {
             Ok(value) => Ok(value),
             Err(diagnostic) => match diagnostic {
                 InputDiagnostic::Syntax(detail) => {
-                    let stable = args.modern_trailing_comma.is_some()
+                    let stable = !Self::needs_comma_profiles(raw, args.modern_trailing_comma)
                         || [false, true].into_iter().all(|modern| {
                             matches!(
                                 PythonJson::parse_with_diagnostic(raw, args.digit_limit, Some(modern)),
@@ -305,6 +305,16 @@ impl BehaviorEvalCli {
         }
     }
 
+    fn needs_comma_profiles(raw: &str, supplied: Option<bool>) -> bool {
+        // Only a comma followed by JSON whitespace and a closing delimiter
+        // can change the diagnostic. Keep candidates inside strings too.
+        supplied.is_none()
+            && raw.split(',').skip(1).any(|tail| {
+                tail.trim_start_matches([' ', '\t', '\r', '\n'])
+                    .starts_with([']', '}'])
+            })
+    }
+
     fn encode(value: &Value) -> String {
         let json = serde_json::to_string_pretty(value).expect("validated diagnostic report");
         let mut output = String::new();
@@ -319,5 +329,35 @@ impl BehaviorEvalCli {
         }
         output.push('\n');
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BehaviorEvalCli;
+
+    #[test]
+    fn only_possible_trailing_commas_need_an_unspecified_profile_compared() {
+        for raw in [
+            r#"{"cases":[}"#,
+            "{\"한\":1, \r\n\t\"다음\": }",
+            "[1,\u{000c}]",
+            "[1,\u{00a0}]",
+            "[1,",
+        ] {
+            assert!(!BehaviorEvalCli::needs_comma_profiles(raw, None), "{raw:?}");
+        }
+        for raw in [
+            "[1,]",
+            "{\"🧪\":[{\"한\":1, \t\r\n}]}",
+            "{\"a\":[1,2,\r\n ]}",
+            r#"{"text":", ]","broken":}"#,
+            r#"{"text":",}","broken":}"#,
+        ] {
+            assert!(BehaviorEvalCli::needs_comma_profiles(raw, None), "{raw:?}");
+            for supplied in [Some(true), Some(false)] {
+                assert!(!BehaviorEvalCli::needs_comma_profiles(raw, supplied));
+            }
+        }
     }
 }

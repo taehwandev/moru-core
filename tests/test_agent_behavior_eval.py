@@ -27,6 +27,12 @@ eval_mod = importlib.util.module_from_spec(_SPEC)
 sys.modules["agent_behavior_eval"] = eval_mod
 _SPEC.loader.exec_module(eval_mod)
 
+STABLE_SYNTAX_ERRORS = (
+    '{"cases":[}', '{"🧪":1,\r\n\t"한":}', '{"text":", ]","broken":}',
+    '{"text":",}","broken":}', '[1,\u000c]', '[1,\u00a0]', '{"값":[1,2,',
+)
+TRAILING_COMMA_ERRORS = ('[1,]', '{"🧪":[{"한":1, \t\r\n}]}', '{"a":[1,2,\r\n ]}')
+
 
 def _ev(*kinds: str, final: str | None = "ok") -> list[dict[str, str]]:
     items = [{"kind": k} for k in kinds]
@@ -227,6 +233,53 @@ class AgentBehaviorEvalTests(unittest.TestCase):
             code_bad = eval_mod.main(["--cases", str(FIXTURE_PATH), "--traces", str(Path(io_tmp) / "nope.json"), "--artifact-root", str(self.root)], stdout=out_bad, stderr=err_bad)
             self.assertEqual(code_bad, 2)
             self.assertIn("error:", err_bad.getvalue())
+
+    def test_json_diagnostics_preserve_utf8_and_crlf_positions_without_private_flags(self):
+        traces = self.root / "bad.json"
+        args = ["--cases", str(FIXTURE_PATH), "--traces", str(traces), "--artifact-root", str(self.root)]
+        for raw in (*STABLE_SYNTAX_ERRORS, *TRAILING_COMMA_ERRORS):
+            with self.subTest(raw=raw):
+                traces.write_bytes(raw.encode("utf-8"))
+                with self.assertRaises(json.JSONDecodeError) as diagnostic:
+                    json.loads(raw)
+                out, err = io.StringIO(), io.StringIO()
+                self.assertEqual(2, eval_mod.main(args, stdout=out, stderr=err))
+                self.assertEqual("", out.getvalue())
+                self.assertEqual(f"error: invalid JSON input {traces}: {diagnostic.exception}\n", err.getvalue())
+        for hint in ("modern", "legacy", "unknown"):
+            with self.subTest(hint=hint):
+                err = io.StringIO()
+                self.assertEqual(2, eval_mod.main([*args, f"--json-trailing-comma={hint}"], stderr=err))
+                self.assertIn("--json-trailing-comma", err.getvalue())
+                self.assertNotIn("invalid JSON input", err.getvalue())
+
+    @unittest.skipUnless(os.environ.get("MORU_TEST_BEHAVIOR_EVAL_NATIVE") == "1",
+                         "requires native debug fixture")
+    def test_native_stable_json_diagnostics_defer_only_profile_sensitive_errors(self):
+        from native_launcher_support import NATIVE
+
+        traces = self.root / "bad.json"
+        args = ["--cases", str(FIXTURE_PATH), "--traces", str(traces), "--artifact-root", str(self.root)]
+
+        def run(*hints):
+            child = subprocess.run(
+                [str(NATIVE), "offline-eval", "--behavior-eval", "--stable-errors-only",
+                 "--int-max-str-digits=640", *hints, *args],
+                capture_output=True, timeout=8, env={**os.environ, "PATH": ""},
+            )
+            return child.returncode, child.stdout, child.stderr
+
+        for raw in (*STABLE_SYNTAX_ERRORS, *TRAILING_COMMA_ERRORS):
+            with self.subTest(raw=raw):
+                traces.write_bytes(raw.encode("utf-8"))
+                err = io.StringIO()
+                self.assertEqual(2, eval_mod.main(args, stderr=err))
+                expected = (2, b"", err.getvalue().encode())
+                self.assertEqual((78, b"", b"") if raw in TRAILING_COMMA_ERRORS else expected, run())
+                if (profile := eval_mod._native_json_trailing_comma()) is not None:
+                    self.assertEqual(expected, run(f"--json-trailing-comma={profile}"))
+        traces.write_bytes(b'{"runs":[}')
+        self.assertEqual((78, b"", b""), run("--json-trailing-comma=unknown"))
 
     def test_help_obeys_option_precedence_without_reading_grading_inputs(self) -> None:
         expected = None
