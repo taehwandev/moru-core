@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -118,22 +120,28 @@ class ReviewInputsBatch2NativeTests(unittest.TestCase):
             output = root / "review.json"
             binding = {
                 "project": str(root.resolve()),
-                "request_digest": "a" * 64,
+                "request_digest": hashlib.sha256(b"prompt").hexdigest(),
                 "runtime_path": str(exe.resolve()),
                 "runtime_digest": "b" * 64,
             }
             init_state = {**binding, "phase": "initializing", "status": "running", "events": [{"event_type": "review.record_initialized"}]}
-            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            with patch.object(journal_mod.time, "time", return_value=12.25), patch.object(
+                NativeProbe, "available", return_value=True
+            ), patch.object(
                 NativeProbe, "request",
                 side_effect=[
                     {"ok": True, "binding": binding, "exists": False, "state": {}},
-                    {"ok": True, "state": init_state},
+                    {"ok": True, "state": {**init_state, "updated_at": 12.25}},
                 ],
             ) as probe, patch.object(journal_mod, "_compute_binding_python", side_effect=AssertionError):
                 with journal_mod.ReviewJournal(output, root, "prompt", exe) as j:
                     self.assertEqual(binding, j.binding)
-                    self.assertEqual(init_state, j.state)
+                    self.assertEqual({**init_state, "updated_at": 12.25}, j.state)
             self.assertEqual(["review-journal-binding", "review-journal-update"], [c.args[1] for c in probe.call_args_list])
+            bound, write = [call.args[2] for call in probe.call_args_list]
+            self.assertNotIn("prompt", bound)
+            self.assertEqual(binding["request_digest"], bound["request_digest"])
+            self.assertEqual(0o600, write["private_mode"])
 
             # Binding rejection raises exact ValueError.
             with patch.object(NativeProbe, "available", return_value=True), patch.object(
@@ -142,6 +150,57 @@ class ReviewInputsBatch2NativeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "review_runtime_changed"):
                     with journal_mod.ReviewJournal(output, root, "prompt", exe):
                         pass
+
+    def test_journal_decline_preserves_private_modes_and_existing_large_state(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(NativeProbe, "available", return_value=True):
+            root = Path(tmp)
+            output = root / "review.json"
+            prompt = "비공개" * 65536
+            def decline(protocol, operation, data):
+                if operation == "review-journal-binding":
+                    self.assertEqual(hashlib.sha256(prompt.encode()).hexdigest(), data["request_digest"])
+                    self.assertNotIn("prompt", data)
+                else:
+                    self.assertEqual(0o600, data["private_mode"])
+                return None
+            with patch.object(NativeProbe, "request", side_effect=decline):
+                with journal_mod.ReviewJournal(output, root, prompt, sys.executable) as journal:
+                    journal.update({"response": "a" * 524289, "session_id": "ours"})
+                self.assertEqual(0o600, output.stat().st_mode & 0o777)
+                self.assertEqual(0o600, (root / "review.json.lock").stat().st_mode & 0o777)
+                with journal_mod.ReviewJournal(output, root, prompt, sys.executable) as journal:
+                    self.assertEqual("ours", journal.state["session_id"])
+
+    def test_journal_rejects_false_absence_and_never_replays_uncertain_writes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(NativeProbe, "available", return_value=True):
+            root = Path(tmp)
+            output = root / "review.json"
+            with patch.object(NativeProbe, "request", return_value=None):
+                with journal_mod.ReviewJournal(output, root, "x", sys.executable) as journal:
+                    journal.update({"session_id": "original"})
+            before = output.read_bytes()
+            absent = {"ok": True, "binding": journal.binding, "exists": False, "state": {}}
+            with patch.object(NativeProbe, "request", return_value=absent) as probe:
+                with journal_mod.ReviewJournal(output, root, "x", sys.executable) as restored:
+                    self.assertEqual("original", restored.state["session_id"])
+                    probe.assert_called_once()
+                    probe.return_value = {"ok": True, "state": {"status": "stale"}}
+                    with self.assertRaises(OSError):
+                        restored.update({"status": "finished"})
+            self.assertEqual(before, output.read_bytes())
+
+    def test_journal_special_files_are_not_new_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(NativeProbe, "request") as probe:
+            root = Path(tmp)
+            fifo = root / "pipe"
+            os.mkfifo(fifo)
+            link = root / "link"
+            link.symlink_to(root / "absent")
+            for output in (fifo, link):
+                with self.assertRaisesRegex(ValueError, "invalid_review_record"):
+                    with journal_mod.ReviewJournal(output, root, "x", sys.executable):
+                        self.fail("admitted special file")
+            probe.assert_not_called()
 
     def test_acp_plan_probe_only_receives_mode_ids_and_keeps_source_session(self) -> None:
         result = {"sessionId": "source", "modes": {"availableModes": [

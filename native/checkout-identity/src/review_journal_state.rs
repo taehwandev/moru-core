@@ -1,5 +1,5 @@
 //! owner: durable review journal runtime/request binding, validation, and atomic sibling writes.
-//! allowed imports: serde_json, sha2, std::fs, std::io::{Read, Write}, std::path::{Path, PathBuf}.
+//! allowed imports: serde_json, sha2, libc file flags, std filesystem, IO and Unix metadata.
 //! forbidden imports: subprocesses, network, provider SDKs, and workflow gate writes.
 //! callers/tests: scripts/agent_review_journal.py and tests/test_agent_review_journal.py.
 //! verification: streaming runtime SHA-256, binding mismatch checks, event cap, and atomic replace.
@@ -8,7 +8,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_EVENTS: usize = 2048;
@@ -25,7 +26,19 @@ impl ReviewJournalState {
         }
         let output = map.get("output")?.as_str()?;
         let project = map.get("project")?.as_str()?;
-        let prompt = map.get("prompt")?.as_str()?;
+        // Older callers still supply a prompt. New callers send only its UTF-8 digest.
+        let request_digest = match (map.get("request_digest"), map.get("prompt")) {
+            (Some(Value::String(hex)), None)
+                if hex.len() == 64
+                    && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                hex.clone()
+            }
+            (None, Some(Value::String(prompt))) if prompt.len() <= MAX_PROMPT_BYTES => {
+                format!("{:x}", Sha256::digest(prompt.as_bytes()))
+            }
+            _ => return None,
+        };
         let executable = map.get("executable")?.as_str()?;
         if output.is_empty()
             || project.is_empty()
@@ -33,7 +46,6 @@ impl ReviewJournalState {
             || output.contains('\0')
             || project.contains('\0')
             || executable.contains('\0')
-            || prompt.len() > MAX_PROMPT_BYTES
         {
             return None;
         }
@@ -42,8 +54,7 @@ impl ReviewJournalState {
             Err(_) => return None,
         };
         let runtime_digest = hash_file_streaming(&runtime)?;
-        let project_resolved = fs::canonicalize(project).unwrap_or_else(|_| PathBuf::from(project));
-        let request_digest = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let project_resolved = fs::canonicalize(project).ok()?;
         let binding = json!({
             "project": project_resolved.to_string_lossy(),
             "request_digest": request_digest,
@@ -51,10 +62,24 @@ impl ReviewJournalState {
             "runtime_digest": runtime_digest,
         });
         let output_path = Path::new(output);
-        if !output_path.exists() {
-            return Some(json!({"ok": true, "binding": binding, "exists": false, "state": {}}));
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(output_path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Some(json!({"ok": true, "binding": binding, "exists": false, "state": {}}));
+            }
+            Err(_) => return None,
+        };
+        if !file.metadata().ok()?.is_file() {
+            return None;
         }
-        let raw = fs::read(output_path).ok()?;
+        let mut raw = Vec::new();
+        file.take(MAX_JOURNAL_BYTES as u64 + 1)
+            .read_to_end(&mut raw)
+            .ok()?;
         if raw.len() > MAX_JOURNAL_BYTES {
             return None;
         }
@@ -81,7 +106,7 @@ impl ReviewJournalState {
 
     pub(super) fn update(payload: &Value) -> Option<Result<Value, ()>> {
         let map = payload.as_object()?;
-        if map.len() != 5 {
+        if map.len() != 5 && !(map.len() == 6 && map.get("private_mode")?.as_u64()? == 0o600) {
             return None;
         }
         let path_str = map.get("path")?.as_str()?;
@@ -103,13 +128,20 @@ impl ReviewJournalState {
                     .entry("events".to_string())
                     .or_insert_with(|| Value::Array(Vec::new()));
                 let Some(events) = events_val.as_array_mut() else {
-                    return Some(Ok(json!({"ok": false, "error": "review_trace_full_or_invalid"})));
+                    return Some(Ok(
+                        json!({"ok": false, "error": "review_trace_full_or_invalid"}),
+                    ));
                 };
                 if events.len() >= MAX_EVENTS {
-                    return Some(Ok(json!({"ok": false, "error": "review_trace_full_or_invalid"})));
+                    return Some(Ok(
+                        json!({"ok": false, "error": "review_trace_full_or_invalid"}),
+                    ));
                 }
                 let mut event = Map::new();
-                event.insert("event_type".to_string(), Value::String(event_type.to_string()));
+                event.insert(
+                    "event_type".to_string(),
+                    Value::String(event_type.to_string()),
+                );
                 if event_type == "review.finished" {
                     let status = patch.get("status")?.clone();
                     event.insert("status".to_string(), status);
@@ -168,7 +200,12 @@ fn write_atomic_sibling(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .unwrap_or(0);
     for attempt in 0u32..32 {
         let tmp_path = parent.join(format!("{name}.{pid}.{nanos}.{attempt}.tmp"));
-        match OpenOptions::new().write(true).create_new(true).open(&tmp_path) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+        {
             Ok(mut file) => {
                 let res = file
                     .write_all(bytes)
@@ -183,12 +220,54 @@ fn write_atomic_sibling(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
             Err(err) => return Err(err),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temp file collision"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "temp file collision",
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_writes_and_digest_only_bindings_match_legacy_requests() {
+        let dir = std::env::temp_dir().join(format!("moru-journal-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("record.json");
+        let exe = dir.join("fake");
+        fs::write(&exe, b"fixture").unwrap();
+        let legacy = json!({"output": path, "project": dir, "prompt": "검토", "executable": exe});
+        let mut compact = json!({"output": path, "project": dir, "executable": exe,
+            "request_digest": format!("{:x}", Sha256::digest("검토".as_bytes()))});
+        let initial = ReviewJournalState::binding(&compact).unwrap();
+        assert_eq!(initial["exists"], false);
+        assert_eq!(ReviewJournalState::binding(&legacy), Some(initial.clone()));
+        let mut update = json!({"path": path, "state": {}, "binding": initial["binding"],
+            "patch": {"status":"running"}, "updated_at": 1, "private_mode": 420});
+        assert!(ReviewJournalState::update(&update).is_none());
+        assert!(!path.exists());
+        update["private_mode"] = json!(0o600_u32);
+        for _ in 0..2 {
+            let reply = ReviewJournalState::update(&update).unwrap().unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                ReviewJournalState::binding(&compact).unwrap()["state"],
+                reply["state"]
+            );
+            update.as_object_mut().unwrap().remove("private_mode");
+        }
+        fs::write(&path, vec![b' '; MAX_JOURNAL_BYTES + 1]).unwrap();
+        assert!(ReviewJournalState::binding(&compact).is_none());
+        fs::remove_file(&path).unwrap();
+        compact["request_digest"] = json!("not a digest");
+        assert!(ReviewJournalState::binding(&compact).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn enforces_event_limit_before_disk_write() {
@@ -204,6 +283,9 @@ mod tests {
         }))
         .unwrap()
         .unwrap();
-        assert_eq!(res, json!({"ok": false, "error": "review_trace_full_or_invalid"}));
+        assert_eq!(
+            res,
+            json!({"ok": false, "error": "review_trace_full_or_invalid"})
+        );
     }
 }
