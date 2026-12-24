@@ -5,6 +5,7 @@ Synthetic traces verify offline grading behavior only, not live provider scores.
 from __future__ import annotations
 
 import copy
+from contextlib import redirect_stdout
 import errno
 import importlib.util
 import io
@@ -44,6 +45,18 @@ VALID_CASE_EVENTS = {
     "empty_result_needs_inspection": _ev("prompt_submitted", "empty_result_detected", final="needs_inspection"),
     "compact_gate_ok": _ev("prompt_submitted", "gate_passed", final="ok"),
 }
+
+HELP_ARGUMENTS = (
+    ("-h",), ("--hel",), ("--help",),
+    ("--unknown", "--help"),
+    ("--cas", "unread.json", "--providers", "agy", "codex", "--he"),
+    ("--traces=unread.json", "--h", "--cases"),
+    ("-h", "--unknown"),
+)
+INVALID_HELP_ARGUMENTS = (
+    ("--cases", "--help"), ("--providers", "--hel"),
+    ("--", "--help"), ("--help=unexpected", "-h"),
+)
 
 
 def _write_artifact(root: Path, provider: str, cid: str, rel: str, text: str = "ready\n") -> Path:
@@ -214,6 +227,24 @@ class AgentBehaviorEvalTests(unittest.TestCase):
             code_bad = eval_mod.main(["--cases", str(FIXTURE_PATH), "--traces", str(Path(io_tmp) / "nope.json"), "--artifact-root", str(self.root)], stdout=out_bad, stderr=err_bad)
             self.assertEqual(code_bad, 2)
             self.assertIn("error:", err_bad.getvalue())
+
+    def test_help_obeys_option_precedence_without_reading_grading_inputs(self) -> None:
+        expected = None
+        for argv in HELP_ARGUMENTS:
+            with self.subTest(argv=argv), redirect_stdout(io.StringIO()) as output:
+                with self.assertRaises(SystemExit) as exit_status:
+                    eval_mod.main(argv)
+                self.assertEqual(0, exit_status.exception.code)
+                self.assertIn("--artifact-root", output.getvalue())
+                if expected is None:
+                    expected = output.getvalue()
+                self.assertEqual(expected, output.getvalue())
+        for argv in (*INVALID_HELP_ARGUMENTS, ("--cases=--help",)):
+            with self.subTest(argv=argv), redirect_stdout(io.StringIO()) as output:
+                errors = io.StringIO()
+                self.assertEqual(2, eval_mod.main(argv, stderr=errors))
+                self.assertTrue(errors.getvalue().startswith("error: "))
+                self.assertEqual("", output.getvalue())
 
     @unittest.skipUnless(os.environ.get("MORU_TEST_BEHAVIOR_EVAL_NATIVE") == "1",
                          "requires native debug fixture")
@@ -655,12 +686,13 @@ finally:
             ]}), encoding="utf-8")
             compare_native(1)
 
-            for flag in ("-h", "--hel", "--help"):
-                reference = run([flag], MORU_LAUNCHER_BACKEND="python", COLUMNS="80")
-                actual = run([flag], PATH=str(empty), COLUMNS="80")
-                self.assertEqual(reference.returncode, 0, reference.stderr)
-                self.assertEqual((0, reference.stdout, b""),
-                                 (actual.returncode, actual.stdout, actual.stderr))
+            for argv in HELP_ARGUMENTS:
+                with self.subTest(argv=argv):
+                    reference = run(argv, MORU_LAUNCHER_BACKEND="python", COLUMNS="80")
+                    actual = run(argv, PATH=str(empty), COLUMNS="80")
+                    self.assertEqual(reference.returncode, 0, reference.stderr)
+                    self.assertEqual((0, reference.stdout, b""),
+                                     (actual.returncode, actual.stdout, actual.stderr))
 
             for argv in ([], ["--traces", "unused.json"], ["--providers", "--cases=unused.json"]):
                 with self.subTest(argv=argv):
@@ -688,18 +720,23 @@ finally:
             shim.chmod(0o700)
             cases.write_text(json.dumps(_single_case_doc(max_prompts=10**650)),
                              encoding="utf-8")
-            for argv, env, code in [(["--help"], {"FORCE_COLOR": "1"}, 0),
-                                    (["--help"], {"LC_MESSAGES": "C"}, 0),
-                                    (["--unknown", "--help"], {}, 0),
-                                    (["--cases", "--help"], {}, 2), (args, {}, 0),
-                                    (args, {"PYTHONIOENCODING": "utf-16-le"}, 0)]:
+            fallbacks = [
+                (["--help"], {"FORCE_COLOR": "1"}, 0),
+                (["--help"], {"LC_MESSAGES": "C"}, 0),
+                (["--unknown", "--help"], {"COLUMNS": "33"}, 0),
+                (["--help", "--=x"], {}, None),  # Ambiguity pre-scan varies with argparse.
+                *((argv, {}, 2) for argv in INVALID_HELP_ARGUMENTS),
+                (args, {}, 0), (args, {"PYTHONIOENCODING": "utf-16-le"}, 0),
+            ]
+            for argv, env, code in fallbacks:
                 with self.subTest(argv=argv, env=env):
                     reference = run(argv, MORU_LAUNCHER_BACKEND="python", **env)
                     actual = run(argv, PATH=str(base), BEHAVIOR_OBSERVED=str(observed), **env)
-                    self.assertEqual(reference.returncode, code)
+                    if code is not None:
+                        self.assertEqual(reference.returncode, code)
                     self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
-                                     (code, reference.stdout, reference.stderr))
-            self.assertEqual(observed.read_text(encoding="utf-8"), "1\n" * 6)
+                                     (reference.returncode, reference.stdout, reference.stderr))
+            self.assertEqual(observed.read_text(encoding="utf-8"), "1\n" * len(fallbacks))
 
 
 if __name__ == "__main__":

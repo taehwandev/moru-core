@@ -15,34 +15,33 @@ impl BehaviorEvalProcess {
         if CallbackGuard::root(launcher, "behavior-eval").is_none() || !PythonEncoding::utf8() {
             crate::exec_python(launcher, args);
         }
-        if let [flag] = &args[1..] {
-            if let Some(code) = Self::help(flag) {
-                return code;
-            }
+        let public = &args[1..];
+        // Supply a layout, never a verdict. The public parser must still see
+        // earlier options, missing operands and the end-of-options marker.
+        let mut native = Vec::with_capacity(public.len() + 3);
+        if let Some(layout) = Self::help_layout(public) {
+            native.push(layout);
+        } else {
+            // Use the lowest supported caller limit without an interpreter.
+            native.push("--stable-errors-only".into());
+            native.push("--int-max-str-digits=640".into());
         }
-        // Use the lowest supported caller limit without starting an interpreter.
-        // A larger integer, syntax profile, or customized environment is replayed
-        // through the original parser instead of assuming the builder's choices.
-        let native: Vec<_> = [
-            "--stable-errors-only",
-            "--int-max-str-digits=640",
-            "--public-args",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .chain(args[1..].iter().cloned())
-        .collect();
+        native.push("--public-args".into());
+        native.extend_from_slice(public);
         match BehaviorEvalCli::run(&native) {
             78 => crate::exec_python(launcher, args),
             code => code,
         }
     }
 
-    fn help(flag: &OsString) -> Option<i32> {
-        if !matches!(
+    fn help_layout(args: &[OsString]) -> Option<OsString> {
+        if !args.iter().any(|flag| matches!(
             flag.to_str(),
             Some("-h" | "--h" | "--he" | "--hel" | "--help")
-        ) || std::io::stdout().is_terminal()
+        ))
+            // Some argparse versions pre-scan ambiguous prefixes even after help.
+            || args.iter().any(|word| word.as_encoded_bytes().starts_with(b"--="))
+            || std::io::stdout().is_terminal()
             || ["FORCE_COLOR", "PYTHON_COLORS", "LANGUAGE", "LC_MESSAGES"]
                 .iter()
                 .any(|name| env::var_os(name).is_some())
@@ -73,11 +72,6 @@ impl BehaviorEvalProcess {
         if !(34..=514).contains(&columns) {
             return None;
         }
-        let code = BehaviorEvalCli::run(&[
-            format!("--help-layout={layout},{}", columns - 2).into(),
-            "--public-args".into(),
-            flag.clone(),
-        ]);
-        (code != 78).then_some(code)
+        Some(format!("--help-layout={layout},{}", columns - 2).into())
     }
 }
