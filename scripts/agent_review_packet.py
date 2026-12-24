@@ -721,7 +721,8 @@ class ReviewPacket:
             if result is None:
                 groups = _fallback_groups(diffs, finding_items, sources, contracts, deferred_rows)
                 pending = _Assembly.prioritize(groups, fixed)
-                result = _Assembly.build(packet, pending, fixed, ReviewPacket.render)
+                # A declined assembly must not launch one renderer per candidate.
+                result = _Assembly.build(packet, pending, fixed, _render_local)
             if render_output and isinstance(result, dict):
                 return ReviewPacket.render(result)
             return result
@@ -736,8 +737,11 @@ class ReviewPacket:
             rendered = _Assembly.render_native(packet)
             if rendered is not None:
                 return rendered
-        return json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1, allow_nan=False) + "\n"
+        return _render_local(packet)
 
+
+def _render_local(packet):
+    return json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1, allow_nan=False) + "\n"
 
 
 def _fallback_groups(diffs, findings, sources, contracts, added_rows):

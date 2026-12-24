@@ -277,6 +277,36 @@ class AssemblyTests(unittest.TestCase):
             self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
             self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
 
+    def test_declined_assembly_only_probes_the_final_requested_render(self):
+        self.write("big.py", "def wide(): return '" + "한😀" * 1000 + "'\ndef tiny(): pass\n")
+        options = dict(contexts=["fixtures.py:Fixture"], checks=[], findings=[], max_bytes=4096)
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request", return_value=None)):
+            expected = ReviewPacket.build(self.root, ["big.py"], **options)
+            text = ReviewPacket.render(expected)
+        self.assertTrue(expected["omissions"])
+        self.assertTrue(expected["definitions"])
+        body = {key: value for key, value in expected.items() if key != "packet_sha256"}
+        raw = json.dumps(body, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+        self.assertEqual(expected["packet_sha256"], hashlib.sha256(raw.encode()).hexdigest())
+        for reply in (None, {"packet": {}}):
+            for output in (False, True):
+                calls = []
+
+                def respond(_, operation, payload):
+                    if operation == "assemble":
+                        calls.append(operation)
+                        return reply
+                    if operation in ("render-packet", "render-packet-utf8"):
+                        calls.append(operation)
+                        self.assertEqual(payload, expected)
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=respond)):
+                    result = ReviewPacket._build(self.root, ["big.py"], render_output=output, **options)
+                self.assertEqual(result, text if output else expected)
+                self.assertEqual(calls, ["assemble", "render-packet"] if output else ["assemble"])
+
     def test_resolution_priority_is_stable_in_fallback(self):
         items = [("findings", {"state": state}, {"symbol": index})
                  for index, state in enumerate(("resolved", "open", "resolved", "stale"))]

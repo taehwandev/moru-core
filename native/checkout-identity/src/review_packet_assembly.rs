@@ -8,6 +8,7 @@ use crate::{
     review_finding_context, review_packet_diff, review_packet_output::ReviewPacketOutput,
     review_packet_snapshot::ReviewPacketSnapshot, route_advisory_markdown, scoped_review_digest,
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -178,34 +179,31 @@ impl ReviewPacketAssembly {
             .and_then(Value::as_array)
             .map(Vec::as_slice);
         let pending = prioritize(&input, &mut fixed)?;
-        let added: HashSet<_> = packet["files"]
-            .as_array()?
-            .iter()
-            .filter(|file| file["status"] == "added")
-            .map(|file| file["path"].as_str().map(str::to_owned))
-            .collect::<Option<_>>()?;
+        let added = added_paths(&packet)?;
         let mut kept = vec![false; pending.len()];
-        if packet_size(&mut packet, &pending, &fixed, &kept)? > max_bytes {
+        let mut remaining = fixed.len() + pending.len();
+        let (mut bytes, costs) = initial_size(&mut packet, &pending, &fixed)?;
+        if bytes > max_bytes {
             return Some(
                 json!({"error": "max_bytes is too small for the packet metadata and omissions"}),
             );
         }
         let mut kept_diffs = HashSet::new();
         for (index, section) in pending.iter().enumerate() {
-            kept[index] = true;
             if matches!(section.bucket, "definitions" | "contracts")
                 && added.contains(section.path)
                 && kept_diffs.contains(section.path)
             {
                 let mut omission = section.omission.clone();
                 omission["reason"] = json!("covered_by_diff");
+                bytes = bytes.checked_sub(costs[index])? + row_cost(&omission)?;
+                kept[index] = true;
                 fixed.push(omission);
                 continue;
             }
             // The body could not fit even in an empty packet. Keep its original
             // omission in priority order unless coverage above replaced it.
             if pool.is_some() && section.bucket != "findings" && section.body["lines"].is_object() {
-                kept[index] = false;
                 continue;
             }
             let mut body = section.body.clone();
@@ -242,30 +240,32 @@ impl ReviewPacketAssembly {
                     .try_fold(max_bytes, |left, s| left.checked_sub(s.len()))
                     .is_none()
                 {
-                    kept[index] = false;
                     continue;
                 }
                 body["lines"] = json!(lines);
             }
-            packet[section.bucket].as_array_mut()?.push(body);
-            if packet_size(&mut packet, &pending, &fixed, &kept)? > max_bytes {
-                kept[index] = false;
-                packet[section.bucket].as_array_mut()?.pop();
-            } else if section.bucket == "diffs" {
+            let bucket = packet[section.bucket].as_array_mut()?;
+            let trial = bytes.checked_sub(costs[index] + usize::from(remaining == 1))?
+                + row_cost(&body)?
+                + usize::from(bucket.is_empty());
+            if trial > max_bytes {
+                continue;
+            }
+            bytes = trial;
+            remaining -= 1;
+            kept[index] = true;
+            bucket.push(body);
+            if section.bucket == "diffs" {
                 kept_diffs.insert(section.path);
             }
         }
-        if packet_size(&mut packet, &pending, &fixed, &kept)? > max_bytes {
-            return Some(json!({"error": "review packet metadata exceeds its output budget"}));
+        for (row, kept) in pending.iter().zip(kept) {
+            if !kept {
+                fixed.push(row.omission.clone());
+            }
         }
-        let mut body = packet.clone();
-        body.as_object_mut()?.remove("packet_sha256");
-        packet["packet_sha256"] = json!(format!("{:x}", Sha256::digest(render(body)?)));
-        if render_output {
-            Some(json!({"text": render(packet)?}))
-        } else {
-            Some(json!({"packet": packet}))
-        }
+        packet["omissions"] = Value::Array(fixed);
+        finish_packet(packet, bytes, max_bytes, render_output)
     }
 }
 
@@ -623,26 +623,63 @@ fn section(row: &Value) -> Option<Section<'_>> {
     })
 }
 
-fn packet_size(
+fn added_paths(packet: &Value) -> Option<HashSet<String>> {
+    packet["files"]
+        .as_array()?
+        .iter()
+        .filter(|file| file["status"] == "added")
+        .map(|file| file["path"].as_str().map(str::to_owned))
+        .collect()
+}
+
+// A top-level array row is indented two more spaces on every physical line.
+// Charge comma + LF per row, plus one byte per nonempty array for its opening
+// LF and indented closing bracket in place of the last comma.
+fn row_cost(value: &Value) -> Option<usize> {
+    let text = pretty_bytes(value)?;
+    let lines = 1 + text.iter().filter(|&&b| b == b'\n').count();
+    Some(text.len() + 2 * lines + 2)
+}
+
+fn initial_size(
     packet: &mut Value,
     pending: &[Section<'_>],
     fixed: &[Value],
-    kept: &[bool],
-) -> Option<usize> {
-    packet["omissions"] = Value::Array(
-        fixed
-            .iter()
-            .cloned()
-            .chain(
-                pending
-                    .iter()
-                    .zip(kept)
-                    .filter(|(_, kept)| !**kept)
-                    .map(|(section, _)| section.omission.clone()),
-            )
-            .collect(),
-    );
-    Some(render(packet.clone())?.len())
+) -> Option<(usize, Vec<usize>)> {
+    packet["omissions"] = json!([]);
+    let mut bytes = pretty_bytes(packet)?.len() + 1; // final LF
+    bytes += usize::from(!fixed.is_empty() || !pending.is_empty());
+    for row in fixed {
+        bytes += row_cost(row)?;
+    }
+    let costs = pending
+        .iter()
+        .map(|row| row_cost(row.omission))
+        .collect::<Option<Vec<_>>>()?;
+    Some((bytes + costs.iter().sum::<usize>(), costs))
+}
+
+fn finish_packet(
+    mut packet: Value,
+    bytes: usize,
+    max_bytes: usize,
+    render_output: bool,
+) -> Option<Value> {
+    // Decline on accounting drift so the caller repeats selection locally.
+    if pretty_bytes(&packet)?.len() + 1 != bytes {
+        return None;
+    }
+    if bytes > max_bytes {
+        return Some(json!({"error": "review packet metadata exceeds its output budget"}));
+    }
+    let mut body = packet.clone();
+    body.as_object_mut()?.remove("packet_sha256");
+    packet["packet_sha256"] = json!(format!("{:x}", Sha256::digest(render(body)?)));
+    if render_output {
+        Some(json!({"text": render(packet)?}))
+    } else {
+        Some(json!({"packet": packet}))
+    }
 }
 
 fn render_utf8(input: Value) -> Option<Value> {
@@ -659,17 +696,20 @@ fn render_utf8(input: Value) -> Option<Value> {
     Some(json!({"text": render(packet)?}))
 }
 
+fn pretty_bytes(value: &Value) -> Option<Vec<u8>> {
+    // Key order changes canonical output but never its byte count.
+    let mut bytes = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
+    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
+    value.serialize(&mut serializer).ok()?;
+    Some(bytes)
+}
+
 fn render(mut value: Value) -> Option<String> {
     value.sort_all_objects();
-    let text = serde_json::to_string_pretty(&value).ok()?;
-    let mut output = String::with_capacity(text.len() + 1);
-    for line in text.lines() {
-        // JSON string newlines are escaped; only formatter indentation is physical.
-        let spaces = line.len() - line.trim_start_matches(' ').len();
-        output.push_str(&line[spaces / 2..]);
-        output.push('\n');
-    }
-    Some(output)
+    let mut bytes = pretty_bytes(&value)?;
+    bytes.push(b'\n');
+    String::from_utf8(bytes).ok()
 }
 
 fn integral_json(value: &Value) -> bool {
@@ -868,6 +908,89 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn budget_input() -> Value {
+        json!({
+            "packet":{"kind":"review_packet","schema_version":1,"context_only":true,
+                      "no_execution":true,"packet_sha256":"0".repeat(64),"max_bytes":2048,
+                      "files":[{"status":"added","path":"a"},{"status":"added","path":"b"}],
+                      "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
+            "fixed":[], "pending":[]
+        })
+    }
+
+    #[test]
+    fn incremental_budget_matches_exact_utf8_boundary_and_rejects_accounting_drift() {
+        let mut input = budget_input();
+        let empty = ReviewPacketAssembly::build(input.clone()).unwrap();
+        assert_eq!(empty["packet"]["omissions"], json!([]));
+        let row = json!({"path":"p","lines":["한😀\n\t\"\\", "", "x".repeat(2000)],
+                         "nested":{"z":[],"a":[true, null, {}]}});
+        let mut expected = input["packet"].clone();
+        expected["omissions"] = json!([]);
+        expected["contexts"] = json!([row]);
+        let size = render(expected.clone()).unwrap().len();
+        assert!((2049..9999).contains(&size));
+        assert!(finish_packet(expected.clone(), size + 1, 9999, false).is_none());
+        let omission = json!({"reason":"exceeds_max_bytes","path":"p"});
+        input["pending"] = json!([["contexts", row, omission]]);
+        for limit in [size - 1, size, size + 1] {
+            input["packet"]["max_bytes"] = json!(limit);
+            expected["max_bytes"] = json!(limit);
+            let mut target = expected.clone();
+            if limit < size {
+                target["contexts"] = json!([]);
+                target["omissions"] = json!([omission]);
+            }
+            target.as_object_mut().unwrap().remove("packet_sha256");
+            let hash = Sha256::digest(render(target.clone()).unwrap());
+            target["packet_sha256"] = json!(format!("{hash:x}"));
+            let text = render(target.clone()).unwrap();
+            assert!(text.len() <= limit);
+            for output in [false, true] {
+                input["render_output"] = json!(output);
+                let result = ReviewPacketAssembly::build(input.clone()).unwrap();
+                if output {
+                    assert_eq!(result, json!({"text":text}));
+                } else {
+                    assert_eq!(result, json!({"packet":target}));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_middle_row_keeps_budget_and_only_kept_diffs_cover_added_files() {
+        let mut input = budget_input();
+        let large = "한".repeat(900);
+        input["fixed"] = json!([{"reason":"prior","details":[1, false]}]);
+        input["pending"] = json!([
+            ["diffs",{"path":"a","lines":["x"]},{"path":"a"}],
+            ["diffs",{"path":"b","lines":[large]},{"path":"b"}],
+            ["diffs",{"path":"c","lines":["y"]},{"path":"c"}],
+            ["definitions",{"path":"a"},{"path":"a","reason":"exceeds_max_bytes"}],
+            ["contracts",{"path":"a"},{"path":"a","reason":"exceeds_max_bytes"}],
+            ["definitions",{"path":"b","lines":["z"]},{"path":"b","symbol":"small"}],
+            ["definitions",{"path":"b","lines":[large]},{"path":"b","symbol":"huge"}]
+        ]);
+        let result = ReviewPacketAssembly::build(input).unwrap();
+        let packet = &result["packet"];
+        assert_eq!(
+            packet["diffs"],
+            json!([{"path":"a","lines":["x"]},{"path":"c","lines":["y"]}])
+        );
+        assert_eq!(packet["definitions"], json!([{"path":"b","lines":["z"]}]));
+        assert_eq!(packet["contracts"], json!([]));
+        assert_eq!(
+            packet["omissions"],
+            json!([
+                {"reason":"prior","details":[1,false]},
+                {"path":"a","reason":"covered_by_diff"},
+                {"path":"a","reason":"covered_by_diff"},
+                {"path":"b"},{"path":"b","symbol":"huge"}
+            ])
+        );
+    }
 
     #[test]
     fn encoded_shared_rows_require_one_valid_diff_parent_and_one_pool() {
