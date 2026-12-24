@@ -3,7 +3,10 @@
 use super::validation::ManifestValidation as V;
 use crate::python_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
+
+const HASH_BUFFER_SIZE: usize = 64 * 1024;
+
 pub struct ManifestIo;
 impl ManifestIo {
     pub fn sources(root: &Path) -> Option<BTreeMap<String, String>> {
@@ -11,10 +14,16 @@ impl ManifestIo {
         if !root.is_dir() {
             return Some(found);
         }
-        Self::walk(root, root, &mut found)?;
+        let mut buffer = vec![0; HASH_BUFFER_SIZE];
+        Self::walk(root, root, &mut found, &mut buffer)?;
         Some(found)
     }
-    fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, String>) -> Option<()> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        found: &mut BTreeMap<String, String>,
+        buffer: &mut [u8],
+    ) -> Option<()> {
         let entries = match fs::read_dir(dir) {
             Ok(v) => v,
             Err(e)
@@ -37,14 +46,28 @@ impl ManifestIo {
                     .ok()?
                     .to_str()?
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                found.insert(name, format!("{:x}", Sha256::digest(fs::read(&path).ok()?)));
+                let source = fs::File::open(&path).ok()?;
+                found.insert(name, Self::source_hash(source, buffer)?);
             }
             if kind.is_dir() {
-                Self::walk(root, &path, found)?;
+                Self::walk(root, &path, found, buffer)?;
             }
         }
         Some(())
     }
+
+    fn source_hash(mut source: impl Read, buffer: &mut [u8]) -> Option<String> {
+        let mut hash = Sha256::new();
+        loop {
+            match source.read(buffer) {
+                Ok(0) => return Some(format!("{:x}", hash.finalize())),
+                Ok(size) => hash.update(&buffer[..size]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
     pub fn source_failures(payload: &Value, root: &Path) -> Option<Vec<String>> {
         let entries = match payload.get("skills")? {
             Value::Array(entries) => entries.as_slice(),
@@ -108,6 +131,51 @@ mod tests {
         );
     }
     #[test]
+    fn hashes_raw_bytes_across_buffer_boundaries_without_carrying_prior_data() {
+        let mut buffer = vec![0; HASH_BUFFER_SIZE];
+        let bytes: Vec<_> = (0..=255u8).cycle().take(HASH_BUFFER_SIZE * 2 + 1).collect();
+        for size in [
+            bytes.len(),
+            HASH_BUFFER_SIZE - 1,
+            HASH_BUFFER_SIZE,
+            HASH_BUFFER_SIZE + 1,
+            0,
+        ] {
+            let raw = &bytes[..size];
+            assert_eq!(
+                ManifestIo::source_hash(raw, &mut buffer),
+                Some(format!("{:x}", Sha256::digest(raw)))
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_and_short_reads_retry_but_errors_never_publish_partial_hashes() {
+        use std::io::{ErrorKind, Result};
+        struct Source(usize, bool);
+        impl Read for Source {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(ErrorKind::Interrupted.into()),
+                    2 => {
+                        buf[..3].copy_from_slice(b"abc");
+                        Ok(3)
+                    }
+                    3 if self.1 => Err(ErrorKind::PermissionDenied.into()),
+                    _ => Ok(0),
+                }
+            }
+        }
+        let mut buffer = [0; 16];
+        assert_eq!(
+            ManifestIo::source_hash(Source(0, false), &mut buffer),
+            Some(format!("{:x}", Sha256::digest(b"abc")))
+        );
+        assert!(ManifestIo::source_hash(Source(0, true), &mut buffer).is_none());
+    }
+
+    #[test]
     fn source_hashes_and_ordered_differences() {
         let root = std::env::temp_dir().join(format!(
             "moru-react-sources-{}-{}",
@@ -135,6 +203,18 @@ mod tests {
                 "source skill hash changed: changed/SKILL.md"
             ]
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::create_dir(root.join("nested")).unwrap();
+            symlink("../changed/SKILL.md", root.join("nested/SKILL.md")).unwrap();
+            symlink("changed", root.join("linked")).unwrap();
+            let paths = ManifestIo::sources(&root).unwrap();
+            assert_eq!(paths["nested/SKILL.md"], paths["changed/SKILL.md"]);
+            assert!(!paths.contains_key("linked/SKILL.md"));
+            fs::remove_file(root.join("changed/SKILL.md")).unwrap();
+            assert!(ManifestIo::sources(&root).is_none());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

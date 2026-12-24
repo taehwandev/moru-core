@@ -101,6 +101,28 @@ class ReactRnExternalSkillManifestTests(unittest.TestCase):
                 checker._source_paths(source_root),
             )
 
+    def test_source_paths_hash_raw_bytes_and_follow_file_links_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            expected = {}
+            for size in (65535, 65536, 65537, 131073, 0):
+                path = root / "nested" / str(size) / "SKILL.md"
+                path.parent.mkdir(parents=True)
+                raw = (bytes(range(256)) * (size // 256 + 1))[:size]
+                path.write_bytes(raw)
+                expected[path.relative_to(root).as_posix()] = hashlib.sha256(raw).hexdigest()
+            target = root / "nested/65537/SKILL.md"
+            (root / "SKILL.md").symlink_to(target)
+            expected["SKILL.md"] = expected["nested/65537/SKILL.md"]
+            (root / "linked").symlink_to(target.parent, target_is_directory=True)
+            self.assertEqual(expected, checker._source_paths(root))
+            target.unlink()
+            # Simulate a source disappearing after discovery, independent of
+            # the Python version's glob handling of already broken links.
+            with patch.object(checker, "ordered_paths", return_value=[root / "SKILL.md"]), \
+                    self.assertRaises(FileNotFoundError):
+                checker._source_paths(root)
+
     def test_checker_accepts_manifest_and_exact_source_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             manifest, source_root, expected = self._synthetic_snapshot(Path(temp_dir))
