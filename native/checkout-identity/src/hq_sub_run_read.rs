@@ -225,6 +225,67 @@ fn receipt_stamp(meta: &fs::Metadata) -> Option<Value> {
     ]))
 }
 
+// A queued request carries no verdict. Python still owns the live dispatcher
+// clock and rechecks this stamp and all higher-priority files before using it.
+fn queued_request(hq: &Path, key: &str) -> Option<Value> {
+    strict_id(key)?;
+    let project = hq.parent()?.parent()?;
+    let folder = hq.join("sub-requests");
+    let path = folder.join(format!("{key}.json"));
+    let archive = hq.join("archive");
+    if PythonInputFile::through_descriptor(&path) {
+        return None;
+    }
+    LocalState::safe_path(project, &path)?;
+    LocalState::absent_dir(&archive)?;
+    for marker in [
+        archive.join("index.json"),
+        folder.join(format!("{key}.processed.json")),
+        folder.join(format!("{key}.failed.json")),
+        folder.join(format!(".{key}.claim")),
+    ] {
+        if !matches!(fs::symlink_metadata(marker), Err(err) if err.kind() == ErrorKind::NotFound) {
+            return None;
+        }
+    }
+    let Some((request, meta)) = stamped_record(&path, true)? else {
+        // An unknown ID keeps the original pending answer. The caller still
+        // checks for a request or a claim that arrived during the probe.
+        return Some(json!({"reqId":key, "state":"pending"}));
+    };
+    let requested = request.get("requestedAt")?.as_str()?;
+    if request.get("schema")?.as_u64()? != 1
+        || request.get("reqId")?.as_str()? != key
+        || request.get("requestingProject")?.as_str()? != project.to_str()?
+        || !(1..=64).contains(&requested.len())
+    {
+        return None;
+    }
+    for (field, keys, minimum) in [
+        ("contextUsage", ["originalBytes", "injectedBytes"], 0),
+        ("usageBudget", ["totalTokens", "modelCalls"], 1),
+    ] {
+        let counts = request.get(field)?.as_object()?;
+        if counts.len() != keys.len() {
+            return None;
+        }
+        for name in keys {
+            if counts.get(name)?.as_u64()? < minimum {
+                return None;
+            }
+        }
+    }
+    let stamp = receipt_stamp(&meta)?;
+    if receipt_stamp(&fs::symlink_metadata(path).ok()?)? != stamp {
+        return None;
+    }
+    let queue = fields(
+        &request,
+        &["reqId", "requestedAt", "contextUsage", "usageBudget"],
+    );
+    Some(json!({"queueSchema":1,"project":project,"stamp":stamp,"queue":queue}))
+}
+
 // Dispatch writes the processed receipt before the host publishes its first
 // status. Only true absence admits this interval, never a declined status read.
 fn accepted_request(
@@ -334,6 +395,16 @@ fn status(hq: &Path, payload: &Value) -> Option<Value> {
         };
         return Some(json!({"reqId": key, "state": "refused",
             "error": error.chars().take(300).collect::<String>()}));
+    }
+    if let Some(schema) = payload.get("queueSchema") {
+        if schema.as_u64()? != 1 {
+            return None;
+        }
+        match fs::symlink_metadata(folder.join(format!("{key}.waiting.json"))) {
+            Err(err) if err.kind() == ErrorKind::NotFound => return queued_request(hq, key),
+            Ok(meta) if meta.is_file() => {}
+            _ => return None,
+        }
     }
     if payload.get("waitSchema").and_then(Value::as_u64) == Some(1) {
         if let Some(wait) = explicit_wait(&folder, key) {

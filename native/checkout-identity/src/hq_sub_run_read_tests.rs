@@ -173,6 +173,66 @@ fn keep_exclusions_only_stamp_ordinary_files_without_possible_keys() {
 }
 
 #[test]
+fn queued_request_binds_usage_to_one_file_without_sending_the_brief() {
+    let project = TempProject::new("queued");
+    let folder = project.path().join(".moru/hq/sub-requests");
+    let mut query = json!({"project":project.path(),"kind":"request","key":"r",
+        "requestSchema":1, "waitSchema":1});
+    let queue = json!({"reqId":"r","requestedAt":"2026-12-20T01:00:00Z",
+        "usageBudget":{"totalTokens":100000,"modelCalls":5},
+        "contextUsage":{"originalBytes":8,"injectedBytes":8}});
+    let mut request = queue.clone();
+    request["schema"] = json!(1);
+    request["requestingProject"] = json!(project.path());
+    request["prompt"] = json!("sensitive content");
+    project.write_hq("sub-requests/r.json", &request);
+    let probe = |query: &Value| read("hq-sub-run-status", query);
+    assert_eq!(probe(&query).unwrap()["value"]["state"], "pending");
+    query["queueSchema"] = json!(1);
+    let mut missing = query.clone();
+    missing["key"] = json!("missing");
+    assert_eq!(
+        probe(&missing).unwrap()["value"],
+        json!({"reqId":"missing","state":"pending"})
+    );
+    let meta = fs::symlink_metadata(folder.join("r.json")).unwrap();
+    let stamp = super::receipt_stamp(&meta).unwrap();
+    assert_eq!(
+        probe(&query).unwrap(),
+        json!({"value":{"queueSchema":1,"project":project.path(),"stamp":stamp,"queue":queue}})
+    );
+    project.write_hq("sub-requests/.r.claim", &json!({}));
+    assert!(probe(&query).is_none());
+    fs::remove_file(folder.join(".r.claim")).unwrap();
+    project.write_hq(
+        "sub-requests/r.waiting.json",
+        &json!({"reqId":"r","reason":"slots_full"}),
+    );
+    assert_eq!(
+        probe(&query).unwrap()["value"]["wait"]["reason"],
+        "slots_full"
+    );
+    fs::remove_file(folder.join("r.waiting.json")).unwrap();
+    for (field, value) in [
+        ("schema", json!(true)),
+        ("reqId", json!("other")),
+        ("requestingProject", json!("/elsewhere")),
+        ("requestedAt", json!(null)),
+        ("contextUsage", json!({"originalBytes":8})),
+        ("usageBudget", json!({"totalTokens":9,"modelCalls":false})),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value;
+        project.write_hq("sub-requests/r.json", &invalid);
+        assert!(probe(&query).is_none());
+    }
+    fs::remove_file(folder.join("r.json")).unwrap();
+    project.write_hq("sub-requests/other.json", &request);
+    std::os::unix::fs::symlink("other.json", folder.join("r.json")).unwrap();
+    assert!(probe(&query).is_none());
+}
+
+#[test]
 fn explicit_wait_requires_opt_in_and_matching_records() {
     let project = TempProject::new("explicit-wait");
     let mut query = json!({"project":project.path(), "kind":"request", "key":"a"});

@@ -644,6 +644,11 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
         if reason in SYSTEM_WAIT_REASONS:
             result["state"] = "stalled"
         return result
+    return _queue_health(result, request.get("requestedAt"))
+
+
+def _queue_health(result: dict[str, Any], requested_at: object) -> dict[str, Any]:
+    """Evaluate live dispatcher health only after resolving request precedence."""
     try:
         limit = float(os.environ.get("MORU_HQ_SUB_RUN_STALL_MINUTES", "3")) * 60
     except ValueError:
@@ -653,7 +658,7 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
     home = Path(os.environ.get("MORU_CONTROL_HOME") or Path.home() / ".moru-control")
     heartbeat = _read(home / "hq-dispatch.heartbeat.json") or {}
     now = datetime.now(timezone.utc)
-    request_age = max(0, _timestamp_age(request.get("requestedAt"), now) or 0)
+    request_age = max(0, _timestamp_age(requested_at, now) or 0)
     heartbeat_age = _timestamp_age(heartbeat.get("at"), now)
     # Give a newly queued request time to see the first heartbeat.
     if (request_age if heartbeat_age is None else heartbeat_age) >= limit:
@@ -704,6 +709,48 @@ def _explicit_wait(project: Path, req_id: str, reply: dict[str, Any]) -> dict[st
         return None
     expected = "stalled" if reason in SYSTEM_WAIT_REASONS else "pending"
     return wait if wait.get("state") == expected else None
+
+
+def _checked_queue(project: Path, req_id: str, reply: dict) -> dict | None:
+    if (set(reply) != {"queueSchema", "project", "stamp", "queue"}
+            or type(reply["queueSchema"]) is not int or reply["queueSchema"] != 1
+            or reply["project"] != str(project)):
+        return None
+    stamp, row = reply["stamp"], reply["queue"]
+    if (type(stamp) is not list or len(stamp) != 5 or any(type(n) is not int for n in stamp)
+            or type(row) is not dict or set(row) != {"reqId", "requestedAt", "contextUsage", "usageBudget"}
+            or row["reqId"] != req_id or type(row["requestedAt"]) is not str
+            or not 1 <= len(row["requestedAt"]) <= 64
+            or _timestamp_age(row["requestedAt"], datetime.now(timezone.utc)) is None):
+        return None
+    for field, names, minimum in (("contextUsage", {"originalBytes", "injectedBytes"}, 0),
+                                  ("usageBudget", {"totalTokens", "modelCalls"}, 1)):
+        counts = row[field]
+        if (type(counts) is not dict or set(counts) != names
+                or any(type(n) is not int or n < minimum for n in counts.values())):
+            return None
+    hq = _hq(project)
+    folder, archive = hq / "sub-requests", hq / "archive"
+    try:
+        if any(path.is_symlink() for path in (project, hq.parent, hq, folder, archive)):
+            return None
+        meta = (folder / f"{req_id}.json").lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_JSON_BYTES
+                or stamp != [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]):
+            return None
+        # Dispatch may have advanced while the projection was returning.
+        for path in (archive / "index.json", folder / f"{req_id}.processed.json",
+                     folder / f"{req_id}.failed.json", folder / f".{req_id}.claim",
+                     folder / f"{req_id}.waiting.json"):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            return None
+    except OSError:
+        return None
+    return _queue_health({"reqId": req_id, "state": "pending", "contextUsage": row["contextUsage"],
+                          "usageBudget": row["usageBudget"]}, row["requestedAt"])
 
 
 def _accepted_request(project: Path, req_id: str, reply: dict[str, Any]) -> dict[str, Any] | None:
@@ -778,7 +825,7 @@ def _cli_request_status(project: Path, req_id: str) -> tuple[dict, dict | None]:
     if archive.exists() or _id_or_none(req_id) != req_id:
         return request_status(project, req_id), None
     reply = _native_read(project, "hq-sub-run-status", dict, kind="request", key=req_id,
-                         waitSchema=1, acceptedSchema=1, requestSchema=1)
+                         waitSchema=1, acceptedSchema=1, requestSchema=1, queueSchema=1)
     if reply is None:
         return request_status(project, req_id), None
     if "requestSchema" in reply or "snapshot" in reply:
@@ -789,6 +836,8 @@ def _cli_request_status(project: Path, req_id: str) -> tuple[dict, dict | None]:
         return request_status(project, req_id), None
     if "acceptedSchema" in reply or "accepted" in reply or "receipt" in reply:
         return _accepted_request(project, req_id, reply) or request_status(project, req_id), None
+    if "queueSchema" in reply or "queue" in reply:
+        return _checked_queue(project, req_id, reply) or request_status(project, req_id), None
     wait = None
     if "waitSchema" in reply or "wait" in reply:
         wait = _explicit_wait(project, req_id, reply)

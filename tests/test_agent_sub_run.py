@@ -80,7 +80,8 @@ class SubRunTests(unittest.TestCase):
     def test_cli_uses_native_answers_for_both_read_operations(self):
         cases = [
             (["status", "--req-id", "req-1"], "hq-sub-run-status",
-             {"kind": "request", "key": "req-1", "waitSchema": 1, "acceptedSchema": 1, "requestSchema": 1},
+             {"kind": "request", "key": "req-1", "waitSchema": 1, "acceptedSchema": 1, "requestSchema": 1,
+              "queueSchema": 1},
              {"reqId": "req-1", "state": "pending"}),
             (["status", "--run-id", "run-1"], "hq-sub-run-status",
              {"kind": "run", "key": "run-1", "statusSchema": 1}, {"runId": "run-1", "state": "done"}),
@@ -442,6 +443,84 @@ class SubRunTests(unittest.TestCase):
                         redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(0, sub.main(args))
                     self.assertEqual(expected, json.loads(output.getvalue()))
+
+    def _queue_fixture(self):
+        request = {"reqId": "r", "requestedAt": "2026-12-20T01:00:00Z",
+                   "contextUsage": {"originalBytes": 9, "injectedBytes": 9},
+                   "usageBudget": {"totalTokens": 500000, "modelCalls": 3}}
+        path = self.hq / "sub-requests/r.json"
+        sub._write_atomic(path, dict(request, schema=1, requestingProject=str(self.project), prompt="not shown"))
+        meta = path.lstat()
+        return {"queueSchema": 1, "project": str(self.project), "queue": request,
+                "stamp": [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]}
+
+    def test_cli_queue_uses_live_heartbeat_without_reopening_request(self):
+        reply = self._queue_fixture()
+        heartbeat = self.project / "control/hq-dispatch.heartbeat.json"
+        args = ["--project", str(self.project), "status", "--req-id", "r"]
+        now = sub.datetime.fromisoformat("2026-12-20T01:04:00+00:00")
+        with (patch.object(sub, "datetime", wraps=sub.datetime) as clock,
+              patch.dict(os.environ, {"MORU_CONTROL_HOME": str(heartbeat.parent)})):
+            clock.now.return_value = now
+            for at, limit, state in ((None, "5", "queued"), (None, "bad", "stalled"),
+                                     ("2026-12-20T01:03:59Z", "3", "queued"),
+                                     ("2026-12-20T01:01:00Z", "3", "stalled")):
+                os.environ["MORU_HQ_SUB_RUN_STALL_MINUTES"] = limit
+                if at is not None:
+                    sub._write_atomic(heartbeat, {"at": at})
+                expected = sub.request_status(self.project, "r")
+                self.assertEqual(expected["state"], state)
+                with (self.subTest(at=at, limit=limit), redirect_stdout(io.StringIO()) as out,
+                      patch.object(NativeProbe, "request", return_value={"value": reply}) as probe,
+                      patch.object(sub, "_read", wraps=sub._read) as reads):
+                    self.assertEqual(0, sub.main(args))
+                    self.assertEqual(json.dumps(expected, ensure_ascii=False) + "\n", out.getvalue())
+                    probe.assert_called_once()
+                    self.assertEqual(probe.call_args.args[2]["queueSchema"], 1)
+                    reads.assert_called_once_with(heartbeat)
+
+    def test_cli_queue_defers_to_new_dispatch_markers_and_request_replacement(self):
+        reply = self._queue_fixture()
+        folder = self.hq / "sub-requests"
+        with (patch.object(NativeProbe, "request", return_value={"value": reply}),
+              patch.dict(os.environ, {"MORU_CONTROL_HOME": str(self.project / "empty")})):
+            for name, record, state in ((".r.claim", {}, "claimed"), ("r.failed.json", {"error": "no"}, "refused"),
+                                        ("r.processed.json", {"runId": "one"}, "accepted"),
+                                        ("r.waiting.json", {"reqId": "r", "reason": "slots_full"}, "pending")):
+                with self.subTest(name=name):
+                    sub._write_atomic(folder / name, record)
+                    row, snapshot = sub._cli_request_status(self.project, "r")
+                    self.assertEqual(row["state"], state)
+                    self.assertIsNone(snapshot)
+                    (folder / name).unlink()
+            sub._write_atomic(folder / "r.json", {"reqId": "r", "contextUsage": {"new": True}})
+            row, _ = sub._cli_request_status(self.project, "r")
+            self.assertEqual(row["contextUsage"], {"new": True})
+
+    def test_cli_queue_rejects_bad_projection_links_and_late_archive(self):
+        reply = self._queue_fixture()
+        bad = [dict(reply, queueSchema=True), dict(reply, project="other"), dict(reply, stamp=[0] * 5),
+               dict(reply, stamp=[False, *reply["stamp"][1:]]), dict(reply, extra=1)]
+        for change in ({"reqId": "wrong"}, {"state": "done"}, {"requestedAt": "bad"},
+                       {"contextUsage": None}, {"usageBudget": {"modelCalls": True, "totalTokens": 10}}):
+            bad.append(dict(reply, queue=dict(reply["queue"], **change)))
+        with patch.object(sub, "request_status", return_value={"state": "fallback"}) as fallback:
+            for value in bad:
+                with self.subTest(value=value), patch.object(NativeProbe, "request", return_value={"value": value}):
+                    self.assertEqual(({"state": "fallback"}, None), sub._cli_request_status(self.project, "r"))
+            waiting = self.hq / "sub-requests/r.waiting.json"
+            waiting.symlink_to("missing")
+            with patch.object(NativeProbe, "request", return_value={"value": reply}):
+                self.assertEqual(({"state": "fallback"}, None), sub._cli_request_status(self.project, "r"))
+            waiting.unlink()
+
+            def publish(*_):
+                sub._write_atomic(self.hq / "archive/index.json", {})
+                return {"value": reply}
+
+            with patch.object(NativeProbe, "request", side_effect=publish):
+                self.assertEqual(({"state": "fallback"}, None), sub._cli_request_status(self.project, "r"))
+            self.assertEqual(fallback.call_count, len(bad) + 2)
 
     def test_new_unanswered_requests_report_dispatcher_health(self):
         home = self.project / "control"
