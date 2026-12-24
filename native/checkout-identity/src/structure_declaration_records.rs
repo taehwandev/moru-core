@@ -34,18 +34,25 @@ impl StructureDeclarationRecords {
         if !(2..=512).contains(&files.len()) || input.get("mode")? != "declarations" {
             return None;
         }
+        let compact = input.get("compact_typescript").and_then(Value::as_bool) == Some(true);
         let mut rows = Vec::with_capacity(files.len());
         for mut file in files {
             // Keep the common Unicode and role rules and move each source into
             // the same scanner used by the single-file operation.
             input["suffix"] = file.get_mut("suffix")?.take();
             input["lines"] = file.get_mut("lines")?.take();
-            rows.push(Self::scan(&input).unwrap_or(Value::Null));
+            rows.push(Self::scan_row(&input, compact).unwrap_or(Value::Null));
         }
-        Some(json!({"rows": rows}))
+        let mut result = json!({});
+        result["rows"] = Value::Array(rows);
+        Some(result)
     }
 
     pub(super) fn scan(input: &Value) -> Option<Value> {
+        Self::scan_row(input, false)
+    }
+
+    fn scan_row(input: &Value, compact: bool) -> Option<Value> {
         let suffix = input.get("suffix")?.as_str()?;
         let typescript = matches!(suffix, ".ts" | ".tsx");
         let kotlin = matches!(suffix, ".kt" | ".kts");
@@ -110,7 +117,16 @@ impl StructureDeclarationRecords {
         } else {
             None
         };
-        Some(json!({"records": records, "lines": scan.get("lines"), "references": references}))
+        // A complete batch row only needs the masked bounds. The scalar
+        // caller still uses the text to rebuild missing headers or references.
+        let mut result = if compact && references.is_some() {
+            json!({"line_count": lines.len()})
+        } else {
+            json!({"lines": scan.get("lines")})
+        };
+        result["records"] = Value::Array(records);
+        result["references"] = references.unwrap_or(Value::Null);
+        Some(result)
     }
 
     fn typescript_references(lines: &[Value], records: &[Value]) -> Option<Value> {
@@ -204,6 +220,36 @@ impl StructureDeclarationRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_complete_opted_in_typescript_rows_omit_the_masked_text() {
+        let mut input = json!({
+            "mode": "declarations", "unicode": "ascii-only",
+            "rules": [["state", ["store"]]], "function_excluded": [],
+            "files": [
+                {"suffix": ".tsx", "lines": ["export type Props = {};", "export class Panel {}", "// end"]},
+                {"suffix": ".ts", "lines": ["// no owners"]},
+                {"suffix": ".js", "lines": ["export class Button {}"]}
+            ]
+        });
+        let legacy = StructureDeclarationRecords::batch(input.clone()).unwrap();
+        input["compact_typescript"] = Value::Bool(true);
+        let compact = StructureDeclarationRecords::batch(input.clone()).unwrap();
+        let rows = &compact["rows"];
+        for (i, count) in [2, 0].into_iter().enumerate() {
+            assert_eq!(rows[i]["line_count"], count);
+            assert!(rows[i].get("lines").is_none());
+            for key in ["records", "references"] {
+                assert_eq!(rows[i][key], legacy["rows"][i][key]);
+            }
+        }
+        assert_eq!(rows[2], legacy["rows"][2]);
+        input["suffix"] = json!(".tsx");
+        input["lines"] = input["files"][0]["lines"].clone();
+        let single = StructureDeclarationRecords::scan(&input).unwrap();
+        assert_eq!(single, legacy["rows"][0]);
+        assert_eq!(single["lines"].as_array().unwrap().len(), 2);
+    }
 
     #[test]
     fn module_declarations_keep_raw_depth_and_decline_uncertain_sources_individually() {

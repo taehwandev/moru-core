@@ -86,6 +86,7 @@ class StructureDeclarationBatchTests(unittest.TestCase):
                 self.assertEqual("--completion-probe", protocol)
                 self.assertEqual(self.files, payload["files"])
                 self.assertEqual("declarations", payload["mode"])
+                self.assertIs(payload["compact_typescript"], True)
                 return reply
             return None
 
@@ -126,6 +127,38 @@ class StructureDeclarationBatchTests(unittest.TestCase):
                 self.calls.clear()
                 rows = self.records()
                 rows[index] = invalid
+                self.assertEqual(expected, self.collect({"rows": rows}))
+                self.assertEqual(1, self.calls.count("structure-declaration-records"))
+
+    def test_compact_current_and_baseline_keep_references_and_masked_line_bounds(self):
+        panel = Path("src/Panel.tsx")
+        current = ["export type Props = {};", "export function Panel(p: Props) {}", "// end"]
+        previous = ["// no owners"]
+        self.source = {panel: (current, False)}
+        self.baselines = {panel: previous[0]}
+        self.files = [{"suffix": ".ts", "lines": lines} for lines in (current, previous)]
+        expected = self.collect(None)
+        rows = self.records()
+        self.assertIn("Props", rows[0]["references"][1])
+        for row, count in zip(rows, (2, 0)):
+            del row["lines"]
+            row["line_count"] = count
+        self.calls.clear()
+        self.assertEqual(expected, self.collect({"rows": rows}))
+        self.assertEqual(["structure-declaration-batch"], self.calls)
+
+    def test_invalid_compact_bounds_or_references_retry_only_one_row(self):
+        expected = self.collect(None)
+        for invalid in ({"line_count": True}, {"line_count": -1}, {"line_count": 3},
+                        {"line_count": 1}, {"line_count": "2"}, {"lines": []},
+                        {"references": None}, {"references": [[]]}, {"references": [[], [0]]},
+                        {"records": [], "references": [], "line_count": 0}):
+            with self.subTest(invalid=invalid):
+                rows = self.records()
+                del rows[2]["lines"]
+                rows[2]["line_count"] = 2
+                rows[2].update(invalid)
+                self.calls.clear()
                 self.assertEqual(expected, self.collect({"rows": rows}))
                 self.assertEqual(1, self.calls.count("structure-declaration-records"))
 
@@ -194,6 +227,7 @@ class StructureDeclarationBatchTests(unittest.TestCase):
                 self.assertEqual(records, top_level_type_declarations(path, lines))
                 probe.assert_called_once()
                 self.assertEqual("structure-declaration-records", probe.call_args.args[1])
+                self.assertNotIn("compact_typescript", probe.call_args.args[2])
                 self.assertEqual(suffix, probe.call_args.args[2]["suffix"])
             for reply in (None, {"records": [dict(records[0], line=True)]}):
                 with patch.object(structure.NativeProbe, "request", return_value=reply):

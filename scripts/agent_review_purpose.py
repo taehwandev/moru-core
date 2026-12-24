@@ -198,7 +198,7 @@ def _declaration_batch(
     if len(files) < 2:
         return {}
     reply = NativeProbe.request("--completion-probe", "structure-declaration-batch", {
-        **_declaration_options(), "files": list(files.values()),
+        **_declaration_options(), "files": list(files.values()), "compact_typescript": True,
     })
     rows = reply.get("rows") if isinstance(reply, dict) else None
     if not isinstance(rows, list) or len(rows) != len(files):
@@ -208,15 +208,28 @@ def _declaration_batch(
         if not isinstance(row, dict):
             continue
         typescript = file["suffix"] == ".ts"
-        lines = file["lines"]
-        if typescript:
+        line_count = len(file["lines"])
+        compact = "line_count" in row
+        if compact:
+            # Masking keeps newlines. splitlines can drop the final empty
+            # line when a trailing comment or string was removed.
+            count = row["line_count"]
+            if (not typescript or "lines" in row or type(count) is not int
+                    or not max(0, line_count - 1) <= count <= line_count):
+                continue
+            line_count = count
+        elif typescript:
             lines = row.get("lines")
-            if (not isinstance(lines, list) or len(lines) > len(file["lines"])
+            if (not isinstance(lines, list) or len(lines) > line_count
                     or not all(isinstance(line, str) for line in lines)):
                 continue
-        records = _native_declaration_records(row, len(lines))
-        if records is not None and (not typescript or not records or _store_typescript_references(row, records)):
-            scanned[key] = records
+            line_count = len(lines)
+        records = _native_declaration_records(row, line_count)
+        if records is None:
+            continue
+        if typescript and (compact or records) and not _store_typescript_references(row, records):
+            continue
+        scanned[key] = records
     return scanned
 
 
