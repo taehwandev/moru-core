@@ -68,6 +68,31 @@ class SessionDeliveryTests(unittest.TestCase):
                     self.assertEqual("", out.getvalue())
                     self.assertEqual(payload["prompt"], current_request(session))
 
+    def test_warm_session_delivers_from_run_inbox_before_acknowledgement(self):
+        from agent_mailbox_store import MailboxStore
+        payload = {"cwd": str(self.project), "session_id": "warm"}
+        with redirect_stdout(io.StringIO()):
+            hook.deliver(payload, "claude")
+        evidence = self.project / ".moru/runs" / ("b" * 32) / "preflight.json"
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text("{}")
+        store = MailboxStore(self.project, evidence_path=evidence)
+        packet = store.enqueue(sender="codex", recipient="claude", kind="review",
+                               body="Run inbox only", ttl_seconds=3600)
+        inbox = store.root / "runs" / packet["source_run_id"] / "inbox/claude"
+        self.assertFalse((store.root / "inbox/claude").exists())
+        self.assertFalse(store.lease_dir("claude").exists())
+        self.assertTrue((store.root / ".mailbox.lock").exists())
+        with redirect_stdout(io.StringIO()) as out:
+            hook.deliver(payload, "claude")
+        self.assertIn(packet["message_id"], out.getvalue())
+        self.assertTrue((inbox / (packet["message_id"] + ".json")).is_file())
+        hook.acknowledge(payload, "claude")
+        self.assertEqual(store.status("claude")["acked"], 1)
+        with redirect_stdout(io.StringIO()) as out:
+            hook.deliver(payload, "claude")
+        self.assertEqual(out.getvalue(), "")
+
     def test_rejected_claude_turn_retains_mail_until_recovery(self):
         import time
         config = self.root / "claude"

@@ -1,5 +1,5 @@
 //! Read-only quiet-state proof under existing Python-compatible locks.
-use crate::callback_state::LocalState as State;
+use crate::{callback_state::LocalState as State, mailbox_status_state::MailboxStatusState};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -82,6 +82,16 @@ impl Mailboxes {
                 continue;
             }
             proof.locks.push(State::lock(&root.join(".mailbox.lock"))?);
+            // Run-bound packets have their own inboxes, but share the local
+            // mailbox lock and leases. Even expired or malformed packets need
+            // Python cleanup, so a zero pending count would not prove idleness.
+            if root == &local {
+                for run in MailboxStatusState::run_directories(project)? {
+                    let inbox = run.join("inbox").join(runtime);
+                    State::safe_path(&run, &inbox)?;
+                    State::empty(&inbox)?;
+                }
+            }
             for category in ["inbox", "leases"] {
                 let path = root.join(category).join(runtime);
                 State::safe_path(root, &path)?;

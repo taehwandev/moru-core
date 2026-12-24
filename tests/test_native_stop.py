@@ -256,6 +256,15 @@ class NativeStopTests(unittest.TestCase):
         self.assertEqual(0, mailbox(self.launcher, self.base, self.project, action="ack", **env).returncode)
         self.assertEqual(reset * 1000, json.loads(marker.read_text())["resumeAt"])
 
+    def test_targeted_stop_checks_run_bound_inboxes(self):
+        from native_mailbox_support import enqueue_run_message
+        for runtime in ("claude", "codex"):
+            packet = enqueue_run_message(self.project, runtime, target="synthetic-stop")
+            self.assertEqual(127, self.hook(runtime, MORU_SESSION_ID="synthetic-stop",
+                                           PATH=str(self.bin)).returncode)
+            done = self.hook(runtime, MORU_SESSION_ID="synthetic-stop")
+            self.assertIn(packet["message_id"].encode(), done.stdout)
+
     def test_targeted_stop_checks_workspace_siblings(self):
         from native_mailbox_support import reference
         sibling = self.base / "sibling"

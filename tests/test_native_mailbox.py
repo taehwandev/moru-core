@@ -163,6 +163,38 @@ class NativeMailboxTests(unittest.TestCase):
         self.assertFalse((self.store.root / "inbox/claude" / (packet["message_id"] + ".json")).exists())
         self.assertTrue((self.store.root / "acked/claude" / (packet["message_id"] + ".json")).is_file())
 
+    def test_run_inbox_requires_delivery_even_with_no_outstanding_leases(self):
+        from native_mailbox_support import enqueue_run_message
+        packet = enqueue_run_message(self.project, "claude")
+        local = self.project / ".moru/agent-mailbox"
+        run = local / "runs" / packet["source_run_id"]
+        name = packet["message_id"] + ".json"
+        self.assertTrue((local / ".mailbox.lock").is_file())
+        self.assertFalse((local / "leases/claude" / name).exists())
+        self.assertEqual((0, b"", b""), result(self.run_hook(runtime="codex", PATH=str(self.bin))))
+        self.assertIn(packet["message_id"].encode(), self.fallback().stdout)
+        self.assertTrue((run / "inbox/claude" / name).is_file())
+        self.fallback(action="ack")
+        self.assertTrue((run / "acked/claude" / name).is_file())
+        self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin))))
+
+    def test_run_inbox_quarantine_and_unsafe_directories_replay(self):
+        local = self.project / ".moru/agent-mailbox"
+        run = local / "runs" / ("a" * 32)
+        inbox = run / "inbox/claude"
+        inbox.mkdir(parents=True)
+        (local / ".mailbox.lock").touch()
+        (inbox / "broken.json").write_text("{broken")
+        self.fallback()
+        self.assertTrue((run / "rejected/claude/broken.json").exists())
+        inbox.rmdir()
+        inbox.symlink_to(self.base / "absent")
+        self.fallback()
+        inbox.unlink()
+        for index in range(64):
+            (local / "runs" / f"{index:032x}").mkdir()
+        self.fallback()
+
     def test_malformed_local_packets_and_orphan_leases_keep_cleanup(self):
         local = self.project / ".moru/agent-mailbox"
         inbox = local / "inbox/claude"

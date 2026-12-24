@@ -1,7 +1,7 @@
 //! Owner: read-only mailbox status counts.
 //! Allowed: std, JSON, sha2, libc UTC conversion, existing safe-path and filesystem readers.
 //! Forbidden: packet delivery/consumption, receipts, locks, writes or caches.
-//! Callers/tests: mailbox_status_process; native mailbox-status and bundle tests.
+//! Callers/tests: mailbox_status_process and mailbox_state; mailbox status, delivery and Stop tests.
 use crate::{callback_state::LocalState as State, discovery_fs::DiscoveryFs as Fs};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -9,7 +9,7 @@ use std::{
     fs,
     io::Read,
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,16 +24,15 @@ enum Binding<'a> {
 }
 
 impl MailboxStatusState {
-    pub(crate) fn legacy(project: &Path, runtime: &str) -> Option<(usize, usize, usize)> {
+    pub(crate) fn run_directories(project: &Path) -> Option<Vec<PathBuf>> {
         let root = project.join(".moru/agent-mailbox");
         State::safe_path(project, &root)?;
-        if !Fs::exists(&root)? {
-            return Some((0, 0, 0));
+        if State::absent_dir(&root)? {
+            return Some(Vec::new());
         }
         let runs = root.join("runs");
-        State::safe_path(project, &runs)?;
-        if !Fs::exists(&runs)? {
-            return Some((0, 0, 0));
+        if State::absent_dir(&runs)? {
+            return Some(Vec::new());
         }
         let mut directories = Vec::new();
         for entry in fs::read_dir(runs).ok()? {
@@ -53,9 +52,13 @@ impl MailboxStatusState {
                 return None;
             }
         }
+        Some(directories)
+    }
+
+    pub(crate) fn legacy(project: &Path, runtime: &str) -> Option<(usize, usize, usize)> {
         let mut acked = 0;
         let mut packets = Vec::new();
-        for run in directories {
+        for run in Self::run_directories(project)? {
             let run_id = run.file_name()?.to_str()?;
             for path in Self::json_paths(project, &run.join("inbox").join(runtime))? {
                 packets.push((path, run_id.to_owned()));

@@ -31,6 +31,17 @@ def reference(base, project):
         return ReferenceMailboxStore(project)
 
 
+def enqueue_run_message(project, runtime, *, target=None):
+    from agent_mailbox_store import MailboxStore
+    evidence = project / ".moru/runs" / ("b" * 32) / "preflight.json"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_text("{}")
+    return MailboxStore(project, evidence_path=evidence).enqueue(
+        sender="grok", recipient=runtime, kind="review", body="Bound review.", ttl_seconds=3600,
+        moru_session_id=target,
+    )
+
+
 def snapshot(base, project):
     data = {}
     for root in (project / ".moru", base / "state"):
