@@ -13,6 +13,7 @@ pub(super) enum Selection<'a> {
     Render(&'a str),
     Help,
     MissingChain,
+    Ambiguous(&'a str),
     Unknown(String),
 }
 
@@ -32,6 +33,20 @@ fn chain_flag(flag: &str) -> bool {
 
 impl<'a> Selection<'a> {
     pub(super) fn parse(args: &'a [OsString]) -> Option<Self> {
+        // Some argparse versions classify the entire option list before
+        // acting on help or reporting a missing value. Only the empty long
+        // prefix can match both --help and --chain. Stop at the literal --.
+        if env!("MORU_ARGPARSE_AMBIGUITY") == "prescan" {
+            for arg in args.iter().take_while(|arg| *arg != "--") {
+                let text = arg.to_str()?;
+                if text.starts_with("--=") {
+                    return text
+                        .bytes()
+                        .all(|byte| byte.is_ascii_graphic())
+                        .then_some(Self::Ambiguous(text));
+                }
+            }
+        }
         let mut chain = "";
         let mut extras = Vec::new();
         let mut words = args.iter();
@@ -143,6 +158,7 @@ fn message(agy: bool, selection: Selection<'_>, width: usize) -> Option<(i32, St
         return Some((0, out));
     }
     let reason = match selection {
+        Selection::Ambiguous(arg) => format!("ambiguous option: {arg} could match --help, --chain"),
         Selection::MissingChain => "argument --chain: expected one argument".to_owned(),
         Selection::Unknown(args) => format!("unrecognized arguments: {args}"),
         _ => return None,
@@ -191,6 +207,21 @@ mod tests {
             let args: Vec<_> = words.into_iter().map(OsString::from).collect();
             assert_eq!(Selection::parse(&args), Some(expected));
         }
+    }
+
+    #[test]
+    fn ambiguity_follows_the_build_interpreter_and_respects_separator() {
+        let args = ["--help", "--=first", "--=second"].map(OsString::from);
+        let expected = if env!("MORU_ARGPARSE_AMBIGUITY") == "prescan" {
+            Selection::Ambiguous("--=first")
+        } else {
+            Selection::Help
+        };
+        assert_eq!(Selection::parse(&args), Some(expected));
+        let args = ["--help", "--", "--=first"].map(OsString::from);
+        assert_eq!(Selection::parse(&args), Some(Selection::Help));
+        let args = ["--chain=--=first"].map(OsString::from);
+        assert_eq!(Selection::parse(&args), Some(Selection::Render("--=first")));
     }
 
     #[test]

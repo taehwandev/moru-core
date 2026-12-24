@@ -267,6 +267,9 @@ class NativeStatuslineTests(unittest.TestCase):
             options = dict(alias=alias, COLUMNS="80", LC_ALL="C")
             for args in (
                 [unused, "--he", "--chain"],
+                [unused, "--help", "--=first", "--=second"],
+                [unused, "--help", "--", "--=ordinary"],
+                [unused, "--chain", "--other", "--=first"],
                 ["--unknown", unused, "-h"],
                 [unused, "--c", "--help"],
                 [unused, "--chain", "--other"],

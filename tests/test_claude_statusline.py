@@ -15,6 +15,29 @@ import unittest
 from pathlib import Path
 
 class ExplicitEncodingTests(unittest.TestCase):
+    def test_ambiguity_order_and_option_separator(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            def run(*args):
+                return subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / script), *args],
+                    input=b"", capture_output=True, timeout=10,
+                    env={"COLUMNS": "80", "LC_ALL": "C", "NO_COLOR": "1"},
+                )
+
+            with self.subTest(script=script):
+                ambiguous = run("--=first", "--=second")
+                self.assertEqual((2, b""), (ambiguous.returncode, ambiguous.stdout))
+                self.assertIn(b"ambiguous option: --=first could match --help, --chain", ambiguous.stderr)
+                help_result = run("--help", "--", "--=first")
+                self.assertEqual((0, b""), (help_result.returncode, help_result.stderr))
+                self.assertIn(b"Render the Moru status line", help_result.stdout)
+                # Python's parser either pre-scans all options or resolves
+                # them in order. Never mix output from the two branches.
+                both = run("--help", "--=first", "--=second")
+                self.assertIn((both.returncode, both.stdout, both.stderr), (
+                    (0, help_result.stdout, b""), (2, b"", ambiguous.stderr),
+                ))
+
     def test_both_parsers_resolve_errors_and_help_before_running_a_chain(self):
         with tempfile.TemporaryDirectory() as temporary:
             marker = Path(temporary) / "unexpected"
