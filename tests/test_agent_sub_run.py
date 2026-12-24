@@ -80,7 +80,8 @@ class SubRunTests(unittest.TestCase):
     def test_cli_uses_native_answers_for_both_read_operations(self):
         cases = [
             (["status", "--req-id", "req-1"], "hq-sub-run-status",
-             {"kind": "request", "key": "req-1", "waitSchema": 1}, {"reqId": "req-1", "state": "pending"}),
+             {"kind": "request", "key": "req-1", "waitSchema": 1, "acceptedSchema": 1},
+             {"reqId": "req-1", "state": "pending"}),
             (["status", "--run-id", "run-1"], "hq-sub-run-status",
              {"kind": "run", "key": "run-1"}, {"runId": "run-1", "state": "done"}),
             (["inbox", "--session", " lead-1 "], "hq-sub-run-inbox",
@@ -117,6 +118,7 @@ class SubRunTests(unittest.TestCase):
             write(f"runs/r{index}/status.json", {"runId": f"r{index}", "state": "permission_needed",
                                                 "continuedBy": f"r{index + 1}"})
         write("sub-requests/accepted.processed.json", {"runId": "r0"})
+        write("sub-requests/starting.processed.json", {"runId": "new", "reqId": "starting"})
         write("runs/first/status.json", {"runId": "first", "continuedBy": "paused"})
         write("runs/paused/status.json", {"runId": "paused", "state": "paused", "usagePause": True,
                                           "usageBudget": {"modelCalls": 12}, "usage": {"tokens": 3}})
@@ -141,7 +143,7 @@ class SubRunTests(unittest.TestCase):
             (["status", "--run-id", "r0"], sub.run_status(self.project, "r0")),
             *[(["status", "--run-id", key], sub.run_status(self.project, key)) for key in ("first", "leader")],
             *[(["status", "--req-id", key], sub.request_status(self.project, key))
-              for key in ("accepted", "refused", "pending", "deferred", "stalled")],
+              for key in ("accepted", "starting", "refused", "pending", "deferred", "stalled")],
             (["inbox", "--session", "lead"], sub.inbox_rows(sub.open_inbox(self.project, session="lead"))),
             (["inbox", "--full"], sub.open_inbox(self.project)),
             (["inbox", "show", "--id", "other", "--session", "another-lead"],
@@ -321,6 +323,72 @@ class SubRunTests(unittest.TestCase):
                     self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--req-id", req_id]))
                 self.assertEqual(expected, {key: value for key, value in json.loads(output.getvalue()).items()
                                             if key in expected})
+
+    def _accepted_fixture(self):
+        receipt = self.hq / "sub-requests/r.processed.json"
+        sub._write_atomic(receipt, {"reqId": "r", "runId": "one"})
+        meta = receipt.lstat()
+        stamp = [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+        row = {"reqId": "r", "runId": "one", "state": "accepted"}
+        return {"acceptedSchema": 1, "project": str(self.project), "accepted": row,
+                "receipt": {"runId": "one", "stamp": stamp}}
+
+    def test_cli_accepted_skips_reparsing_the_dispatch_receipt(self):
+        reply = self._accepted_fixture()
+        expected = sub.request_status(self.project, "r")
+        with (patch.object(NativeProbe, "request", return_value={"value": reply}) as probe,
+              patch.object(sub, "request_status", side_effect=AssertionError("unexpected fallback")),
+              patch.object(sub, "_read", wraps=sub._read) as reads, redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--req-id", "r"]))
+        self.assertEqual(json.dumps(expected) + "\n", out.getvalue())
+        probe.assert_called_once()
+        self.assertEqual(probe.call_args.args[2]["acceptedSchema"], 1)
+        self.assertFalse(any(c.args[0].parent.name == "sub-requests" for c in reads.call_args_list))
+
+    def test_cli_accepted_preserves_status_failure_and_archive_precedence(self):
+        for relative, value, state in (
+            ("sub-requests/r.processed.json", {"runId": "two"}, "accepted"),
+            ("sub-requests/r.failed.json", {"error": "unavailable"}, "refused"),
+            ("runs/one/status.json", {"runId": "one", "state": "running"}, "running"),
+        ):
+            reply = self._accepted_fixture()
+            sub._write_atomic(self.hq / relative, value)
+            with patch.object(NativeProbe, "request", return_value={"value": reply}):
+                result = sub._cli_request_status(self.project, "r")
+            self.assertEqual(result, sub.request_status(self.project, "r"))
+            self.assertEqual(result["state"], state)
+            (self.hq / relative).unlink()
+        reply = self._accepted_fixture()
+
+        def publish_archive(*args):
+            sub._write_atomic(self.hq / "archive/index.json", {})
+            return {"value": reply}
+
+        with (patch.object(NativeProbe, "request", side_effect=publish_archive),
+              patch.object(sub, "request_status", return_value={"state": "archived"})):
+            self.assertEqual(sub._cli_request_status(self.project, "r"), {"state": "archived"})
+
+    def test_cli_accepted_declines_unbound_or_legacy_replies(self):
+        reply = self._accepted_fixture()
+        row, receipt = reply["accepted"], reply["receipt"]
+        bad = [row, dict(reply, acceptedSchema=True), dict(reply, project="/other"),
+               dict(reply, receipt={}), dict(reply, receipt=dict(receipt, stamp=[0] * 5)),
+               dict(reply, receipt=dict(receipt, stamp=[False] * 5)), dict(reply, runId="other")]
+        for changes in ({"reqId": "s"}, {"runId": "two"}, {"state": "done"}, {"runId": True},
+                        {"runId": "../one"}, {"summary": "private"}):
+            bad.append(dict(reply, accepted=dict(row, **changes)))
+        for candidate in bad:
+            with (self.subTest(candidate=candidate),
+                  patch.object(NativeProbe, "request", return_value={"value": candidate}),
+                  patch.object(sub, "request_status", wraps=sub.request_status) as fallback):
+                self.assertEqual(sub._cli_request_status(self.project, "r"), row)
+                fallback.assert_called_once()
+        failed = self.hq / "sub-requests/r.failed.json"
+        failed.symlink_to("absent")
+        with (patch.object(NativeProbe, "request", return_value={"value": reply}),
+              patch.object(sub, "request_status", wraps=sub.request_status) as fallback):
+            self.assertEqual(sub._cli_request_status(self.project, "r"), row)
+            fallback.assert_called_once()
 
     def test_cli_explicit_wait_skips_python_json_and_rechecks_claim_and_receipts(self):
         args = ["--project", str(self.project), "status", "--req-id", "r"]

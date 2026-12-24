@@ -104,6 +104,56 @@ fn explicit_wait_requires_opt_in_and_matching_records() {
 }
 
 #[test]
+fn accepted_requires_a_bound_receipt_and_no_status_failure_or_archive() {
+    let project = TempProject::new("accepted");
+    let mut query = json!({"project":project.path(), "kind":"request", "key":"a"});
+    let probe = |q: &Value| read("hq-sub-run-status", q);
+    let relative = "sub-requests/a.processed.json";
+    let path = project.path().join(".moru/hq").join(relative);
+    project.write_hq(relative, &json!({"runId":"r"}));
+    assert!(probe(&query).is_none());
+    query["acceptedSchema"] = json!(1);
+    for receipt in [
+        json!({"runId":"r"}),
+        json!({"runId":"r","schema":1,"reqId":"a","message":"private"}),
+    ] {
+        project.write_hq(relative, &receipt);
+        let stamp = super::receipt_stamp(&fs::symlink_metadata(&path).unwrap()).unwrap();
+        assert_eq!(
+            probe(&query).unwrap()["value"],
+            json!({"acceptedSchema":1, "project":project.path(), "receipt":{"runId":"r","stamp":stamp},
+                   "accepted":{"reqId":"a","runId":"r","state":"accepted"}})
+        );
+    }
+    for invalid in [
+        json!({"runId":"r","reqId":"other"}),
+        json!({"runId":"r","schema":true}),
+        json!({"runId":"../r"}),
+    ] {
+        project.write_hq(relative, &invalid);
+        assert!(probe(&query).is_none());
+    }
+    project.write_hq(relative, &json!({"runId":"r"}));
+    let root = project.path().join(".moru/hq");
+    let archive = root.join("archive/index.json");
+    project.write_hq("archive/index.json", &json!({}));
+    assert!(probe(&query).is_none());
+    fs::remove_file(archive).unwrap();
+    let status = root.join("runs/r/status.json");
+    fs::create_dir_all(status.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("absent", &status).unwrap();
+    assert!(probe(&query).is_none());
+    fs::remove_file(status).unwrap();
+    project.write_hq("sub-requests/a.failed.json", &json!({"error":"cap"}));
+    assert!(probe(&query).is_none());
+    project.write_hq(
+        "runs/r/status.json",
+        &json!({"runId":"r","state":"running"}),
+    );
+    assert_eq!(probe(&query).unwrap()["value"]["state"], "running");
+}
+
+#[test]
 fn usage_pause_preserves_field_order_and_permission_precedence() {
     let project = TempProject::new("usage-pause");
     project.write_hq("runs/first/status.json", &json!({"continuedBy":"tail"}));

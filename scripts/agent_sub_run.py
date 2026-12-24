@@ -43,6 +43,7 @@ import math
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -626,14 +627,55 @@ def _explicit_wait(project: Path, req_id: str, reply: dict[str, Any]) -> dict[st
     return wait if wait.get("state") == expected else None
 
 
+def _accepted_request(project: Path, req_id: str, reply: dict[str, Any]) -> dict[str, Any] | None:
+    if (set(reply) != {"acceptedSchema", "project", "receipt", "accepted"}
+            or type(reply["acceptedSchema"]) is not int or reply["acceptedSchema"] != 1
+            or reply["project"] != str(project)):
+        return None
+    row, receipt = reply["accepted"], reply["receipt"]
+    if (type(row) is not dict or set(row) != {"reqId", "runId", "state"} or row["reqId"] != req_id
+            or row["state"] != "accepted" or type(row["runId"]) is not str
+            or _id_or_none(row["runId"]) != row["runId"]
+            or type(receipt) is not dict or set(receipt) != {"runId", "stamp"}
+            or receipt["runId"] != row["runId"]):
+        return None
+    stamp = receipt["stamp"]
+    if type(stamp) is not list or len(stamp) != 5 or not all(type(n) is int for n in stamp):
+        return None
+    hq = _hq(project)
+    folder, runs, archive = hq / "sub-requests", hq / "runs", hq / "archive"
+    directory = runs / row["runId"]
+    # Dispatch can replace the receipt or publish a status while the native
+    # reader returns. Recheck identities and precedence without reparsing it.
+    try:
+        if any(path.is_symlink() for path in (hq.parent, hq, folder, archive, runs, directory)):
+            return None
+        meta = (folder / f"{req_id}.processed.json").lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_JSON_BYTES
+                or stamp != [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]):
+            return None
+        for path in (archive / "index.json", folder / f"{req_id}.failed.json", directory / "status.json"):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            return None
+    except OSError:
+        return None
+    return {"reqId": req_id, "runId": row["runId"], "state": "accepted"}
+
+
 def _cli_request_status(project: Path, req_id: str) -> dict[str, Any]:
     hq = _hq(project)
     archive = hq / "archive/index.json"
     if archive.exists() or _id_or_none(req_id) != req_id:
         return request_status(project, req_id)
-    reply = _native_read(project, "hq-sub-run-status", dict, kind="request", key=req_id, waitSchema=1)
+    reply = _native_read(project, "hq-sub-run-status", dict, kind="request", key=req_id,
+                         waitSchema=1, acceptedSchema=1)
     if reply is None:
         return request_status(project, req_id)
+    if "acceptedSchema" in reply or "accepted" in reply or "receipt" in reply:
+        return _accepted_request(project, req_id, reply) or request_status(project, req_id)
     wait = None
     if "waitSchema" in reply or "wait" in reply:
         wait = _explicit_wait(project, req_id, reply)

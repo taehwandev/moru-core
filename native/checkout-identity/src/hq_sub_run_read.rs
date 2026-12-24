@@ -6,26 +6,30 @@ use crate::{
     python_text::PythonText,
 };
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeSet, fs, io::ErrorKind, os::unix::fs::MetadataExt, path::Path};
 
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_CHAIN: usize = 20;
 
 // Outer None declines the operation. Inner None means Python sees no record.
 fn record(path: &Path) -> Option<Option<Map<String, Value>>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_BYTES => {}
+    Some(stamped_record(path)?.map(|(row, _)| row))
+}
+
+fn stamped_record(path: &Path) -> Option<Option<(Map<String, Value>, fs::Metadata)>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_BYTES => meta,
         Ok(meta) if meta.is_symlink() || meta.is_dir() || meta.len() > MAX_BYTES => {
             return Some(None)
         }
         Err(error) if error.kind() == ErrorKind::NotFound => return Some(None),
         _ => return None,
-    }
+    };
     let FileRead::Bytes(bytes) = PythonInputFile::read(path.as_os_str(), MAX_BYTES, false)? else {
         return None;
     };
     match serde_json::from_slice::<Value>(&bytes).ok()? {
-        Value::Object(fields) if fields.values().all(lossless) => Some(Some(fields)),
+        Value::Object(fields) if fields.values().all(lossless) => Some(Some((fields, meta))),
         Value::Object(_) => None,
         _ => Some(None),
     }
@@ -168,6 +172,65 @@ fn explicit_wait(folder: &Path, key: &str) -> Option<Value> {
     Some(row)
 }
 
+fn receipt_stamp(meta: &fs::Metadata) -> Option<Value> {
+    let ns = |seconds: i64, nanos: i64| seconds.checked_mul(1_000_000_000)?.checked_add(nanos);
+    Some(json!([
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        ns(meta.mtime(), meta.mtime_nsec())?,
+        ns(meta.ctime(), meta.ctime_nsec())?
+    ]))
+}
+
+// Dispatch writes the processed receipt before the host publishes its first
+// status. Only true absence admits this interval, never a declined status read.
+fn accepted_request(
+    hq: &Path,
+    payload: &Value,
+    done: &Map<String, Value>,
+    before: &fs::Metadata,
+) -> Option<Value> {
+    let key = strict_id(payload.get("key")?.as_str()?)?;
+    let run = strict_id(done.get("runId")?.as_str()?)?;
+    if payload.get("acceptedSchema")?.as_u64()? != 1
+        || done.get("reqId").is_some_and(|v| v.as_str() != Some(key))
+        || done.get("schema").is_some_and(|v| v.as_u64() != Some(1))
+    {
+        return None;
+    }
+    let folder = hq.join("sub-requests");
+    let runs = hq.join("runs");
+    let directory = runs.join(run);
+    let archive = hq.join("archive");
+    for parent in [hq.parent()?, hq, &folder, &runs, &directory, &archive] {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    for path in [
+        archive.join("index.json"),
+        folder.join(format!("{key}.failed.json")),
+        directory.join("status.json"),
+    ] {
+        if !matches!(fs::symlink_metadata(path), Err(err) if err.kind() == ErrorKind::NotFound) {
+            return None;
+        }
+    }
+    let after = fs::symlink_metadata(folder.join(format!("{key}.processed.json"))).ok()?;
+    let stamp = receipt_stamp(before)?;
+    if !after.is_file() || receipt_stamp(&after)? != stamp {
+        return None;
+    }
+    Some(json!({
+        "acceptedSchema":1,"project":payload["project"],
+        "receipt":{"runId":done["runId"],"stamp":stamp},
+        "accepted":{"reqId":key,"runId":run,"state":"accepted"}
+    }))
+}
+
 fn status(hq: &Path, payload: &Value) -> Option<Value> {
     let kind = payload.get("kind")?.as_str()?;
     let key = payload.get("key")?.as_str()?;
@@ -179,10 +242,11 @@ fn status(hq: &Path, payload: &Value) -> Option<Value> {
     }
     id(key)?;
     let folder = hq.join("sub-requests");
-    if let Some(done) =
-        record(&folder.join(format!("{key}.processed.json")))?.filter(|item| !item.is_empty())
+    if let Some((done, meta)) = stamped_record(&folder.join(format!("{key}.processed.json")))?
+        .filter(|(item, _)| !item.is_empty())
     {
-        return run_status(hq, done.get("runId")?.as_str()?);
+        return run_status(hq, done.get("runId")?.as_str()?)
+            .or_else(|| accepted_request(hq, payload, &done, &meta));
     }
     if let Some(failed) =
         record(&folder.join(format!("{key}.failed.json")))?.filter(|item| !item.is_empty())
