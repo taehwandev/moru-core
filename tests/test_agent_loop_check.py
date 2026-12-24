@@ -12,6 +12,7 @@ from unittest.mock import patch
 from _moru_test_support import TemplateRepository
 from agent_loop_check import LoopCheck
 from agent_loop_inputs import LoopInputs
+from support.native_probe_transport import NativeProbe
 
 
 def _build_fixture(project):
@@ -154,6 +155,56 @@ class LoopCheckTests(unittest.TestCase):
                 probe.return_value = decline
                 with self.assertRaisesRegex(ValueError, "not a frozen verifier: tests/test_shadow.py"):
                     self.run_check(timeout=30)
+            runner.assert_not_called()
+
+    def test_run_probes_both_patterns_once_then_rescans_before_goal(self):
+        self.config.update(regression_pattern="test_*e*s*.py", goal_pattern="t*_*al.py")
+        inputs = LoopInputs(self.project, ["candidate.py"], ["tests/test_goal.py", "tests/test_regression.py"])
+        checker = LoopCheck(self.project, self.config, self.artifacts)
+        events = []
+
+        def probe(protocol, operation, payload):
+            events.append(operation)
+            self.assertEqual("--completion-probe", protocol)
+            self.assertEqual("loop-frozen-verifier-selection", operation)
+            self.assertEqual("test_*e*s*.py", payload["regression_pattern"])
+            self.assertEqual("t*_*al.py", payload["goal_pattern"])
+            return {"regression": 1, "goal": 1} if len(events) == 1 else None
+
+        def regression(command, *args, **kwargs):
+            events.append(command[-1])
+            self.write_test("test_extra_goal.py")
+            return 0, 1, True
+
+        # Patch the shared transport so either command's redundant discovery
+        # probe would also be observed. Snapshot probes are independent.
+        with (patch.object(LoopInputs, "capture", return_value={}),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", side_effect=probe),
+              patch("agent_loop_check.execute_unittest", side_effect=regression) as runner):
+            with self.assertRaisesRegex(ValueError, "not a frozen verifier: tests/test_extra_goal.py"):
+                checker.run(inputs, 30)
+            runner.assert_called_once()
+        self.assertEqual(["loop-frozen-verifier-selection", "test_*e*s*.py", "loop-frozen-verifier-selection"],
+                         events)
+
+    def test_paired_selection_keeps_local_errors_before_any_probe_or_runner(self):
+        inputs = LoopInputs(self.project, ["candidate.py"], ["tests/test_goal.py", "tests/test_regression.py"])
+        checker = LoopCheck(self.project, self.config, self.artifacts)
+        with (patch.object(LoopInputs, "capture", return_value={}),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request") as request,
+              patch("agent_loop_check.execute_unittest") as runner):
+            for override, error in (({"directory": "../outside"}, "project-relative"),
+                                    ({"directory": "missing"}, "must exist inside the project"),
+                                    ({"goal_pattern": "bad/test_*.py"}, "Python filename glob")):
+                with self.subTest(override=override), patch.dict(checker.config, override):
+                    with self.assertRaisesRegex(ValueError, error):
+                        checker.run(inputs, 30)
+            (self.project / ".venv").mkdir()
+            with self.assertRaisesRegex(ValueError, "Python is unavailable"):
+                checker.run(inputs, 30)
+            request.assert_not_called()
             runner.assert_not_called()
 
     def test_validate_rejects_missing_or_nonfrozen_files_before_enrollment(self):

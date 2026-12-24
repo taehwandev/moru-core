@@ -96,36 +96,48 @@ mod tests;
 
 struct Pattern<'a> {
     prefix: &'a str,
+    middle: Vec<&'a str>,
     suffix: Option<&'a str>,
 }
 
 impl<'a> Pattern<'a> {
     fn new(pattern: &'a str) -> Option<Self> {
-        if !pattern.is_ascii()
+        if pattern.len() > 240
+            || !pattern.is_ascii()
             || !pattern.ends_with(".py")
             || pattern.bytes().any(|byte| b"[]?/\\\n".contains(&byte))
         {
             return None;
         }
-        match pattern.split_once('*') {
-            Some((prefix, suffix)) if !suffix.contains('*') => Some(Self {
-                prefix,
-                suffix: Some(suffix),
-            }),
-            Some(_) => None,
-            None => Some(Self {
-                prefix: pattern,
-                suffix: None,
-            }),
-        }
+        let mut parts = pattern.split('*');
+        let prefix = parts.next()?;
+        let suffix = parts.next_back();
+        let middle = parts.filter(|part| !part.is_empty()).collect();
+        Some(Self {
+            prefix,
+            middle,
+            suffix,
+        })
     }
 
     fn matches(&self, name: &str) -> bool {
-        match self.suffix {
-            Some(suffix) => name
-                .strip_prefix(self.prefix)
-                .is_some_and(|tail| tail.ends_with(suffix)),
-            None => name == self.prefix,
+        let Some(suffix) = self.suffix else {
+            return name == self.prefix;
+        };
+        // Reserve both ends before consuming the earliest non-overlapping
+        // occurrence of each interior literal. Adjacent stars match one gap.
+        let Some(mut rest) = name
+            .strip_prefix(self.prefix)
+            .and_then(|tail| tail.strip_suffix(suffix))
+        else {
+            return false;
+        };
+        for &part in &self.middle {
+            let Some((_, tail)) = rest.split_once(part) else {
+                return false;
+            };
+            rest = tail;
         }
+        true
     }
 }

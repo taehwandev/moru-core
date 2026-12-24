@@ -37,9 +37,7 @@ class LoopCheck:
 
     def validate(self, inputs: LoopInputs) -> None:
         """Reject unusable immutable selections before enrolling their contract."""
-        # Keep Python's directory, glob and interpreter diagnostics before
-        # asking one probe to inventory both patterns together.
-        self._commands(1, native_discovery=False)
+        self._commands(1)
         if not all(_verification_selection(self, inputs, deadline=None).values()):
             raise ValueError("both loop selections require frozen Python test files")
 
@@ -80,15 +78,17 @@ class LoopCheck:
             if descriptor is not None:
                 os.close(descriptor)
 
-    def _commands(self, timeout: float, *, native_discovery: bool = True) -> dict:
+    def _commands(self, timeout: float) -> dict:
         directory = self.config.get("directory")
         if (not isinstance(directory, str) or not directory
                 or Path(directory).is_absolute() or ".." in Path(directory).parts):
             raise ValueError("loop test directory must be project-relative")
+        # Both enrollment and execution inventory the pair in one frozen scan.
+        # Keep local path, glob and interpreter checks before that probe.
         return {kind: unittest_command(SimpleNamespace(
             project=self.project, test_directory=directory,
             test_pattern=self.config.get(f"{kind}_pattern"), verify_timeout=timeout),
-            native_discovery=native_discovery)
+            native_discovery=False)
             for kind in ("regression", "goal")}
 
     def _validate_selection(self, inputs: LoopInputs) -> dict:

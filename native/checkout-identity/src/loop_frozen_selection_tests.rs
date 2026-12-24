@@ -117,12 +117,44 @@ fn directory_must_stay_relative_and_present() {
 }
 
 #[test]
+fn paired_multi_star_patterns_rescan_for_new_matching_files() {
+    let mut f = Fixture::new();
+    f.payload["regression_pattern"] = json!("test_*e*s*.py");
+    f.payload["goal_pattern"] = json!("t*_*al.py");
+    assert_eq!(select(&f.payload), Some(json!({"regression":1,"goal":1})));
+    fs::write(f.project.join("tests/test_extra_goal.py"), "").unwrap();
+    assert!(select(&f.payload).is_none());
+}
+
+#[test]
+fn repeated_literals_and_anchors_cannot_overlap() {
+    for (pattern, name, expected) in [
+        ("test**_a***b*.py", "test_ab.py", true),
+        ("test_*a*b*.py", "test_한a글b.py", true),
+        ("test_*a*b*.py", "test_ba.py", false),
+        ("ab**bc.py", "abc.py", false),
+        ("ab*bc*c.py", "abbc.py", false),
+        ("*aa*aa*.py", "aaa.py", false),
+        ("*aa*aa*.py", "aaaa.py", true),
+        ("**.py", ".py", true),
+    ] {
+        assert_eq!(
+            super::Pattern::new(pattern).unwrap().matches(name),
+            expected,
+            "{pattern}: {name}"
+        );
+    }
+}
+
+#[test]
 fn complex_globs_stay_with_python_fnmatch() {
     let mut f = Fixture::new();
-    for name in ["test_?oal.py", "test_[g]oal.py", "t*_*al.py", "비행.py"] {
+    for name in ["test_?oal.py", "test_[g]oal.py", "t*_[g]*al.py", "비행.py"] {
         f.payload["goal_pattern"] = json!(name);
         assert!(select(&f.payload).is_none());
     }
+    f.payload["goal_pattern"] = json!(format!("{}.py", "*".repeat(238)));
+    assert!(select(&f.payload).is_none());
 }
 
 #[test]
