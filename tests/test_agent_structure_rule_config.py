@@ -47,6 +47,42 @@ class StructureRuleConfigTests(unittest.TestCase):
             for bad in ([second, first], [], [dict(first, index=False), second], [dict(first, blocked=[]), second]):
                 self.assertEqual(expected, failures([bad, [first], None]))
 
+    def test_grouped_classes_validate_bans_allowlist_and_independent_fallback(self):
+        import agent_structure_rules as rules
+
+        paths = [Path("src/a.ts"), Path("src/b.ts"), Path("src/c.ts")]
+        policy = {"name": "classes", "paths": ["/src/[ab].ts/"],
+                  "project_import_prefixes": ["p[kl]g/*"], "allowed_imports": ["pkg/[!ab]?"],
+                  "forbidden_imports": ["pkg/[b][0-9]", "pkg/[b][0-9]"]}
+        config = {"path": "cfg", "payload": {"rules": [
+            policy,
+            {"name": "hyphen", "paths": ["src/[a].ts"], "forbidden_imports": ["pkg/[b-]7"]},
+            {"name": "unclosed", "paths": ["src/[b].ts"], "forbidden_imports": ["bad/[x"]},
+        ]}}
+        imports = {ROOT / paths[0]: ["pkg/b7"], ROOT / paths[1]: ["pkg/c8", "other/d2", "bad/[x"]}
+
+        def failures(group):
+            with patch.object(rules, "imports_for_path", side_effect=imports.__getitem__) as read, \
+                 patch.object(rules, "NativeProbe") as probe:
+                probe.request.return_value = {"import_groups": [group, None, None]}
+                result = {"failures": [], "checked_paths": []}
+                rules.apply_config(ROOT, paths, {}, lambda *_: True, lambda _: False, config, result)
+                self.assertEqual(2, read.call_count)
+                probe.request.assert_called_once()
+                self.assertEqual(4, len(probe.request.call_args.args[2]["import_rows"]))
+                return result["failures"]
+
+        expected = failures(None)
+        self.assertEqual(5, len(expected))
+        first = {"index": 0, "blocked": [0, 1], "denied": True}
+        rest = [{"index": i, "blocked": [], "denied": False} for i in (1, 2, 3)]
+        with patch.object(rules, "_local_decisions", wraps=rules._local_decisions) as local:
+            self.assertEqual(expected, failures([first, *rest]))
+            self.assertEqual(2, local.call_count)
+        for bad in (dict(first, blocked=[0]), dict(first, denied=False), dict(first, index=1)):
+            self.assertEqual(expected, failures([bad, *rest]))
+        self.assertEqual(expected, failures([first, dict(rest[0], denied=True), *rest[1:]]))
+
     def test_new_source_path_batch_preserves_duplicates_and_metadata_filter(self):
         from agent_structure_rules import check_new_path_rules
 

@@ -111,7 +111,7 @@ fn match_imports(rule: &Value, rows: &[Value], grouped: bool) -> Option<Value> {
         .chain(&allowed)
         .chain(&prefixes)
         .chain(&patterns)
-        .any(|p| p.contains('['))
+        .any(|p| p.contains('[') && (!grouped || !simple_classes(p)))
     {
         return None;
     }
@@ -288,9 +288,24 @@ fn wildcard_ext(segment: &str) -> Option<&str> {
         .then_some(ext)
 }
 
+// Limit classes to short literal sets or one ascending range. Let Python handle
+// ambiguous hyphens, escaped characters, nested brackets and malformed classes.
+fn simple_classes(pattern: &str) -> bool {
+    pattern.split('[').skip(1).all(|part| {
+        let Some((class, _)) = part.split_once(']') else {
+            return false;
+        };
+        let literal = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+        match class.strip_prefix('!').unwrap_or(class).as_bytes() {
+            [lo, b'-', hi] => literal(lo) && literal(hi) && lo <= hi,
+            set => (1..=64).contains(&set.len()) && set.iter().all(literal),
+        }
+    })
+}
+
 fn matches_one(value: &str, pattern: &str) -> bool {
     let (value, pattern) = (value.trim_matches('/'), pattern.trim_matches('/'));
-    if fnmatch_star_question(value, pattern) {
+    if fnmatch(value, pattern) {
         return true;
     }
     !pattern.contains('*')
@@ -302,13 +317,34 @@ fn matches_one(value: &str, pattern: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with('/')))
 }
 
-fn fnmatch_star_question(text: &str, pattern: &str) -> bool {
+fn fnmatch(text: &str, pattern: &str) -> bool {
     let (t, p): (Vec<char>, Vec<char>) = (text.chars().collect(), pattern.chars().collect());
     let (mut ti, mut pi, mut star_pi, mut star_ti) = (0usize, 0usize, None, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || (p[pi] != '*' && p[pi] == t[ti])) {
+        let width = match p.get(pi).copied() {
+            Some('[') => {
+                let Some(end) = p[pi..].iter().position(|&c| c == ']') else {
+                    return false;
+                };
+                let set = &p[pi + 1..pi + end];
+                let members = set.strip_prefix(&['!']).unwrap_or(set);
+                let hit = match members {
+                    [lo, '-', hi] => *lo <= t[ti] && t[ti] <= *hi,
+                    _ => members.contains(&t[ti]),
+                };
+                if hit != set.starts_with(&['!']) {
+                    end + 1
+                } else {
+                    0
+                }
+            }
+            Some('?') => 1,
+            Some(ch) if ch != '*' && ch == t[ti] => 1,
+            _ => 0,
+        };
+        if width > 0 {
             ti += 1;
-            pi += 1;
+            pi += width;
         } else if pi < p.len() && p[pi] == '*' {
             star_pi = Some(pi);
             star_ti = ti;
@@ -396,6 +432,31 @@ mod tests {
         rule["allowed"] = json!(["[ab]"]);
         assert_eq!(import_results(&rule), None);
         assert!(matches_one("a*b", "a*"));
+    }
+
+    #[test]
+    fn grouped_classes_filter_paths_and_decline_only_unsupported_groups() {
+        let rule = json!({"paths":["/src/[ab].ts/"], "prefixes":["p[kl]g/*"], "external":true,
+            "forbidden":["pkg/[b][0-9]","pkg/[b][0-9]"], "allowed":["pkg/[!ab]?"]});
+        let mut bad = rule.clone();
+        bad["allowed"] = json!(["bad/[x"]);
+        let payload = json!({"import_rules":[rule, bad], "import_rows":[
+            {"path":"src/a.ts","spec":"pkg/b7","candidates":["pkg/b7"]},
+            {"path":"src/b.ts","spec":"pkg/c8","candidates":["pkg/c8"]},
+            {"path":"src/b.ts","spec":"other/d2","candidates":["other/d2"]},
+            {"path":"src/c.ts","spec":"pkg/b7","candidates":["pkg/b7"]}
+        ]});
+        let expected = json!({"import_groups":[[
+            {"index":0,"blocked":[0,1],"denied":true},
+            {"index":1,"blocked":[],"denied":false},
+            {"index":2,"blocked":[],"denied":false}
+        ],null]});
+        assert_eq!(classify_paths(&payload), Some(expected));
+        for invalid in ["[", "[]", "[!]", "[a-]", "[[a]", "[z-a]", "[a-b-c]", "[^a]"] {
+            assert!(!simple_classes(invalid));
+        }
+        assert!(matches_one("a7b8한", "*[0-9][!ab]"));
+        assert!(!matches_one("src/a/x", "src/[ab]"));
     }
 
     #[test]
