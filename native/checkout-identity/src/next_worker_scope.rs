@@ -1,7 +1,9 @@
 //! owner: WorkerScope; allowed imports: std, local path guard, Python whitespace;
 //! forbidden imports: writes/reservations; callers/tests: NextSession;
 //! verification: worker shape, symlink refusal and whitespace environment parity.
-use crate::{callback_state::LocalState as State, python_text::PythonText};
+use crate::{
+    callback_state::LocalState as State, discovery_fs::DiscoveryFs, python_text::PythonText,
+};
 use std::{
     env, fs,
     path::{Component, Path, PathBuf},
@@ -26,17 +28,14 @@ impl WorkerScope {
         if raw.is_empty() {
             return Some(Self::Parent);
         }
-        let path = if raw == "~" || raw.starts_with("~/") {
-            let home = PathBuf::from(env::var_os("HOME")?);
-            if raw == "~" {
-                home
-            } else {
-                home.join(&raw[2..])
-            }
-        } else if raw.starts_with('~') {
-            return None;
+        // pathlib drops a leading ./ before expanding the first component.
+        // A second slash after ~ must never turn the hint into an absolute suffix.
+        let hint = Path::new(raw);
+        let hint = hint.strip_prefix(".").unwrap_or(hint);
+        let path = if hint.to_str()?.starts_with('~') {
+            DiscoveryFs::expand(hint)?
         } else {
-            PathBuf::from(raw)
+            hint.to_owned()
         };
         let path = if path.is_absolute() {
             path
@@ -56,7 +55,7 @@ impl WorkerScope {
         let workers = project.join(".moru/workers");
         // A linked state root violates the lexical worker-root identity contract.
         let state = project.join(".moru");
-        if crate::discovery_fs::DiscoveryFs::resolve(&state)? != state {
+        if DiscoveryFs::resolve(&state)? != state {
             return Some(Self::Invalid);
         }
         for checked in [&workers, path.parent()?, &path] {
@@ -71,7 +70,7 @@ impl WorkerScope {
         State::safe_path(Path::new("/"), &workers)?;
         State::safe_path(Path::new("/"), &path)?;
         let selected = match path.canonicalize() {
-            Ok(_) => crate::discovery_fs::DiscoveryFs::resolve(&path)?,
+            Ok(_) => DiscoveryFs::resolve(&path)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
             Err(_) => return None,
         };

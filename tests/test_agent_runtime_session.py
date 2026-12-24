@@ -369,15 +369,18 @@ class RuntimeEvidenceTests(unittest.TestCase):
                     parent.resolve(),
                     resolve_runtime_evidence(project, session),
                 )
+            relative = worker.relative_to(project)
+            for hint in (str(worker), f"~//{relative}", f"~///{relative}", f"./~//{relative}"):
+                with self.subTest(hint=hint), patch.dict(
+                    os.environ, {"HOME": str(project), "MORU_WORKER_EVIDENCE": hint}, clear=True,
+                ):
+                    self.assertEqual(worker.resolve(), resolve_runtime_evidence(project, session))
+            # A literal absolute suffix still belongs under HOME. It must not
+            # match either valid record from the same runtime session.
             with patch.dict(
-                os.environ,
-                {"MORU_WORKER_EVIDENCE": str(worker)},
-                clear=True,
+                os.environ, {"HOME": str(project), "MORU_WORKER_EVIDENCE": f"~/{worker}"}, clear=True,
             ):
-                self.assertEqual(
-                    worker.resolve(),
-                    resolve_runtime_evidence(project, session),
-                )
+                self.assertIsNone(resolve_runtime_evidence(project, session))
 
     def test_invalid_or_foreign_worker_hint_fails_without_parent_fallback(
         self,

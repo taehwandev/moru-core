@@ -80,8 +80,13 @@ class NativeNextDiscoveryTests(unittest.TestCase):
 
     def test_worker_hint_expands_current_home(self):
         worker = self.bind(self.project / ".moru/workers/opaque/preflight.json")
-        self.identity.update(HOME=str(self.project), MORU_WORKER_EVIDENCE="~/.moru/workers/opaque/preflight.json")
-        self.selected(worker)
+        self.identity["HOME"] = str(self.project)
+        for prefix in ("~/", "~//", "~///", "./~//"):
+            with self.subTest(prefix=prefix):
+                self.identity["MORU_WORKER_EVIDENCE"] = prefix + str(worker.relative_to(self.project))
+                self.selected(worker)
+        self.identity["MORU_WORKER_EVIDENCE"] = f"~/{worker}"
+        self.parity(False)
 
     def test_worker_hint_rejects_symlink_file_or_worker_directory(self):
         worker = self.bind(self.project / ".moru/workers/opaque/preflight.json")
