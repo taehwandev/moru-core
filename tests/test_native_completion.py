@@ -118,6 +118,47 @@ class NativeCompletionTests(unittest.TestCase):
         with patch.dict(os.environ, self.env, clear=True):
             self.assertEqual(expected_review, structure.structure_review(self.project, 1, 100, git))
 
+    def test_structure_source_batch_keeps_file_cap_and_budgets_raw_bytes_across_rows(self):
+        first = b"x" * (100 * 1024 - 5) + b"\r\n" + "한".encode()
+        bodies = {
+            "large.py": b"x" * (128 * 1024 + 1),
+            "a.py": first, "b.py": b"y" * (100 * 1024),
+            "broken.py": b"\xff", "skip.py": b"s" * (56 * 1024),
+            "exact.py": b"z" * (56 * 1024 - 1), "over.py": b"!", "empty.py": b"",
+        }
+        for name, data in bodies.items():
+            (self.project / name).write_bytes(data)
+        with patch.dict(os.environ, self.env, clear=True):
+            rows = structure._review_source_batch(self.project, list(map(Path, bodies)))
+        self.assertEqual([row[0] for row in rows], [
+            None, first.decode().splitlines(), [bodies["b.py"].decode()], False,
+            None, [bodies["exact.py"].decode()], None, [],
+        ])
+
+    def test_structure_source_batch_counts_exact_wire_bytes_and_defers_only_oversize_rows(self):
+        names = ["a.py", "b.py", "last.py"]
+        payload = {
+            "source": str(self.project), "paths": [[p, Path(p).stem] for p in names],
+            "creative_paths": [], "test_policy": {"parts": [], "prefixes": [], "suffixes": [], "case_suffixes": []},
+        }
+        first = "\0" * (128 * 1024)
+        prefix = '한😀"\\\t'
+        rows = [[[first], False], [[prefix], False], [[""], False]]
+        envelope = {"schema_version": 1, "result": {"rows": rows, "names": names}}
+        encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+        count, padding = divmod(1024 * 1024 - len(encoded), 6)
+        second = prefix + "\0" * count + "x" * padding
+        for extra in ("", "x"):
+            for name, data in zip(names, (first, second + extra, "\n")):
+                (self.project / name).write_bytes(data.encode())
+            done = self.raw("structure-source-read", payload)
+            self.assertEqual((done.returncode, done.stderr), (0, b""))
+            self.assertLessEqual(len(done.stdout), 1024 * 1024)
+            if not extra:
+                self.assertEqual(len(done.stdout), 1024 * 1024)
+            rows[1][0] = None if extra else [second]
+            self.assertEqual(json.loads(done.stdout), envelope)
+
     def test_structure_preview_cli_uses_native_git_batches_without_duplicate_reads(self):
         path = self.project / "src.rs"
         path.write_text("pub fn value() -> usize { 1 }\n", encoding="utf-8")

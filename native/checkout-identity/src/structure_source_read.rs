@@ -13,6 +13,10 @@ use std::{
 
 pub(super) struct StructureSourceRead;
 
+const FILE_BYTES: u64 = 128 * 1024;
+const BATCH_BYTES: u64 = 2 * FILE_BYTES;
+const REPLY_BYTES: usize = 1024 * 1024;
+
 struct TestPathRules<'a> {
     parts: Vec<&'a str>,
     prefixes: Vec<&'a str>,
@@ -74,10 +78,9 @@ impl StructureSourceRead {
             suffixes: read_rule("suffixes")?,
             case_suffixes: read_rule("case_suffixes")?,
         };
-        // Leave room for worst-case JSON control-character escaping.
-        let mut remaining = 128 * 1024;
         let mut rows = Vec::with_capacity(paths.len());
-        for entry in paths {
+        let mut targets = Vec::with_capacity(paths.len());
+        for (index, entry) in paths.iter().enumerate() {
             let name = entry.get(0)?.as_str()?;
             let stem = entry.get(1)?.as_str()?;
             let relative = Path::new(name);
@@ -87,15 +90,14 @@ impl StructureSourceRead {
                     .components()
                     .all(|part| matches!(part, Component::Normal(_)))
             {
-                rows.push((None, None));
+                rows.push(json!([null, null]));
                 continue;
             }
-            rows.push((
-                Self::read(source, relative, &mut remaining),
-                test_rules.matches(relative, stem),
-            ));
+            rows.push(json!([null, test_rules.matches(relative, stem)]));
+            targets.push((index, relative));
         }
-        let mut result = json!({ "rows": rows });
+        let mut result = json!({});
+        result["rows"] = Value::Array(rows);
         if let Some(patterns) = payload.get("creative_paths") {
             let names: Vec<_> = paths.iter().map(|entry| &entry[0]).collect();
             result["names"] = json!(names);
@@ -106,7 +108,50 @@ impl StructureSourceRead {
                 }
             }
         }
+        // Reserve names, flags, null placeholders and the exact completion
+        // envelope (including its trailing LF) before adding source text.
+        let envelope = br#"{"schema_version":1,"result":}"#.len() + 1;
+        let base = envelope + serde_json::to_vec(&result).ok()?.len();
+        if base > REPLY_BYTES {
+            return None;
+        }
+        let rows = result["rows"].as_array_mut()?;
+        let mut remaining = BATCH_BYTES;
+        for (index, relative) in targets {
+            let limit = remaining.min(FILE_BYTES);
+            let mut left = limit;
+            let lines = Self::read(source, relative, &mut left);
+            remaining -= limit - left;
+            if let Some(lines) = lines {
+                rows[index][0] = lines;
+            }
+        }
+        // A raw byte adds at most six bytes beyond "null": JSON control
+        // escapes cost six, and each split line separator adds at most three.
+        // Only count individual encodings when the worst case could overflow.
+        if base + 6 * (BATCH_BYTES - remaining) as usize > REPLY_BYTES {
+            Self::fit_rows(rows, base)?;
+        }
         Some(result)
+    }
+
+    fn fit_rows(rows: &mut [Value], mut used: usize) -> Option<()> {
+        for row in rows {
+            let lines = &mut row[0];
+            if lines.is_null() {
+                continue;
+            }
+            let size = serde_json::to_vec(&*lines).ok()?.len();
+            let next = used - b"null".len() + size;
+            if next > REPLY_BYTES {
+                // Keep the independently checked path flags. Only this
+                // source needs the Python reader, and later rows may fit.
+                *lines = Value::Null;
+            } else {
+                used = next;
+            }
+        }
+        Some(())
     }
 
     pub(super) fn read(source: &Path, relative: &Path, remaining: &mut u64) -> Option<Value> {
@@ -130,5 +175,25 @@ impl StructureSourceRead {
             Ok(text) => json!(PythonText::splitlines(text)),
             Err(_) => Value::Bool(false),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaped_rows_fit_exactly_or_defer_individually_with_flags_intact() {
+        let lines = json!(["한😀", "\0\"\\\t", ""]);
+        let delta = serde_json::to_vec(&lines).unwrap().len() - b"null".len();
+        let mut rows = vec![json!([lines, true]), json!([false, null])];
+        let expected = rows.clone();
+        StructureSourceRead::fit_rows(&mut rows, REPLY_BYTES - delta - 1).unwrap();
+        assert_eq!(rows, expected);
+        StructureSourceRead::fit_rows(&mut rows, REPLY_BYTES - delta).unwrap();
+        assert_eq!(rows, [json!([lines, true]), json!([null, null])]);
+        let mut rows = expected;
+        StructureSourceRead::fit_rows(&mut rows, REPLY_BYTES - delta + 1).unwrap();
+        assert_eq!(rows, [json!([null, true]), json!([false, null])]);
     }
 }

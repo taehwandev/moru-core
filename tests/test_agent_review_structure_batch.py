@@ -37,6 +37,40 @@ class StructureDeclarationBatchTests(unittest.TestCase):
                 self.assertEqual(rows, [(None, None)] * 3)
                 self.assertEqual(flags, {})
 
+    def test_wide_source_batch_keeps_declaration_order_and_rereads_only_deferred_file(self):
+        names = ["first.py", "middle.py", "last.py"]
+        paths = list(map(Path, names))
+        first = ["class First: pass", "#" + "a" * 100_000]
+        last = ["class Last: pass", "#" + "한" * 32_000]
+        self.files = [{"suffix": ".py", "lines": lines} for lines in (first, last)]
+        records = self.records()
+
+        def request(_, operation, payload):
+            self.calls.append(operation)
+            if operation == "structure-source-read":
+                return {"names": names, "rows": [[first, False], [None, False], [last, False]]}
+            if operation == "structure-declaration-batch":
+                self.assertEqual(payload["files"], self.files)
+                return {"rows": records}
+            if operation == "structure-declaration-records":
+                self.assertEqual(payload["lines"], ["class Middle: pass"])
+            return None
+
+        outcome = {"failures": [], "warnings": [], "test_exempt_paths": [], "strict_checked_paths": []}
+        with (patch.object(structure.NativeProbe, "available", return_value=True),
+              patch.object(structure.NativeProbe, "request", side_effect=request),
+              patch.object(Path, "read_text", autospec=True, return_value="class Middle: pass\r\n") as read):
+            _, owners, _ = structure._collect_file_and_owner_checks(
+                Path("."), Path("."), paths, {p: {"status": "A"} for p in names},
+                self.fail, self.fail, None, outcome,
+                {"max_file_lines": 500, "max_block_lines": 120, "max_added_lines": 300, "creative_paths": []},
+            )
+        read.assert_called_once_with(paths[1], encoding="utf-8")
+        self.assertEqual(self.calls.count("structure-source-read"), 1)
+        self.assertEqual(self.calls.count("structure-declaration-batch"), 1)
+        self.assertEqual(self.calls.count("structure-declaration-records"), 1)
+        self.assertEqual([row["declarations"][0]["name"] for row in owners], ["First", "Middle", "Last"])
+
     def test_exclusions_and_deletions_share_source_selection(self):
         paths = list(map(Path, ["scripts/agent_review_structure.py", "scene.glb", "tools/blender/a.py"]))
         discovery = {"path_metadata": {
