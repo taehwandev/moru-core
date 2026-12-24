@@ -79,6 +79,35 @@ impl ShellRunState {
         })
     }
 
+    pub(crate) fn active_owner(&self, owner: i32) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let visible = AtomicSibling::open_directory_result(&self.folder)?.metadata()?;
+        let held = self.directory.metadata()?;
+        if (visible.dev(), visible.ino()) != (held.dev(), held.ino()) {
+            return Ok(false);
+        }
+        // A wait must not create the writer's lock or touch the log.
+        let file =
+            AtomicSibling::open_relative_result(&self.directory, c"status.json", libc::O_RDONLY)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > 262_144 {
+            return Err(invalid());
+        }
+        let mut data = Vec::new();
+        file.take(262_145).read_to_end(&mut data)?;
+        if data.len() > 262_144 {
+            return Err(invalid());
+        }
+        let status: Value = serde_json::from_slice(&data)?;
+        Ok(
+            status.get("ownerPid").and_then(Value::as_i64) == Some(i64::from(owner))
+                && matches!(
+                    status.get("state").and_then(Value::as_str),
+                    Some("starting" | "running")
+                ),
+        )
+    }
+
     pub(crate) fn initialize(&self, name: &str) -> io::Result<File> {
         let flags = libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY;
         let log =

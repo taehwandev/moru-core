@@ -52,6 +52,19 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
             writeln!(io::stdout().lock(), "shell-run-v1")?;
             Ok(0)
         }
+        [action, path, owner, millis] if action == "wait-active" => {
+            let owner = owner
+                .to_str()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|pid| *pid > 0)
+                .ok_or_else(invalid)?;
+            let millis = millis
+                .to_str()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|ms| *ms <= 540_000)
+                .ok_or_else(invalid)?;
+            wait_active(Path::new(path), owner, Duration::from_millis(millis))
+        }
         [action, path, name] if action == "step" => {
             ShellRunState::open(Path::new(path))?.update(json!({"phase": label(name)?}))?;
             Ok(0)
@@ -86,6 +99,26 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
         }
         _ => Err(invalid()),
     }
+}
+
+fn wait_active(path: &Path, owner: i32, timeout: Duration) -> io::Result<i32> {
+    let deadline = Instant::now() + timeout;
+    let state = ShellRunState::open(path)?;
+    // A killed waiter must not leave a monitor polling its run until timeout.
+    let caller = unsafe { libc::getppid() };
+    while caller > 1 && unsafe { libc::getppid() } == caller && state.active_owner(owner)? {
+        // Signal zero checks for a live supervisor without sending it a signal.
+        // Any uncertainty returns to the caller for an authoritative reread.
+        if unsafe { libc::kill(owner, 0) } != 0 {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_secs(1)));
+    }
+    Ok(0)
 }
 
 fn settle_start_error(
@@ -231,6 +264,33 @@ fn label(value: &OsStr) -> io::Result<&str> {
 
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidInput)
+}
+
+#[test]
+fn wait_observes_only_an_owned_live_run_without_writing() {
+    let project = env::temp_dir().join(format!("moru-wait-{}", std::process::id()));
+    std::fs::create_dir(&project).unwrap();
+    let state = ShellRunState::create(&project).unwrap();
+    drop(state.initialize("test").unwrap());
+    let status = state.folder.join("status.json");
+    let bytes = std::fs::read(&status).unwrap();
+    let owner = std::process::id() as i32;
+    assert!(state.active_owner(owner).unwrap());
+    assert!(!state.active_owner(owner + 1).unwrap());
+    assert_eq!(
+        wait_active(&state.folder, owner, Duration::ZERO).unwrap(),
+        0
+    );
+    assert_eq!(std::fs::read(&status).unwrap(), bytes);
+    assert!(!state.folder.join(".status.json.lock").exists());
+    state
+        .update(json!({"state":"failed","exitCode":7}))
+        .unwrap();
+    assert!(!state.active_owner(owner).unwrap());
+    std::fs::remove_file(&status).unwrap();
+    std::os::unix::fs::symlink(state.folder.join("output.log"), &status).unwrap();
+    assert!(state.active_owner(owner).is_err());
+    std::fs::remove_dir_all(project).unwrap();
 }
 
 #[test]

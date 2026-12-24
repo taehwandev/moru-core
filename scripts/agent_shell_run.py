@@ -12,6 +12,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -23,7 +24,7 @@ import agent_build_memory as memory
 from agent_build_queue import admission, lane
 from agent_build_guard import command_kind
 from agent_state_lock import state_lock
-from agent_sub_run import _now, _read, _write_atomic
+from agent_sub_run import MAX_JSON_BYTES, _now, _read, _write_atomic
 
 HEARTBEAT_SECONDS = 15
 CONTROL_POLL_SECONDS = 0.25
@@ -287,6 +288,15 @@ def _log_tail(path):
         return log.read().decode("utf-8", "replace").strip()
 
 
+def _wait_record(path):
+    try:
+        data = _regular_bytes(path, MAX_JSON_BYTES)
+        record = json.loads(data.decode("utf-8")) if data else None
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def wait_run(project, shell_id, timeout=WAIT_SECONDS):
     """Block until a tracked run ends, so an agent spends one call instead of re-reading its status.
 
@@ -298,10 +308,14 @@ def wait_run(project, shell_id, timeout=WAIT_SECONDS):
     if path.is_symlink():
         raise ValueError("tracked shell run state file must not be a symlink")
     deadline = time.monotonic() + timeout
+    tried_native = False
+    original = folder.lstat()
     while True:
         # Check the supervisor first: a run that ends in between has already written its final state.
-        gone = _supervisor_gone(_read(path) or {})
-        status = _read(path)
+        gone = _supervisor_gone(_wait_record(path) or {})
+        status = _wait_record(path)
+        if not os.path.samestat(original, folder.lstat()):
+            raise ValueError("tracked shell run path changed while waiting")
         if not isinstance(status, dict):
             raise ValueError("tracked shell run status is missing or unreadable")
         summary = {key: status.get(key) for key in ("name", "state", "exitCode", "phase", "failureReason")
@@ -316,7 +330,16 @@ def wait_run(project, shell_id, timeout=WAIT_SECONDS):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {**summary, "next": "still going; run the same wait again"}, 124
-        time.sleep(min(WAIT_POLL_SECONDS, remaining))
+        if not tried_native and remaining > 2 * WAIT_POLL_SECONDS:
+            tried_native = True
+            if _native_active_wait(folder, status.get("ownerPid"), deadline):
+                # Only the authoritative status and log can supply the result.
+                if _validated_run_folder(project, shell_id) != folder:
+                    raise ValueError("tracked shell run path changed while waiting")
+                continue
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(WAIT_POLL_SECONDS, remaining))
 
 
 def start_detached():
@@ -333,25 +356,65 @@ def start_detached():
     return 0
 
 
-def execute_native(argv):
-    """Replace the Python process only after an effect-free capability check."""
+def _regular_bytes(path, limit):
+    # Opening an unexpected pipe as a text file could outlive a wait deadline.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
+            return None
+        data = stream.read(limit + 1)
+        return data if len(data) <= limit else None
+
+
+def _native_root(pointer):
+    data = _regular_bytes(pointer, 4096)
+    return data.decode("utf-8").strip() if data else None
+
+
+def _native_command():
     if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
-        return
+        return None
     launcher = Path.home() / ".moru/bin/moru-hook"
     binary = launcher.with_name("moru-hook-native")
     if not binary.is_file():
-        return
-    command = [str(binary), str(launcher), "--shell-run-v1"]
+        return None
+    root = _native_root(launcher.parents[1] / "moru-root")
+    if not root or Path(root).resolve() != Path(__file__).resolve().parents[1]:
+        return None
+    return [str(binary), str(launcher), "--shell-run-v1"]
+
+
+def _native_active_wait(folder, owner, deadline):
+    """Wait once for a possible change. Never interpret a worker exit as the run outcome."""
+    if type(owner) is not int or not 0 < owner <= 0x7fffffff:
+        return False
     try:
-        pointer = launcher.parents[1] / "moru-root"
-        if Path(pointer.read_text().strip()).resolve() != Path(__file__).resolve().parents[1]:
+        command = _native_command()
+        if command is None:
+            return False
+        remaining = min(WAIT_SECONDS, deadline - time.monotonic())
+        if remaining > 0:
+            subprocess.run([*command, "wait-active", str(folder), str(owner), str(int(remaining * 1000))],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=remaining)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return True
+
+
+def execute_native(argv):
+    """Replace the Python process only after an effect-free capability check."""
+    try:
+        command = _native_command()
+        if command is None:
             return
         probe = subprocess.run([*command, f"{argv[0]}-capability"], stdin=subprocess.DEVNULL,
                                capture_output=True, timeout=5)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         return
     if probe.returncode == 0 and probe.stdout == b"shell-run-v1\n" and not probe.stderr:
-        os.execv(binary, [*command, *argv])
+        os.execv(command[0], [*command, *argv])
 
 
 def main():

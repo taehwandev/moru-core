@@ -130,7 +130,7 @@ class ShellRunTests(unittest.TestCase):
                 with (self.subTest(action=action, source=source, token=token),
                       patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}),
                       patch.object(Path, "is_file", return_value=True),
-                      patch.object(Path, "read_text", return_value=str(source)),
+                      patch.object(runner, "_native_root", return_value=str(source)),
                       patch.object(subprocess, "run", return_value=probe) as check,
                       patch.object(os, "execv") as execute):
                     runner.execute_native(argv)
@@ -204,6 +204,94 @@ class ShellRunTests(unittest.TestCase):
                 self.assertEqual(before, path.read_bytes())
                 self.assertEqual(["status.json"], [p.name for p in path.parent.iterdir()])
                 self.assertNotEqual(0, self._wait(tmp, "../" + "a" * 29)[0])
+
+    def test_native_wait_only_wakes_the_reader_and_cannot_supply_a_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            folder = project / ".moru/shell-runs" / ("b" * 32)
+            path = folder / "status.json"
+            sub._write_atomic(path, {"state": "running", "ownerPid": os.getpid(), "name": "wait-name-canary"})
+
+            def wake(argv, **options):
+                self.assertEqual(["wait-active", str(folder), str(os.getpid()), "10000"], argv[-4:])
+                self.assertEqual(10, options["timeout"])
+                self.assertEqual(subprocess.DEVNULL, options["stdout"])
+                self.assertNotIn("wait-name-canary", repr(argv))
+                sub._write_atomic(path, {"state": "failed", "exitCode": 7})
+                (folder / "output.log").write_text("  tail\n")
+                return subprocess.CompletedProcess([], 0, stdout=b'{"state":"done"}')
+
+            with (patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+                  patch.object(runner.time, "monotonic", return_value=3),
+                  patch.object(runner.time, "sleep", side_effect=AssertionError),
+                  patch.object(subprocess, "run", side_effect=wake) as child):
+                self.assertEqual(({"state": "failed", "exitCode": 7, "outputTail": "tail"}, 7),
+                                 runner.wait_run(project, folder.name, timeout=10))
+                self.assertEqual(7, runner.wait_run(project, folder.name)[1])
+                child.assert_called_once()
+
+    def test_decline_and_timeout_neither_repeat_nor_extend_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            path = project / ".moru/shell-runs" / ("c" * 32) / "status.json"
+            sub._write_atomic(path, {"state": "running", "ownerPid": os.getpid()})
+            before = path.read_bytes()
+            for reply in (subprocess.CompletedProcess([], 125), subprocess.TimeoutExpired([], 4), OSError()):
+                with (self.subTest(reply=reply),
+                      patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+                      patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 3.75, 3.75, 4]),
+                      patch.object(runner.time, "sleep") as sleep,
+                      patch.object(subprocess, "run", side_effect=[reply]) as child):
+                    result, code = runner.wait_run(project, path.parent.name, timeout=4)
+                    child.assert_called_once()
+                    sleep.assert_called_once_with(0.25)
+                    self.assertEqual((124, "running"), (code, result["state"]))
+                    self.assertEqual(before, path.read_bytes())
+
+    def test_native_wait_rechecks_folder_after_wake_and_respects_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            folder = project / ".moru/shell-runs" / ("d" * 32)
+            sub._write_atomic(folder / "status.json", {"state": "running", "ownerPid": os.getpid()})
+            with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), patch.object(subprocess, "run") as child:
+                self.assertFalse(runner._native_active_wait(folder, os.getpid(), time.monotonic() + 10))
+                child.assert_not_called()
+
+            def replace_folder(*args, **kwargs):
+                old = folder.rename(folder.with_name("old"))
+                folder.symlink_to(old)
+
+            with (patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+                  patch.object(subprocess, "run", side_effect=replace_folder)):
+                with self.assertRaisesRegex(ValueError, "escapes project"):
+                    runner.wait_run(project, folder.name, timeout=10)
+
+    def test_replaced_run_cannot_supply_another_jobs_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            folder = project / ".moru/shell-runs" / ("e" * 32)
+            sub._write_atomic(folder / "status.json", {"state": "running", "ownerPid": os.getpid()})
+
+            def replace_folder(*args, **kwargs):
+                folder.rename(folder.with_name("original"))
+                sub._write_atomic(folder / "status.json", {"state": "done", "exitCode": 0})
+
+            with (patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+                  patch.object(subprocess, "run", side_effect=replace_folder)):
+                with self.assertRaisesRegex(ValueError, "path changed"):
+                    runner.wait_run(project, folder.name, timeout=10)
+
+    def test_native_source_pointer_is_regular_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pointer"
+            root.write_text(str(SCRIPTS.parent) + "\n")
+            self.assertEqual(str(SCRIPTS.parent), runner._native_root(root))
+            root.write_text("x" * 4097)
+            self.assertIsNone(runner._native_root(root))
+            pipe = Path(tmp) / "pipe"
+            os.mkfifo(pipe)
+            self.assertIsNone(runner._native_root(pipe))
+            self.assertIsNone(runner._wait_record(pipe))
 
     def test_only_wait_is_a_read_for_the_hooks(self):
         import claude_bash_readonly as readonly
