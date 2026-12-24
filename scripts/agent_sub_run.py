@@ -583,10 +583,10 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
             "detail": "배정기가 앞 작업을 처리 중이에요"}
 
 
-def _queued_status(folder: Path, req_id: str) -> dict[str, Any]:
+def _queued_status(folder: Path, req_id: str, *, wait: dict[str, Any] | None = None) -> dict[str, Any]:
     if (folder / f".{req_id}.claim").exists():
         return {"reqId": req_id, "state": "claimed", "reason": "start_claim_held"}
-    return _pending_request(folder, req_id)
+    return wait if wait is not None else _pending_request(folder, req_id)
 
 
 def request_status(project: Path, req_id: str) -> dict[str, Any]:
@@ -607,6 +607,51 @@ def request_status(project: Path, req_id: str) -> dict[str, Any]:
     if run_id:
         return {"reqId": req_id, "runId": run_id, "state": "accepted"}
     return _queued_status(folder, req_id)
+
+
+def _explicit_wait(project: Path, req_id: str, reply: dict[str, Any]) -> dict[str, Any] | None:
+    if (set(reply) != {"waitSchema", "project", "wait"} or type(reply["waitSchema"]) is not int
+            or reply["waitSchema"] != 1 or reply["project"] != str(project)):
+        return None
+    wait = reply["wait"]
+    if (type(wait) is not dict or wait.get("reqId") != req_id or _id_or_none(req_id) != req_id
+            or set(wait) - {"reqId", "state", "reason", "detail", "contextUsage", "usageBudget"}):
+        return None
+    reason, detail = wait.get("reason"), wait.get("detail", "")
+    if (type(reason) is not str or not 1 <= len(reason) <= 120
+            or type(detail) is not str or len(detail) > 500
+            or any(type(wait[key]) is not dict for key in ("contextUsage", "usageBudget") if key in wait)):
+        return None
+    expected = "stalled" if reason in SYSTEM_WAIT_REASONS else "pending"
+    return wait if wait.get("state") == expected else None
+
+
+def _cli_request_status(project: Path, req_id: str) -> dict[str, Any]:
+    hq = _hq(project)
+    archive = hq / "archive/index.json"
+    if archive.exists() or _id_or_none(req_id) != req_id:
+        return request_status(project, req_id)
+    reply = _native_read(project, "hq-sub-run-status", dict, kind="request", key=req_id, waitSchema=1)
+    if reply is None:
+        return request_status(project, req_id)
+    wait = None
+    if "waitSchema" in reply or "wait" in reply:
+        wait = _explicit_wait(project, req_id, reply)
+        if wait is None:
+            return request_status(project, req_id)
+    elif "runId" in reply and "reqId" not in reply:
+        return reply
+    elif (set(reply) == {"reqId", "state", "error"} and reply["reqId"] == req_id
+          and reply["state"] == "refused" and isinstance(reply["error"], str) and len(reply["error"]) <= 300):
+        return reply
+    elif reply != {"reqId": req_id, "state": "pending"}:
+        return request_status(project, req_id)
+
+    # A receipt or claim may have arrived while the probe was returning.
+    folder = hq / "sub-requests"
+    if archive.exists() or any((folder / f"{req_id}.{suffix}.json").exists() for suffix in ("processed", "failed")):
+        return request_status(project, req_id)
+    return _queued_status(folder, req_id, wait=wait)
 
 
 def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool = False) -> dict[str, Any]:
@@ -1933,13 +1978,13 @@ def main(argv: list[str] | None = None) -> int:
 
             result = unstick_request(project, args.req_id)
         elif args.action == "status":
-            kind, key = ("run", args.run_id) if args.run_id else ("request", args.req_id)
-            result = None if (_hq(project) / "archive/index.json").exists() else _native_read(
-                project, "hq-sub-run-status", dict, kind=kind, key=key)
-            if result is None:
-                result = run_status(project, key) if kind == "run" else request_status(project, key)
-            elif kind == "request" and result.get("state") == "pending":
-                result = {**result, **_queued_status(_hq(project) / "sub-requests", key)}
+            if args.run_id:
+                result = None if (_hq(project) / "archive/index.json").exists() else _native_read(
+                    project, "hq-sub-run-status", dict, kind="run", key=args.run_id)
+                if result is None:
+                    result = run_status(project, args.run_id)
+            else:
+                result = _cli_request_status(project, args.req_id)
             if isinstance(result, dict):
                 run = _id_or_none(result.get("runId"))
                 if run:

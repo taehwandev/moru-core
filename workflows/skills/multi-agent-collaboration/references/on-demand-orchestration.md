@@ -64,9 +64,10 @@ is needed merely to name a persona.
    reports back with `report --for <id>`). Wait for all parts with one
    `wait --for <id>` instead of polling each run. If a sub run stays in the
    queue, use `status --req-id <REQ_ID>` to see the reason. Madang confirmation
-   waits and requests with no dispatcher decision are immediately eligible for
-   recovery as `stalled`. `MORU_HQ_SUB_RUN_STALL_MINUTES` sets the heartbeat
-   staleness threshold only. Slot and quota waits stay `pending` with their
+   waits and receipt write failures report `stalled` immediately. An unanswered
+   request stays `queued` until the dispatcher heartbeat is overdue. If no heartbeat
+   is available, use the request age instead. `MORU_HQ_SUB_RUN_STALL_MINUTES`
+   sets this threshold (default 3 minutes). Slot and quota waits stay `pending` with their
    admission reason. The running project leader can use `unstick --req-id <REQ_ID>` for a stalled background request.
    Recovery takes the shared start claim, applies normal admission, and returns the tracked run ID once accepted.
    A sub run refused a command

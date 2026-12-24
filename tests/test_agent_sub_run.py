@@ -80,7 +80,7 @@ class SubRunTests(unittest.TestCase):
     def test_cli_uses_native_answers_for_both_read_operations(self):
         cases = [
             (["status", "--req-id", "req-1"], "hq-sub-run-status",
-             {"kind": "request", "key": "req-1"}, {"reqId": "req-1", "state": "pending"}),
+             {"kind": "request", "key": "req-1", "waitSchema": 1}, {"reqId": "req-1", "state": "pending"}),
             (["status", "--run-id", "run-1"], "hq-sub-run-status",
              {"kind": "run", "key": "run-1"}, {"runId": "run-1", "state": "done"}),
             (["inbox", "--session", " lead-1 "], "hq-sub-run-inbox",
@@ -123,6 +123,10 @@ class SubRunTests(unittest.TestCase):
         write("runs/leader/status.json", {"runId": "leader", "state": "stopped", "usagePause": "leader"})
         write("sub-requests/accepted.failed.json", {"error": "ignored"})
         write("sub-requests/refused.failed.json", {"error": "한" * 400})
+        for key, reason in (("deferred", "💬" * 121), ("stalled", "madang_pending")):
+            write(f"sub-requests/{key}.json", {"reqId": key, "schema": 1, "usageBudget": {"modelCalls": 2},
+                                               "contextUsage": {"originalBytes": 19}, "prompt": "private"})
+            write(f"sub-requests/{key}.waiting.json", {"reqId": key, "reason": reason, "detail": "한" * 501})
         for item in ("z", "a", "other", "closed"):
             write(f"lead-inbox/{item}.json", {"id": item, "title": item})
         write("lead-inbox/.other.hq.json", {"sessionId": "another-lead"})
@@ -137,7 +141,7 @@ class SubRunTests(unittest.TestCase):
             (["status", "--run-id", "r0"], sub.run_status(self.project, "r0")),
             *[(["status", "--run-id", key], sub.run_status(self.project, key)) for key in ("first", "leader")],
             *[(["status", "--req-id", key], sub.request_status(self.project, key))
-              for key in ("accepted", "refused", "pending")],
+              for key in ("accepted", "refused", "pending", "deferred", "stalled")],
             (["inbox", "--session", "lead"], sub.inbox_rows(sub.open_inbox(self.project, session="lead"))),
             (["inbox", "--full"], sub.open_inbox(self.project)),
             (["inbox", "show", "--id", "other", "--session", "another-lead"],
@@ -317,6 +321,58 @@ class SubRunTests(unittest.TestCase):
                     self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--req-id", req_id]))
                 self.assertEqual(expected, {key: value for key, value in json.loads(output.getvalue()).items()
                                             if key in expected})
+
+    def test_cli_explicit_wait_skips_python_json_and_rechecks_claim_and_receipts(self):
+        args = ["--project", str(self.project), "status", "--req-id", "r"]
+        folder = self.hq / "sub-requests"
+        folder.mkdir(parents=True)
+        for reason, state in (("madang_receipt_write_failed", "stalled"), ("💬" * 120, "pending")):
+            row = {"reqId": "r", "state": state, "contextUsage": {}, "usageBudget": {"modelCalls": 2},
+                   "reason": reason, "detail": "한" * 500}
+            reply = {"value": {"waitSchema": 1, "project": str(self.project), "wait": row}}
+            with patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(sub, "_read", side_effect=AssertionError("duplicate Python JSON read")), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, sub.main(args))
+                self.assertEqual(row, json.loads(out.getvalue()))
+                probe.assert_called_once()
+
+        for suffix, record, state in ((".r.claim", {}, "claimed"), ("r.failed.json", {"error": "limit"}, "refused"),
+                                      ("r.processed.json", {"runId": "new"}, "accepted")):
+            path = folder / suffix
+            sub._write_atomic(path, record)
+            with patch.object(NativeProbe, "request", return_value=reply), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, sub.main(args))
+                self.assertEqual(state, json.loads(out.getvalue())["state"])
+            path.unlink()
+        sub._write_atomic(self.hq / "archive/index.json", {})
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("archive must use Python")), \
+                patch.object(sub, "request_status", return_value={"state": "archived"}) as fallback, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(args))
+            fallback.assert_called_once_with(self.project, "r")
+
+    def test_cli_explicit_wait_declines_unbound_or_malformed_rows_and_preserves_heartbeat(self):
+        args = ["--project", str(self.project), "status", "--req-id", "r"]
+        self.write_json("sub-requests/r.json", {"reqId": "r", "requestedAt": "2000-01-01T00:00:00Z"})
+        row = {"reqId": "r", "state": "pending", "reason": "slots_full"}
+        reply = {"waitSchema": 1, "project": str(self.project), "wait": row}
+        bad = [dict(reply, waitSchema=v) for v in (True, 1.0, 2)]
+        bad.extend([dict(reply, project="/other"), dict(reply, runId="stale"), row, {"wait": row},
+                    {"reqId": "r", "state": "pending"}])
+        for change in ({"reqId": "other"}, {"state": "stalled"}, {"reason": "madang_pending"}, {"state": "done"},
+                       {"detail": None}, {"reason": ""}, {"reason": "💬" * 121}, {"detail": "한" * 501},
+                       {"contextUsage": False}, {"usageBudget": 5}, {"runId": "stale"}):
+            bad.append(dict(reply, wait=dict(row, **change)))
+        env = {"MORU_CONTROL_HOME": str(self.project / "empty"), "MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}
+        with patch.dict(os.environ, env):
+            expected = sub.request_status(self.project, "r")
+            self.assertEqual("dispatcher_unresponsive", expected["reason"])
+            for value in bad:
+                with self.subTest(value=value), patch.object(NativeProbe, "request", return_value={"value": value}), \
+                        redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(0, sub.main(args))
+                    self.assertEqual(expected, json.loads(output.getvalue()))
 
     def test_new_unanswered_requests_report_dispatcher_health(self):
         home = self.project / "control"

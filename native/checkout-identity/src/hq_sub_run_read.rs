@@ -135,7 +135,42 @@ fn run_status(hq: &Path, first: &str) -> Option<Value> {
     }
 }
 
-fn status(hq: &Path, kind: &str, key: &str) -> Option<Value> {
+// Only an explicit wait is independent of the dispatcher's heartbeat and the caller's clock.
+fn explicit_wait(folder: &Path, key: &str) -> Option<Value> {
+    strict_id(key)?;
+    if folder.join(format!(".{key}.claim")).try_exists().ok()? {
+        return None;
+    }
+    let request = record(&folder.join(format!("{key}.json")))??;
+    let waiting = record(&folder.join(format!("{key}.waiting.json")))??;
+    for item in [&request, &waiting] {
+        if item.get("reqId")?.as_str()? != key
+            || item.get("schema").is_some_and(|v| v.as_u64() != Some(1))
+        {
+            return None;
+        }
+    }
+    let reason = waiting.get("reason")?.as_str().filter(|s| !s.is_empty())?;
+    let state = match reason {
+        "madang_pending" | "madang_receipt_write_failed" => "stalled",
+        _ => "pending",
+    };
+    let mut row = json!({"reqId": key, "state": state});
+    for field in ["contextUsage", "usageBudget"] {
+        if let Some(value) = request.get(field) {
+            row[field] = Value::Object(value.as_object()?.clone());
+        }
+    }
+    row["reason"] = Value::String(reason.chars().take(120).collect());
+    if let Some(detail) = waiting.get("detail").and_then(Value::as_str) {
+        row["detail"] = Value::String(detail.chars().take(500).collect());
+    }
+    Some(row)
+}
+
+fn status(hq: &Path, payload: &Value) -> Option<Value> {
+    let kind = payload.get("kind")?.as_str()?;
+    let key = payload.get("key")?.as_str()?;
     if kind == "run" {
         return run_status(hq, key);
     }
@@ -159,6 +194,11 @@ fn status(hq: &Path, kind: &str, key: &str) -> Option<Value> {
         };
         return Some(json!({"reqId": key, "state": "refused",
             "error": error.chars().take(300).collect::<String>()}));
+    }
+    if payload.get("waitSchema").and_then(Value::as_u64) == Some(1) {
+        if let Some(wait) = explicit_wait(&folder, key) {
+            return Some(json!({"waitSchema": 1, "project": payload["project"], "wait": wait}));
+        }
     }
     Some(json!({"reqId": key, "state": "pending"}))
 }
@@ -456,11 +496,7 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
     }
     let hq = project.join(".moru/hq");
     let value = match operation {
-        "hq-sub-run-status" => status(
-            &hq,
-            payload.get("kind")?.as_str()?,
-            payload.get("key")?.as_str()?,
-        )?,
+        "hq-sub-run-status" => status(&hq, payload)?,
         "hq-sub-run-inbox" => inbox(
             &hq,
             payload.get("session").and_then(Value::as_str),

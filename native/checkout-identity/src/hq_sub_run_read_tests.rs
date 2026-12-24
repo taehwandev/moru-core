@@ -42,6 +42,68 @@ impl Drop for TempProject {
 }
 
 #[test]
+fn explicit_wait_requires_opt_in_and_matching_records() {
+    let project = TempProject::new("explicit-wait");
+    let mut query = json!({"project":project.path(), "kind":"request", "key":"a"});
+    let pending = json!({"value":{"reqId":"a","state":"pending"}});
+    let request = json!({"schema":1, "reqId":"a", "prompt":"private", "contextUsage":{},
+                         "usageBudget":{"modelCalls":3}});
+    let waiting = json!({"reqId":"a","reason":"madang_pending"});
+    project.write_hq("sub-requests/a.json", &request);
+    project.write_hq("sub-requests/a.waiting.json", &waiting);
+    let probe = |query: &Value| read("hq-sub-run-status", query).unwrap();
+    assert_eq!(probe(&query), pending);
+    query["waitSchema"] = json!(1);
+    for (reason, state) in [
+        ("madang_pending", "stalled"),
+        ("madang_receipt_write_failed", "stalled"),
+        ("madang_pending ", "pending"),
+        ("💬".repeat(121).as_str(), "pending"),
+    ] {
+        project.write_hq(
+            "sub-requests/a.waiting.json",
+            &json!({"reqId":"a","reason":reason,"detail":"한".repeat(501)}),
+        );
+        assert_eq!(
+            probe(&query),
+            json!({"value":{"waitSchema":1, "project":project.path(), "wait":{
+                "reqId":"a", "state":state, "reason":reason.chars().take(120).collect::<String>(),
+                "detail":"한".repeat(500), "contextUsage":{}, "usageBudget":{"modelCalls":3}
+            }}})
+        );
+    }
+    for bad in [
+        json!({"reqId":"other","reason":"blocked"}),
+        json!({"reqId":"a","reason":""}),
+        json!({"reqId":"a","reason":false}),
+        json!({"reqId":"a","reason":"blocked","schema":true}),
+    ] {
+        project.write_hq("sub-requests/a.waiting.json", &bad);
+        assert_eq!(probe(&query), pending);
+    }
+    project.write_hq("sub-requests/a.waiting.json", &waiting);
+    for bad in [
+        json!({"reqId":"other"}),
+        json!({"reqId":"a","usageBudget":5}),
+        json!({"reqId":"a","schema":2}),
+    ] {
+        project.write_hq("sub-requests/a.json", &bad);
+        assert_eq!(probe(&query), pending);
+    }
+    project.write_hq("sub-requests/a.json", &request);
+    project.write_hq("sub-requests/.a.claim", &json!({}));
+    assert_eq!(probe(&query), pending);
+    project.write_hq("sub-requests/a.failed.json", &json!({"error":"cap"}));
+    assert_eq!(probe(&query)["value"]["state"], "refused");
+    project.write_hq("sub-requests/a.processed.json", &json!({"runId":"r"}));
+    project.write_hq(
+        "runs/r/status.json",
+        &json!({"runId":"r","state":"running"}),
+    );
+    assert_eq!(probe(&query)["value"]["state"], "running");
+}
+
+#[test]
 fn usage_pause_preserves_field_order_and_permission_precedence() {
     let project = TempProject::new("usage-pause");
     project.write_hq("runs/first/status.json", &json!({"continuedBy":"tail"}));

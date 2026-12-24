@@ -130,7 +130,14 @@ class RecoveryTests(unittest.TestCase):
                        {"runId": self.run_id, "state": "done", "runtime": "claude", "origin": "lead_sub"})
             return Mock(poll=Mock(return_value=0))
 
-        with patch.object(recovery.subprocess, "Popen", side_effect=host) as launch:
+        with patch.object(recovery.subprocess, "Popen", side_effect=host) as launch, \
+                patch.dict(os.environ, {"MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}):
+            # The dispatcher has a grace period to pick up a fresh request.
+            with self.assertRaisesRegex(ValueError, "not stalled .*queued"):
+                self.unstick()
+            launch.assert_not_called()
+            self.write(self.project / "home/hq-dispatch.heartbeat.json", {"at": "2000-01-01T00:00:00Z"})
+            self.assertEqual("dispatcher_unresponsive", sub.request_status(self.project, self.req_id)["reason"])
             self.assertEqual(self.run_id, self.unstick()["runId"])
             with self.assertRaisesRegex(ValueError, "not stalled"):
                 self.unstick()
@@ -139,5 +146,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(handoff.wait_for(self.project, self.inbox_id, timeout=0)["finished"])
         closed = sub.mark_inbox_done(self.project, self.inbox_id, summary="verified")
         self.assertTrue(closed["done"])
-        self.assertTrue(closed["checkouts"][0]["worktreeRemoved"], closed)
+        self.assertEqual("pending retirement", closed["checkouts"][0]["retirementState"], closed)
+        self.assertTrue(work.is_dir())
+        self.assertTrue(sub.retire_finished_checkout(self.project, self.run_id)["worktreeRemoved"])
         self.assertFalse(work.exists())
