@@ -79,7 +79,44 @@ impl ShellRunState {
         })
     }
 
-    pub(crate) fn active_owner(&self, owner: i32) -> io::Result<bool> {
+    pub(crate) fn watch_owner(&self, owner: i32) -> impl FnMut() -> io::Result<bool> + '_ {
+        self.watch_status(move |data| {
+            let status: Value = serde_json::from_slice(data)?;
+            Ok(
+                status.get("ownerPid").and_then(Value::as_i64) == Some(i64::from(owner))
+                    && matches!(
+                        status.get("state").and_then(Value::as_str),
+                        Some("starting" | "running")
+                    ),
+            )
+        })
+    }
+
+    // The caller stops on any error or inactive result. Only the successful
+    // decode belongs to this wait, never the file, directory or PID checks.
+    fn watch_status<'a>(
+        &'a self,
+        mut active: impl FnMut(&[u8]) -> io::Result<bool> + 'a,
+    ) -> impl FnMut() -> io::Result<bool> + 'a {
+        let mut verified = Vec::new();
+        let mut data = Vec::new();
+        move || {
+            data.clear();
+            if !self.read_wait_status(&mut data)? {
+                return Ok(false);
+            }
+            if !verified.is_empty() && data == verified {
+                return Ok(true);
+            }
+            if !active(&data)? {
+                return Ok(false);
+            }
+            std::mem::swap(&mut verified, &mut data);
+            Ok(true)
+        }
+    }
+
+    fn read_wait_status(&self, data: &mut Vec<u8>) -> io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let visible = AtomicSibling::open_directory_result(&self.folder)?.metadata()?;
         let held = self.directory.metadata()?;
@@ -93,19 +130,11 @@ impl ShellRunState {
         if !meta.is_file() || meta.len() > 262_144 {
             return Err(invalid());
         }
-        let mut data = Vec::new();
-        file.take(262_145).read_to_end(&mut data)?;
+        file.take(262_145).read_to_end(data)?;
         if data.len() > 262_144 {
             return Err(invalid());
         }
-        let status: Value = serde_json::from_slice(&data)?;
-        Ok(
-            status.get("ownerPid").and_then(Value::as_i64) == Some(i64::from(owner))
-                && matches!(
-                    status.get("state").and_then(Value::as_str),
-                    Some("starting" | "running")
-                ),
-        )
+        Ok(true)
     }
 
     pub(crate) fn initialize(&self, name: &str) -> io::Result<File> {
@@ -189,6 +218,58 @@ fn nonce() -> io::Result<String> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[test]
+fn shell_watch_reuses_only_identical_verified_bytes_in_one_wait() {
+    use std::{cell::Cell, fs};
+    let project = std::env::temp_dir().join(format!("moru-shell-watch-{}", nonce().unwrap()));
+    fs::create_dir(&project).unwrap();
+    let state = ShellRunState::create(&project).unwrap();
+    let path = state.folder.join("status.json");
+    let decodes = Cell::new(0);
+    let decode = |bytes: &[u8]| -> io::Result<bool> {
+        decodes.set(decodes.get() + 1);
+        let row: Value = serde_json::from_slice(bytes)?;
+        Ok(row["state"] == "running")
+    };
+    let mut poll = state.watch_status(decode);
+    let initial = br#"{"ownerPid":11,"state":"running"}"#;
+    fs::write(&path, initial).unwrap();
+    assert!(poll().unwrap());
+    assert!(poll().unwrap());
+    assert_eq!(decodes.get(), 1);
+    assert!(state.watch_status(decode)().unwrap());
+    assert_eq!(decodes.get(), 2);
+    let mut owner = state.watch_owner(11);
+    assert!(owner().unwrap());
+    fs::write(&path, br#"{"ownerPid":12,"state":"running"}"#).unwrap();
+    assert!(poll().unwrap());
+    assert_eq!(decodes.get(), 3);
+    assert!(!owner().unwrap());
+    fs::write(&path, vec![b'x'; initial.len()]).unwrap();
+    assert!(poll().is_err());
+    fs::write(&path, []).unwrap();
+    assert!(state.watch_owner(11)().is_err());
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
+fn shell_watch_rechecks_the_directory_even_with_identical_bytes() {
+    use std::fs;
+    let project = std::env::temp_dir().join(format!("moru-shell-folder-{}", nonce().unwrap()));
+    fs::create_dir(&project).unwrap();
+    let state = ShellRunState::create(&project).unwrap();
+    let path = state.folder.join("status.json");
+    let bytes = br#"{"ownerPid":11,"state":"starting"}"#;
+    fs::write(&path, bytes).unwrap();
+    let mut owner = state.watch_owner(11);
+    assert!(owner().unwrap());
+    fs::rename(&state.folder, project.join("old")).unwrap();
+    fs::create_dir(&state.folder).unwrap();
+    fs::write(&path, bytes).unwrap();
+    assert!(!owner().unwrap());
+    fs::remove_dir_all(project).unwrap();
 }
 
 #[test]

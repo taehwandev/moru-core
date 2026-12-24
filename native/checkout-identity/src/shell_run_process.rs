@@ -104,9 +104,10 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
 fn wait_active(path: &Path, owner: i32, timeout: Duration) -> io::Result<i32> {
     let deadline = Instant::now() + timeout;
     let state = ShellRunState::open(path)?;
+    let mut active_owner = state.watch_owner(owner);
     // A killed waiter must not leave a monitor polling its run until timeout.
     let caller = unsafe { libc::getppid() };
-    while caller > 1 && unsafe { libc::getppid() } == caller && state.active_owner(owner)? {
+    while caller > 1 && unsafe { libc::getppid() } == caller && active_owner()? {
         // Signal zero checks for a live supervisor without sending it a signal.
         // Any uncertainty returns to the caller for an authoritative reread.
         if unsafe { libc::kill(owner, 0) } != 0 {
@@ -275,8 +276,10 @@ fn wait_observes_only_an_owned_live_run_without_writing() {
     let status = state.folder.join("status.json");
     let bytes = std::fs::read(&status).unwrap();
     let owner = std::process::id() as i32;
-    assert!(state.active_owner(owner).unwrap());
-    assert!(!state.active_owner(owner + 1).unwrap());
+    let mut active_owner = state.watch_owner(owner);
+    assert!(active_owner().unwrap());
+    assert!(active_owner().unwrap());
+    assert!(!state.watch_owner(owner + 1)().unwrap());
     assert_eq!(
         wait_active(&state.folder, owner, Duration::ZERO).unwrap(),
         0
@@ -286,10 +289,10 @@ fn wait_observes_only_an_owned_live_run_without_writing() {
     state
         .update(json!({"state":"failed","exitCode":7}))
         .unwrap();
-    assert!(!state.active_owner(owner).unwrap());
+    assert!(!active_owner().unwrap());
     std::fs::remove_file(&status).unwrap();
     std::os::unix::fs::symlink(state.folder.join("output.log"), &status).unwrap();
-    assert!(state.active_owner(owner).is_err());
+    assert!(active_owner().is_err());
     std::fs::remove_dir_all(project).unwrap();
 }
 
