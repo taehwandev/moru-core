@@ -48,6 +48,14 @@ def store_packet(root, packet):
     return path
 
 
+def store_orphan_leases(root):
+    leases = root / "leases" / "claude"
+    leases.mkdir(parents=True)
+    (leases / ("c" * 32 + ".json")).write_text("{")
+    (leases / ("d" * 32 + ".json")).write_text(json.dumps(
+        {"session_id": "session.A-1", "state": "delivered", "expires_at": "2000-01-02T00:00:00+00:00"}))
+
+
 def store_boundary_packets(root, packet):
     limit = 32 * 1024 + 4096
     # Whitespace after the JSON object is valid. Only the extra byte
@@ -167,6 +175,23 @@ class MailboxStatusOracleTests(unittest.TestCase):
                                    (["--to-moru-session=other"], b"[]\n")):
                 self.assertEqual(expected, subprocess.check_output([*command, *args], env=env))
             self.assertEqual(before, snapshot(base, project))
+
+    def test_empty_targeted_status_does_not_read_or_clean_orphan_leases(self):
+        from agent_mailbox_delivery import pending_hq_results
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "repo"
+            env = environment(base)
+            subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            with patch.dict(os.environ, env, clear=True):
+                for root in (project / ".moru/agent-mailbox", ReferenceMailboxStore(project).root):
+                    store_orphan_leases(root)
+                    (root / ".mailbox.lock").touch()
+                before = snapshot(base, project)
+                with patch("agent_mailbox_delivery._read_lease", side_effect=AssertionError):
+                    self.assertEqual([], pending_hq_results(project, "claude", "session.A-1"))
+                self.assertEqual(before, snapshot(base, project))
 
     def test_bound_tool_precedes_inherited_ids_and_explicit_runtime_wins(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -388,6 +413,8 @@ class NativeMailboxStatusTests(unittest.TestCase):
             self.assertFalse(lock.exists())
             lock.touch()
             self.assertEqual(b"[]\n", self.parity(args))
+            store_orphan_leases(root)
+            self.assertEqual(b"[]\n", self.parity(args))
         for extra in (["--to-moru-session=other"], ["--to-moru-session", "--json"]):
             self.fallback([*args, *extra])
         run_id = "b" * 32
@@ -399,6 +426,23 @@ class NativeMailboxStatusTests(unittest.TestCase):
             self.store.enqueue(sender="hq", recipient="claude", kind="task", body="Result",
                                ttl_seconds=3600, moru_session_id="session.A-1", dedupe_key="hq:run:hqrun-1:done")
         self.assertEqual(b'["hq:run:hqrun-1:done"]\n', self.fallback(args).stdout)
+
+    def test_orphan_leases_do_not_hide_packets_needing_quarantine_or_expiry(self):
+        args = [*self.args(), "--to-moru-session=session.A-1"]
+        for root in (self.local, self.store.root):
+            store_orphan_leases(root)
+            (root / ".mailbox.lock").touch()
+        run_id = "b" * 32
+        for root in (self.local, self.store.root, self.local / "runs" / run_id):
+            packet = (result_packet(self.store.repository_id) if root == self.store.root
+                      else run_packet(self.project, run_id))
+            path = store_packet(root, packet)
+            for content in (path.read_bytes(), b"{"):
+                path.write_bytes(content)
+                before = snapshot(self.base, self.project)
+                self.assertEqual(127, self.call(args, PATH=str(self.git_only)).returncode)
+                self.assertEqual(before, snapshot(self.base, self.project))
+            path.unlink()
 
     def test_targeted_status_defers_failed_git_and_redirected_lock(self):
         args = [*self.args(), "--to-moru-session=session"]

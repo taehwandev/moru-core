@@ -183,7 +183,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-mailbox",
-      "remaining": "Rust counts supported inbox packets for status. A targeted query can return an empty list only after checking the locked queues. Python still handles uncertain packets, nonempty targeted queries, sending, receiving, claims, acknowledgements and recovery. Verify native and installed status.",
+      "remaining": "Rust counts supported inbox packets for status. Targeted result queries can prove every inbox empty under locks even when unrelated leases remain. Python handles uncertain packets, nonempty targeted queries, sending, receiving, claims, acknowledgements and recovery. Verify native and installed status.",
       "verification": {}
     },
     {

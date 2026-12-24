@@ -19,6 +19,11 @@ pub(crate) struct Mailboxes {
     locks: Vec<File>,
 }
 
+enum Scan {
+    Delivery,
+    Results,
+}
+
 impl Mailboxes {
     // Empty queues do not rule out quota transitions. Python verifies ownership.
     pub(crate) fn no_leader_quota_change(cwd: &Path, runtime: &str) -> Option<()> {
@@ -153,7 +158,7 @@ impl Mailboxes {
 
     pub(crate) fn quiet(project: &Path, runtime: &str) -> Option<Self> {
         let id = crate::cards_identity::CardRepository::mailbox_key(project)?;
-        Self::quiet_repository(project, runtime, &id)
+        Self::quiet_repository(project, runtime, &id, Scan::Delivery)
     }
 
     // Unified delivery has already recorded the prompt, paused old tasks
@@ -222,11 +227,11 @@ impl Mailboxes {
         {
             return None;
         }
-        let proof = Self::quiet_repository(project, "claude", id)?;
+        let proof = Self::quiet_repository(project, "claude", id, Scan::Delivery)?;
         (proof.reference == reference).then_some(proof)
     }
 
-    fn quiet_repository(project: &Path, runtime: &str, id: &str) -> Option<Self> {
+    fn quiet_repository(project: &Path, runtime: &str, id: &str, scan: Scan) -> Option<Self> {
         let state = env::var("MORU_STATE_HOME")
             .ok()
             .filter(|v| !crate::statusline::Renderer::strip(v).is_empty())
@@ -249,6 +254,10 @@ impl Mailboxes {
         let local = project.join(".moru/agent-mailbox");
         State::safe_path(project, &local)?;
         let mut remaining = 128;
+        let categories: &[&str] = match scan {
+            Scan::Delivery => &["inbox", "leases"],
+            Scan::Results => &["inbox"],
+        };
         for root in [&local, &proof.reference] {
             if State::absent_dir(root)? {
                 continue;
@@ -266,7 +275,7 @@ impl Mailboxes {
                     Self::quiet_queue(&inbox, &mut remaining)?;
                 }
             }
-            for category in ["inbox", "leases"] {
+            for &category in categories {
                 let path = root.join(category).join(runtime);
                 State::safe_path(root, &path)?;
                 Self::quiet_queue(&path, &mut remaining)?;
@@ -276,8 +285,8 @@ impl Mailboxes {
     }
 
     pub(crate) fn quiet_result_status(project: &Path, runtime: &str) -> Option<()> {
-        // The Python query can quarantine packets or prune expired entries.
-        // Only empty queues under both stores' existing locks can skip it.
+        // pending_hq_results reads leases only for matching packets. Empty
+        // locked inboxes prove no leases are read, even if orphan leases exist.
         if env::var_os("MORU_UNDER_UNITTEST").is_some()
             && env::var("MORU_STATE_HOME")
                 .map(|v| crate::statusline::Renderer::strip(&v).is_empty())
@@ -285,7 +294,8 @@ impl Mailboxes {
         {
             return None;
         }
-        Self::quiet(project, runtime)?.verify_mailbox_locks()
+        let id = crate::cards_identity::CardRepository::mailbox_key(project)?;
+        Self::quiet_repository(project, runtime, &id, Scan::Results)?.verify_mailbox_locks()
     }
 
     fn verify_mailbox_locks(&self) -> Option<()> {
