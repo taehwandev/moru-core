@@ -966,6 +966,18 @@ def _checkout_target(project: Path, record: dict[str, Any]) -> Path:
 
 def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, Any]) -> bool:
     """Bind Control branch names to the registered request checkout."""
+    from agent_linked_checkout import registered_task, require_owned
+    try:
+        current, _ = registered_task(root, work)
+        if current != branch:
+            return False
+        external = work.parent != root / ".moru/worktrees"
+        if external:
+            require_owned(root, branch)
+            if record.get("branch") != branch or not record.get("reqId"):
+                return False
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return False
     request = work.name.removeprefix("hq-")
     if (not work.name.startswith("hq-subreq-") or not _ID_RE.fullmatch(request)
             or record.get("reqId", request) != request):
@@ -976,8 +988,8 @@ def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, 
     if branch.startswith("release/"):
         if record.get("reqId") != request or record.get("branch") != branch:
             return False
-    elif branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/{suffix}", branch):
-        ticket = re.fullmatch(rf"{owner}/feat/([A-Za-z0-9][A-Za-z0-9_-]{{0,63}})-{suffix}", branch)
+    elif branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/[\w.-]+/{suffix}", branch):
+        ticket = re.fullmatch(rf"{owner}/[\w.-]+/([A-Za-z0-9][A-Za-z0-9_-]{{0,63}})-{suffix}", branch)
         if not ticket or record.get("reqId") != request:
             return False
         ticket_key = ticket[1]
@@ -1047,6 +1059,14 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
             or _git(work, "status", "--porcelain", "-z", "--", ".moru")
             or (patch and _git(work, "ls-files", "--others", "--exclude-standard"))):
         return False
+    external = work.parent != root / ".moru/worktrees"
+    if external:
+        from agent_linked_checkout import registered_task, require_owned, require_quiet
+        from agent_approved_recovery import _idle_sibling
+        if patch or registered_task(root, work) != (branch, base) or not _idle_sibling(root, work):
+            return False
+        require_owned(root, branch)
+        require_quiet(work)
     if patch:
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
             return False
@@ -1065,6 +1085,10 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         if current != leftovers or not _leftovers_published(work, ref, current):
             return False
         force = ["--force"]
+    if external:
+        if force or registered_task(root, work) != (branch, base) or not _idle_sibling(root, work):
+            return False
+        require_quiet(work)
     _git(root, "worktree", "remove", *force, str(work))
     ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
@@ -1107,7 +1131,7 @@ def _landing_checkout(project: Path, run_id: str) -> dict[str, Any]:
     _, record = _checkout_receipt(project, run_id)
     target_root = _checkout_target(project, record or {})
     worktrees = (target_root / ".moru" / "worktrees").resolve()
-    work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
+    work_dir = Path(str((record or {}).get("workDir") or "")) if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
     if work_dir is not None and work_dir.parent == worktrees and not work_dir.exists():
         from agent_checkout_retirement import inspect_checkout
@@ -1115,7 +1139,7 @@ def _landing_checkout(project: Path, run_id: str) -> dict[str, Any]:
         retirement = latest.get("checkoutRetirement") or {}
         if branch and retirement.get("worktreeRemoved") and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
             return {"result": {"runId": run_id, "landed": False, "files": [], "worktreeRemoved": True}}
-    if (work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir()
+    if (work_dir is None or not work_dir.is_dir()
             or branch.startswith("release/") or not _hq_checkout_matches(target_root, work_dir, branch, record)):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
     return {"runId": status["runId"], "target": target_root, "work": work_dir, "branch": branch}
@@ -1326,15 +1350,21 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         if not record or not record.get("workDir"):
             return kept("no worktree")
         target_root = _checkout_target(project, record)
-        work_dir = Path(str(record["workDir"])).resolve()
+        work_dir = Path(str(record["workDir"]))
         branch = str(record.get("branch") or "")
-        if work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not branch:
+        if not work_dir.is_absolute() or work_dir.resolve() != work_dir or not branch:
             return kept("invalid checkout identity")
         from agent_checkout_retirement import inspect_checkout
         if not work_dir.is_dir() and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
             return kept("already removed")
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
             return kept("locked, mismatched or partially removed checkout")
+        if work_dir.parent != target_root / ".moru/worktrees":
+            from agent_linked_checkout import require_quiet
+            from agent_approved_recovery import _idle_sibling
+            require_quiet(work_dir)
+            if not _idle_sibling(target_root, work_dir):
+                return kept("worktree in use")
         from agent_repository_checkouts import hq_checkout_removal_hazard
         if reason := hq_checkout_removal_hazard(work_dir):
             return kept(reason)
@@ -2012,7 +2042,7 @@ def _add_retire_parsers(sub) -> None:
     direct = sub.add_parser("retire-worktree",
                             help="leader only: remove one idle, merged or owner-discarded task worktree")
     direct.add_argument("--target", required=True, help="absolute primary checkout that owns the worktree")
-    direct.add_argument("--worktree", required=True, help="its name or path directly under <target>/.moru/worktrees")
+    direct.add_argument("--worktree", required=True, help="registered absolute checkout path or short name under <target>/.moru/worktrees")
     direct.add_argument("--discard", action="store_true",
                         help="the owner approved discarding this worktree's uncommitted files (unmerged commits stay)")
 

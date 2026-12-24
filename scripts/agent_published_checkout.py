@@ -9,7 +9,7 @@ import json
 import re
 from pathlib import Path
 
-from agent_checkout_judgment import _read_git, is_ancestor, local_release_is_integrated
+from agent_checkout_judgment import _read_git, default_integration_ref, is_ancestor, local_release_is_integrated, protected_branch
 from agent_checkout_retirement import inspect_checkout
 from claude_worktree_gate import worktree_policy
 
@@ -78,15 +78,16 @@ def local_checkout_notice(project, evidence):
         source = receipt["local_checkout"]
         branch, base = source["branch"], source["base"]
         if (receipt["effect"] != "git_write" or not isinstance(branch, str)
-                or not re.fullmatch(r"[A-Za-z0-9-]+/[a-z]+/[\w./-]+", branch)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[^/].*", branch)
                 or not isinstance(base, str) or not _OID.fullmatch(base)):
             return ""
         root = primary_checkout(project)
         tip = _read_git(project, "rev-parse", "--verify", "HEAD")
-        if (not root or not tip or tip == base
+        default = default_integration_ref(root) if root else None
+        if (not root or not tip or tip == base or not default or protected_branch(root, branch, default)
                 or _read_git(project, "rev-list", "--parents", "-1", "HEAD") != f"{tip} {base}"
-                or _read_git(root, "symbolic-ref", "--quiet", "HEAD") not in {
-                    "refs/heads/main", "refs/heads/master", "refs/heads/trunk"}
+                or _read_git(root, "symbolic-ref", "--quiet", "HEAD") != default.replace(
+                    "refs/remotes/origin/", "refs/heads/", 1)
                 or not is_ancestor(root, tip, "HEAD")
                 or inspect_checkout(root, project, branch, _read_git) != "attached"
                 or checkout_removal_hazard(project)
@@ -123,7 +124,7 @@ def retire_published_checkout(root, project, branch, proof, tracking, refresh):
         raise ValueError("use the bound repository from outside the published checkout")
     ref = f"refs/heads/{branch}"
     protected = set((worktree_policy(project) or {}).get("protected_branches", []))
-    if ref == proof["ref"] or branch in protected | {"main", "master", "trunk"}:
+    if ref == proof["ref"] or branch in protected or protected_branch(root, branch, default_integration_ref(root)):
         raise ValueError("protected source branch")
     tip, pushed = proof["source_tip"], proof["published_tip"]
     release = branch.startswith("release/")

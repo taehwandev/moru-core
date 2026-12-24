@@ -3389,9 +3389,20 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
         cwd, {"runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")},
         command, tokens, scope.syntax_is_simple,
     )
+    if cleanup == "deny" and tokens[0:2] == ["git", "branch"] and scope.syntax_is_simple:
+        from agent_approved_recovery import approved_discard
+        from agent_linked_checkout import require_owned
+        try:
+            if approval := approved_discard(cwd, str(payload.get("session_id") or ""), command, tokens,
+                                             session_evidence, evidence_is_fresh):
+                from agent_approved_recovery import _primary
+                require_owned(_primary(cwd), tokens[-1])
+                return _approve(approval)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
     if cleanup == "deny":
         return deny("Cleanup requires destructive approval and one literal Git command in the same "
-                    "repository. Remove a verified .moru/worktrees checkout, then delete its branch "
+                    "repository. Remove a verified, owned Git linked checkout, then delete its branch "
                     "in a separate call.", code="cleanup_scope")
     if cleanup == "allow":
         return _approve("Verified local Git cleanup in the session's approved repository.")

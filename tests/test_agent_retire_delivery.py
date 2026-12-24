@@ -246,7 +246,7 @@ class RetirementTests(unittest.TestCase):
                 self.cleanup(**mode)
         self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "not integrated")
         self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
-        with patch.object(delivery, "retirement_allowed", return_value=True), \
+        with patch.object(delivery, "integration_evidence", return_value="ancestry"), \
                 self.assertRaisesRegex(ValueError, "exact local ancestry"):
             self.cleanup(local_only=True)
         self.assertEqual(self.tip, self.git("rev-parse", self.branch))

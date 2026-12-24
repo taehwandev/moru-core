@@ -212,9 +212,16 @@ def unsettled_run_states(checkout: Path) -> list[str]:
 def hq_checkout_removal_hazard(checkout: Path) -> str:
     """Protect HQ attempts even before the checkout has a local run registry."""
     work = checkout.resolve()
-    if work.parent.name != "worktrees" or work.parent.parent.name != ".moru":
+    if (work / ".git").is_file():
+        from agent_checkout_judgment import _read_git
+        common = _read_git(work, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common or Path(common).name != ".git":
+            return "cannot verify HQ run location"
+        history = Path(common).parent / ".moru/hq/runs"
+    elif work.parent.name == "worktrees" and work.parent.parent.name == ".moru":
+        history = work.parent.parent / "hq" / "runs"
+    else:
         return ""
-    history = work.parent.parent / "hq" / "runs"
     terminal = {"done", "failed", "stopped", "superseded", "cancelled"}
     try:
         for status in history.glob("*/status.json"):
