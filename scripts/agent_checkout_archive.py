@@ -31,11 +31,11 @@ _BUILD_MARKERS = {
 PROVENANCE = "retired-checkout.json"
 
 
-def checkout_leftovers(work, git):
+def checkout_leftovers(work, git, *, marker_probe=None):
     """Identify changes and ignored paths outside known runtime and build output."""
     records = git(work, "status", "--porcelain", "-z", "--untracked-files=all",
                   "--ignored=matching")
-    leftovers = []
+    rows, candidates = [], {}
     for record in records.split(b"\0"):
         if not record:
             continue
@@ -43,9 +43,14 @@ def checkout_leftovers(work, git):
         if record.startswith(b"!! "):
             if path.parts[0] == ".moru":
                 continue
-            if record.endswith(b"/") and _regenerable_directory(work, path, git):
-                continue
-        leftovers.append(os.fsdecode(record))
+            if record.endswith(b"/"):
+                if path.name in _TOOL_CACHES or path.as_posix() in _BUILD_DIRS:
+                    continue
+                if markers := _BUILD_MARKERS.get(path.name):
+                    candidates[len(rows)] = [os.fsencode(path.parent / name) for name in markers]
+        rows.append(record)
+    tracked = _tracked_outputs(work, git, candidates, marker_probe)
+    leftovers = [os.fsdecode(row) for index, row in enumerate(rows) if index not in tracked]
     try:
         _runtime_entries(work, git)
     except ValueError as error:
@@ -53,20 +58,51 @@ def checkout_leftovers(work, git):
     return leftovers
 
 
-def _regenerable_directory(work, path, git):
-    if path.name in _TOOL_CACHES or path.as_posix() in _BUILD_DIRS:
-        return True
-    markers = _BUILD_MARKERS.get(path.name)
-    if not markers:
+def _regular_marker(row):
+    metadata, _, name = row.partition(b"\t")
+    fields = metadata.split(b" ")
+    if (len(fields) == 3 and fields[0] in (b"100644", b"100755") and fields[2] == b"0"
+            and len(fields[1]) in (40, 64) and all(c in b"0123456789abcdefABCDEF" for c in fields[1])):
+        return name
+    return None
+
+
+def _confirmed_offsets(entries, groups, offsets):
+    # A native offset is only a hint. Bind every positive answer to a whole
+    # original Git row and a marker for this exact directory.
+    if type(offsets) is not list or len(offsets) != len(groups):
         return False
-    paths = [os.fsencode(path.parent / marker) for marker in markers]
-    entries = git(work, "--literal-pathspecs", "ls-files", "--stage", "-z", "--",
-                  *map(os.fsdecode, paths))
-    for entry in entries.split(b"\0"):
-        metadata, _, name = entry.partition(b"\t")
-        if name in paths and metadata.startswith((b"100644 ", b"100755 ")) and metadata.endswith(b" 0"):
-            return True
-    return False
+    for paths, start in zip(groups, offsets):
+        if type(start) is not int or not 0 <= start < len(entries) or (start and entries[start - 1]):
+            return False
+        end = entries.find(b"\0", start)
+        if end < 0 or _regular_marker(entries[start:end]) not in paths:
+            return False
+    return True
+
+
+def _tracked_outputs(work, git, candidates, marker_probe):
+    def listing(paths):
+        return git(work, "--literal-pathspecs", "ls-files", "--stage", "-z", "--",
+                   *map(os.fsdecode, paths))
+
+    groups = candidates.values()
+    if marker_probe is not None and 4 <= len(groups) <= 128:
+        unique = dict.fromkeys(name for paths in groups for name in paths)
+        if sum(len(name) + 1 for name in unique) <= 32 * 1024:
+            entries = listing(unique)
+            if not entries.endswith(b"\0"):
+                return set()
+            if len(entries) <= 256 * 1024:
+                offsets = marker_probe(entries, groups)
+                if _confirmed_offsets(entries, groups, offsets):
+                    return set(candidates)
+            # Missing markers, legacy launchers and malformed replies reuse
+            # this check's listing. Never carry evidence across clean checks.
+            tracked = {name for row in entries.split(b"\0") if (name := _regular_marker(row)) in unique}
+            return {i for i, paths in candidates.items() if not tracked.isdisjoint(paths)}
+    return {i for i, paths in candidates.items()
+            if any(_regular_marker(row) in paths for row in listing(paths).split(b"\0"))}
 
 
 def _repair_receipts(directory):

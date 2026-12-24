@@ -5,6 +5,9 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, fs, os::unix::fs::MetadataExt, path::Path};
 
 pub(super) fn inspect(input: &Value) -> Option<Value> {
+    if input.get("build_index").is_some() {
+        return marker_offsets(input);
+    }
     if input.get("preview_mtime_root").is_some() {
         return preview_mtime(input);
     }
@@ -48,6 +51,66 @@ pub(super) fn inspect(input: &Value) -> Option<Value> {
         }
     }
     Some(json!({"value": state}))
+}
+
+// A single stage listing covers multiple ignored directories. Index only the
+// requested names, and return byte positions for independent Python checks.
+fn marker_offsets(input: &Value) -> Option<Value> {
+    let listing = input.get("build_index")?.as_str()?;
+    let groups = input.get("markers")?.as_array()?;
+    if input.as_object()?.len() != 2
+        || listing.len() > 256 * 1024
+        || !listing.ends_with('\0')
+        || !(4..=128).contains(&groups.len())
+    {
+        return None;
+    }
+    let mut index = std::collections::HashMap::new();
+    let mut remaining = 32 * 1024usize;
+    for group in groups {
+        let paths = group.as_array()?;
+        if !(1..=4).contains(&paths.len()) {
+            return None;
+        }
+        for path in paths {
+            let name = path.as_str()?;
+            if name.is_empty() || name.contains('\0') {
+                return None;
+            }
+            if index.insert(name, None).is_none() {
+                remaining = remaining.checked_sub(name.len() + 1)?;
+            }
+        }
+    }
+    let mut offset = 0usize;
+    for row in listing.split_terminator('\0') {
+        let (metadata, name) = row.split_once('\t')?;
+        let mut fields = metadata.split(' ');
+        let (mode, oid, stage) = (fields.next()?, fields.next()?, fields.next()?);
+        if fields.next().is_some()
+            || !matches!(oid.len(), 40 | 64)
+            || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        if let Some(slot) = index.get_mut(name) {
+            if !matches!(mode, "100644" | "100755") || stage != "0" || slot.is_some() {
+                return None;
+            }
+            *slot = Some(offset);
+        }
+        offset += row.len() + 1;
+    }
+    let mut offsets = Vec::with_capacity(groups.len());
+    for group in groups {
+        offsets.push(
+            group
+                .as_array()?
+                .iter()
+                .find_map(|path| *index.get(path.as_str()?)?)?,
+        );
+    }
+    Some(json!({"offsets": offsets}))
 }
 
 // Only return filesystem observations. Python owns the cutoff and all removal checks.
@@ -146,6 +209,33 @@ fn archive_matches(input: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_markers_report_original_offsets_in_request_order() {
+        let first = format!("100755 {} 0\t앱\tone/build.gradle.kts\0", "a".repeat(40));
+        let next = format!("100644 {} 0\tswift/Package.swift\0", "b".repeat(40));
+        let mut input = json!({
+            "build_index":format!("{first}{next}"),
+            "markers":[["swift/Package.swift"],["missing", "앱\tone/build.gradle.kts"],
+                       ["앱\tone/build.gradle.kts"],["swift/Package.swift"]]
+        });
+        assert_eq!(
+            inspect(&input),
+            Some(json!({"offsets":[first.len(),0,0,first.len()]}))
+        );
+        for tail in [
+            next.replace("100644", "120000"),
+            next.replace(&"b".repeat(40), "bad"),
+            next.replace(&"b".repeat(40), &"g".repeat(64)),
+            next.replace(" 0\t", " 2\t"),
+            next.replace("swift/", "other/"),
+            format!("{next}{next}"),
+            next.trim_end_matches('\0').to_owned(),
+        ] {
+            input["build_index"] = json!(format!("{first}{tail}"));
+            assert!(inspect(&input).is_none());
+        }
+    }
 
     #[test]
     fn preview_uses_link_metadata_and_includes_root_and_nested_entries() {

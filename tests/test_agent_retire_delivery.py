@@ -9,6 +9,91 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import agent_retire_delivery as delivery
+import agent_checkout_archive as archive
+
+
+class MarkerBatchTests(unittest.TestCase):
+    first = '앱\tone/build.gradle.kts'.encode()
+    names = [first, b'swift/Package.swift', b'game/ProjectSettings/ProjectVersion.txt']
+    directories = ['앱\tone/build'.encode(), '앱\tone/.gradle'.encode(), b'swift/.build', b'game/.utmp']
+
+    def _check(self, listing, reply, *, directories=None):
+        status = b''.join(b'!! ' + directory + b'/\0' for directory in (directories or self.directories))
+        calls = []
+
+        def git(work, *args):
+            if args[0] == 'status':
+                return status
+            self.assertEqual(args[:5], ('--literal-pathspecs', 'ls-files', '--stage', '-z', '--'))
+            calls.append(args[5:])
+            return listing
+
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            delivery.NativeProbe, 'request', return_value=reply,
+        ) as probe:
+            leftovers = archive.checkout_leftovers(Path(root), git, marker_probe=delivery._marker_offsets)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0]), len(set(calls[0])))
+        return leftovers, probe
+
+    @staticmethod
+    def _row(name, *, mode=b'100644', stage=b'0'):
+        return mode + b' ' + b'a' * 40 + b' ' + stage + b'\t' + name + b'\0'
+
+    def test_original_byte_offsets_cover_shared_and_multibyte_names(self):
+        first, swift, game = map(self._row, self.names)
+        listing = first + swift + game
+        reply = {'offsets': [0, 0, len(first), len(first + swift)]}
+        with patch.object(archive, '_regular_marker', wraps=archive._regular_marker) as verified:
+            leftovers, probe = self._check(listing, reply)
+        self.assertEqual(leftovers, [])
+        self.assertEqual([call.args[0] for call in verified.call_args_list],
+                         [row[:-1] for row in (first, first, swift, game)])
+        self.assertEqual(probe.call_args.args[:2], ('--completion-probe', 'checkout-retirement'))
+        self.assertEqual(probe.call_args.args[2]['build_index'], listing.decode())
+        for bad in (None, {'offsets': [False] * 4}, {'offsets': [-1]}, {'value': 'attached'}):
+            self.assertEqual(self._check(listing, bad)[0], [])
+
+    def test_forged_witnesses_cannot_cover_untracked_symlink_or_conflicted_paths(self):
+        first, swift, game = map(self._row, self.names)
+        base = first + swift
+        forged = self._row(b'other\t' + game[:-1])
+        for tail, offset in (
+            (b'', 0), (self._row(self.names[-1], mode=b'120000'), len(base)),
+            (self._row(self.names[-1], stage=b'2'), len(base)),
+            (game.replace(b'a' * 40, b'bad'), len(base)),
+            (game.replace(b'a' * 40, b'g' * 64), len(base)),
+            (forged, len(base) + forged.index(game)),
+        ):
+            reply = {'offsets': [0, 0, len(first), offset]}
+            self.assertEqual(self._check(base + tail, reply)[0], ['!! game/.utmp/'])
+
+    def test_sha256_markers_are_supported_with_or_without_a_witness(self):
+        rows = [self._row(name).replace(b'a' * 40, b'b' * 64) for name in self.names]
+        for reply in (None, {'offsets': [0, 0, len(rows[0]), len(rows[0] + rows[1])]}):
+            self.assertEqual(self._check(b''.join(rows), reply)[0], [])
+
+    def test_undecodable_path_uses_original_git_bytes_without_another_read(self):
+        listing = b''.join(map(self._row, self.names + [b'\xff/Package.swift']))
+        leftovers, probe = self._check(listing, None, directories=self.directories + [b'\xff/.build'])
+        self.assertEqual(leftovers, [])
+        probe.assert_not_called()
+
+    def test_partial_listing_never_authorizes_removal(self):
+        listing = b''.join(map(self._row, self.names))[:-1]
+        leftovers, probe = self._check(listing, None)
+        self.assertEqual(len(leftovers), 4)
+        probe.assert_not_called()
+
+    def test_small_and_oversized_groups_use_individual_literal_paths(self):
+        for count in (3, 129):
+            status = b''.join(f'!! pkg{i}/build/\0'.encode() for i in range(count))
+            with tempfile.TemporaryDirectory() as root, patch.object(delivery, '_git') as git, \
+                    patch.object(delivery, '_marker_offsets') as probe:
+                git.side_effect = [status] + [self._row(f'pkg{i}/build.gradle'.encode()) for i in range(count)]
+                self.assertEqual([], archive.checkout_leftovers(Path(root), git, marker_probe=probe))
+                self.assertEqual(git.call_count, count + 1)
+                probe.assert_not_called()
 
 
 class RetirementTests(unittest.TestCase):
@@ -103,7 +188,11 @@ class RetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uncommitted or untracked changes"):
             self.cleanup(local_only=True)
         marker.write_text("")
-        self.cleanup(local_only=True)
+        with patch.object(delivery, "_git", wraps=delivery._git) as git:
+            self.cleanup(local_only=True)
+        # Once per clean check, including the recheck immediately before removal.
+        self.assertEqual(3, sum(call.args[1:4] == ("--literal-pathspecs", "ls-files", "--stage")
+                                for call in git.call_args_list))
         self.assertFalse(self.work.exists())
 
     def test_merge_diagnostics_do_not_expose_stderr(self):

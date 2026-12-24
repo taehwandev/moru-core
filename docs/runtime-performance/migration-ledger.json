@@ -1111,9 +1111,9 @@
       "id": "scripts/agent_retire_delivery.py",
       "inventory_id": 83,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Verify delivery, archive evidence and retire only the approved checkout and branch.",
+      "remaining": "Rust indexes tracked build markers in bounded Git stage listings. Python checks the original records on each inspection and owns delivery verification, evidence archival, retirement and fallback. Verify native and installed parity.",
       "verification": {}
     }
   ],

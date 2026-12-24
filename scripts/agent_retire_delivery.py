@@ -1,6 +1,6 @@
 """Retire one verified task from the primary checkout after integration.
 
-Owner: delivery cleanup; allowed imports: stdlib, checkout readers; forbidden imports:
+Owner: delivery cleanup; allowed imports: stdlib, checkout readers, native transport; forbidden imports:
 shell execution, lifecycle writes; callers/tests: finish guidance, test_agent_retire_delivery;
 verification: linked Git checkout and bare origin with a moved-ref negative control.
 """
@@ -16,6 +16,7 @@ from agent_checkout_retirement import inspect_checkout
 from agent_checkout_archive import archive_checkout_evidence, checkout_leftovers
 from agent_checkout_judgment import integration_evidence, retirement_allowed
 from agent_repository_checkouts import checkout_removal_hazard
+from support.native_probe_transport import NativeProbe
 
 # Local delivery follows the branch-strategy work units. Keep the narrower
 # remote deletion policy independent of additions to the local vocabulary.
@@ -71,6 +72,18 @@ def _remote(root, url, ref, base):
     return {name: sha for sha, name in (line.split("\t") for line in lines)}
 
 
+def _marker_offsets(entries, groups):
+    try:
+        payload = {"build_index": entries.decode(),
+                   "markers": [[name.decode() for name in paths] for paths in groups]}
+    except UnicodeDecodeError:
+        return None
+    result = NativeProbe.request("--completion-probe", "checkout-retirement", payload)
+    if type(result) is dict and set(result) == {"offsets"}:
+        return result["offsets"]
+    return None
+
+
 def _clean(root, work, branch, tip):
     if inspect_checkout(root, work, branch, _git) != "attached":
         raise ValueError("checkout locked or mismatched")
@@ -80,7 +93,7 @@ def _clean(root, work, branch, tip):
         raise ValueError(reason)
     if _git(work, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("dirty checkout")
-    if checkout_leftovers(work, _git):
+    if checkout_leftovers(work, _git, marker_probe=_marker_offsets):
         raise ValueError("ignored files require inspection")
 
 
