@@ -26,6 +26,7 @@ pub(crate) mod normalize;
 mod observer_error;
 mod pointer_occlusion;
 mod projection;
+pub(crate) use projection::slot_table;
 mod screenshot_sample;
 mod timeline;
 mod unverified_plan;

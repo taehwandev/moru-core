@@ -333,8 +333,21 @@ fn repeated_step_excerpts_only_refer_to_preceding_literals() {
     }
 }
 
+const TABLE_HEADER: &str = "| item | verdict | reason |\n| --- | --- | --- |";
+
+fn append_result(table: &mut String, id: &str, verdict: &str, reason: &str) -> Option<()> {
+    if table.len() + id.len() + verdict.len() + reason.len() + 11 > MAX_INPUT {
+        return None;
+    }
+    write!(table, "\n| {id} | {verdict} | {reason} |").ok()
+}
+
+#[path = "slot_table.rs"]
+mod slots;
+pub(crate) use slots::slot_table;
+
 fn result_table(rows: Vec<ResultRow>) -> Option<String> {
-    let mut table = "| item | verdict | reason |\n| --- | --- | --- |".to_owned();
+    let mut table = TABLE_HEADER.to_owned();
     for (index, row) in rows.iter().enumerate() {
         let reason = match &row.reason {
             Value::String(s) => s.as_str(),
@@ -344,10 +357,7 @@ fn result_table(rows: Vec<ResultRow>) -> Option<String> {
             }
             _ => return None,
         };
-        if table.len() + row.id.len() + row.verdict.len() + reason.len() + 11 > MAX_INPUT {
-            return None;
-        }
-        write!(table, "\n| {} | {} | {} |", row.id, row.verdict, reason).ok()?;
+        append_result(&mut table, &row.id, &row.verdict, reason)?;
     }
     Some(table)
 }
@@ -359,6 +369,18 @@ mod source_line_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_and_literal_tables_keep_row_and_byte_boundaries() {
+        assert!(slot_table(std::iter::empty()).is_none());
+        assert!(slot_table(vec![false; 4097].into_iter()).is_none());
+        let mut table = TABLE_HEADER.to_owned();
+        let reason = "x".repeat(MAX_INPUT - TABLE_HEADER.len() - 17);
+        append_result(&mut table, "id", "pass", &reason).unwrap();
+        assert_eq!(table.len(), MAX_INPUT);
+        assert!(append_result(&mut table, "", "", "").is_none());
+        assert_eq!(table.len(), MAX_INPUT);
+    }
 
     #[test]
     fn table_references_require_prior_literals_and_bound_expansion() {
