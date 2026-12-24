@@ -43,7 +43,9 @@ def validate_execution_capsule(
     evidence_path: Path,
     route: dict[str, Any],
 ) -> list[str]:
-    shape_failures = _shape_failures(capsule)
+    # Reject malformed input before inspecting Git. The full Rust request
+    # already checks this shape, so it needs no separate capsule-shape process.
+    shape_failures = _local_shape_failures(capsule)
     if shape_failures:
         return shape_failures
     git_error: str | None = None
@@ -268,8 +270,10 @@ def _native_shape(kind: str, record: Any) -> list[str] | None:
 
 def _shape_failures(capsule: dict[str, Any]) -> list[str]:
     native = _native_shape("capsule", capsule)
-    if native is not None:
-        return native
+    return native if native is not None else _local_shape_failures(capsule)
+
+
+def _local_shape_failures(capsule: dict[str, Any]) -> list[str]:
     if not capsule:
         return ["execution capsule is missing"]
     if capsule.get("invalid_json"):

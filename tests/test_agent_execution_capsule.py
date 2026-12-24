@@ -1779,8 +1779,6 @@ class ExecutionCapsuleTests(unittest.TestCase):
 
         def fake_probe(operation: str, payload: dict) -> dict | None:
             calls.append(operation)
-            if operation == "capsule-shape":
-                return {"failures": []}
             if operation in {
                 "capsule-validate-full",
                 "capsule-validate-source-docs",
@@ -1805,7 +1803,6 @@ class ExecutionCapsuleTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                "capsule-shape",
                 "capsule-validate-full",
                 "capsule-validate-source-docs",
                 "capsule-validate-preflight-snapshot",
@@ -1822,6 +1819,61 @@ class ExecutionCapsuleTests(unittest.TestCase):
                 capsule, self.project, self.rules, self.evidence_path, self.route
             )
             self.assertTrue(any("hash changed: guide.md" in item for item in failures))
+
+    def test_full_validation_rejects_malformed_shape_before_git_or_native(self) -> None:
+        capsule = refresh_execution_capsule(self.project, self.rules, self.evidence_path, self.route)
+        cases = [
+            ({}, "is missing"),
+            ({"invalid_json": True}, "is not valid JSON"),
+            (dict(capsule, project_git={}), "git state is malformed"),
+            (dict(capsule, reuse_policy={}), "reuse policy does not match"),
+            (dict(capsule, required_docs=[{}]), "required docs are malformed"),
+            (dict(capsule, gate_ledger={}), "gate ledger is malformed"),
+        ]
+        with patch("agent_execution_capsule_validation.git_states_for_paths", side_effect=AssertionError), \
+             patch("agent_execution_capsule_validation.native_capsule_probe", side_effect=AssertionError):
+            for record, reason in cases:
+                with self.subTest(reason=reason):
+                    self.assertEqual(
+                        [f"execution capsule {reason}"],
+                        validate_execution_capsule(record, self.project, self.rules, self.evidence_path, self.route),
+                    )
+
+    def test_full_validation_uses_native_refusal_and_reuses_git_on_decline(self) -> None:
+        capsule = refresh_execution_capsule(self.project, self.rules, self.evidence_path, self.route)
+        (self.rules / "guide.md").write_text("# Drifted\n", encoding="utf-8")
+        refusal = ["native validation refused reuse"]
+        for reply in ({"failures": refusal}, None, {"failures": [123]}, {"failures": [], "extra": True}):
+            with self.subTest(reply=reply), \
+                 patch("agent_execution_capsule_validation.native_capsule_probe", return_value=reply) as probe, \
+                 patch("agent_execution_capsule_validation.git_states_for_paths", wraps=git_states_for_paths) as git, \
+                 patch("agent_execution_capsule_bindings.git_state", side_effect=AssertionError):
+                failures = validate_execution_capsule(capsule, self.project, self.rules, self.evidence_path, self.route)
+                git.assert_called_once()
+                probe.assert_called_once()
+                operation, payload = probe.call_args.args
+                self.assertEqual("capsule-validate-full", operation)
+                self.assertEqual("ok", payload["git_observation"]["status"])
+                if reply == {"failures": refusal}:
+                    self.assertEqual(refusal, failures)
+                else:
+                    self.assertIn("execution capsule required doc hash changed: guide.md", failures)
+                    self.assertIn("execution capsule rules worktree status changed", failures)
+
+    def test_source_validators_keep_standalone_shape_checks_on_batch_decline(self) -> None:
+        capsule = refresh_execution_capsule(self.project, self.rules, self.evidence_path, self.route)
+        snapshot = create_preflight_snapshot(self.rules, self.route, {})
+        refusal = {"failures": ["shape rejected"]}
+        with patch("agent_execution_capsule_validation.native_capsule_probe",
+                   side_effect=[None, refusal, None, refusal]) as probe:
+            self.assertEqual(refusal["failures"], validate_source_docs_binding(
+                capsule, self.project, self.rules, self.evidence_path, self.route))
+            self.assertEqual(refusal["failures"], validate_preflight_snapshot(
+                snapshot, self.project, self.evidence_path, self.rules, self.route))
+        self.assertEqual([
+            ("capsule-validate-source-docs", None), ("capsule-shape", "capsule"),
+            ("capsule-validate-preflight-snapshot", None), ("capsule-shape", "preflight"),
+        ], [(call.args[0], call.args[1].get("kind")) for call in probe.call_args_list])
 
 
 if __name__ == "__main__":
