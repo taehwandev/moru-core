@@ -14,7 +14,7 @@ impl HookGateRecords {
     pub(super) fn probe(payload: &Value) -> Option<Value> {
         let obj = payload.as_object()?;
         match obj.get("kind")?.as_str()? {
-            "parse_batch" => Self::parse_batch(obj),
+            "parse_batch" | "prepare_batch" => Self::parse_batch(obj),
             "normalize_one" => Self::normalize_one(obj),
             "filter_hook_owned" => Self::filter_hook_owned(obj),
             "progress_and_summary" => Self::progress_and_summary(obj),
@@ -26,6 +26,8 @@ impl HookGateRecords {
         if obj.len() != 2 {
             return None;
         }
+        let prepare = obj.get("kind")? == "prepare_batch";
+        let mut ignored = 0usize;
         let mut records = Vec::new();
         for item in obj.get("raw_records")?.as_array()? {
             let parsed: Value = match serde_json::from_str(item.as_str()?) {
@@ -39,11 +41,19 @@ impl HookGateRecords {
                 other => std::slice::from_ref(other),
             };
             for entry in slice {
-                match normalize_gate_record(entry) {
-                    Ok(record) => records.push(record),
+                let record = match normalize_gate_record(entry) {
+                    Ok(record) => record,
                     Err(e) => return Some(json!({"ok": false, "error_kind": "value", "error": e})),
+                };
+                if prepare && hook_owned(&record)? {
+                    ignored += 1;
+                } else {
+                    records.push(record);
                 }
             }
+        }
+        if prepare {
+            return Some(filtered_batch(records, ignored));
         }
         Some(json!({"ok": true, "records": records}))
     }
@@ -64,21 +74,13 @@ impl HookGateRecords {
         }
         let records = obj.get("records")?.as_array()?;
         let mut kept = Vec::with_capacity(records.len());
-        let mut ignored: u64 = 0;
         for record in records {
-            let gate = record
-                .as_object()?
-                .get("gate")
-                .filter(|v| py_truthy(v))
-                .map(py_str)
-                .unwrap_or_default();
-            if gate.trim() == "review hook" {
-                ignored += 1;
-            } else {
+            if !hook_owned(record)? {
                 kept.push(record.clone());
             }
         }
-        Some(json!({"kept": kept, "ignored_hook_owned_gates": ignored}))
+        let ignored = records.len() - kept.len();
+        Some(filtered_batch(kept, ignored))
     }
 
     fn progress_and_summary(obj: &Map<String, Value>) -> Option<Value> {
@@ -128,6 +130,20 @@ impl HookGateRecords {
         let (remaining, complete) = compute_remaining(obj.get("gates")?, evidence, has_warnings);
         Some(json!({"details": details, "remaining_gates": remaining, "ledger_complete": complete}))
     }
+}
+
+fn hook_owned(record: &Value) -> Option<bool> {
+    let gate = record.as_object()?.get("gate").and_then(Value::as_str);
+    Some(gate.is_some_and(|s| {
+        s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+            == "review hook"
+    }))
+}
+
+fn filtered_batch(kept: Vec<Value>, ignored: usize) -> Value {
+    let mut result = json!({"ignored_hook_owned_gates": ignored});
+    result["kept"] = Value::Array(kept);
+    result
 }
 
 fn normalize_gate_record(payload: &Value) -> Result<Value, String> {
@@ -295,6 +311,35 @@ fn py_str(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepare_matches_parse_then_filter_and_validates_even_ignored_records() {
+        for rows in [
+            json!(["[]"]),
+            json!([r#"{"gate_name":" review hook "}"#]),
+            json!([
+                r#"[{"gate":"tests","status":"ok","fields":{"executed":3,"null":null}},{"gate":"review hook"}]"#,
+                r#"{"gate":"report","status":"FAIL"}"#,
+                r#"{"gate":"tests","reuse_from":"run","reuse_reason":"verified"}"#,
+            ]),
+            json!([r#"{"gate":"review hook","status":"bad"}"#]),
+            json!(["{}"]),
+            json!(["["]),
+        ] {
+            let mut input = json!({"kind":"parse_batch","raw_records":rows});
+            let parsed = HookGateRecords::probe(&input).unwrap();
+            let expected = if parsed["ok"] == true {
+                HookGateRecords::probe(&json!({
+                    "kind":"filter_hook_owned","records":parsed["records"]
+                }))
+                .unwrap()
+            } else {
+                parsed
+            };
+            input["kind"] = json!("prepare_batch");
+            assert_eq!(HookGateRecords::probe(&input), Some(expected));
+        }
+    }
 
     #[test]
     fn progress_accepts_the_seven_key_dispatch_payload_only() {

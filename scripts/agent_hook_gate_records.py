@@ -207,11 +207,11 @@ _IGNORED_HOOK_OWNED = (
 
 def gate_batch_hook(args: argparse.Namespace) -> int:
     try:
-        records = _gate_records_from_args(args)
+        records, prepared = _gate_records_from_args(args)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         return _gate_failure(args, "gate-batch", error, invocation_error=True)
     try:
-        entries = record_hook_gate_batch(args, records)
+        entries = record_hook_gate_batch(args, records, prepared=prepared)
     except json.JSONDecodeError as error:
         return _gate_failure(args, "gate-batch", error, invocation_error=False)
     except ValueError as error:
@@ -415,12 +415,13 @@ def record_hook_gate(
 def record_hook_gate_batch(
     args: argparse.Namespace,
     records: list[dict[str, Any]],
+    *, prepared: dict | None = None,
 ) -> list[dict[str, Any]]:
     evidence_path = preflight_evidence_path(args)
     preflight = json.loads(evidence_path.read_text(encoding="utf-8"))
     # The review hook records its own gate. A manual copy is accepted and
     # dropped, so it can neither fail the call nor override the attestation.
-    kept, ignored = _filter_hook_owned_records(records)
+    kept, ignored = _filter_hook_owned_records(records, prepared=prepared)
     args.ignored_hook_owned_gates = ignored
     if not kept:
         return []
@@ -433,21 +434,22 @@ def record_hook_gate_batch(
     )
 
 
-def _filter_hook_owned_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
-        "kind": "filter_hook_owned",
-        "records": records,
-    })
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"kept", "ignored_hook_owned_gates"}
-        and isinstance(reply["kept"], list)
-        and all(isinstance(item, dict) for item in reply["kept"])
-        and type(reply["ignored_hook_owned_gates"]) is int
-    ):
-        return reply["kept"], reply["ignored_hook_owned_gates"]
+def _filter_hook_owned_records(
+    records: list[dict[str, Any]], *, prepared: dict | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    reply = prepared
+    if reply is None:
+        reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
+            "kind": "filter_hook_owned", "records": records,
+        })
+    # No reply can substitute evidence, lose a failure or attest a review.
     kept = [record for record in records if str(record.get("gate") or "").strip() not in HOOK_OWNED_GATES]
-    return kept, len(records) - len(kept)
+    ignored = len(records) - len(kept)
+    if (isinstance(reply, dict) and set(reply) == {"kept", "ignored_hook_owned_gates"}
+            and type(reply["ignored_hook_owned_gates"]) is int
+            and reply["ignored_hook_owned_gates"] == ignored and reply["kept"] == kept):
+        return reply["kept"], ignored
+    return kept, ignored
 
 
 def bind_existing_gate_evidence(evidence_path: Path, preflight: dict[str, Any]) -> int:
@@ -483,7 +485,7 @@ def reset_and_record_preflight_gate(
     )
 
 
-def _gate_records_from_args(args: argparse.Namespace) -> list[dict[str, Any]]:
+def _gate_records_from_args(args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict | None]:
     if getattr(args, "from_plan", False):
         if args.gate_record or args.gate_json:
             raise ValueError("--from-plan cannot be combined with manual gate records")
@@ -495,51 +497,43 @@ def _gate_records_from_args(args: argparse.Namespace) -> list[dict[str, Any]]:
         remaining = progress["remaining_gates"]
         if remaining is None:
             raise ValueError("cannot resolve this run's remaining gates")
-        return CollaborationPlanRecords.build(args.project, remaining, recorded=progress.get('gate_evidence'))
+        return CollaborationPlanRecords.build(args.project, remaining, recorded=progress.get('gate_evidence')), None
     raw_items = list(args.gate_record)
     if args.gate_json:
         raw_items.append(args.gate_json.read_text(encoding="utf-8"))
     if not raw_items:
         raise ValueError("gate-batch requires --gate-record or --gate-json")
-    native_batch = _native_parse_gate_records_batch(raw_items)
-    if native_batch is not None:
-        if not native_batch:
-            raise ValueError("gate-batch requires --gate-record or --gate-json")
-        return native_batch
+    prepared = _native_prepare_gate_records_batch(raw_items)
+    # Bind the candidate to the original inputs locally, including ignored
+    # entries. Empty input is invalid even if the probe claims it dropped one.
     records: list[dict[str, Any]] = []
     for raw_record in raw_items:
         records.extend(_parse_gate_records(raw_record))
     if not records:
         raise ValueError("gate-batch requires --gate-record or --gate-json")
-    return records
+    return records, prepared
 
 
-def _native_parse_gate_records_batch(raw_items: list[str]) -> list[dict[str, Any]] | None:
+def _native_prepare_gate_records_batch(raw_items: list[str]) -> dict:
+    """An empty result requests local filtering without resending the batch."""
     if not all(isinstance(item, str) for item in raw_items):
-        return None
+        return {}
     reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
-        "kind": "parse_batch",
-        "raw_records": raw_items,
+        "kind": "prepare_batch", "raw_records": raw_items,
     })
     if not isinstance(reply, dict):
-        return None
-    if reply.get("ok") is False and isinstance(reply.get("error"), str):
+        return {}
+    if (set(reply) == {"ok", "error_kind", "error"} and reply["ok"] is False
+            and reply["error_kind"] in ("json", "value") and isinstance(reply["error"], str)):
         raise ValueError(reply["error"])
-    if (
-        set(reply) == {"ok", "records"}
-        and reply["ok"] is True
-        and isinstance(reply["records"], list)
-        and all(isinstance(item, dict) for item in reply["records"])
-    ):
-        return reply["records"]
-    return None
+    return reply
 
 
 def _parse_gate_records(raw: str) -> list[dict[str, Any]]:
     payload = json.loads(raw)
     if isinstance(payload, list):
-        return [_normalize_gate_record(item) for item in payload]
-    return [_normalize_gate_record(payload)]
+        return [_normalize_gate_record_locally(item) for item in payload]
+    return [_normalize_gate_record_locally(payload)]
 
 
 def canonical_status(value: str) -> str:
@@ -556,6 +550,10 @@ def _normalize_gate_record(payload: Any) -> dict[str, Any]:
             raise ValueError(reply["error"])
         if set(reply) == {"ok", "record"} and reply["ok"] is True and isinstance(reply["record"], dict):
             return reply["record"]
+    return _normalize_gate_record_locally(payload)
+
+
+def _normalize_gate_record_locally(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("gate record JSON must be an object or an array of objects")
     gate = str(payload.get("gate") or payload.get("gate_name") or "").strip()

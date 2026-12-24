@@ -569,10 +569,7 @@ class HookGateRecordsNativeCallersTest(unittest.TestCase):
         self.assertNotIn("OPENROUTER_API_KEY", env or {})
 
     def test_normalize_and_filter_and_batch_parse_use_native_and_fall_back(self) -> None:
-        from agent_hook_gate_records import (
-            _filter_hook_owned_records,
-            _native_parse_gate_records_batch,
-        )
+        from agent_hook_gate_records import _filter_hook_owned_records, _native_prepare_gate_records_batch
         from support.native_probe_transport import NativeProbe
 
         native_record = {
@@ -587,13 +584,14 @@ class HookGateRecordsNativeCallersTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "native invalid status"):
                 _normalize_gate_record({"gate": "tests", "status": "bad"})
 
-        with patch.object(NativeProbe, "request", return_value={"ok": True, "records": [native_record]}) as probe:
-            self.assertEqual([native_record], _native_parse_gate_records_batch(['{"gate":"tests"}']))
-            self.assertEqual("parse_batch", probe.call_args.args[2]["kind"])
+        prepared = {"kept": [native_record], "ignored_hook_owned_gates": 0}
+        with patch.object(NativeProbe, "request", return_value=prepared) as probe:
+            self.assertIs(prepared, _native_prepare_gate_records_batch(['{"gate":"tests"}']))
+            self.assertEqual("prepare_batch", probe.call_args.args[2]["kind"])
 
         with patch.object(NativeProbe, "request", return_value={"ok": False, "error_kind": "value", "error": "bad json"}):
             with self.assertRaisesRegex(ValueError, "bad json"):
-                _native_parse_gate_records_batch(["{}"])
+                _native_prepare_gate_records_batch(["{}"])
 
         with patch.object(NativeProbe, "request", return_value={"kept": [native_record], "ignored_hook_owned_gates": 1}) as probe:
             self.assertEqual(([native_record], 1), _filter_hook_owned_records([native_record, {"gate": "review hook"}]))

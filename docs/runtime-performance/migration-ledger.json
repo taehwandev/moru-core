@@ -171,7 +171,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-hook, cancel, checkpoint, fingerprint, finish, gate, gate-batch, handoff, repair-verify, resume, review, skill-curate, skill-draft, skill-feedback, skill-maintenance, skill-review, start, verify",
-      "remaining": "Port every lifecycle command and its supporting authority/state logic.",
+      "remaining": "Rust prepares ordinary gate batches, including hook-owned filtering, in one request. Python retains local validation, state changes, fallback and lifecycle command authority. Port remaining lifecycle commands and supporting authority/state logic. Verify native and installed parity.",
       "verification": {
         "doc_transcript": "Shared doc-delivery compaction/alignment file scans now run through a source-bound Rust owner; see native-doc-transcript.md for exact source/native, caller marker and transported proof. Lifecycle authority, evidence binding, marker writes and remaining owned code stay Python; unit5 is partial."
       },
