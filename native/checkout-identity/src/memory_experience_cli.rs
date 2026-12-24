@@ -60,12 +60,14 @@ impl ExperienceCli {
             return None;
         }
         let root = CallbackGuard::root(launcher, ENTRY)?;
-        // A leading help action exits argparse before any fixture or engine
-        // is opened, including when a later flag is unknown.
-        if let Some(arg) = args.first() {
-            if matches!(arg.to_str()?, "-h" | "--h" | "--he" | "--hel" | "--help") {
-                return plain_help().map(Ok);
+        match early_action(args)? {
+            EarlyAction::Help => return plain_help().map(Ok),
+            EarlyAction::Ambiguous(text) => {
+                return Some(Err(format!(
+                    "ambiguous option: {text} could match --help, --engine-root, --fixture"
+                )))
             }
+            EarlyAction::Continue => {}
         }
         let fixture_path = match fixture_path(&root, args)? {
             Ok(path) => path,
@@ -210,6 +212,40 @@ impl ExperienceCli {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum EarlyAction<'a> {
+    Help,
+    Ambiguous(&'a str),
+    Continue,
+}
+
+// The empty prefix is the only ambiguous prefix of these three long options.
+// Some interpreters classify it before processing even a leading help action.
+fn early_action(args: &[OsString]) -> Option<EarlyAction<'_>> {
+    let prescan = env!("MORU_ARGPARSE_AMBIGUITY") == "prescan";
+    for raw in args.iter().take(if prescan { args.len() } else { 1 }) {
+        let text = raw.to_str()?;
+        if text == "--" {
+            break;
+        }
+        if text.starts_with("--=") {
+            return text
+                .bytes()
+                .all(|b| b.is_ascii_graphic())
+                .then_some(EarlyAction::Ambiguous(text));
+        }
+    }
+    let help = matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some("-h" | "--h" | "--he" | "--hel" | "--help")
+    );
+    Some(if help {
+        EarlyAction::Help
+    } else {
+        EarlyAction::Continue
+    })
+}
+
 fn fixture_path(root: &Path, args: &[OsString]) -> Option<Result<PathBuf, String>> {
     let mut words = args.iter();
     let (mut fixture, mut engine) = (None, None);
@@ -337,6 +373,24 @@ fn provenance(path: &Path) -> Option<Value> {
         return None;
     };
     snapshot(path, &bytes)
+}
+
+#[test]
+fn help_and_ambiguity_respect_the_argument_parser_profile() {
+    use EarlyAction::*;
+    let args = ["--=x", "--=y"].map(OsString::from);
+    assert_eq!(early_action(&args), Some(Ambiguous("--=x")));
+    let args = ["--help", "--", "--=x"].map(OsString::from);
+    assert_eq!(early_action(&args), Some(Help));
+    assert_eq!(early_action(&["--fixture=--=x".into()]), Some(Continue));
+    assert_eq!(early_action(&["--=a b".into()]), None);
+    let args = ["--hel", "--=x", "--=y"].map(OsString::from);
+    let expected = if env!("MORU_ARGPARSE_AMBIGUITY") == "prescan" {
+        Ambiguous("--=x")
+    } else {
+        Help
+    };
+    assert_eq!(early_action(&args), Some(expected));
 }
 
 #[test]

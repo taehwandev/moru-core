@@ -75,6 +75,23 @@ class ExperienceEvaluationTests(unittest.TestCase):
             self.assertEqual(0, evaluator.main(["--fixture", str(self.path)]))
         self.assertEqual(["0000000000000001"], json.loads(output.getvalue())["cases"][0]["rendered_ids"])
 
+    def test_help_and_ambiguous_prefix_order_before_fixture_loading(self):
+        def cli(*args):
+            proc = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/agent_experience_eval.py"), *args],
+                env={"COLUMNS": "80", "LC_ALL": "C", "NO_COLOR": "1"},
+                input=b"", capture_output=True, timeout=10,
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+
+        error = cli("--=x", "--=y")
+        self.assertEqual((2, b""), error[:2])
+        self.assertIn(b"ambiguous option: --=x could match --help, --engine-root, --fixture", error[2])
+        help_result = cli("--help")
+        self.assertEqual((0, b""), (help_result[0], help_result[2]))
+        self.assertEqual(help_result, cli("--hel", "--", "--=x"))
+        self.assertIn(cli("--help", "--=x", "--=y"), (error, help_result))
+
     def test_metrics_count_rendered_context_instead_of_all_ranked_candidates(self):
         rendered = ["0000000000000001", "0000000000000003"]
         report = evaluator.evaluate(self.engine(rendered), self.load(), ROOT)
@@ -379,6 +396,10 @@ class ExperienceEvaluationTests(unittest.TestCase):
         help_args = ["--help", "--unsupported", "--fixture"]
         self.assertEqual(invoke(help_args, selected_path=with_python, zone="UTC0", backend="python"),
                          invoke(help_args, selected_path=empty, zone="UTC0"))
+        for args in (["--=x", "--=y"], ["--help", "--=x"], ["--hel", "--", "--=x"]):
+            with self.subTest(ambiguity=args):
+                self.assertEqual(invoke(args, selected_path=with_python, zone="UTC0", backend="python"),
+                                 invoke(args, selected_path=empty, zone="UTC0"))
         dotted = copy.deepcopy(self.fixture)
         dotted["records"][0]["body"] = "Inspect src/codec..v2.py"
         dotted["cases"][0]["request"] = "Review src/codec..v2.py"
