@@ -64,6 +64,68 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
             self.assertEqual('dirty or ignored files', reclaim(repo, only='base')[0]['kept'])
         self.assertIn('running', new.read_text())
 
+    def test_checkout_switches_during_process_scan_are_retained(self):
+        for change in ('branch', 'commit', 'locked', 'owner'):
+            with self.subTest(change=change):
+                repo, work = self._tracked_state_checkout()
+                initial = aux._git(work, 'rev-parse', 'HEAD')
+
+                def switch():
+                    if change == 'branch':
+                        aux._git(work, 'switch', '-c', 'started-work')
+                    elif change == 'commit':
+                        (work / 'progress').write_text('keep')
+                        aux._git(work, 'add', 'progress')
+                        aux._git(work, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                                 'commit', '-m', 'unmerged work')
+                    elif change == 'locked':
+                        aux._git(repo, 'worktree', 'lock', str(work))
+                    else:
+                        (repo / '.moru/run-registry.json').write_text(json.dumps(
+                            {'runs': [{'run_id': 'done', 'state': 'running'}]}))
+                    return []
+
+                with patch.object(aux, '_cwd_paths', side_effect=switch), \
+                        patch.object(aux, 'integration_evidence', wraps=aux.integration_evidence) as proof:
+                    row = reclaim(repo, only='base')[0]
+                self.assertEqual(initial, proof.call_args.args[1])
+                self.assertFalse(row['removed'])
+                self.assertIn('changed during inspection', row['kept'])
+                self.assertIn(str(work), aux._git(repo, 'worktree', 'list', '--porcelain'))
+                if change == 'commit':
+                    self.assertNotEqual(initial, aux._git(work, 'rev-parse', 'HEAD'))
+                    self.assertEqual('keep', (work / 'progress').read_text())
+                if change == 'branch':
+                    self.assertEqual('started-work', aux._git(work, 'branch', '--show-current'))
+
+    def test_last_log_write_cannot_hide_ignored_files_or_a_replaced_git_pointer(self):
+        for change in ('ignored', 'pointer'):
+            with self.subTest(change=change):
+                repo, work = self._tracked_state_checkout()
+                lock = work / '.moru/.state.lock.lock'
+                pointer = work / '.git'
+                log = aux.record_removal_attempt
+
+                def record(*args):
+                    log(*args)
+                    if change == 'ignored':
+                        lock.write_text('keep')
+                    else:
+                        replacement = work / 'new-pointer'
+                        replacement.write_bytes(pointer.read_bytes())
+                        replacement.replace(pointer)
+
+                with patch.object(aux, '_cwd_paths', return_value=[]), \
+                        patch.object(aux, 'record_removal_attempt', side_effect=record):
+                    row = reclaim(repo, only='base')[0]
+                self.assertFalse(row['removed'])
+                self.assertTrue(pointer.is_file())
+                if change == 'ignored':
+                    self.assertEqual('dirty or ignored files', row['kept'])
+                    self.assertEqual('keep', lock.read_text())
+                else:
+                    self.assertEqual('checkout changed during inspection', row['kept'])
+
     def test_archived_owner_requires_one_proven_sibling_and_settled_run(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(aux, '_marker') as marker:
             root = Path(temp).resolve() / '.moru'
@@ -110,7 +172,8 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
             repo = Path(temp).resolve()
             base = repo / '.moru/worktrees/base'
             base.mkdir(parents=True)
-            listing = ''.join(f'worktree {base.with_name(name)}\0detached\0\0' for name in ('base', 'base-2'))
+            listing = ''.join(f'worktree {base.with_name(name)}\0HEAD {"a"*40}\0detached\0\0'
+                              for name in ('base', 'base-2'))
             with patch.object(aux, '_git', return_value=listing), patch.object(aux, '_reason', return_value=''):
                 self.assertEqual([str(base)], [r['path'] for r in reclaim(repo, only='base', dry_run=True)])
                 self.assertEqual([], reclaim(repo, only='missing'))
@@ -133,7 +196,7 @@ class AuxiliaryWorktreeTests(unittest.TestCase):
                 yield work, [], ['first']
                 self.fail('preview should have completed in one probe')
 
-            listing = f'worktree {work}\0detached\0\0'
+            listing = f'worktree {work}\0HEAD {"a"*40}\0detached\0\0'
             with patch.object(aux, '_git', side_effect=lambda _, cmd, *args: listing if cmd == 'worktree' else ''), \
                     patch.object(aux, 'checkout_removal_hazard', return_value=None), \
                     patch.object(aux, 'default_integration_ref', return_value='main'), \
