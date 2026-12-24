@@ -42,6 +42,42 @@ impl Drop for TempProject {
 }
 
 #[test]
+fn keep_exclusions_only_stamp_ordinary_files_without_possible_keys() {
+    let project = TempProject::new("keep-filter");
+    let folder = project.path().join(".moru/hq/lead-inbox");
+    let names: Vec<String> = (0..64).map(|i| format!("r{i}.done.json")).collect();
+    for name in &names[..62] {
+        project.write_hq(&format!("lead-inbox/{name}"), &json!({"summary":"private"}));
+    }
+    project.write_hq(
+        "lead-inbox/r0.done.json",
+        &json!({
+            "state":"done", "checkouts":[{"runId":"run", "keepReason":"private"}]
+        }),
+    );
+    fs::write(folder.join(&names[1]), r#"{"keepReas\u006fn":"private"}"#).unwrap();
+    fs::write(folder.join(&names[2]), [0xff]).unwrap();
+    std::os::unix::fs::symlink(&names[3], folder.join(&names[62])).unwrap();
+    let mut payload = json!({"project":project.path(),"names":names});
+    let value = read("hq-sub-run-keep-exclusions", &payload).unwrap();
+    let excluded = value["value"]["excluded"].as_object().unwrap();
+    assert_eq!(excluded.len(), 59);
+    for name in &names[3..62] {
+        let meta = fs::symlink_metadata(folder.join(name)).unwrap();
+        assert_eq!(excluded[name], super::receipt_stamp(&meta).unwrap());
+    }
+    assert!(!value.to_string().contains("private"));
+    // A same-size file at the requested path is not evidence about the
+    // originally observed receipt, even if its content is identical.
+    let other = fs::symlink_metadata(folder.join(&names[4])).unwrap();
+    assert!(super::negative_stamp(&folder.join(&names[3]), &other).is_none());
+    payload["names"][1] = json!("../outside.done.json");
+    assert!(read("hq-sub-run-keep-exclusions", &payload).is_none());
+    payload["names"] = json!(&names[..63]);
+    assert!(read("hq-sub-run-keep-exclusions", &payload).is_none());
+}
+
+#[test]
 fn explicit_wait_requires_opt_in_and_matching_records() {
     let project = TempProject::new("explicit-wait");
     let mut query = json!({"project":project.path(), "kind":"request", "key":"a"});

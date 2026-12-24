@@ -1,7 +1,8 @@
-//! owner: HQ status, inbox, handoff, and sub-run discovery reads; allowed imports: bounded file reader, Python text, JSON, std;
+//! owner: HQ status, inbox, handoff, and sub-run discovery reads; allowed imports: bounded file reader, Python text, JSON, std, libc flags;
 //! forbidden imports: state writes, process control, network and authorization policy;
 //! callers/tests: completion probe and agent_sub_run; verification: HQ CLI and Rust unit fixtures.
 use crate::{
+    callback_state::LocalState,
     python_input_file::{FileRead, PythonInputFile},
     python_text::PythonText,
 };
@@ -553,6 +554,62 @@ fn sub_runs_for(hq: &Path, item_id: &str) -> Option<Value> {
     Some(Value::Array(found))
 }
 
+fn negative_stamp(path: &Path, before: &fs::Metadata) -> Option<Value> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let opened = file.metadata().ok()?;
+    let stamp = receipt_stamp(&opened)?;
+    if !opened.is_file() || stamp != receipt_stamp(before)? {
+        return None;
+    }
+    let mut text = String::with_capacity(opened.len() as usize);
+    (&file)
+        .take(opened.len() + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 != opened.len()
+        || text.contains("\"keepReason\"")
+        || text.contains("\\u")
+        || receipt_stamp(&file.metadata().ok()?)? != stamp
+    {
+        return None;
+    }
+    Some(stamp)
+}
+
+// The caller still reads possible matches and follows run continuations. Only
+// exclude a file when no literal or Unicode-escaped keepReason key can exist.
+// Identity is checked by the caller after this observation, before it skips IO.
+fn keep_exclusions(project: &Path, folder: &Path, payload: &Value) -> Option<Value> {
+    let names = payload.get("names")?.as_array()?;
+    if !(64..=2048).contains(&names.len()) || PythonInputFile::through_descriptor(folder) {
+        return None;
+    }
+    LocalState::safe_path(project, folder)?;
+    let mut remaining = 8 * 1024 * 1024_u64;
+    let mut excluded = Map::new();
+    for name in names {
+        let name = name.as_str()?;
+        strict_id(name.strip_suffix(".done.json")?)?;
+        let path = folder.join(name);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_BYTES {
+            continue;
+        }
+        remaining = remaining.checked_sub(meta.len())?;
+        if let Some(stamp) = negative_stamp(&path, &meta) {
+            excluded.insert(name.to_owned(), stamp);
+        }
+    }
+    Some(json!({"project":project.to_str()?, "excluded":excluded}))
+}
+
 pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
     let project = Path::new(payload.get("project")?.as_str()?);
     if !project.is_absolute() || !project.is_dir() {
@@ -561,6 +618,7 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
     let hq = project.join(".moru/hq");
     let value = match operation {
         "hq-sub-run-status" => status(&hq, payload)?,
+        "hq-sub-run-keep-exclusions" => keep_exclusions(project, &hq.join("lead-inbox"), payload)?,
         "hq-sub-run-inbox" => inbox(
             &hq,
             payload.get("session").and_then(Value::as_str),

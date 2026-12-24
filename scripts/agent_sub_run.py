@@ -1560,12 +1560,35 @@ def _recorded_keep_reasons(receipt: dict[str, Any]) -> dict[str, str]:
             and isinstance(row.get("keepReason"), str) and row["keepReason"]} if isinstance(rows, list) else {}
 
 
+def _keep_receipts(project: Path, paths: list[Path]):
+    """Filter only unchanged negatives. Reason text and run membership stay local."""
+    if not 64 <= len(paths) <= 2048:
+        yield from paths
+        return
+    reply = _native_read(project, "hq-sub-run-keep-exclusions", dict, names=[path.name for path in paths])
+    if (not reply or set(reply) != {"project", "excluded"} or reply["project"] != str(project)
+            or type(reply["excluded"]) is not dict):
+        yield from paths
+        return
+    for path in paths:
+        stamp = reply["excluded"].get(path.name)
+        if type(stamp) is list and len(stamp) == 5 and all(type(n) is int for n in stamp):
+            try:
+                meta = path.lstat()
+                if (stat.S_ISREG(meta.st_mode) and meta.st_size <= MAX_JSON_BYTES
+                        and stamp == [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]):
+                    continue
+            except OSError:
+                pass
+        yield path
+
+
 def _checkout_keep_reason(project: Path, run_id: str) -> str | None:
     chain = set(run_chain(project, run_id))
     folder = _hq(project) / "lead-inbox"
     if folder.is_symlink():
         return None
-    for path in sorted(folder.glob("*.done.json")):
+    for path in _keep_receipts(project, sorted(folder.glob("*.done.json"))):
         receipt = _read(path) or {}
         if receipt.get("state") == "done":
             for run, reason in _recorded_keep_reasons(receipt).items():

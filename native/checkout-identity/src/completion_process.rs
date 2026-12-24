@@ -745,6 +745,7 @@ impl CompletionProcess {
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(
                 operation @ ("hq-sub-run-status"
+                | "hq-sub-run-keep-exclusions"
                 | "hq-sub-run-inbox"
                 | "hq-sub-run-inbox-show"
                 | "hq-sub-run-handoffs"

@@ -828,6 +828,61 @@ class SubRunTests(unittest.TestCase):
                 self.assertEqual(0, sub.main(prefix + args))
             self.assertEqual(reason, json.loads(output.getvalue())["kept"])
 
+    def test_keep_index_only_reads_candidates_and_preserves_continuation_order(self):
+        folder = self.hq / "lead-inbox"
+        folder.mkdir(parents=True)
+        excluded = {}
+        names = [f"leadreq-{n:03}.done.json" for n in range(647)]
+        for index, name in enumerate(names):
+            path = folder / name
+            row = {"state": "done", "summary": "private text"}
+            if index >= 618:
+                row["checkouts"] = [{"runId": "first" if index == 646 else "other",
+                                     "keepReason": f"note-{index}"}]
+            path.write_text(json.dumps(row))
+            if index < 618:
+                meta = path.stat()
+                excluded[name] = [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+        self.write_json("runs/first/status.json", {"continuedBy": "tail"})
+        self.write_json("runs/tail/status.json", {"state": "done"})
+        with patch.object(NativeProbe, "request", return_value=None):
+            self.assertEqual("note-646", sub._checkout_keep_reason(self.project, "tail"))
+        reply = {"value": {"project": str(self.project), "excluded": excluded}}
+        with patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                patch.object(sub, "_read", wraps=sub._read) as read:
+            self.assertEqual("note-646", sub._checkout_keep_reason(self.project, "tail"))
+        probe.assert_called_once_with("--completion-probe", "hq-sub-run-keep-exclusions",
+                                      {"project": str(self.project), "names": names})
+        self.assertEqual(names[618:], [call.args[0].name for call in read.call_args_list
+                                       if call.args[0].parent == folder])
+        # An earlier matching receipt arriving during the probe must win.
+        self.write_json(f"lead-inbox/{names[0]}", {"state": "done", "checkouts": [
+            {"runId": "tail", "keepReason": "updated"},
+        ]})
+        with patch.object(NativeProbe, "request", return_value=reply):
+            self.assertEqual("updated", sub._checkout_keep_reason(self.project, "tail"))
+
+    def test_keep_index_malformed_or_foreign_replies_cannot_hide_local_receipts(self):
+        paths = [self.hq / "lead-inbox" / f"r{index}.done.json" for index in range(64)]
+        path = paths[0]
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        meta = path.stat()
+        stamp = [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+        with patch.object(NativeProbe, "request") as probe:
+            for rows in (paths[:63], paths * 33):
+                self.assertEqual(rows, list(sub._keep_receipts(self.project, rows)))
+            probe.assert_not_called()
+        for project, stamps in (
+            (self.project.parent, {path.name: stamp}), (self.project, []),
+            (self.project, {path.name: [*stamp[:2], 2.0, *stamp[3:]]}),
+            (self.project, {path.name: stamp[:-1]}), (self.project, {path.name: None}),
+        ):
+            with patch.object(NativeProbe, "request", return_value={
+                "value": {"project": str(project), "excluded": stamps},
+            }):
+                self.assertEqual(paths, list(sub._keep_receipts(self.project, paths)))
+
     def test_keep_checkout_does_not_accept_open_run(self):
         self.retire_setup(state="running")
         self.write_json("lead-inbox/leadreq-1.json", {"id": "leadreq-1"})
