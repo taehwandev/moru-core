@@ -1,9 +1,10 @@
 //! owner: commit-range ref validation, NUL/line diff path parsing, merge parent extraction, and authored/integrated split.
-//! allowed imports: serde_json, std::collections::BTreeSet.
+//! allowed imports: PythonText, serde_json, std::collections::BTreeSet.
 //! forbidden imports: filesystem, git/process execution, and network.
 //! callers/tests: scripts/agent_review_commit_range.py and focused commit-range tests.
 //! verification: exact ref/SHA checks, merge-parent order preservation, and set-intersection classification.
 
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -25,21 +26,6 @@ fn is_git_sha(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn has_python_line_parity(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    for (index, &byte) in bytes.iter().enumerate() {
-        if byte == b'\r' && bytes.get(index + 1) != Some(&b'\n') {
-            return false;
-        }
-    }
-    !text.chars().any(|ch| {
-        matches!(
-            ch,
-            '\u{000b}' | '\u{000c}' | '\u{001c}'..='\u{001f}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-        )
-    })
-}
-
 fn nul_paths(output: &str) -> Option<Vec<String>> {
     if output.len() > MAX_OUTPUT_BYTES {
         return None;
@@ -53,13 +39,10 @@ fn nul_paths(output: &str) -> Option<Vec<String>> {
                 .collect(),
         );
     }
-    if !has_python_line_parity(output) {
-        return None;
-    }
     Some(
-        output
-            .lines()
-            .map(str::trim)
+        PythonText::splitlines(output)
+            .into_iter()
+            .map(|line| line.trim_matches(PythonText::whitespace))
             .filter(|line| !line.is_empty())
             .map(ToString::to_string)
             .collect(),
@@ -67,13 +50,17 @@ fn nul_paths(output: &str) -> Option<Vec<String>> {
 }
 
 fn parse_merge_sources(output: &str) -> Option<Vec<String>> {
-    if output.len() > MAX_OUTPUT_BYTES || !has_python_line_parity(output) {
+    if output.len() > MAX_OUTPUT_BYTES {
         return None;
     }
     let mut seen = BTreeSet::new();
     let mut sources = Vec::new();
-    for line in output.lines() {
-        for parent in line.split_whitespace().skip(2) {
+    for line in PythonText::splitlines(output) {
+        for parent in line
+            .split(PythonText::whitespace)
+            .filter(|word| !word.is_empty())
+            .skip(2)
+        {
             if seen.insert(parent) {
                 sources.push(parent.to_string());
                 if sources.len() > MAX_PARENTS {
@@ -93,13 +80,23 @@ fn parse_inputs(payload: &Value) -> Option<Value> {
             if map.len() != 3 {
                 return None;
             }
-            let base = map.get("base_ref")?.as_str()?.trim();
-            let head = map.get("head_ref")?.as_str()?.trim();
+            let base = map
+                .get("base_ref")?
+                .as_str()?
+                .trim_matches(PythonText::whitespace);
+            let head = map
+                .get("head_ref")?
+                .as_str()?
+                .trim_matches(PythonText::whitespace);
             if base.is_empty() || base.starts_with('-') {
-                return Some(json!({"ok": false, "error": "commit-range base ref is missing or unsafe"}));
+                return Some(
+                    json!({"ok": false, "error": "commit-range base ref is missing or unsafe"}),
+                );
             }
             if head.is_empty() || head.starts_with('-') {
-                return Some(json!({"ok": false, "error": "commit-range head ref is missing or unsafe"}));
+                return Some(
+                    json!({"ok": false, "error": "commit-range head ref is missing or unsafe"}),
+                );
             }
             Some(json!({"ok": true, "base_ref": base, "head_ref": head}))
         }
@@ -107,14 +104,43 @@ fn parse_inputs(payload: &Value) -> Option<Value> {
             if map.len() != 3 {
                 return None;
             }
-            let base = map.get("base_sha")?.as_str()?.trim();
-            let head = map.get("head_sha")?.as_str()?.trim();
+            let base = map
+                .get("base_sha")?
+                .as_str()?
+                .trim_matches(PythonText::whitespace);
+            let head = map
+                .get("head_sha")?
+                .as_str()?
+                .trim_matches(PythonText::whitespace);
             Some(json!({
                 "base_valid": is_git_sha(base),
                 "head_valid": is_git_sha(head),
                 "base_sha": base,
                 "head_sha": head,
             }))
+        }
+        "parse-subject" => {
+            let subject = map.get("subject")?.as_object()?;
+            if map.len() != 3 || subject.len() != 4 {
+                return None;
+            }
+            // Only accept the exact normalized values that were used in Git commands.
+            for key in ["base_ref", "head_ref"] {
+                let text = subject.get(key)?.as_str()?;
+                if text.is_empty()
+                    || text.starts_with('-')
+                    || text.trim_matches(PythonText::whitespace) != text
+                {
+                    return None;
+                }
+            }
+            for key in ["base_sha", "head_sha"] {
+                if !is_git_sha(subject.get(key)?.as_str()?) {
+                    return None;
+                }
+            }
+            let paths = nul_paths(map.get("stdout")?.as_str()?)?;
+            Some(json!({"subject": subject, "paths": paths}))
         }
         "parse-discovery" => {
             if map.len() != 2 {
@@ -182,13 +208,19 @@ mod tests {
     fn parses_merges_and_classifies_authored_vs_integrated() {
         let merges = "m1 p1 p2 p3\nm2 p4 p2\n";
         assert_eq!(
-            evaluate("review-commit-range-parse", &json!({"mode": "parse-merges", "stdout": merges})),
+            evaluate(
+                "review-commit-range-parse",
+                &json!({"mode": "parse-merges", "stdout": merges})
+            ),
             Some(json!({"sources": ["p2", "p3"]}))
         );
-        let classified = evaluate("review-commit-range-classify", &json!({
-            "changed_paths": ["a.py", "b.py", "c.py"],
-            "parent_diff_outputs": ["a.py\0c.py\0", "a.py\0b.py\0"],
-        }))
+        let classified = evaluate(
+            "review-commit-range-classify",
+            &json!({
+                "changed_paths": ["a.py", "b.py", "c.py"],
+                "parent_diff_outputs": ["a.py\0c.py\0", "a.py\0b.py\0"],
+            }),
+        )
         .unwrap();
         assert_eq!(
             classified,
@@ -197,9 +229,55 @@ mod tests {
     }
 
     #[test]
+    fn projects_one_bound_subject_and_preserves_duplicate_paths() {
+        let subject = json!({
+            "base_ref":"main", "head_ref":"HEAD",
+            "base_sha":"a".repeat(40), "head_sha":"b".repeat(64)
+        });
+        let mut request = json!({
+            "mode":"parse-subject", "subject":subject,
+            "stdout":"foo\0\nbar\u{1f}\0foo\0"
+        });
+        assert_eq!(
+            parse_inputs(&request),
+            Some(json!({
+                "subject":subject, "paths":["foo","\nbar\u{1f}","foo"]
+            }))
+        );
+        for (key, bad) in [
+            ("head_ref", "-bad"),
+            ("base_ref", "\u{1c}main"),
+            ("head_sha", "abc"),
+            ("base_sha", "not-a-commit"),
+        ] {
+            request["subject"][key] = json!(bad);
+            assert!(parse_inputs(&request).is_none());
+            request["subject"] = subject.clone();
+        }
+    }
+
+    #[test]
+    fn legacy_modes_match_python_whitespace_and_line_boundaries() {
+        let invalid = json!({"mode":"validate-refs", "base_ref":"\u{1c}-bad", "head_ref":"HEAD"});
+        assert_eq!(parse_inputs(&invalid).unwrap()["ok"], false);
+        let sha = "a".repeat(40);
+        let pair =
+            json!({"mode":"validate-shas", "base_sha":format!("\u{1f}{sha}"), "head_sha":sha});
+        assert_eq!(parse_inputs(&pair).unwrap()["base_sha"], sha);
+        assert_eq!(nul_paths("\u{1f}a\u{1c}b\r\nc").unwrap(), ["a", "b", "c"]);
+        assert_eq!(
+            parse_merge_sources("m p\u{1f}a\u{1c}m p b").unwrap(),
+            ["a", "b"]
+        );
+    }
+
+    #[test]
     fn validates_refs_and_rejects_flag_injection() {
         assert_eq!(
-            evaluate("review-commit-range-parse", &json!({"mode": "validate-refs", "base_ref": "-bad", "head_ref": "HEAD"})),
+            evaluate(
+                "review-commit-range-parse",
+                &json!({"mode": "validate-refs", "base_ref": "-bad", "head_ref": "HEAD"})
+            ),
             Some(json!({"ok": false, "error": "commit-range base ref is missing or unsafe"}))
         );
     }

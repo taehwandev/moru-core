@@ -21,24 +21,7 @@ def _native_parse(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _validate_refs(base_ref: str, head_ref: str) -> tuple[str, str]:
-    reply = _native_parse({"mode": "validate-refs", "base_ref": base_ref, "head_ref": head_ref})
-    if type(reply) is dict:
-        if (
-            set(reply) == {"ok", "error"}
-            and reply["ok"] is False
-            and isinstance(reply["error"], str)
-            and reply["error"].startswith("commit-range ")
-        ):
-            raise ValueError(reply["error"])
-        if (
-            set(reply) == {"ok", "base_ref", "head_ref"}
-            and reply["ok"] is True
-            and isinstance(reply["base_ref"], str)
-            and isinstance(reply["head_ref"], str)
-            and reply["base_ref"] and not reply["base_ref"].startswith("-")
-            and reply["head_ref"] and not reply["head_ref"].startswith("-")
-        ):
-            return reply["base_ref"], reply["head_ref"]
+    # The caller will use these values as Git arguments before the subject probe.
     cleaned = []
     for label, ref in (("base", base_ref.strip()), ("head", head_ref.strip())):
         if not ref or ref.startswith("-"):
@@ -56,36 +39,16 @@ def resolve_commit_range_subject(
     """Resolve one ordered, non-empty commit range to immutable Git objects."""
 
     clean_base, clean_head = _validate_refs(base_ref, head_ref)
-    raw_shas: dict[str, tuple[int, str]] = {}
+    resolved: dict[str, str] = {}
     for label, ref in (("base", clean_base), ("head", clean_head)):
         result = run_command(
             ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
             project,
         )
-        raw_shas[label] = (int(result.get("returncode") or 0), str(result.get("stdout") or "").strip())
-
-    sha_reply = _native_parse({
-        "mode": "validate-shas",
-        "base_sha": raw_shas["base"][1],
-        "head_sha": raw_shas["head"][1],
-    })
-    resolved: dict[str, str] = {}
-    if (
-        type(sha_reply) is dict
-        and set(sha_reply) == {"base_valid", "head_valid", "base_sha", "head_sha"}
-        and type(sha_reply["base_valid"]) is bool and type(sha_reply["head_valid"]) is bool
-        and type(sha_reply["base_sha"]) is str and type(sha_reply["head_sha"]) is str
-    ):
-        for label in ("base", "head"):
-            if raw_shas[label][0] != 0 or not sha_reply[f"{label}_valid"]:
-                raise ValueError(f"commit-range {label} ref does not resolve to a commit")
-            resolved[label] = sha_reply[f"{label}_sha"]
-    else:
-        for label in ("base", "head"):
-            rc, sha = raw_shas[label]
-            if rc != 0 or not _is_git_sha(sha):
-                raise ValueError(f"commit-range {label} ref does not resolve to a commit")
-            resolved[label] = sha
+        sha = str(result.get("stdout") or "").strip()
+        if int(result.get("returncode") or 0) != 0 or not _is_git_sha(sha):
+            raise ValueError(f"commit-range {label} ref does not resolve to a commit")
+        resolved[label] = sha
 
     ancestor = run_command(
         ["git", "merge-base", "--is-ancestor", resolved["base"], resolved["head"]],
@@ -109,7 +72,10 @@ def resolve_commit_range_subject(
     )
     if discovery.get("returncode") != 0:
         raise ValueError("commit-range changed path discovery failed")
-    changed_paths = _nul_paths(str(discovery.get("stdout") or ""))
+    changed_paths = _subject_paths(str(discovery.get("stdout") or ""), {
+        "base_ref": clean_base, "head_ref": clean_head,
+        "base_sha": resolved["base"], "head_sha": resolved["head"],
+    })
     if not changed_paths:
         raise ValueError("commit-range has no changed paths")
     authored, integrated = split_integrated_paths(
@@ -321,16 +287,14 @@ def _is_git_sha(value: str) -> bool:
     )
 
 
-def _nul_paths(output: str) -> list[str]:
-    if len(output) <= 512 * 1024:
-        reply = _native_parse({"mode": "parse-discovery", "stdout": output})
-        if (
-            type(reply) is dict
-            and set(reply) == {"paths"}
-            and type(reply["paths"]) is list
-            and all(type(item) is str and item for item in reply["paths"])
-        ):
-            return reply["paths"]
-    if "\0" in output:
-        return [path for path in output.split("\0") if path]
-    return [line.strip() for line in output.splitlines() if line.strip()]
+def _subject_paths(output: str, subject: dict[str, str]) -> list[str]:
+    """Bind one native projection to the exact revision pair and ordered Git bytes."""
+    if output.endswith("\0") and len(output) <= 512 * 1024:
+        reply = _native_parse({"mode": "parse-subject", "subject": subject, "stdout": output})
+        if type(reply) is dict and set(reply) == {"subject", "paths"} and reply["subject"] == subject:
+            paths = reply["paths"]
+            if (type(paths) is list and paths
+                    and all(type(path) is str and path and "\0" not in path for path in paths)
+                    and "\0".join(paths) + "\0" == output):
+                return paths
+    return _parent_paths(output)

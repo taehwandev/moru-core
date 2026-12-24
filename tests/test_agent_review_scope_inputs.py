@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from agent_review_commit_range import split_integrated_paths
+from agent_review_commit_range import resolve_commit_range_subject, split_integrated_paths
 from support.native_probe_transport import NativeProbe
 from agent_review_scope_inputs import reviewed_local_unit_matches, scoped_review_binding, scoped_review_digest
 
@@ -98,6 +98,54 @@ class UnbornReviewTests(unittest.TestCase):
 
 
 class CommitRangeProjectionTests(unittest.TestCase):
+    def test_subject_probe_is_bound_to_exact_git_objects_and_nul_paths(self):
+        import agent_review_commit_range as ranges
+
+        base, head = "a" * 40, "b" * 40
+        subject = {"base_ref": "main", "head_ref": "HEAD", "base_sha": base, "head_sha": head}
+        paths = ["a", "b\n\x1f", "a", "  name "]
+        output = "\0".join(paths) + "\0"
+
+        def run(command, project):
+            calls.append(command)
+            if command[1] == "rev-parse":
+                return {"returncode": 0, "stdout": {"main^{commit}": base, "HEAD^{commit}": head}[command[-1]]}
+            return {"returncode": 0, "stdout": output if command[1] == "diff" else ""}
+
+        valid = {"subject": subject, "paths": paths}
+        stale = [{**valid, "subject": {**subject, key: "f" * 40}} for key in subject]
+        invalid = [{**valid, "paths": row} for row in (
+            [], paths[:-1], paths[::-1], paths + paths, [output[:-1]], [1, "a"], ["", *paths],
+        )]
+        for reply in [valid, *stale, *invalid, {"paths": paths}, None]:
+            calls = []
+            with (self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(ranges, "_parent_paths", wraps=ranges._parent_paths) as fallback):
+                result = resolve_commit_range_subject(Path("."), "\x1cmain ", "HEAD\x1f", run)
+                self.assertEqual((base, head, paths),
+                                 (result["base_sha"], result["head_sha"], result["changed_paths"]))
+                self.assertEqual(fallback.call_count, int(reply is not valid))
+                probe.assert_called_once_with("--completion-probe", "review-commit-range-parse",
+                                              {"mode": "parse-subject", "subject": subject, "stdout": output})
+                self.assertEqual([cmd[1] for cmd in calls], ["rev-parse", "rev-parse", "merge-base", "diff", "rev-list"])
+                self.assertEqual(calls[2][-2:], [base, head])
+                self.assertEqual(calls[3][-3:-1], [base, head])
+
+    def test_invalid_ref_sha_or_empty_diff_cannot_be_rescued_by_a_probe(self):
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", side_effect=AssertionError("unexpected probe"))):
+            for ref in ("", "\x1c--all", "\x1f"):
+                with self.assertRaisesRegex(ValueError, "missing or unsafe"):
+                    resolve_commit_range_subject(Path("."), ref, "HEAD", self.fail)
+            for sha in ("", "a" * 39, "g" * 40, "-bad"):
+                with self.assertRaisesRegex(ValueError, "does not resolve"):
+                    resolve_commit_range_subject(Path("."), "main", "HEAD", lambda *_: {"stdout": sha})
+            with self.assertRaisesRegex(ValueError, "no changed paths"):
+                resolve_commit_range_subject(Path("."), "base", "head", lambda cmd, _: {
+                    "returncode": 0, "stdout": "a" * 64 if cmd[1] == "rev-parse" else "",
+                })
+
     def test_linear_range_skips_probes_and_preserves_all_occurrences(self):
         changed = ["one", "two", "one"]
 
