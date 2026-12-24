@@ -338,7 +338,11 @@ def hash_docs(rules: Path, docs: list[str]) -> list[dict] | None:
         )
     except (OSError, ValueError, RuntimeError):
         return None
-    records = _value(result)
+    return validated_doc_hashes(docs, _value(result))
+
+
+def validated_doc_hashes(docs: list[str], records: object) -> list[dict] | None:
+    """Bind every observation to its original position, including duplicate paths."""
     if type(records) is not list or len(records) != len(docs):
         return None
     for name, record in zip(docs, records):

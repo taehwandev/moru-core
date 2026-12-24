@@ -4,15 +4,14 @@
 //! Callers/tests: thin completion adapter; native completion and bundle tests.
 #[path = "agent_input_normalizer.rs"]
 mod agent_input_normalizer;
-
+use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
 use crate::publication_evidence::PublicationEvidence;
 use crate::{
     completion_progress::Progress, completion_quality::Quality,
     completion_requirements::Requirements, legacy_publication_head::LegacyPublicationHead,
-    live_web_check_lookup,
-    local_delivery_identity::LocalDeliveryIdentity,
+    live_web_check_lookup, local_delivery_identity::LocalDeliveryIdentity,
     local_delivery_observation::LocalDeliveryObservation,
     local_delivery_prepare::LocalDeliveryPrepare,
     pending_publication_receipt::PendingPublicationReceipt,
@@ -974,7 +973,8 @@ impl CompletionProcess {
                 capsule_artifact::CapsuleArtifact::observe_dispatch_ready(&payload)
             }
             Some("admitted-gate-fold") => admitted_gate_fold::fold(&payload),
-            Some("capsule-doc-drift") => capsule_doc_drift::CapsuleDocDrift::compare(&payload),
+            Some("capsule-snapshot") => CapsuleDocDrift::snapshot(&bytes, &payload),
+            Some("capsule-doc-drift") => CapsuleDocDrift::compare(&payload),
             Some("capsule-directory") => capsule_directory::CapsuleDirectory::capture(&payload),
             Some("capsule-worktree-signature") => {
                 capsule_worktree_signature::WorktreeSignature::capture(&payload)

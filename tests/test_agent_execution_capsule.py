@@ -321,6 +321,60 @@ class ExecutionCapsuleTests(unittest.TestCase):
             "execution capsule worktree exceeds bounded fingerprint limits", failures
         )
 
+    def test_serial_snapshot_reads_ordered_duplicates_and_both_identities_once(self):
+        (self.rules / "한글.md").write_bytes(b"line\r\n")
+        names = ["guide.md", "한글.md", "guide.md"]
+        route = {**self.route, "required_docs": [" ", *names], "project_memory_contract": 2**80}
+        intake = {"request": "시작"}
+        with patch.object(capsule_state.NativeProbe, "available", return_value=False):
+            expected = create_preflight_snapshot(self.rules, route, intake)
+        self.assertEqual([doc["path"] for doc in expected["required_docs"]], names)
+        result = {k: v for k, v in expected.items() if k != "schema_version"}
+        with patch.object(capsule_state.NativeProbe, "available", return_value=True), \
+                patch.object(capsule_state.NativeProbe, "request", return_value=result) as probe, \
+                patch("agent_execution_capsule.doc_hash_record", side_effect=AssertionError), \
+                patch("agent_execution_capsule.route_fingerprint", side_effect=AssertionError), \
+                patch("agent_execution_capsule.request_fingerprint", side_effect=AssertionError):
+            self.assertEqual(expected, create_preflight_snapshot(self.rules, route, intake))
+        probe.assert_called_once_with("--completion-probe", "capsule-snapshot", {
+            "rules": str(self.rules.resolve()), "route": route, "intake": intake, "docs": names,
+        })
+
+    def test_serial_snapshot_rejects_incomplete_observations_without_retrying(self):
+        (self.rules / "second.md").write_bytes(b"other")
+        route = {**self.route, "required_docs": ["guide.md", "second.md"]}
+        with patch.object(capsule_state.NativeProbe, "available", return_value=False):
+            expected = create_preflight_snapshot(self.rules, route, {})
+        first, second = expected["required_docs"]
+        result = {"route_fingerprint": "a" * 64, "request_fingerprint": "b" * 64,
+                  "required_docs": [{**first, "size_bytes": 77}, second]}
+        invalid = [None, {}, {**result, "unknown": 1}, {**result, "route_fingerprint": "a" * 63},
+                   {**result, "request_fingerprint": "G" * 64}]
+        invalid.extend({**result, "required_docs": docs} for docs in (
+            None, [], [first], [first, first], [second, first], [first, second, first],
+            [first, {**second, "sha256": "a" * 63}], [first, {**second, "sha256": "A" * 64}],
+            [first, {**second, "size_bytes": True}], [first, {**second, "size_bytes": -1}],
+            [first, {**second, "unknown": 0}],
+        ))
+        for reply in invalid:
+            with self.subTest(reply=reply), patch.object(capsule_state.NativeProbe, "available", return_value=True), \
+                    patch.object(capsule_state.NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(expected, create_preflight_snapshot(self.rules, route, {}))
+                probe.assert_called_once()
+                self.assertEqual(probe.call_args.args[1], "capsule-snapshot")
+
+    def test_serial_snapshot_empty_and_missing_documents(self):
+        for names, operation in (([], "capsule-identities"), (["guide.md", "absent"], "capsule-snapshot"),
+                                 (["../project/app.txt"], "capsule-snapshot")):
+            with self.subTest(names=names), patch.object(capsule_state.NativeProbe, "available", return_value=True), \
+                    patch.object(capsule_state.NativeProbe, "request", return_value=None) as probe:
+                route = {**self.route, "required_docs": names}
+                result = create_preflight_snapshot(self.rules, route, {})
+                self.assertEqual(result["required_docs"], [])
+                self.assertEqual(result["route_fingerprint"], route_fingerprint(route))
+                probe.assert_called_once()
+                self.assertEqual(probe.call_args.args[1], operation)
+
     def test_serial_preflight_snapshot_preserves_source_docs_without_a_capsule(self) -> None:
         self.route = {**self.route, "gates": ["source docs"]}
         preflight = json.loads(self.evidence_path.read_text(encoding="utf-8"))

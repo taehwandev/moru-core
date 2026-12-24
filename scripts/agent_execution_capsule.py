@@ -17,6 +17,8 @@ from agent_execution_capsule_state import (
     SCHEMA_VERSION,
     atomic_write_json,
     capsule_path_for_evidence,
+    contained_doc_path,
+    doc_hash_record,
     file_hash_record,
     git_states_for_paths,
     is_sha256,
@@ -30,7 +32,8 @@ from agent_execution_capsule_validation import (
 )
 from agent_execution_capsule_docs import current_required_docs
 from agent_gate_evidence import gate_evidence_path_for_preflight
-from agent_route_state import request_fingerprint, route_fingerprint
+from agent_route_state import request_fingerprint, required_docs_for_route, route_fingerprint
+from support.native_doc_transcript import validated_doc_hashes
 
 
 def refresh_execution_capsule(
@@ -100,22 +103,34 @@ def create_preflight_snapshot(
     the handoff boundary.
     """
 
-    docs = current_required_docs(rules.resolve(), route)
-    identities = native_capsule_probe("capsule-identities", {"route": route, "intake": request_intake})
-    if identities is not None and (
-        set(identities) == {"route_fingerprint", "request_fingerprint"}
-        and all(is_sha256(value) for value in identities.values())
-    ):
-        route_hash = identities["route_fingerprint"]
-        request_hash = identities["request_fingerprint"]
+    rules = rules.resolve()
+    try:
+        names = required_docs_for_route(route)
+    except (OSError, ValueError):
+        names = []
+    payload = {"route": route, "intake": request_intake}
+    keys = {"route_fingerprint", "request_fingerprint"}
+    if names:
+        result = native_capsule_probe("capsule-snapshot", {**payload, "rules": str(rules), "docs": names})
+        docs = (validated_doc_hashes(names, result["required_docs"])
+                if type(result) is dict and result.keys() == keys | {"required_docs"} else None)
     else:
-        route_hash = route_fingerprint(route)
-        request_hash = request_fingerprint(request_intake)
+        result = native_capsule_probe("capsule-identities", payload)
+        docs = [] if type(result) is dict and result.keys() == keys else None
+    if docs is None or not all(is_sha256(result[key]) for key in keys):
+        # Discard the entire reply on any mismatch. A second native probe could
+        # bind an unrelated observation and costs another process on old installs.
+        try:
+            docs = [doc_hash_record(name, contained_doc_path(rules, name)) for name in names]
+        except (OSError, ValueError):
+            docs = []
+        result = {"route_fingerprint": route_fingerprint(route),
+                  "request_fingerprint": request_fingerprint(request_intake)}
     return {
         "schema_version": PREFLIGHT_SNAPSHOT_SCHEMA_VERSION,
-        "route_fingerprint": route_hash,
-        "request_fingerprint": request_hash,
-        "required_docs": docs or [],
+        "route_fingerprint": result["route_fingerprint"],
+        "request_fingerprint": result["request_fingerprint"],
+        "required_docs": docs,
     }
 
 

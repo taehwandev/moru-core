@@ -249,7 +249,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "execution-capsule",
-      "remaining": "Port the owned CLI, Git and evidence observation, receipt and validation flows, and verify supported platforms. Python still owns orchestration, evidence authority and fallback.",
+      "remaining": "Rust can read ordered document hashes and the route and request fingerprints together for serial preflight snapshots. Python validates the complete result and retains local fallback, orchestration, evidence and authority. Port the remaining CLI, Git and receipt paths and verify supported platforms.",
       "verification": {
         "local": "Source-bound parity for native check and refresh on Git and non-Git roots, including mixed roots, equals-style options, explicit standard capsule paths, and preflight refresh for absent or structurally invalid ledgers and unavailable documents. Unsupported observations still follow Python."
       }

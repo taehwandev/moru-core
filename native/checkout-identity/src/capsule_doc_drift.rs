@@ -1,15 +1,31 @@
-//! owner: read-only required-document drift diagnostics.
-//! allowed imports: bounded document observations, serde JSON and std.
+//! owner: read-only required-document snapshots and drift diagnostics.
+//! allowed imports: bounded document observations, route identity, serde JSON and std.
 //! forbidden imports: evidence admission or issuance, writes and providers.
 //! callers/tests: capsule validation through the completion probe.
 //! verification: ordered duplicate observations and Python receipt parity.
-use crate::doc_transcript::DocTranscript;
+use crate::{doc_transcript::DocTranscript, route_identity::RouteIdentity};
 use serde_json::{json, Value};
 use std::path::Path;
 
 pub(super) struct CapsuleDocDrift;
 
 impl CapsuleDocDrift {
+    pub(super) fn snapshot(raw: &[u8], payload: &Value) -> Option<Value> {
+        let rules = Path::new(payload.get("rules")?.as_str()?);
+        let names = payload.get("docs")?.as_array()?;
+        if payload.as_object()?.len() != 4 || names.is_empty() {
+            return None;
+        }
+        let names = names
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?;
+        // Preserve arbitrary-precision Python integers in the identity input.
+        let mut result = RouteIdentity::probe(raw)?;
+        result["required_docs"] = DocTranscript::hash_documents(rules, &names)?;
+        Some(result)
+    }
+
     pub(super) fn compare(payload: &Value) -> Option<Value> {
         let rules = Path::new(payload.get("rules")?.as_str()?);
         let recorded = payload.get("recorded")?.as_array()?;
@@ -95,5 +111,46 @@ impl CapsuleDocDrift {
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_preserves_identity_and_ordered_hashes_or_declines_together() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        let mut payload = json!({
+            "rules": root,
+            "docs": ["Cargo.toml", "Cargo.toml"],
+            "route": {"required_docs": ["Cargo.toml", "Cargo.toml"], "project_memory_contract": "wide"},
+            "intake": {"request": "한글"}
+        });
+        let raw = payload
+            .to_string()
+            .replace("\"wide\"", "1208925819614629174706177");
+        let mut expected = RouteIdentity::probe(raw.as_bytes()).unwrap();
+        expected["required_docs"] =
+            DocTranscript::hash_documents(&root, &["Cargo.toml", "Cargo.toml"]).unwrap();
+        let parsed = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            CapsuleDocDrift::snapshot(raw.as_bytes(), &parsed),
+            Some(expected)
+        );
+        for docs in [
+            json!([]),
+            json!(["Cargo.toml", 1]),
+            json!(["Cargo.toml", "../Cargo.toml"]),
+            json!(["Cargo.toml", "missing-snapshot-fixture.md"]),
+        ] {
+            payload["docs"] = docs;
+            assert!(
+                CapsuleDocDrift::snapshot(&serde_json::to_vec(&payload).unwrap(), &payload)
+                    .is_none()
+            );
+        }
     }
 }
