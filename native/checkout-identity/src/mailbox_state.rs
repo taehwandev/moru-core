@@ -4,7 +4,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     env,
+    ffi::CString,
     fs::{self, File},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -57,7 +59,7 @@ impl Mailboxes {
     pub(crate) fn quiet(project: &Path, runtime: &str) -> Option<Self> {
         let state = env::var("MORU_STATE_HOME")
             .ok()
-            .filter(|v| !v.trim().is_empty())
+            .filter(|v| !crate::statusline::Renderer::strip(v).is_empty())
             .map(|v| PathBuf::from(crate::statusline::Renderer::strip(&v)))
             .unwrap_or(PathBuf::from(env::var_os("HOME")?).join(".moru"));
         if !state.is_absolute() {
@@ -68,7 +70,7 @@ impl Mailboxes {
             .canonicalize()
             .ok()?
             .join(state.file_name()?);
-        let id = moru_checkout_identity::CheckoutIdentity::repository_key(project.to_str()?)?;
+        let id = crate::cards_identity::CardRepository::mailbox_key(project)?;
         let mut proof = Self {
             project: project.to_owned(),
             reference: state.join("agent-mailbox").join(id),
@@ -81,6 +83,8 @@ impl Mailboxes {
             if State::absent_dir(root)? {
                 continue;
             }
+            // state_lock resolves the logical path before adding the suffix.
+            State::safe_path(root, &root.join(".mailbox"))?;
             proof.locks.push(State::lock(&root.join(".mailbox.lock"))?);
             // Run-bound packets have their own inboxes, but share the local
             // mailbox lock and leases. Even expired or malformed packets need
@@ -99,6 +103,40 @@ impl Mailboxes {
             }
         }
         Some(proof)
+    }
+
+    pub(crate) fn quiet_result_status(project: &Path, runtime: &str) -> Option<()> {
+        // The Python query can quarantine packets or prune expired entries.
+        // Only empty queues under both stores' existing locks can skip it.
+        if env::var_os("MORU_UNDER_UNITTEST").is_some()
+            && env::var("MORU_STATE_HOME")
+                .map(|v| crate::statusline::Renderer::strip(&v).is_empty())
+                .unwrap_or(true)
+        {
+            return None;
+        }
+        let proof = Self::quiet(project, runtime)?;
+        let local = project.join(".moru/agent-mailbox");
+        let mut locks = proof.locks.iter();
+        for root in [&local, &proof.reference] {
+            if State::absent_dir(root)? {
+                continue;
+            }
+            // Python opens the lock with a+b. Do not turn an access failure
+            // into a successful empty answer or create a missing lock here.
+            let path = root.join(".mailbox.lock");
+            let held = locks.next()?.metadata().ok()?;
+            let current = fs::symlink_metadata(&path).ok()?;
+            if held.dev() != current.dev() || held.ino() != current.ino() {
+                return None;
+            }
+            let name = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+            // SAFETY: name is NUL-terminated and lives through this access check.
+            if unsafe { libc::access(name.as_ptr(), libc::R_OK | libc::W_OK) } != 0 {
+                return None;
+            }
+        }
+        locks.next().is_none().then_some(())
     }
 
     pub(crate) fn prompt_ready(mut self, core: &Path, runtime: &str, session: &str) -> Option<()> {

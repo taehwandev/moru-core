@@ -10,12 +10,30 @@ pub(crate) struct CardRepository;
 
 impl CardRepository {
     pub(crate) fn key(project: &Path) -> Option<String> {
+        Self::lookup(project, false)
+    }
+
+    pub(crate) fn mailbox_key(project: &Path) -> Option<String> {
+        Self::lookup(project, true)
+    }
+
+    fn lookup(project: &Path, mailbox: bool) -> Option<String> {
         let root = project.to_str()?;
         let identity = GitRead::run(
             root,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
         .ok()?;
+        // When git is installed Python can resolve .git metadata even if
+        // rev-parse fails. Do not accidentally query an unrelated empty store.
+        // With no git on PATH both readers use the resolved project path.
+        if mailbox && identity.is_none() && project.join(".git").try_exists().ok()? {
+            for directory in std::env::split_paths(&std::env::var_os("PATH")?) {
+                if directory.join("git").try_exists().ok()? {
+                    return None;
+                }
+            }
+        }
         let identity = identity
             .as_ref()
             .map(|s| Renderer::strip(s))

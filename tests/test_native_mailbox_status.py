@@ -58,6 +58,47 @@ def invalid_run_fields():
 
 
 class MailboxStatusOracleTests(unittest.TestCase):
+    def test_targeted_status_uses_metadata_when_git_executable_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "project"
+            env = environment(base)
+            subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            with patch.dict(os.environ, env, clear=True):
+                store = ReferenceMailboxStore(project)
+                store.enqueue(sender="hq", recipient="claude", kind="task", body="Result",
+                              ttl_seconds=3600, moru_session_id="session", dedupe_key="hq:run:hqrun-2:done")
+            git = base / "git"
+            git.write_text("#!/bin/sh\nexit 1\n")
+            git.chmod(0o755)
+            command = [sys.executable, str(PROJECT / "scripts/agent-mailbox.py"), "status",
+                       "--project", str(project), "--runtime=claude", "--to-moru-session=session"]
+            self.assertEqual(b'["hq:run:hqrun-2:done"]\n',
+                             subprocess.check_output(command, env={**env, "PATH": str(base)}))
+
+    def test_targeted_status_is_always_a_list_and_does_not_claim_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "repo"
+            env = environment(base)
+            subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            command = [sys.executable, str(PROJECT / "scripts/agent-mailbox.py"),
+                       "status", f"--project={project}", "--runtime=claude"]
+            target = ["--to-moru-session", "session.A-1"]
+            before = snapshot(base, project)
+            self.assertEqual(b"[]\n", subprocess.check_output([*command, *target], env=env))
+            self.assertEqual(before, snapshot(base, project))
+            with patch.dict(os.environ, env, clear=True):
+                store = ReferenceMailboxStore(project)
+                store.enqueue(sender="hq", recipient="claude", kind="task", body="Result",
+                              ttl_seconds=3600, moru_session_id="session.A-1", dedupe_key="hq:run:hqrun-1:done")
+            before = snapshot(base, project)
+            for args, expected in ((target, b'["hq:run:hqrun-1:done"]\n'),
+                                   (["--json", "--to-moru-session=SESSION.a-1"], b'["hq:run:hqrun-1:done"]\n'),
+                                   (["--to-moru-session=other"], b"[]\n")):
+                self.assertEqual(expected, subprocess.check_output([*command, *args], env=env))
+            self.assertEqual(before, snapshot(base, project))
+
     def test_bound_tool_precedes_inherited_ids_and_explicit_runtime_wins(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp).resolve()
@@ -257,13 +298,58 @@ class NativeMailboxStatusTests(unittest.TestCase):
                           {"MORU_AI_TOOL": "muse", "MUSE_SESSION_ID": "fixture"},
                           {"MORU_AI_TOOL": "unknown"}, {"MORU_AI_TOOL": ""}):
             self.fallback(args, **{**BOUND_IDS, **overrides})
-        self.fallback([*args, "--to-moru-session=x"], MORU_AI_TOOL="codex", **BOUND_IDS)
+        self.fallback([*args, "--to-moru-session="], MORU_AI_TOOL="codex", **BOUND_IDS)
         project = self.project / "--json"
         subprocess.run(["git", "init", "-q", str(project)], check=True, env=self.env)
         for options in ([], ["--runtime=codex"]):
             done = self.fallback(["status", *options, "--project", "--json"], MORU_AI_TOOL="codex", **BOUND_IDS)
             self.assertEqual(2, done.returncode)
         self.parity(["status", "--project=--json", "--json"], MORU_AI_TOOL="codex", **BOUND_IDS)
+
+    def test_targeted_status_only_skips_python_for_quiet_stores(self):
+        args = [*self.args(json_output=False), "--to-moru-session", "session.A-1"]
+        self.assertEqual(b"[]\n", self.parity(args))
+        self.assertEqual([], self.parity(["status", "--to-moru-session=x", "--json"],
+                                         MORU_AI_TOOL="codex", **BOUND_IDS))
+        for root in (self.local, self.store.root):
+            root.mkdir(parents=True)
+            # Python must create a missing lock, so the native reader must defer.
+            self.assertEqual(127, self.call(args, PATH=str(self.git_only)).returncode)
+            lock = root / ".mailbox.lock"
+            self.assertFalse(lock.exists())
+            lock.touch()
+            self.assertEqual(b"[]\n", self.parity(args))
+        for extra in (["--to-moru-session=other"], ["--to-moru-session", "--json"]):
+            self.fallback([*args, *extra])
+        run_id = "b" * 32
+        packet = run_packet(self.project, run_id, pending=True)
+        path = store_packet(self.local / "runs" / run_id, packet)
+        self.assertEqual(b"[]\n", self.fallback(args).stdout)
+        path.unlink()
+        with patch.dict(os.environ, self.env, clear=True):
+            self.store.enqueue(sender="hq", recipient="claude", kind="task", body="Result",
+                               ttl_seconds=3600, moru_session_id="session.A-1", dedupe_key="hq:run:hqrun-1:done")
+        self.assertEqual(b'["hq:run:hqrun-1:done"]\n', self.fallback(args).stdout)
+
+    def test_targeted_status_defers_failed_git_and_redirected_lock(self):
+        args = [*self.args(), "--to-moru-session=session"]
+        self.local.mkdir(parents=True)
+        (self.local / ".mailbox.lock").touch()
+        (self.local / ".mailbox").symlink_to("alternate")
+        (self.local / ".alternate.lock").touch()
+        self.assertEqual(b"[]\n", self.fallback(args).stdout)
+        (self.local / ".mailbox").unlink()
+        with patch.dict(os.environ, self.env, clear=True):
+            self.store.enqueue(sender="hq", recipient="claude", kind="task", body="Result",
+                               ttl_seconds=3600, moru_session_id="session", dedupe_key="hq:run:hqrun-2:done")
+        failed = self.base / "failed-git"
+        failed.mkdir()
+        git = failed / "git"
+        git.write_text("#!/bin/sh\nexit 1\n")
+        git.chmod(0o755)
+        self.assertEqual(127, self.call(args, PATH=str(failed)).returncode)
+        (failed / "python3").symlink_to(sys.executable)
+        self.assertEqual((0, b'["hq:run:hqrun-2:done"]\n', b""), result(self.call(args, PATH=str(failed))))
 
     def test_ack_suffixes_directories_and_ignored_state_match_python(self):
         acked = self.receipts(self.store.root, 1)

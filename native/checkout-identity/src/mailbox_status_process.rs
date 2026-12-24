@@ -3,7 +3,7 @@
 //! Forbidden: send/receive, packet interpretation, state writes and authority.
 //! Callers/tests: launcher_main; native mailbox-status and transported smoke.
 use crate::{
-    cards_identity::CardRepository, discovery_fs::DiscoveryFs as Fs,
+    cards_identity::CardRepository, discovery_fs::DiscoveryFs as Fs, mailbox_state::Mailboxes,
     mailbox_status_state::MailboxStatusState as Status, pretool_guard::CallbackGuard,
     runtime_identity::RuntimeIdentity, statusline::Renderer,
 };
@@ -23,12 +23,20 @@ impl MailboxStatusProcess {
     }
 }
 
-fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, bool)> {
+#[derive(Debug, PartialEq)]
+enum View {
+    Text,
+    Json,
+    PendingResults,
+}
+
+fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, View)> {
     let mut words = args.iter().map(|v| v.to_str());
     if words.next()?? != "status" {
         return None;
     }
     let (mut project, mut runtime, mut json) = (None, None, false);
+    let mut targeted = false;
     while let Some(word) = words.next() {
         match word? {
             "--project" if project.is_none() => {
@@ -41,6 +49,24 @@ fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, bool)> {
             }
             "--runtime" if runtime.is_none() => runtime = Some(words.next()??),
             "--json" if !json => json = true,
+            arg if !targeted
+                && (arg == "--to-moru-session" || arg.starts_with("--to-moru-session=")) =>
+            {
+                let id = match arg.strip_prefix("--to-moru-session=") {
+                    Some(id) => id,
+                    None => words.next()??,
+                };
+                if id.is_empty()
+                    || id.len() > 128
+                    || id.starts_with('-')
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                {
+                    return None;
+                }
+                targeted = true;
+            }
             arg if project.is_none() && arg.starts_with("--project=") => {
                 let path = arg.strip_prefix("--project=")?;
                 if path.is_empty() {
@@ -64,11 +90,18 @@ fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, bool)> {
         value @ ("claude" | "codex" | "grok") => value,
         _ => return None,
     };
-    Some((project, runtime, json))
+    let view = if targeted {
+        View::PendingResults
+    } else if json {
+        View::Json
+    } else {
+        View::Text
+    };
+    Some((project, runtime, view))
 }
 
 fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
-    let (project, runtime, json) = status_options(args)?;
+    let (project, runtime, view) = status_options(args)?;
     CallbackGuard::root(launcher, "git")?;
     let cwd = env::current_dir().ok()?;
     let project = match project {
@@ -82,6 +115,10 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
     };
     if !project.is_dir() {
         return None;
+    }
+    if view == View::PendingResults {
+        Mailboxes::quiet_result_status(&project, runtime)?;
+        return Some("[]\n".to_owned());
     }
     let home = PathBuf::from(env::var_os("HOME")?);
     let raw = match env::var("MORU_STATE_HOME") {
@@ -97,12 +134,12 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
     };
     let state = Fs::resolve(absolute.parent()?)?.join(absolute.file_name()?);
     let (local_pending, local_expired, local_acked) = Status::legacy(&project, runtime)?;
-    let repository = CardRepository::key(&project)?;
+    let repository = CardRepository::mailbox_key(&project)?;
     let (pending, expired, reference_acked) = Status::reference(&state, &repository, runtime)?;
     let pending = local_pending + pending;
     let expired = local_expired + expired;
     let acked = local_acked + reference_acked;
-    Some(if json {
+    Some(if view == View::Json {
         format!("{{\"acked\": {acked}, \"expired\": {expired}, \"pending\": {pending}, \"rejected\": 0, \"runtime\": \"{runtime}\"}}\n")
     } else {
         format!("{runtime}: pending={pending} expired={expired} acked={acked} rejected=0\n")
@@ -114,7 +151,7 @@ fn explicit_status_options_preserve_runtime_and_project_boundaries() {
     let args = ["status", "--runtime=grok", "--project=a=b 한글", "--json"].map(OsString::from);
     assert_eq!(
         status_options(&args),
-        Some((Some(PathBuf::from("a=b 한글")), "grok", true))
+        Some((Some(PathBuf::from("a=b 한글")), "grok", View::Json))
     );
     for arg in ["--runtime=GROK", "--runtime=unknown", "--runtime="] {
         assert!(status_options(&["status", arg].map(OsString::from)).is_none());
@@ -122,7 +159,7 @@ fn explicit_status_options_preserve_runtime_and_project_boundaries() {
     for arg in [
         "--runtime=codex",
         "--project=elsewhere",
-        "--to-moru-session=x",
+        "--to-moru-session=",
     ] {
         let mut invalid = args.to_vec();
         invalid.push(OsString::from(arg));
@@ -134,6 +171,11 @@ fn explicit_status_options_preserve_runtime_and_project_boundaries() {
     let inline = ["status", "--runtime=codex", "--project=--json"].map(OsString::from);
     assert_eq!(
         status_options(&inline),
-        Some((Some(PathBuf::from("--json")), "codex", false))
+        Some((Some(PathBuf::from("--json")), "codex", View::Text))
     );
+    let mut targeted = args.to_vec();
+    targeted.push("--to-moru-session=terminal.A-1".into());
+    assert_eq!(status_options(&targeted).unwrap().2, View::PendingResults);
+    targeted.push("--to-moru-session=other".into());
+    assert!(status_options(&targeted).is_none());
 }
