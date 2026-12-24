@@ -70,10 +70,8 @@ def _resolve_hq_run_id(preflight: Mapping[str, Any], environ: Mapping[str, str])
     fields = {"env_id": env_id, "preflight_id": preflight_id, "origin": origin, "agent_id": agent_id}
     if all(value is None or type(value) is str for value in fields.values()):
         reply = NativeProbe.request("--completion-probe", "hq-report-run-id", fields)
-        if reply is not None and set(reply) == {"run_id"} and type(reply["run_id"]) is str:
+        if type(reply) is dict and set(reply) == {"run_id"} and type(reply["run_id"]) is str:
             selected = reply["run_id"]
-            if not selected:
-                return None
             # This identifier names the eventual file. Bind it to the chosen
             # source and enforce the filename boundary before returning it.
             if selected == candidate and _is_safe_run_id(selected):
@@ -114,22 +112,93 @@ def _bound_payload(payload: dict[str, Any], max_bytes: int = MAX_REPORT_BYTES) -
     reply = NativeProbe.request("--completion-probe", "hq-report-encode", {
         "payload": payload, "max_bytes": max_bytes,
     })
-    if reply is not None and set(reply) == {"encoded"} and isinstance(reply["encoded"], str):
-        try:
-            encoded = reply["encoded"].encode("utf-8")
-            bounded = json.loads(encoded)
-        except (ValueError, UnicodeError, RecursionError):
-            bounded = None
-        if isinstance(bounded, dict) and list(bounded) == list(payload):
-            mutable = _SHRINK_FIELDS
-            if all(bounded[key] == value or (key in mutable and isinstance(bounded[key], str)
-                                             and bool(bounded[key]) == bool(value))
-                   for key, value in payload.items()):
-                for key in mutable:
-                    if key in bounded and bounded[key] != payload[key]:
-                        payload[key] = bounded[key]
-                return encoded
+    encoded = _checked_encoding(reply, payload, max_bytes)
+    if encoded is not None:
+        return encoded
     return _bound_payload_reference(payload, max_bytes)
+
+
+def _encoded_reply(reply, max_bytes):
+    if type(reply) is not dict or set(reply) != {"encoded"} or type(reply["encoded"]) is not str:
+        return None
+    try:
+        encoded = reply["encoded"].encode("utf-8")
+    except UnicodeError:
+        return None
+    return encoded if len(encoded) <= max_bytes else None
+
+
+def _decision_floor(source):
+    # Check the smallest allowed text in a single pass.
+    minimum = source.copy()
+    for key in _SHRINK_FIELDS:
+        text = source.get(key)
+        if isinstance(text, str) and text:
+            cut = _trim_utf8(text, QUESTION_FLOOR_BYTES if key == "decisionNeeded" else 1)
+            if len(cut.encode("utf-8")) < len(text.encode("utf-8")):
+                minimum[key] = cut
+    return minimum
+
+
+def _decision_source(source, record, max_bytes, drop_options):
+    options = source["decisionOptions"]
+    kept = record["decisionOptions"]
+    if (type(options) is not list or type(kept) is not list or kept != options[:len(kept)]
+            or type(source.get("decisionNeeded")) is not str):
+        return None
+    minimum = _decision_floor(source)
+    if len(kept) < len(options):
+        # A longer prefix takes priority if it fits after shrinking text down to its floor.
+        tentative = {**minimum, "decisionOptions": options[:len(kept) + 1]}
+        if not drop_options or len(_encode_compact(tentative)) <= max_bytes:
+            return None
+    question = record["decisionNeeded"]
+    if type(question) is not str:
+        return None
+    if len(question.encode("utf-8")) < len(minimum["decisionNeeded"].encode("utf-8")):
+        if kept or len(_encode_compact({**minimum, "decisionOptions": []})) <= max_bytes:
+            return None
+    return source if options == kept else {**source, "decisionOptions": kept}
+
+
+def _checked_encoding(reply, payload, max_bytes, *, drop_options=False):
+    encoded = _encoded_reply(reply, max_bytes)
+    if encoded is None:
+        return None
+    original = _encode_compact(payload)
+    if len(original) <= max_bytes:
+        return encoded if encoded == original else None
+    try:
+        bounded = json.loads(encoded)
+        # Re-encoding rejects duplicate keys and noncanonical spellings.
+        if type(bounded) is not dict or list(bounded) != list(payload) or _encode_compact(bounded) != encoded:
+            return None
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    source = payload
+    if payload.get("status") == "decision_needed" and "decisionOptions" in payload:
+        source = _decision_source(payload, bounded, max_bytes, drop_options)
+        if source is None:
+            return None
+        if source is not payload:
+            reduced = _encode_compact(source)
+            if len(reduced) <= max_bytes:
+                return encoded if encoded == reduced else None
+    for key, value in source.items():
+        actual = bounded[key]
+        if type(actual) is not type(value):
+            return None
+        if actual == value:
+            continue
+        if key not in _SHRINK_FIELDS or type(value) is not str or not actual:
+            return None
+        length = len(actual.encode("utf-8"))
+        if length >= len(value.encode("utf-8")) or _trim_utf8(value, length) != actual:
+            return None
+    for key in _SHRINK_FIELDS:
+        if key in bounded and bounded[key] != payload[key]:
+            payload[key] = bounded[key]
+    return encoded
 
 
 def _trim_utf8(text: str, max_bytes: int) -> str:
@@ -239,33 +308,31 @@ def _selected_text(source, keys):
 
 def _native_assembly(operation, request):
     reply = NativeProbe.request("--completion-probe", operation, request)
+    if type(reply) is not dict or "encoded" not in reply:
+        # An unverified skip cannot suppress the operator's question.
+        return None
+    # Only the selected projection participates. Do not reread the environment,
+    # resolve another project or advance the report clock during validation.
     decision = operation == "hq-decision-assemble"
-    if decision and reply and set(reply) == {"skipped"} and reply["skipped"] is True:
-        return b""
-    if not reply or set(reply) != {"encoded"} or type(reply["encoded"]) is not str:
-        return None
-    try:
-        encoded = reply["encoded"].encode("utf-8")
-        record = json.loads(encoded)
-    except (ValueError, UnicodeError, RecursionError):
-        return None
-    text_fields = ("runId", "projectId", "taskId", "operatorLabel", "status", "result", "evidence", "decisionNeeded")
-    expected_fields = {"schema", "finishedAt", *text_fields}
     if decision:
-        expected_fields.add("decisionOptions")
-    if (not isinstance(record, dict) or set(record) != expected_fields
-            or any(type(record[k]) is not str for k in text_fields)
-            or type(record["schema"]) is not int or type(record["finishedAt"]) is not int
-            or (decision and (type(record["decisionOptions"]) is not list
-                              or any(type(item) is not str for item in record["decisionOptions"])))
-            or record.get("runId") != request["run_id"]
-            or record.get("finishedAt") != request["finished_at"] or record.get("schema") != SCHEMA_VERSION
-            or record.get("status") != ("decision_needed" if decision else "failed" if request.get("failure") else "finished")
-            or (decision and len(encoded) > MAX_REPORT_BYTES)
-            or not record["projectId"] or not record["taskId"]
-            or (decision and not record["decisionNeeded"])):
+        source = _decision_payload(
+            None, request["env"], request["run_id"], request["question"], request["evidence"],
+            request["options"], request["result"], request["project_name"], request["finished_at"],
+        )
+    else:
+        gates = _successful_gates(request["signals"]) if "signals" in request else request["gates"]
+        source = _finish_payload(
+            None, request["preflight"], gates, request["env"], request["run_id"],
+            request["project_name"], request["finished_at"], request.get("failure"),
+        )
+    if not source["projectId"] or not source["taskId"] or (decision and not source["decisionNeeded"]):
         return None
-    return encoded
+    return _checked_encoding(reply, source, MAX_REPORT_BYTES, drop_options=decision)
+
+
+def _successful_gates(signals):
+    return list(dict.fromkeys(row["gate"] for row in signals
+                              if row.get("signal") == "SUCCESS" and row.get("gate")))
 
 
 def _native_gate(gate):
@@ -340,11 +407,11 @@ def emit_hq_finish_report(
             encoded = _native_assembly(operation, request)
     if encoded is None:
         if gate_signals is not None:
-            passed_gates = list(dict.fromkeys(
-                row["gate"] for row in gate_signals
-                if row.get("signal") == "SUCCESS" and row.get("gate")
-            ))
+            passed_gates = _successful_gates(gate_signals)
         encoded = _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure)
+    if len(encoded) > MAX_REPORT_BYTES:
+        # Immutable identifiers alone can exceed the budget. Never truncate them.
+        return None
     reports_dir = project / ".moru" / "hq" / "reports"
     target = reports_dir / f"{run_id}.json"
     if target.parent != reports_dir or target.name != f"{run_id}.json":
@@ -361,6 +428,11 @@ def emit_hq_finish_report(
 
 
 def _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure=None):
+    payload = _finish_payload(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure)
+    return _bound_payload(payload, MAX_REPORT_BYTES)
+
+
+def _finish_payload(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure):
     payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "runId": run_id,
@@ -394,7 +466,7 @@ def _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, p
     }
     if failure:
         payload.update(status="failed", result="finish failed", evidence=failure, decisionNeeded="")
-    return _bound_payload(payload, MAX_REPORT_BYTES)
+    return payload
 
 
 def emit_hq_decision_report(
@@ -441,6 +513,17 @@ def emit_hq_decision_report(
 
 
 def _decision_bytes_reference(project, environ, run_id, question, evidence, options, result, project_name, finished_at):
+    payload = _decision_payload(project, environ, run_id, question, evidence, options, result, project_name, finished_at)
+    # Drop options from the untrimmed report until the question fits above its floor.
+    for keep in range(len(payload["decisionOptions"]), -1, -1):
+        encoded = _bound_payload({**payload, "decisionOptions": payload["decisionOptions"][:keep]},
+                                 MAX_REPORT_BYTES)
+        if len(encoded) <= MAX_REPORT_BYTES:
+            return encoded
+    return None
+
+
+def _decision_payload(project, environ, run_id, question, evidence, options, result, project_name, finished_at):
     choices = [_one_line(option)[:MAX_OPTION_CHARS] for option in options if _one_line(option)]
     payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
@@ -455,13 +538,7 @@ def _decision_bytes_reference(project, environ, run_id, question, evidence, opti
         "decisionOptions": choices[:MAX_DECISION_OPTIONS],
         "finishedAt": finished_at if finished_at is not None else int(time.time() * 1000),
     }
-    # Drop options from the untrimmed report until the question fits above its floor.
-    for keep in range(len(payload["decisionOptions"]), -1, -1):
-        encoded = _bound_payload({**payload, "decisionOptions": payload["decisionOptions"][:keep]},
-                                 MAX_REPORT_BYTES)
-        if len(encoded) <= MAX_REPORT_BYTES:
-            return encoded
-    return None
+    return payload
 
 
 def emit_hq_report_for_finish(

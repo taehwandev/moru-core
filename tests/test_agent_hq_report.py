@@ -25,6 +25,137 @@ from native_pretool_support import environment, prepare
 from support.native_probe_transport import NativeProbe
 
 
+class HqReportSourceBindingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.project = Path(tmp.name).resolve()
+        self.env = {"MORU_HQ_RUN_ID": "run", "MORU_HQ_PROJECT_ID": "  env\nproject  ",
+                    "MORU_HQ_OPERATOR_LABEL": "봉사자"}
+        self.finish = {
+            "preflight": {"hq_project_id": "lower", "hq_task_id": "selected  task", "task_id": "other",
+                          "request_intake": {"target_summary": "  checked\nscope"}, "route": {"command": "ignored"}},
+            "passed_gates": ["ignored"], "gate_signals": [
+                {"gate": name, "signal": state}
+                for name, state in (("lint", "SUCCESS"), ("build", "FAIL"), ("lint", "SUCCESS"), ("QA", "SUCCESS"))
+            ],
+        }
+        self.decision = {"question": "  어느\n쪽?", "result": True, "evidence": "a\nb",
+                         "options": ["  ", " 첫째 ", "second", "x" * 70, "fourth"]}
+        clock = patch.object(hq.time, "time", return_value=1700000000)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def reference(self, emit, args):
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(
+            NativeProbe, "request", return_value=None
+        ):
+            path = emit(project=self.project, env=self.env, **args)
+        data = path.read_bytes()
+        path.unlink()
+        return data
+
+    def check_write(self, emit, args, reply, expected, *, valid=False):
+        operations = []
+
+        def probe(protocol, operation, request):
+            operations.append(operation)
+            if operation == "hq-report-run-id":
+                return {"run_id": ""}
+            if operation == "hq-report-replace":
+                self.assertEqual(expected, request["encoded"].encode())
+                return None  # Decline before replacement. Exercise the actual Python writer.
+            return reply  # Also challenge any secondary encoding probe.
+
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", side_effect=probe),
+            patch.object(hq, "_atomic_write_bytes_reference", wraps=hq._atomic_write_bytes_reference) as writer,
+            patch.object(hq, "_shrink_to_fit", wraps=hq._shrink_to_fit) as shrink,
+        ):
+            path = emit(project=self.project, env=self.env, **args)
+        self.assertEqual(expected, path.read_bytes())
+        writer.assert_called_once_with(path, expected)
+        self.assertEqual(1, operations.count("hq-report-replace"))
+        if valid:
+            self.assertNotIn("hq-report-encode", operations)
+            shrink.assert_not_called()
+        path.unlink()
+
+    def test_finish_rejects_substituted_ids_text_types_and_duplicate_keys(self):
+        expected = self.reference(emit_hq_finish_report, self.finish)
+        record = json.loads(expected)
+        self.assertEqual(("env project", "selected task", "checked scope", "lint, QA"),
+                         tuple(record[key] for key in ("projectId", "taskId", "result", "evidence")))
+        for key, value in (("schema", True), ("projectId", "lower"), ("taskId", "other"), ("runId", "other"),
+                           ("operatorLabel", "someone"), ("result", "checked…"), ("evidence", "build"),
+                           ("decisionNeeded", "approve"), ("finishedAt", record["finishedAt"] + 1)):
+            with self.subTest(key=key):
+                data = hq._encode_compact({**record, key: value})
+                self.check_write(emit_hq_finish_report, self.finish, {"encoded": data.decode()}, expected)
+        for raw in ('{"taskId":"hidden",' + expected.decode()[1:], "{" + " " * 500 + expected.decode()[1:],
+                    "{broken", "\udfff"):
+            with self.subTest(raw=raw[:25]):
+                self.check_write(emit_hq_finish_report, self.finish, {"encoded": raw}, expected)
+        self.check_write(emit_hq_finish_report, self.finish, {"encoded": expected.decode()}, expected, valid=True)
+
+    def test_decision_rejects_false_skips_reworded_questions_and_invalid_choices(self):
+        expected = self.reference(hq.emit_hq_decision_report, self.decision)
+        record = json.loads(expected)
+        self.assertEqual(["첫째", "second", "x" * 60], record["decisionOptions"])
+        self.check_write(hq.emit_hq_decision_report, self.decision, {"skipped": True}, expected)
+        for change in ({"decisionNeeded": "Other?"}, {"taskId": "stale"}, {"decisionOptions": []},
+                       {"decisionOptions": ["second", "첫째"]}, {"decisionOptions": ["x" * 61]},
+                       {"decisionOptions": ["첫째", "second", "third", "extra"]}):
+            with self.subTest(change=change):
+                bad = hq._encode_compact({**record, **change})
+                self.check_write(hq.emit_hq_decision_report, self.decision, {"encoded": bad.decode()}, expected)
+
+    def test_exact_trim_and_option_drops_are_accepted_only_when_required(self):
+        args = {**self.decision, "question": "질문 " * 150, "options": ["A", "가" * 60, "🧪" * 60]}
+        expected = self.reference(hq.emit_hq_decision_report, args)
+        record = json.loads(expected)
+        self.assertLess(len(record["decisionOptions"]), 3)
+        self.assertTrue(record["decisionNeeded"].endswith("…"))
+        self.check_write(hq.emit_hq_decision_report, args, {"encoded": expected.decode()}, expected, valid=True)
+        for change in ({"decisionNeeded": "질문…"}, {"decisionOptions": []}, {"decisionOptions": ["B"]},
+                       {"projectId": "x"}, {"schema": True}, {"decisionNeeded": "거짓" * 33 + "…"}):
+            bad = hq._encode_compact({**record, **change})
+            self.check_write(hq.emit_hq_decision_report, args, {"encoded": bad.decode()}, expected)
+        failed = {**self.finish, "failure": "실패 " * 180}
+        expected = self.reference(emit_hq_finish_report, failed)
+        self.assertEqual("failed", json.loads(expected)["status"])
+        self.check_write(emit_hq_finish_report, failed, {"encoded": expected.decode()}, expected, valid=True)
+        for evidence in ("…", "실패", "가짜…"):
+            bad = hq._encode_compact({**json.loads(expected), "evidence": evidence})
+            self.check_write(emit_hq_finish_report, failed, {"encoded": bad.decode()}, expected)
+
+    def test_impossible_identifier_budget_never_overwrites_a_previous_report(self):
+        path = self.project / ".moru/hq/reports/run.json"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"previous")
+        self.env["MORU_HQ_PROJECT_ID"] = "한" * MAX_REPORT_BYTES
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value={"skipped": True}
+        ), patch.object(hq, "_atomic_write_bytes") as write:
+            self.assertIsNone(hq.emit_hq_decision_report(project=self.project, env=self.env, **self.decision))
+            self.assertIsNone(emit_hq_finish_report(project=self.project, env=self.env, **self.finish))
+        write.assert_not_called()
+        self.assertEqual(b"previous", path.read_bytes())
+
+    def test_uncertain_write_does_not_replay_after_assembly_recovery(self):
+        def probe(protocol, operation, request):
+            return {"written": False} if operation == "hq-report-replace" else None
+
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=probe
+        ) as transport, patch.object(hq, "_atomic_write_bytes_reference") as replay:
+            with self.assertRaisesRegex(OSError, "outcome could not be determined"):
+                emit_hq_finish_report(project=self.project, env=self.env, **self.finish)
+        self.assertEqual(1, sum(call.args[1] == "hq-report-replace" for call in transport.call_args_list))
+        replay.assert_not_called()
+
+
 class AgentHqReportTests(unittest.TestCase):
     def test_generated_hq_alias_native_decision_and_source_guard(self) -> None:
         from benchmark_native_sha import capture
