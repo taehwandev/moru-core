@@ -463,7 +463,7 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
             results = finalize(judge_any(items, out / "evidence", collect_source(project)), evidence)
     table = _record_round(results, judged, time.time() - started, include_table=True)
     (out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-    (out / "report.md").write_text(table if table is not None else render(results), encoding="utf-8")
+    (out / "report.md").write_text(table if table is not None else _local_table(results), encoding="utf-8")
     return items, results
 
 
@@ -729,15 +729,12 @@ def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] |
     rows = native_verdict_fields(results, 4096)
     if rows is None:
         return None
-    if _oversized_table(rows):
+    if len(rows) <= 1024 or _oversized_table(rows):
         return _slotted_round(rows)
-    mode = "round"
-    if len(rows) > 1024:
-        if sum(len(value) for row in rows for value in row.values()) > 400_000:
-            return None
-        mode = "large_round"
+    if sum(len(value) for row in rows for value in row.values()) > 400_000:
+        return None
     _table_reasons(rows)
-    reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": mode, "rows": rows})
+    reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "large_round", "rows": rows})
     if type(reply) is not dict or set(reply) != {"table", "summary"}:
         return None
     table = reply["table"]
@@ -745,11 +742,10 @@ def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] |
     if (summary is None or type(table) is not str or not table.startswith(_TABLE_HEADER + "\n| ")
             or summary[1] != [row["id"] for row in rows if row["verdict"] == "fail"]):
         return None
-    if mode == "large_round":
-        last = results[-1]
-        if (table.count("\n| ") < len(rows) + 1
-                or not table.endswith(f"\n| {last['id']} | {last['verdict']} | {last['reason']} |")):
-            return None
+    last = results[-1]
+    if (table.count("\n| ") < len(rows) + 1
+            or not table.endswith(f"\n| {last['id']} | {last['verdict']} | {last['reason']} |")):
+        return None
     return table, summary
 
 
@@ -763,8 +759,12 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
     import time
 
     settings = judge_settings()
-    report = _native_round_report(results) if include_table else None
-    table, summary = report if report is not None else (None, _native_round_summary(results))
+    if include_table:
+        # After a declined combined report, keep both outputs local instead of
+        # sending the same round to separate summary and table probes.
+        table, summary = _native_round_report(results) or (None, None)
+    else:
+        table, summary = None, _native_round_summary(results)
     if summary is None:
         counts = dict.fromkeys(_ROUND_BUCKETS, 0)
         for r in results:

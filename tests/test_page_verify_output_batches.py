@@ -1,5 +1,8 @@
 """Whole-round page reports, using in-memory captured checks."""
 
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -168,6 +171,54 @@ class PageOutputBatchTests(unittest.TestCase):
             result = verify.feedback_text(rows)
             self.assertTrue(send.call_args.args[-1] == {"bases": [None], "message": "retry"})
             self.assertTrue(result == expected)
+
+    def test_short_round_sends_only_effects_and_restores_each_literal(self):
+        for count in (1, 1024):
+            rows = [dict(id="private", reason="한\0{}|\n", verdict="pass", basis="unchecked")] * count
+            rows[-1] = dict(self.rows[0], id="last", reason="한\0{}\n")
+            template = verify._local_table([dict(row, id="\0", reason="\0") for row in rows])
+            summary = {"counts": [count - 1, 0, 1, 0], "failing": [count - 1]}
+            table = verify._local_table(rows)
+            with (self.subTest(count=count), patch.object(verify, "_local_table", side_effect=AssertionError),
+                  patch.object(verify.NativeProbe, "request", return_value={"table": template, "summary": summary}) as send):
+                self.assertEqual(verify._native_round_report(rows),
+                                 (table, (dict(zip(verify._ROUND_BUCKETS, summary["counts"])), ["last"])))
+                send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                    "mode": "round_slots", "rows": [None] * (count - 1) + ["unverified"],
+                })
+
+    def test_project_report_decline_never_reprobes_or_logs_twice(self):
+        rows = [dict(id="ok", reason="hidden", verdict="pass"),
+                dict(self.rows[0], id="dup"), dict(id="dup", reason="{}\0\n", verdict="fail")]
+        table = verify._local_table(rows)
+        template = verify._local_table([dict(row, id="\0", reason="\0") for row in rows])
+        summary = {"counts": [1, 1, 1, 0], "failing": [1, 2]}
+        valid = {"table": template, "summary": summary}
+        for reply in (valid, None, dict(valid, table=template.replace("fail", "pass", 1)),
+                      dict(valid, summary=dict(summary, failing=[2, 1])),
+                      dict(valid, summary=dict(summary, counts=[1, 2, 0, 0]))):
+            with (self.subTest(reply=reply), tempfile.TemporaryDirectory() as tmp,
+                  patch.dict(verify.os.environ, {"MORU_VERIFY_EFFECT_LOG": str(Path(tmp) / "effect.jsonl")}),
+                  patch.object(verify, "find_dist", return_value=Path(tmp)),
+                  patch.object(verify, "judge_configured", return_value=False),
+                  patch.object(verify, "judge_settings", return_value={"model": "offline"}),
+                  patch("socket.socket"), patch.object(verify.subprocess, "Popen"), patch("time.sleep"),
+                  patch.object(verify, "observe_with_mobile", return_value={}),
+                  patch.object(verify, "native_basic_round", return_value=rows),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as send,
+                  patch.object(verify, "_local_table", wraps=verify._local_table) as local):
+                out = Path(tmp) / "round"
+                verify.verify_project(Path(tmp), "offline", out, checklist=[])
+                send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                    "mode": "round_slots", "rows": [None, "unverified", "contradicted"],
+                })
+                self.assertEqual(local.call_count, int(reply is not valid))
+                self.assertEqual((out / "report.md").read_text(encoding="utf-8"), table)
+                self.assertEqual(json.loads((out / "report.json").read_text(encoding="utf-8")), rows)
+                line, = (Path(tmp) / "effect.jsonl").read_text(encoding="utf-8").splitlines()
+                log = json.loads(line)
+                self.assertEqual(log["counts"], dict(zip(verify._ROUND_BUCKETS, summary["counts"])))
+                self.assertEqual(log["failing"], ["dup", "dup"])
 
     def test_oversized_round_shares_the_table_and_summary_without_literals(self):
         block = [dict(id="x\0", verdict="pass", basis="unverified", reason="{}" * 300),
