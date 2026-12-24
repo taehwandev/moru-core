@@ -162,17 +162,45 @@ def test_finish_hook(temp_dir: str) -> None:
     print("SUCCESS: Finish hook approved completed triage workflow.")
 
 
-def test_workflow_query() -> None:
+def test_workflow_query(temp_dir: str) -> None:
     print("\n--- Test 5: Workflow search query check ---")
+    # The search backend builds its index inside the rules root. Never leave
+    # that database in the caller's checkout or touch an existing index.
+    rules = Path(temp_dir) / "smoke-docs"
+    source = ROOT / "workflows/skills/request-triage/SKILL.md"
+    try:
+        if source.is_symlink() or not source.is_file():
+            raise AssertionError("Smoke query fixture is unavailable.")
+        with source.open("rb") as document:
+            content = document.read(128 * 1024 + 1)
+        if len(content) > 128 * 1024:
+            raise AssertionError("Smoke query fixture is unavailable.")
+        content.decode("utf-8")
+        rules.mkdir(mode=0o700)
+        with (rules / "triage.md").open("xb") as fixture:
+            fixture.write(content)
+    except (OSError, UnicodeError) as error:
+        raise AssertionError("Smoke query fixture is unavailable.") from error
     cmd = [
         sys.executable,
         str(ROOT / "scripts" / "workflow.py"),
         "query",
         "triage",
+        "--rules", str(rules),
+        "--format", "json",
     ]
     result = run_command(cmd)
-    assert result.returncode == 0, f"Workflow query failed: {result.stderr}"
-    assert "triage" in result.stdout.lower(), "Expected search results not found!"
+    if result.returncode:
+        raise AssertionError(f"Workflow query failed: {result.stderr}")
+    try:
+        reply = json.loads(result.stdout)
+    except ValueError:
+        reply = None
+    matches = reply.get("results") if isinstance(reply, dict) and reply.get("query") == "triage" else None
+    if not isinstance(matches, list) or not any(
+        isinstance(row, dict) and row.get("path") == "triage.md" for row in matches
+    ):
+        raise AssertionError("Expected search results not found!")
     print("SUCCESS: Search query returned results correctly.")
 
 
@@ -230,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
             test_gate_validation_failures(temp_dir)
             test_gate_validation_success(temp_dir)
             test_finish_hook(temp_dir)
-            test_workflow_query()
+            test_workflow_query(temp_dir)
             print("\n==================================================")
             print("✅ All E2E smoke checks passed successfully!")
             print("==================================================")

@@ -4,6 +4,7 @@ from __future__ import annotations
 from argparse import Namespace
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import shlex
 import shutil
@@ -34,6 +35,55 @@ WEAK_GATE_SHIM = (
     f"    print({ALIGNMENT_FAILURE!r})\n"
     "    sys.exit(int(os.environ.get('SMOKE_TEST_GATE_EXIT', '1')))\n"
 )
+QUERY_SHIM = (
+    "if stage == 'query':\n"
+    "    assert sys.argv[3:5] == ['triage', '--rules'] and sys.argv[6:] == ['--format', 'json']\n"
+    "    rules = Path(sys.argv[5])\n"
+    "    assert rules.name == 'smoke-docs' and (rules / 'triage.md').is_file()\n"
+    "    matches = [] if os.environ.get('SMOKE_TEST_NO_MATCH') else [{'path': 'triage.md'}]\n"
+    "    print(json.dumps({'query': 'triage', 'results': matches}))\n"
+)
+
+
+class QuerySmokeTests(unittest.TestCase):
+    def test_search_uses_disposable_rules_and_requires_a_real_hit(self):
+        import run_smoke_checks as smoke
+
+        hit = {"query": "triage", "results": [{"path": "triage.md"}]}
+        for code, result in (
+            (0, hit), (1, hit), (0, "triage"), (0, []), (0, {"query": "triage", "results": []}),
+            (0, dict(hit, query="unrelated")), (0, dict(hit, results=[{"path": "other.md"}])),
+        ):
+            with self.subTest(code=code, result=result), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch) / "smoke-docs"
+                response = subprocess.CompletedProcess([], code, json.dumps(result), "")
+                with patch.object(smoke, "run_command", return_value=response) as child, redirect_stdout(io.StringIO()):
+                    if code or result != hit:
+                        with self.assertRaises(AssertionError):
+                            smoke.test_workflow_query(scratch)
+                    else:
+                        smoke.test_workflow_query(scratch)
+                child.assert_called_once()
+                self.assertEqual(["query", "triage", "--rules", str(root), "--format", "json"],
+                                 child.call_args.args[0][2:])
+                source = PROJECT / "workflows/skills/request-triage/SKILL.md"
+                self.assertEqual(source.read_bytes(), (root / "triage.md").read_bytes())
+
+    def test_preexisting_directory_or_link_is_untouched(self):
+        import run_smoke_checks as smoke
+
+        for symlink in (False, True):
+            with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory() as elsewhere:
+                root = Path(scratch) / "smoke-docs"
+                if symlink:
+                    root.symlink_to(elsewhere, target_is_directory=True)
+                else:
+                    root.mkdir()
+                with patch.object(smoke, "run_command") as child, redirect_stdout(io.StringIO()):
+                    with self.assertRaisesRegex(AssertionError, "fixture is unavailable"):
+                        smoke.test_workflow_query(scratch)
+                child.assert_not_called()
+                self.assertEqual([], list(root.iterdir()))
 
 
 class AlignmentRejectionSmokeTests(unittest.TestCase):
@@ -175,7 +225,7 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 f"{WEAK_GATE_SHIM}"
                 "if stage == 'gate-batch':\n"
                 "    for record in json.loads(Path(sys.argv[-1]).read_text()): print(record['gate'])\n"
-                "if stage == 'query': print('TRIAGE')\n",
+                f"{QUERY_SHIM}",
                 encoding="utf-8",
             )
             shim.chmod(0o755)
@@ -197,6 +247,7 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 (1, b"Start hook failed", b"--- Test 2", {"SMOKE_TEST_START_125": "1"}),
                 (1, b"Expected gate exit 1", b"--- Test 3", {"SMOKE_TEST_GATE_EXIT": "125"}),
                 (1, b"Expected gate exit 1", b"--- Test 3", {"SMOKE_TEST_WRONG_FAILURE": "1"}),
+                (1, b"Expected search results not found!", b"All E2E", {"SMOKE_TEST_NO_MATCH": "1"}),
                 (125, b"", None, {"GIT_DIR": str(PROJECT / ".git")}),
             ):
                 with self.subTest(status=expected, overrides=overrides):
@@ -241,7 +292,7 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 f"{WEAK_GATE_SHIM}"
                 "if stage == 'gate-batch' and not os.environ.get('SMOKE_TEST_MISSING_GATES'):\n"
                 "    for record in json.loads(Path(sys.argv[-1]).read_text()): print(record['gate'])\n"
-                "if stage == 'query': print('TRIAGE')\n",
+                f"{QUERY_SHIM}",
                 encoding="utf-8",
             )
             shim.chmod(0o755)
@@ -254,13 +305,14 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 "try:\n"
                 " for name in ('test_start_hook','test_gate_validation_failures',"
                 "'test_gate_validation_success','test_finish_hook'): suite[name](project)\n"
-                " suite['test_workflow_query']()\n"
+                " suite['test_workflow_query'](project)\n"
                 "except AssertionError as error:\n"
                 " print(f'\\n❌ Smoke check failed: {error}'); sys.exit(1)"
             )
             native_args = [str(native), str(entry), "--smoke-hook-suite", str(shim), str(project)]
             for scenario, expected_steps in (
                 ("success", ["start", "gate", "gate-batch", "finish", "query"]),
+                ("no_match", ["start", "gate", "gate-batch", "finish", "query"]),
                 ("weak", ["start", "gate"]),
                 ("wrong", ["start", "gate"]),
                 ("unexpected_exit", ["start", "gate"]),
@@ -269,14 +321,20 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 with self.subTest(scenario=scenario):
                     task_env = {**env, "SMOKE_TEST_WEAK_ACCEPTED": "1" if scenario == "weak" else "",
                                 "SMOKE_TEST_WRONG_FAILURE": "1" if scenario == "wrong" else "",
+                                "SMOKE_TEST_NO_MATCH": "1" if scenario == "no_match" else "",
                                 "SMOKE_TEST_GATE_EXIT": "125" if scenario == "unexpected_exit" else "1",
                                 "SMOKE_TEST_MISSING_GATES": "1" if scenario == "missing" else ""}
                     expected = subprocess.run([sys.executable, "-c", oracle, str(script), str(shim), str(project)],
                                               env=task_env, capture_output=True, timeout=10)
                     steps = trace.read_text().splitlines()
                     self.assertEqual(steps, expected_steps)
+                    if scenario == "no_match":
+                        self.assertEqual(1, expected.returncode)
+                        self.assertIn(b"Expected search results not found!", expected.stdout)
                     trace.unlink()
                     shutil.rmtree(project / ".moru")
+                    if "query" in steps:
+                        shutil.rmtree(project / "smoke-docs")
                     actual = subprocess.run(native_args, stdin=subprocess.DEVNULL, env=task_env,
                                             capture_output=True, timeout=10)
                     self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
@@ -286,6 +344,8 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                         self.assertEqual((project / ".moru/smoke-gates.json").read_bytes(), data)
                     trace.unlink()
                     shutil.rmtree(project / ".moru")
+                    if "query" in steps:
+                        shutil.rmtree(project / "smoke-docs")
 
             denied = subprocess.run([*native_args[:-1], str(PROJECT)], stdin=subprocess.DEVNULL,
                                     env=env, capture_output=True, timeout=10)

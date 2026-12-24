@@ -11,7 +11,7 @@ import unittest
 
 from native_launcher_support import NATIVE, PROJECT
 from native_pretool_support import environment
-from test_run_smoke_checks import WEAK_GATE_SHIM
+from test_run_smoke_checks import QUERY_SHIM, WEAK_GATE_SHIM
 
 
 class SmokeNativeExecutionTests(unittest.TestCase):
@@ -52,7 +52,7 @@ class SmokeNativeExecutionTests(unittest.TestCase):
             f"{WEAK_GATE_SHIM}"
             "if stage == 'gate-batch':\n"
             "    for record in json.loads(Path(sys.argv[-1]).read_text()): print(record['gate'])\n"
-            "if stage == 'query': print('TRIAGE')\n"
+            f"{QUERY_SHIM}"
         )
         shim.chmod(0o755)
         scratch = self.base / "scratch"

@@ -283,12 +283,37 @@ impl SmokeHookSuite {
         }
         println!("SUCCESS: Finish hook approved completed triage workflow.");
 
+        self.check_query()
+    }
+
+    fn check_query(&self) -> Result<(), String> {
         println!("\n--- Test 5: Workflow search query check ---");
-        let (status, stdout, stderr) = self.command("workflow.py", &["query", "triage"])?;
+        // Keep both index creation and search inside fresh scratch space.
+        let unavailable = "Smoke query fixture is unavailable.";
+        let rules = self.project.join("smoke-docs");
+        let source = self.root.join("workflows/skills/request-triage/SKILL.md");
+        let document = LocalState::read(&source, 128 * 1024).ok_or(unavailable)?;
+        fs::create_dir(&rules).map_err(|_| unavailable)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(rules.join("triage.md"))
+            .and_then(|mut file| file.write_all(document.as_bytes()))
+            .map_err(|_| unavailable)?;
+        let root = rules.to_str().ok_or(unavailable)?;
+        let (status, stdout, stderr) = self.command(
+            "workflow.py",
+            &["query", "triage", "--rules", root, "--format", "json"],
+        )?;
         if !status.success() {
             return Err(format!("Workflow query failed: {stderr}"));
         }
-        if !stdout.to_lowercase().contains("triage") {
+        let reply = serde_json::from_str::<Value>(&stdout).unwrap_or_default();
+        if reply["query"] != "triage"
+            || !reply["results"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["path"] == "triage.md"))
+        {
             return Err("Expected search results not found!".into());
         }
         println!("SUCCESS: Search query returned results correctly.");
