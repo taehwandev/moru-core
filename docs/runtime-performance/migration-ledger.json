@@ -987,7 +987,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "context-bundle; direct Python CLI",
-      "remaining": "Rust handles ordinary launcher arguments and assembles bounded worker context. It parses the full memory document and can stop scoring after three maximum scores. Python checks projected results, keeps the direct CLI and handles unsupported selections. Verify portable and installed execution.",
+      "remaining": "Rust handles ordinary launcher arguments and bounded worker context including ordered mapping keys and Unicode strings in list fields. It parses the full memory document and can stop scoring after three maximum scores. Python checks projected results and handles unsupported selections. Verify portable and installed execution.",
       "verification": {}
     },
     {

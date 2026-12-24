@@ -63,6 +63,34 @@ class TestAgentContextBundle(unittest.TestCase):
                 bundle = ContextBundleCompiler.compile(root, worker_id="worker")
             self.assertEqual(["first", "second", "third"], [m["id"] for m in bundle["project_memory"]])
 
+    def test_string_and_mapping_worker_fields_keep_the_first_four_scope_positions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            moru = root / ".moru"
+            moru.mkdir()
+            plan = moru / "agent-delegation-plan.json"
+            rows = [{"id": "fifth", "summary": "끝"}, {"id": "first", "summary": "한 🙂글"}]
+            (moru / "project-memory.json").write_text(json.dumps(rows))
+            probe = "support.native_probe_transport.NativeProbe.request"
+            for scope in ("한 🙂글끝", dict.fromkeys("한 🙂글끝", 10**30)):
+                worker = {"id": "me", "owned_scope": scope, "forbidden_scope": {"z": 1, "a": 2},
+                          "acceptance": 0, "verification": None}
+                plan.write_text(json.dumps({"workers": [worker]}))
+                with patch(probe, return_value=None):
+                    expected = ContextBundleCompiler.compile(root, worker_id="me")
+                selected = expected["worker_slice"]
+                self.assertEqual(list("한 🙂글끝"), selected["owned_scope"])
+                self.assertEqual(["z", "a"], selected["forbidden_scope"])
+                self.assertEqual(([], []), (selected["acceptance"], selected["verification"]))
+                self.assertEqual(["first"], [item["id"] for item in expected["project_memory"]])
+                with patch(probe, side_effect=[None, {"worker": selected}, None]) as request:
+                    self.assertEqual(expected, ContextBundleCompiler.compile(root, worker_id="me"))
+                self.assertEqual(["한", "🙂", "글"], request.call_args.args[2]["terms"])
+            for value in (True, 1):
+                plan.write_text(json.dumps({"workers": [{"id": "me", "owned_scope": value}]}))
+                with patch(probe, return_value=None), self.assertRaises(TypeError):
+                    ContextBundleCompiler.compile(root, worker_id="me")
+
     def test_missing_project_below_symlink_is_resolved_without_writes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

@@ -43,10 +43,29 @@ fn worker(document: &PyValue, id: &str) -> Option<Value> {
     };
     // Only project fields from the requested worker. An unrelated worker's
     // number may be valid in Python while unrepresentable by the wire format.
-    let sequence = |field: &str| match &row[field] {
+    // Python list(value or []) iterates Unicode scalars or ordered object keys.
+    // Bound the new expansion across all four fields before allocating rows.
+    let mut remaining = 4096usize;
+    let mut sequence = |field: &str| match &row[field] {
         value if !PythonJson::truthy(value) => Some(json!([])),
         values @ PyValue::Array(_) => PythonJson::into_wire(values.clone()),
-        _ => None, // Retain Python list() semantics for other iterables.
+        PyValue::String(text) => {
+            let count = text.chars().take(remaining + 1).count();
+            remaining = remaining.checked_sub(count)?;
+            Some(Value::Array(
+                text.chars().map(|c| Value::String(c.to_string())).collect(),
+            ))
+        }
+        PyValue::Object(object) => {
+            remaining = remaining.checked_sub(object.len())?;
+            Some(Value::Array(
+                object
+                    .iter()
+                    .map(|(key, _)| Value::String(key.clone()))
+                    .collect(),
+            ))
+        }
+        _ => None, // Python raises for truthy numbers and true.
     };
     Some(json!({
         "id": id, "role": PythonJson::into_wire(row["role"].clone())?,
@@ -211,11 +230,37 @@ mod tests {
                 "verification"
             ]
         );
-        assert!(worker(
-            &PyValue::from(json!({"workers":[{"id":"build","owned_scope":"src/"}]})),
-            "build"
+    }
+
+    #[test]
+    fn worker_sequences_keep_scalars_and_first_key_positions_without_reading_values() {
+        let plan = PythonJson::parse(
+            r#"{"workers":[{"id":"me","owned_scope":"한 🙂글끝",
+                "forbidden_scope":{"z":true,"a":1234567890123456789012345,"z":null},
+                "acceptance":0,"verification":null}]}"#,
         )
-        .is_none());
+        .unwrap();
+        let slice = worker(&plan, "me").unwrap();
+        assert_eq!(slice["owned_scope"], json!(["한", " ", "🙂", "글", "끝"]));
+        assert_eq!(slice["forbidden_scope"], json!(["z", "a"]));
+        assert_eq!(slice["acceptance"], json!([]));
+        assert_eq!(slice["verification"], json!([]));
+    }
+
+    #[test]
+    fn new_sequence_expansions_share_one_limit_and_decline_non_iterables() {
+        let select = |acceptance: Value| {
+            let plan = json!({"workers":[{"id":"me", "owned_scope":"한".repeat(4095),
+                "forbidden_scope":{"one":null}, "acceptance":acceptance}]});
+            worker(&PyValue::from(plan), "me")
+        };
+        assert_eq!(select(json!(["ok"])).unwrap()["acceptance"], json!(["ok"]));
+        for value in [json!(""), json!({}), json!(false)] {
+            assert_eq!(select(value).unwrap()["acceptance"], json!([]));
+        }
+        for value in [json!("a"), json!({"x":0}), json!(true), json!(1)] {
+            assert!(select(value).is_none());
+        }
     }
 
     #[test]
