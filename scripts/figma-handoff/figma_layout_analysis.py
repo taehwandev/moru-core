@@ -102,9 +102,8 @@ def _metric_columns(rows):
 
 def _metric_dictionaries(rows, keys):
     """Share independent samples when whole-row combinations do not repeat."""
-    remaining = 32000 - 5 - len(rows)
-    wire = 1024 * 1024
-    columns = {}
+    remaining, wire, columns = 32000 - 5 - len(rows), 1024 * 1024, {}
+    wide = len(rows) * len(keys) > 240000
     for key in dict.fromkeys("cornerRadius" if k == "rectangleCornerRadii" else k for k in keys):
         remaining -= 4  # key, pair, dictionary, packed references
         indices, values, order = {}, [], bytearray()
@@ -114,7 +113,7 @@ def _metric_dictionaries(rows, keys):
                 continue
             value = row.get(key)
             typed = _typed_metric(key, value)
-            if typed is None or wire < 4:
+            if typed is None:
                 return rows
             cost = 1
             if corners:
@@ -122,8 +121,7 @@ def _metric_dictionaries(rows, keys):
                 signature = _typed_metric("rectangleCornerRadii", radii)
                 if signature is None:
                     return rows
-                typed = (typed, signature)
-                value = [value, radii]
+                typed, value = (typed, signature), [value, radii]
                 cost = 3 + (4 if type(radii) is list else 0)
             slot = indices.setdefault(typed, len(values))
             if slot == len(values):
@@ -131,10 +129,12 @@ def _metric_dictionaries(rows, keys):
                 if remaining < 0:
                     return rows
                 values.append(value)
-            # Two bytes cover all slots under the existing 32000-visit limit.
             order.extend(slot.to_bytes(2, "big"))
-            wire -= 4
-        columns[key] = [values, order.hex()]
+        packed = "!" + order[1::2].hex() if wide and len(values) <= 256 else order.hex()
+        wire -= len(packed)
+        if wire < 0:
+            return rows
+        columns[key] = [values, packed]
     return {"observations": len(rows), "dictionaries": columns}
 
 

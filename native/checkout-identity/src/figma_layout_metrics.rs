@@ -196,11 +196,17 @@ fn column_metrics(input: &Value, count: usize, sparse: bool) -> Option<serde_jso
 }
 
 fn dictionary_weights(order: &str, size: usize, count: usize) -> Option<Vec<usize>> {
-    if size == 0 || size > count || order.len() > 4 * count || order.len() % 4 != 0 {
+    // A non-hex marker makes older decoders decline one-byte slot references.
+    let (order, width) = match order.strip_prefix('!') {
+        Some(slots) if size <= 256 => (slots, 2),
+        Some(_) => return None,
+        None => (order, 4),
+    };
+    if size == 0 || size > count || order.len() > width * count || order.len() % width != 0 {
         return None;
     }
     let mut weights = Vec::with_capacity(size);
-    for chunk in order.as_bytes().chunks_exact(4) {
+    for chunk in order.as_bytes().chunks_exact(width) {
         if !chunk.iter().all(u8::is_ascii_hexdigit) {
             return None;
         }
@@ -353,7 +359,19 @@ fn dictionary_columns_match_expanded_counts_and_refuse_malformed_slots() {
     let expected = summarize(&expanded.to_string()).unwrap();
     let actual = summarize(&packet.to_string()).unwrap();
     assert_eq!(actual["metrics_json"], expected["metrics"].to_string());
+    let mut compact = packet.clone();
+    compact["dictionaries"]["layoutMode"][1] = json!("!00010100");
+    compact["dictionaries"]["cornerRadius"][1] = json!("!000101");
+    assert_eq!(summarize(&compact.to_string()).unwrap(), actual);
     for order in [
+        "!",
+        "!001",
+        "!00+1",
+        "!000g",
+        "!0100",
+        "!0002",
+        "!00",
+        "!0001000100",
         "",
         "000",
         "0000000g",
@@ -380,4 +398,12 @@ fn dictionary_columns_match_expanded_counts_and_refuse_malformed_slots() {
     let mut bad = packet;
     bad["observations"] = json!(31990);
     assert!(summarize(&bad.to_string()).is_none());
+}
+
+#[test]
+fn compact_dictionary_accepts_exactly_one_byte_of_slot_range() {
+    let slots = (0..=255).map(|i| format!("{i:02x}")).collect::<String>();
+    let encoded = format!("!{slots}");
+    assert_eq!(dictionary_weights(&encoded, 256, 256), Some(vec![1; 256]));
+    assert_eq!(dictionary_weights(&encoded, 257, 257), None);
 }

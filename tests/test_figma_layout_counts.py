@@ -189,6 +189,51 @@ class LayoutCountTests(unittest.TestCase):
             self.assertIs(layout._metric_batch(rows), rows)
         self.assertEqual(rows[0]["rectangleCornerRadii"], [2.675, True, 1, 2.67])
 
+    def test_wide_layout_packs_small_columns_only_and_declines_once_on_old_reader(self):
+        rows = []
+        for i in range(16000):
+            row = {key: (i >> bit) & 1 for bit, key in enumerate(layout._NUMERIC_KEYS)}
+            row.update({key: "AB"[(i >> (bit + 11)) & 1] for bit, key in enumerate(layout._ENUM_KEYS)})
+            row.update(itemSpacing=i % 257, paddingLeft=i % 256, name="private")
+            if i % 3 == 0:
+                row["rectangleCornerRadii"] = [2, 4, 2, 4]
+            rows.append(row)
+        expected = layout._summarize_layout_metrics_reference(rows)
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-layout-metrics")
+            self.assertLess(len(kwargs["input"]), 1024 * 1024)
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(packet["observations"], len(rows))
+            columns = packet["dictionaries"]
+            self.assertEqual(set(columns), set(expected))
+            for key, (values, order) in columns.items():
+                self.assertEqual(order.startswith("!"), key != "itemSpacing")
+                width = 2 if order.startswith("!") else 4
+                packed = order.lstrip("!")
+                self.assertEqual(len(packed), width * len(rows))
+                actual = [values[int(packed[i:i + width], 16)] for i in range(0, len(packed), width)]
+                original = [[r[key], r.get("rectangleCornerRadii")] for r in rows] if key == "cornerRadius" else [
+                    r[key] for r in rows]
+                self.assertEqual(actual, original)
+            result = {"metrics_json": json.dumps(expected), "observations": len(rows)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with (patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True),
+              patch.object(Path, "is_file", return_value=True),
+              patch("subprocess.run", side_effect=reply) as run,
+              patch.object(layout, "_summarize_layout_metrics_reference", return_value=expected) as local):
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(rows), expected)
+            run.assert_called_once()
+            local.assert_not_called()
+            run.reset_mock()
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(rows), expected)
+            run.assert_called_once()
+            local.assert_called_once_with(rows)
+
     def test_column_budget_and_mismatched_receipts_fall_back(self):
         rows = [{"itemSpacing": i, "layoutMode": "V"} for i in range(16000)]
         self.assertIs(layout._metric_batch(rows), rows)
