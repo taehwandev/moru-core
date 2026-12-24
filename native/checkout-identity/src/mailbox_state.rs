@@ -162,17 +162,19 @@ impl Mailboxes {
                     continue;
                 }
                 count += 1;
-                let owner = stop_owner?;
                 if count > 64 || !entry.file_type().ok()?.is_file() {
                     return None;
                 }
                 let path = entry.path();
                 if path.extension()? == "budget" {
+                    // A new prompt resets the turn budget in Python. Only Stop
+                    // may treat a budget paired with an inactive record as idle.
+                    let owner = stop_owner?;
                     if budget.is_some() {
                         return None;
                     }
                     budget = Some(Self::spent_budget(&path, owner)?);
-                } else if Self::inactive_record(&path, owner)? {
+                } else if Self::inactive_record(&path, stop_owner)? {
                     spent.push(entry.file_name());
                 }
             }
@@ -209,13 +211,18 @@ impl Mailboxes {
     }
 
     // None requires replay. Only a continued or completed record from this Stop may pair with a budget.
-    fn inactive_record(path: &Path, owner: (&str, &str)) -> Option<bool> {
+    fn inactive_record(path: &Path, stop_owner: Option<(&str, &str)>) -> Option<bool> {
         let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
         if name.len() != 32 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
         }
         let record: Value = serde_json::from_str(&State::read(path, 64 * 1024)?).ok()?;
         let identity = record.get("identity")?;
+        if stop_owner.is_none()
+            && (record.as_object()?.len() != 4 || identity.as_object()?.len() != 2)
+        {
+            return None;
+        }
         let packet = record.get("packet")?;
         let runtime = identity.get("runtime")?.as_str()?;
         let session = identity.get("session_id")?.as_str()?;
@@ -229,7 +236,7 @@ impl Mailboxes {
             && packet.get("kind")?.as_str()? == "task")
             .then_some(
                 status != "paused"
-                    && owner == (runtime, session)
+                    && stop_owner == Some((runtime, session))
                     && identity.as_object()?.len() == 2,
             )
     }

@@ -307,6 +307,26 @@ class MailboxTaskTests(unittest.TestCase):
             hook.deliver(self.payload, "codex")
         self.assertIsNone(continuation_reason(self.payload, "codex"))
 
+    def test_new_prompt_preserves_inactive_history_and_resets_only_its_budget(self):
+        self.tasks.root.mkdir(parents=True, exist_ok=True)
+        other = TaskContinuation(self.project, {**self.identity, "session_id": "other-session"})
+        history = {}
+        for i, status in enumerate(("paused", "continued", "completed")):
+            key = f"{i:032x}"
+            record = {"identity": self.identity, "status": status, "binding": {},
+                      "packet": {"message_id": key, "recipient": "codex", "kind": "task"}}
+            history[self.tasks.path(key)] = json.dumps(record)
+        for path, text in history.items():
+            path.write_text(text)
+        self.tasks.budget.write_text(json.dumps({"message_id": f"{2:032x}"}))
+        other.budget.write_text("reserved")
+        self.tasks.new_prompt()
+        self.assertFalse(self.tasks.budget.exists())
+        self.assertEqual("reserved", other.budget.read_text())
+        other.budget.unlink()
+        self.tasks.new_prompt()
+        self.assertEqual(history, {path: path.read_text() for path in self.tasks.records()})
+
     def test_completed_run_or_expired_task_never_wakes(self):
         packet = self.arm()
         record = json.loads(self.tasks.path(packet["message_id"]).read_text())

@@ -233,13 +233,73 @@ class NativeMailboxTests(unittest.TestCase):
             fcntl.flock(stream, fcntl.LOCK_EX)
             self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
 
-    def test_empty_task_root_is_native_but_any_record_requires_python(self):
+    def test_empty_task_root_is_native_but_unknown_entries_require_python(self):
         tasks = self.project / ".moru/agent-mailbox/task-continuation"
         tasks.mkdir(parents=True)
         self.parity()  # Python creates the task lock once.
         self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin))))
         (tasks / "unknown").write_text("unknown state")
         self.fallback()
+
+    def test_blank_prompt_skips_only_locked_inactive_history_without_budgets(self):
+        from agent_mailbox_task import TaskContinuation
+
+        for runtime in ("claude", "codex"):
+            identity = {"runtime": runtime, "session_id": "synthetic-mailbox"}
+            tasks = TaskContinuation(self.project, identity)
+            tasks.root.mkdir(parents=True, exist_ok=True)
+            lock = tasks.root / ".tasks.lock"
+            lock.touch()
+            for i, status in enumerate(("paused", "continued", "completed")):
+                key = f"{i:032x}"
+                record = {"identity": identity, "status": status, "binding": {},
+                          "packet": {"message_id": key, "recipient": runtime, "kind": "task"}}
+                tasks.path(key).write_text(json.dumps(record))
+            before = snapshot(self.base, self.project)
+            self.assertEqual((0, b"", b""), result(self.run_hook(runtime=runtime, PATH=str(self.bin))))
+            self.parity(runtime=runtime)
+            self.assertEqual(before, snapshot(self.base, self.project))
+            with lock.open("rb") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                self.assertEqual(127, self.run_hook(runtime=runtime, PATH=str(self.bin)).returncode)
+            tasks.budget.write_text(json.dumps({"message_id": key}))
+            self.fallback(runtime=runtime)
+            self.assertFalse(tasks.budget.exists())
+            foreign = tasks.root / ("d" * 64 + ".budget")
+            foreign.write_text("{}")
+            self.fallback(runtime=runtime)
+            self.assertTrue(foreign.exists())
+            foreign.unlink()
+            tasks.path(key).write_text(json.dumps(dict(record, status="armed")))
+            self.fallback(runtime=runtime)
+            self.assertEqual("paused", json.loads(tasks.path(key).read_text())["status"])
+
+    def test_blank_prompt_defers_malformed_linked_and_excessive_history(self):
+        root = self.project / ".moru/agent-mailbox/task-continuation"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".tasks.lock").touch()
+        key = "0" * 32
+        path = root / (key + ".json")
+        record = {"status": "paused", "identity": {"runtime": "claude", "session_id": "synthetic-mailbox"},
+                  "binding": {}, "packet": {"message_id": key, "recipient": "claude", "kind": "task"}}
+        for invalid in ("{", "{}", json.dumps(dict(record, status="unknown")),
+                        json.dumps(dict(record, extra=True)), json.dumps(dict(record, binding=[])),
+                        json.dumps(dict(record, packet=dict(record["packet"], message_id="f" * 32)))):
+            path.write_text(invalid)
+            self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        path.unlink()
+        outside = self.base / "history"
+        outside.write_text(json.dumps(record))
+        path.symlink_to(outside)
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        path.unlink()
+        for i in range(65):
+            key = f"{i:032x}"
+            record["packet"]["message_id"] = key
+            (root / (key + ".json")).write_text(json.dumps(record))
+            if i == 63:
+                self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin))))
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
 
     def test_extra_arguments_and_python_environment_use_compatibility(self):
         self.fallback(args=["mailbox-hook", "--runtime", "claude", "deliver", "--runtime=claude"])
