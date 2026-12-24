@@ -37,7 +37,7 @@ impl MutationCheck {
             if let Some(code) = Self::try_run(
                 Path::new(spec),
                 Path::new(root),
-                python_text,
+                || Some(PathBuf::from(python_text)),
                 selector,
                 None,
             ) {
@@ -57,7 +57,7 @@ impl MutationCheck {
     pub(crate) fn try_run(
         spec: &Path,
         root: &Path,
-        python: &str,
+        resolve_python: impl FnOnce() -> Option<PathBuf>,
         selector: &str,
         launcher_root: Option<&Path>,
     ) -> Option<i32> {
@@ -68,6 +68,14 @@ impl MutationCheck {
                 return Some(2);
             }
         };
+        // An empty public plan only displays the command. For real mutations
+        // resolve the interpreter before inspecting the root or any target.
+        let python = if plan.is_empty() && launcher_root.is_some() {
+            PathBuf::from("python3")
+        } else {
+            resolve_python()?
+        };
+        let python = python.to_str()?;
         let root = if plan.is_empty() {
             root.to_owned()
         } else {
@@ -268,6 +276,40 @@ impl MutationCheck {
 mod tests {
     use super::*;
 
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn mutation_check_resolves_python_after_spec_and_before_root() {
+        let _lock = crate::cards_resume_signal::TEST_LOCK.lock().unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("moru-mutation-spec-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let _cleanup = Cleanup(directory.clone());
+        let root = directory.join("missing");
+        let spec = directory.join("spec.json");
+        let valid = r#"{"label":"test","file":"subject.py","old":"1","new":"2"}"#;
+        for (input, expected, should_resolve) in [
+            (format!("[{valid},false]"), Some(2), false),
+            ("[]".to_owned(), Some(0), false),
+            (format!("[{valid}]"), None, true),
+        ] {
+            fs::write(&spec, input).unwrap();
+            let mut resolved = false;
+            let resolve = || {
+                resolved = true;
+                None
+            };
+            let code =
+                MutationCheck::try_run(&spec, &root, resolve, "test_subject", Some(&directory));
+            assert_eq!((code, resolved), (expected, should_resolve));
+        }
+    }
+
     #[test]
     fn mutation_check_runs_dot_relative_and_in_root_absolute_targets() {
         let _lock = crate::cards_resume_signal::TEST_LOCK.lock().unwrap();
@@ -275,12 +317,6 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("moru-mutation-target-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
         let _cleanup = Cleanup(directory.clone());
         let root = directory.canonicalize().unwrap();
         let target = root.join("subject.py");

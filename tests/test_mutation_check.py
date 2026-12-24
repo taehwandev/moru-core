@@ -11,6 +11,7 @@ as a finding.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from native_launcher_support import install
@@ -35,6 +37,11 @@ _spec.loader.exec_module(mutation_check)
 
 
 SUBJECT = "VALUE = 1\n"
+SPEC_ONLY_CASES = (
+    ([], 0, "check: python3 -m unittest test_subject\n0/0 killed\n"),
+    ({}, 2, "unusable spec: spec must be a list of mutants\n"),
+    ([{"label": "a"}], 2, "unusable spec: mutant 0 is missing file\n"),
+)
 
 
 class ApplyMutantTests(unittest.TestCase):
@@ -165,6 +172,14 @@ class LoadSpecTests(unittest.TestCase):
         spec = [{"label": "a", "file": "x.py", "old": "1", "new": "2"}]
 
         self.assertEqual(spec, mutation_check.load_spec(self._write(spec)))
+
+    def test_spec_only_results_do_not_need_a_target_root(self) -> None:
+        for payload, code, output in SPEC_ONLY_CASES:
+            with self.subTest(payload=payload), redirect_stdout(io.StringIO()) as stdout:
+                args = ["--spec", str(self._write(payload)), "--test", "test_subject",
+                        "--root", str(self.path.parent / "missing")]
+                self.assertEqual(code, mutation_check.main(args, display_python="python3"))
+                self.assertEqual(output, stdout.getvalue())
 
     def test_a_missing_field_is_refused(self) -> None:
         for payload in (
@@ -337,6 +352,38 @@ class NativeMutationCheckTests(unittest.TestCase):
                          (native.returncode, native.stdout, native.stderr))
         self.assertIn(b"fallback failed", self._native(str(self.root / "missing-python")).stderr)
         self.assertEqual(self.original, self.target.read_bytes())
+
+    def test_public_launcher_without_python_only_accepts_spec_only_results(self):
+        home = self.root / "home"
+        home.mkdir()
+        install(home, ROOT)
+        launcher = home / ".moru/bin/moru-hook"
+        env = {"HOME": str(home), "PATH": "", "PYTHONUTF8": "1", "MORU_LAUNCHER_BACKEND": "auto"}
+
+        def invoke(root, soft="0"):
+            return subprocess.run([str(launcher), "mutation-check", *self.args[:-1], str(root)],
+                                  cwd=self.root, env={**env, "MORU_HOOK_SOFT_FAIL": soft},
+                                  capture_output=True, timeout=10)
+
+        for payload, code, output in SPEC_ONLY_CASES:
+            self.spec.write_text(json.dumps(payload))
+            for soft in ("0", "1"):
+                with self.subTest(payload=payload, soft=soft):
+                    result = invoke(self.root / "missing", soft)
+                    self.assertEqual((code if soft == "0" else 0, output.encode(), b""),
+                                     (result.returncode, result.stdout, result.stderr))
+
+        self._spec(("caught", "VALUE = 1", "VALUE = 20"))
+        before = self.target.stat().st_mtime_ns
+        for spec in (self.spec.read_bytes(), b"[{},]"):
+            with self.subTest(spec=spec):
+                self.spec.write_bytes(spec)
+                result = invoke(self.root)
+                self.assertEqual((127, b""), (result.returncode, result.stdout))
+                self.assertIn(b"failed to exec python3", result.stderr)
+                self.assertEqual(before, self.target.stat().st_mtime_ns)
+                self.assertEqual(self.original, self.target.read_bytes())
+                self.assertFalse((self.root / "calls").exists())
 
     def test_public_launcher_arguments_soft_fail_and_no_python_bootstrap(self):
         home = self.root / "separate home"

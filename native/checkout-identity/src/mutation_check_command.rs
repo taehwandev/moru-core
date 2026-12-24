@@ -51,10 +51,7 @@ impl MutationCheckCommand {
                 spec,
                 selector,
                 root,
-            } => {
-                let python = Self::python()?;
-                MutationCheck::try_run(spec, root, python.to_str()?, selector, Some(&source))
-            }
+            } => MutationCheck::try_run(spec, root, Self::python, selector, Some(&source)),
         }
     }
 
