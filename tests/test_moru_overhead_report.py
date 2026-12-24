@@ -129,6 +129,40 @@ class OverheadReportTests(unittest.TestCase):
             self.assertIsNone(NativeOverhead.measure_many(["/missing", paths[1]], roots, shared, window))
         self.assertEqual(expected, shared)
 
+    def test_collection_replays_only_selected_rows_of_a_full_batch_in_order(self):
+        import claude_transcript_overhead as transcript
+        from moru_overhead_report import collect_sessions
+
+        projects = self.base / "projects"
+        paths = [str(projects / "p" / f"{i}.jsonl") for i in range(8)]
+        args = parse_args(["--projects-dir", str(projects), "--min-turns", "0"])
+        roots = ["/w/moru-core"]
+        window = (dt.datetime.fromtimestamp(0, dt.timezone.utc), NOW)
+        shared = transcript.new_shared_counters()
+        items = []
+        for i, path in enumerate(paths):
+            Path(path).touch()
+            if i in (0, 3, 7):
+                items.append({"fallback": i})
+                continue
+            row = transcript.SessionTally(path, roots, shared).finish()
+            delta = {"notes": {}, "denials": {}, "hook_latency": {"hook": [i]}}
+            items.append(json.loads(json.dumps({"row": row, "shared": delta})))
+
+        def replay(path, roots, counters, window):
+            counters["hook_latency"]["hook"].append(paths.index(path))
+            return transcript.SessionTally(path, roots, counters, window).finish()
+
+        with (patch("moru_overhead_report.glob.glob", return_value=paths),
+              patch.object(NativeProbe, "request", side_effect=[{"sessions": items}]) as probe,
+              patch.object(transcript, "_read_session", side_effect=replay) as read):
+            rows = collect_sessions(args, roots, *window, shared)
+        probe.assert_called_once()
+        self.assertEqual(paths, probe.call_args.args[2]["paths"])
+        self.assertEqual([paths[i] for i in (0, 3, 7)], [call.args[0] for call in read.call_args_list])
+        self.assertEqual([Path(path).name for path in paths], [row["file"] for row in rows])
+        self.assertEqual(list(range(8)), shared["hook_latency"]["hook"])
+
     def test_dual_output_uses_one_request_and_rejects_partial_pairs(self):
         from moru_overhead_report import main
 
