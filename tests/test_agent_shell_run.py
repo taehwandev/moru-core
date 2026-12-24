@@ -378,6 +378,100 @@ class ShellRunTests(unittest.TestCase):
             self.assertNotIn("private text", result.stdout)
             self.assertEqual(before, (root / "old/status.json").read_bytes())
 
+    def _stop_case(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        project = Path(temp.name).resolve()
+        path = project / ".moru/shell-runs" / ("a" * 32) / "status.json"
+        row = {"state": "running", "ownerPid": os.getpid(), "hqRunId": "owned-hq",
+               "controlSupported": True}
+        sub._write_atomic(path, row)
+        return project, path, row
+
+    def test_stop_observes_once_and_uses_only_the_owned_final_status(self):
+        project, path, row = self._stop_case()
+
+        def wake(argv, **options):
+            self.assertEqual(["wait-stop-active", str(path.parent), str(os.getpid()), "10000"], argv[-4:])
+            self.assertEqual(10, options["timeout"])
+            self.assertEqual(subprocess.DEVNULL, options["stdout"])
+            self.assertNotIn(row["hqRunId"], repr(argv))
+            self.assertEqual("stop", sub._read(path.with_name("control.json"))["action"])
+            sub._write_atomic(path, {**row, "state": "stopped", "exitCode": 130})
+            return subprocess.CompletedProcess([], 0, stdout=b'{"state":"done"}')
+
+        with (patch.object(runner, "_current_hq_run_id", return_value=row["hqRunId"]),
+              patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+              patch.object(runner, "_wait_record", wraps=runner._wait_record) as reads,
+              patch.object(runner, "_write_atomic", wraps=sub._write_atomic) as writes,
+              patch.object(runner.time, "monotonic", return_value=3),
+              patch.object(runner.time, "sleep", side_effect=AssertionError),
+              patch.object(subprocess, "run", side_effect=wake) as child):
+            self.assertEqual({"id": path.parent.name, "state": "stopped", "exitCode": 130,
+                              "stopRequested": True}, runner.stop_run(project, path.parent.name))
+            self.assertEqual(2, reads.call_count)
+            self.assertTrue(runner.stop_run(project, path.parent.name)["alreadyFinished"])
+            child.assert_called_once()
+            writes.assert_called_once()
+
+    def test_stop_observer_declines_without_retry_or_deadline_extension(self):
+        project, path, row = self._stop_case()
+        for reply in (subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 125),
+                      subprocess.TimeoutExpired([], 2), OSError()):
+            with (self.subTest(reply=reply), patch.object(runner, "_current_hq_run_id", return_value=row["hqRunId"]),
+                  patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+                  patch.object(runner, "_write_atomic", wraps=sub._write_atomic) as writes,
+                  patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 1.9375, 2]),
+                  patch.object(runner.time, "sleep") as sleep, patch.object(subprocess, "run", side_effect=[reply]) as child):
+                with self.assertRaisesRegex(ValueError, "timed out"):
+                    runner.stop_run(project, path.parent.name, wait=2)
+                writes.assert_called_once()
+                child.assert_called_once()
+                sleep.assert_called_once_with(0.0625)
+
+    def test_stop_observer_rejects_replaced_directory_and_foreign_receipts(self):
+        for change in ("folder", "owner", "hq"):
+            project, path, row = self._stop_case()
+
+            def wake(*args, **kwargs):
+                terminal = {**row, "state": "stopped", "exitCode": 130}
+                if change == "folder":
+                    path.parent.rename(path.parent.with_name("old"))
+                elif change == "owner":
+                    terminal["ownerPid"] += 1
+                else:
+                    terminal["hqRunId"] = "foreign"
+                sub._write_atomic(path, terminal)
+
+            with (self.subTest(change=change), patch.object(runner, "_current_hq_run_id", return_value=row["hqRunId"]),
+                  patch.object(runner, "_native_command", return_value=["local", "--shell-run-v1"]),
+                  patch.object(subprocess, "run", side_effect=wake) as child,
+                  self.assertRaisesRegex(ValueError, "path changed|ownership changed")):
+                runner.stop_run(project, path.parent.name)
+            child.assert_called_once()
+
+    def test_stop_observer_skips_zero_short_unbounded_unowned_and_legacy_waits(self):
+        project, path, row = self._stop_case()
+        with (patch.object(runner, "_current_hq_run_id", return_value="foreign"),
+              patch.object(subprocess, "run") as child):
+            with self.assertRaisesRegex(ValueError, "different HQ"):
+                runner.stop_run(project, path.parent.name)
+            self.assertFalse(path.with_name("control.json").exists())
+            child.assert_not_called()
+        with (patch.object(runner, "_current_hq_run_id", return_value=row["hqRunId"]),
+              patch.object(runner, "_native_command", return_value=None) as launcher,
+              patch.object(subprocess, "run") as child):
+            self.assertTrue(runner.stop_run(project, path.parent.name, wait=0)["stopRequested"])
+            launcher.assert_not_called()
+            for wait, owner in ((0.1, os.getpid()), (float("inf"), os.getpid()), (2, None), (2, os.getpid())):
+                current = {**row, "ownerPid": owner}
+                sub._write_atomic(path, current)
+                with (self.subTest(wait=wait, owner=owner), patch.object(runner.time, "sleep",
+                      side_effect=lambda _: sub._write_atomic(path, {**current, "state": "stopped"}))):
+                    self.assertEqual("stopped", runner.stop_run(project, path.parent.name, wait=wait)["state"])
+            launcher.assert_called_once()
+            child.assert_not_called()
+
     def test_stop_cli_records_child_metadata_terminates_gracefully_and_enforces_ownership(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory).resolve()

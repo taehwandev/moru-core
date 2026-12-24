@@ -233,6 +233,7 @@ def _validated_run_folder(project, shell_id):
 
 def stop_run(project, shell_id, wait=10.0):
     folder = _validated_run_folder(project, shell_id)
+    original = folder.lstat()
     status_path = folder / "status.json"
     control_path = folder / "control.json"
     if status_path.is_symlink() or control_path.is_symlink():
@@ -251,19 +252,35 @@ def stop_run(project, shell_id, wait=10.0):
                 "stopRequested": False, "alreadyFinished": True}
     if status.get("controlSupported") is not True:
         raise ValueError("tracked shell run does not support control stop")
+    if not os.path.samestat(original, folder.lstat()):
+        raise ValueError("tracked shell run path changed before stop")
     _write_atomic(control_path, {"schema": 1, "action": "stop", "requestedAt": _now()}, create_parent=False)
     if wait <= 0:
         return {"id": shell_id, "state": state, "stopRequested": True}
     deadline = time.monotonic() + wait
+    owner = status.get("ownerPid")
+    tried_native = False
     current = status
     while True:
-        current = _read(status_path) or current
+        current = _wait_record(status_path) or current
+        if not os.path.samestat(original, folder.lstat()):
+            raise ValueError("tracked shell run path changed while waiting")
+        if (current.get("hqRunId") != recorded_hq or type(current.get("ownerPid")) is not type(owner)
+                or current.get("ownerPid") != owner):
+            raise ValueError("tracked shell run ownership changed while waiting")
         if current.get("state") not in ("starting", "running"):
             return {"id": shell_id, "state": current.get("state"),
                     "exitCode": current.get("exitCode"), "stopRequested": True}
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError("timed out waiting for tracked shell run to stop")
+        if not tried_native and wait <= WAIT_SECONDS and remaining > 0.2:
+            tried_native = True
+            if _native_active_wait(folder, owner, deadline, stopping=True):
+                if _validated_run_folder(project, shell_id) != folder:
+                    raise ValueError("tracked shell run path changed while waiting")
+                continue
+            remaining = max(0, deadline - time.monotonic())
         time.sleep(min(0.1, remaining))
 
 
@@ -385,7 +402,7 @@ def _native_command():
     return [str(binary), str(launcher), "--shell-run-v1"]
 
 
-def _native_active_wait(folder, owner, deadline):
+def _native_active_wait(folder, owner, deadline, *, stopping=False):
     """Wait once for a possible change. Never interpret a worker exit as the run outcome."""
     if type(owner) is not int or not 0 < owner <= 0x7fffffff:
         return False
@@ -395,7 +412,8 @@ def _native_active_wait(folder, owner, deadline):
             return False
         remaining = min(WAIT_SECONDS, deadline - time.monotonic())
         if remaining > 0:
-            subprocess.run([*command, "wait-active", str(folder), str(owner), str(int(remaining * 1000))],
+            action = "wait-stop-active" if stopping else "wait-active"
+            subprocess.run([*command, action, str(folder), str(owner), str(int(remaining * 1000))],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=remaining)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):

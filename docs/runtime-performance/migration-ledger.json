@@ -1041,7 +1041,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI; private --shell-run-v1 native supervisor",
-      "remaining": "Rust supervises supported shell runs and can watch a live status file, reusing identical bytes within one wait. Python rechecks directory identity, final status and deadlines, reads logs and handles notification and CLI setup. Verify end-to-end parity and installed delivery.",
+      "remaining": "Rust supervises supported runs and watches active owners at the ordinary or stop cadence, reusing unchanged status bytes. Python checks ownership, writes stop requests, verifies final status, directory identity and deadlines, reads logs and handles notifications and CLI setup. Verify end-to-end parity and installed delivery.",
       "verification": {}
     },
     {

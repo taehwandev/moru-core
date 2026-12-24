@@ -52,7 +52,9 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
             writeln!(io::stdout().lock(), "shell-run-v1")?;
             Ok(0)
         }
-        [action, path, owner, millis] if action == "wait-active" => {
+        [action, path, owner, millis]
+            if action == "wait-active" || action == "wait-stop-active" =>
+        {
             let owner = owner
                 .to_str()
                 .and_then(|v| v.parse::<i32>().ok())
@@ -63,7 +65,12 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|ms| *ms <= 540_000)
                 .ok_or_else(invalid)?;
-            wait_active(Path::new(path), owner, Duration::from_millis(millis))
+            let poll = if action == "wait-stop-active" {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(1)
+            };
+            wait_active(Path::new(path), owner, Duration::from_millis(millis), poll)
         }
         [action, path, name] if action == "step" => {
             ShellRunState::open(Path::new(path))?.update(json!({"phase": label(name)?}))?;
@@ -101,7 +108,7 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
     }
 }
 
-fn wait_active(path: &Path, owner: i32, timeout: Duration) -> io::Result<i32> {
+fn wait_active(path: &Path, owner: i32, timeout: Duration, poll: Duration) -> io::Result<i32> {
     let deadline = Instant::now() + timeout;
     let state = ShellRunState::open(path)?;
     let mut active_owner = state.watch_owner(owner);
@@ -117,7 +124,7 @@ fn wait_active(path: &Path, owner: i32, timeout: Duration) -> io::Result<i32> {
         if remaining.is_zero() {
             break;
         }
-        thread::sleep(remaining.min(Duration::from_secs(1)));
+        thread::sleep(remaining.min(poll));
     }
     Ok(0)
 }
@@ -280,11 +287,22 @@ fn wait_observes_only_an_owned_live_run_without_writing() {
     assert!(active_owner().unwrap());
     assert!(active_owner().unwrap());
     assert!(!state.watch_owner(owner + 1)().unwrap());
-    assert_eq!(
-        wait_active(&state.folder, owner, Duration::ZERO).unwrap(),
-        0
-    );
+    for action in ["wait-active", "wait-stop-active"] {
+        let mut args = [
+            OsString::from(action),
+            state.folder.as_os_str().to_owned(),
+            owner.to_string().into(),
+            "0".into(),
+        ];
+        assert_eq!(dispatch(OsStr::new("unused"), &args).unwrap(), 0);
+        args[3] = "540001".into();
+        assert!(dispatch(OsStr::new("unused"), &args).is_err());
+        args[3] = "0".into();
+        args[2] = "0".into();
+        assert!(dispatch(OsStr::new("unused"), &args).is_err());
+    }
     assert_eq!(std::fs::read(&status).unwrap(), bytes);
+    assert!(!state.folder.join("control.json").exists());
     assert!(!state.folder.join(".status.json.lock").exists());
     state
         .update(json!({"state":"failed","exitCode":7}))
