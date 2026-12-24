@@ -249,6 +249,37 @@ class TestAgentContextBundle(unittest.TestCase):
             with patch(probe, return_value={"items": rows}):
                 self.assertIs(ContextBundleCompiler._select_memory(root, [], today_iso="2026-12-24"), rows)
 
+    def test_cli_abbreviations_keep_python_scope_terms_order_and_number_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            moru = root / ".moru"
+            moru.mkdir()
+            worker = {"id": "-", "owned_scope": [{"a": True}, ["경로", None], "  ", False, "extra"],
+                      "contract": {"z": [-0.0, 1.0, 1e-7, 2**64 - 1], "a": "문서\n"}}
+            (moru / "agent-delegation-plan.json").write_text(json.dumps({"workers": [worker]}))
+            (moru / "project-memory.json").write_text(json.dumps([
+                {"id": 0, "summary": "extra"},
+                {"id": 1, "summary": "한글", "applies_when": ["경로", None]},
+                {"id": 2, "summary": "False", "source_path": {"a": True}},
+            ]))
+            command = [sys.executable, str(ROOT / "scripts/agent_context_bundle.py"), "--p", str(root)]
+            options = ["--re=a", "--req", "a", "--ro", "feature", "--w", "-"]
+            env = dict(os.environ, MORU_LAUNCHER_BACKEND="python")
+            proc = subprocess.run(command + options, env=env, capture_output=True, text=True, check=True)
+            result = json.loads(proc.stdout)
+            self.assertEqual([2, 1], [item["id"] for item in result["project_memory"]])
+            self.assertEqual(["a", "a"], result["required_docs"])
+            self.assertEqual("feature", result["route"])
+            self.assertEqual(list(worker["contract"]), list(result["worker_slice"]["contract"]))
+            self.assertIn("-0.0,", proc.stdout)
+            self.assertIn("1e-07,", proc.stdout)
+            self.assertIn("18446744073709551615", proc.stdout)
+            negative = subprocess.run(command + options + ["--q", "-.5"], env=env,
+                                      capture_output=True, text=True, check=True)
+            self.assertEqual([], json.loads(negative.stdout)["project_memory"])
+            error = subprocess.run(command + ["--r=ambiguous"], env=env, capture_output=True, text=True)
+            self.assertEqual((2, ""), (error.returncode, error.stdout))
+
     def test_moru_hook_context_bundle_subcommand_passes_arguments_to_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

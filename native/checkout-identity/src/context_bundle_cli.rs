@@ -3,8 +3,12 @@
 //! callers/tests: stable launcher and test_agent_context_bundle; verification: CLI and bundle parity.
 use super::{context_bundle_compile::compile, memory_local_date::local_date};
 use crate::{
-    pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
-    python_input_file::PythonInputFile, python_json::PythonJson,
+    memory_json::MemoryJson,
+    pretool_guard::CallbackGuard,
+    python_encoding::PythonEncoding,
+    python_input_file::PythonInputFile,
+    python_json::{PythonJson, Value as PyValue},
+    python_text::PythonText,
 };
 use serde_json::{json, Value};
 use std::{
@@ -24,13 +28,8 @@ pub(crate) fn run_cli(launcher: &OsStr, args: &[OsString]) -> Option<i32> {
     CallbackGuard::root(launcher, "context-bundle")?;
     let project = resolved_project(payload["path"].as_str()?)?;
     payload["path"] = Value::String(project);
-    let result = compile(&payload)?;
-    let bundle = result.get("bundle")?.to_string();
-    // Leave oversized replies on the compatibility path, like the private probe.
-    if bundle.len() > 1024 * 1024 - 64 {
-        return None;
-    }
-    let output = PythonJson::render(&PythonJson::parse(&bundle)?, true, false)?;
+    let mut result = compile(&payload)?;
+    let output = render_bundle(result.get_mut("bundle")?.take())?;
     if local_date()? != today {
         return None;
     }
@@ -42,8 +41,33 @@ pub(crate) fn run_cli(launcher: &OsStr, args: &[OsString]) -> Option<i32> {
     ))
 }
 
+fn render_bundle(bundle: Value) -> Option<String> {
+    // Keep the original compact UTF-8 cap, without retaining a serialized copy.
+    if !MemoryJson::projection_fits(&bundle) {
+        return None;
+    }
+    PythonJson::render(&PyValue::from(bundle), true, false)
+}
+
+fn bundle_option(flag: &str) -> Option<&'static str> {
+    if !flag.starts_with("--") || flag.len() == 2 {
+        return None;
+    }
+    let mut matches = [
+        "--project",
+        "--route",
+        "--required-doc",
+        "--query",
+        "--worker-id",
+    ]
+    .into_iter()
+    .filter(|option| option.starts_with(flag));
+    let name = matches.next()?;
+    matches.next().is_none().then_some(name)
+}
+
 fn cli_payload(args: &[OsString], today: &str) -> Option<Value> {
-    // Leave optional-argument abbreviations, help and diagnostics to argparse.
+    // Leave ambiguous abbreviations, help and diagnostics to argparse.
     if args.len() > 256 {
         return None;
     }
@@ -56,7 +80,7 @@ fn cli_payload(args: &[OsString], today: &str) -> Option<Value> {
             Some(pair) => pair,
             None => {
                 let value = args.next()?.to_str()?;
-                if value.starts_with('-') {
+                if !PythonText::ordinary_option_value(value) {
                     return None;
                 }
                 (flag, value)
@@ -65,7 +89,7 @@ fn cli_payload(args: &[OsString], today: &str) -> Option<Value> {
         if value.len() > 512 {
             return None;
         }
-        match flag {
+        match bundle_option(flag)? {
             "--project" => project = Some(value),
             "--route" => route = value,
             "--required-doc" => required_docs.push(value),
@@ -133,6 +157,31 @@ mod tests {
         assert!(defaults["worker_id"].is_null());
     }
 
+    #[test]
+    fn compact_projection_keeps_python_numbers_order_and_size_limits() {
+        let bundle = json!({"z":[-0.0, 1.0, 1e-7, u64::MAX], "a":"문서\n"});
+        let reference = PythonJson::parse(&bundle.to_string()).unwrap();
+        assert_eq!(
+            render_bundle(bundle),
+            PythonJson::render(&reference, true, false)
+        );
+        let space = crate::memory_json::PROJECTION_BYTES - 2;
+        assert!(render_bundle(json!("x".repeat(space))).is_some());
+        assert!(render_bundle(json!("x".repeat(space + 1))).is_none());
+    }
+
+    #[test]
+    fn unique_options_preserve_repeated_values_and_negative_literals() {
+        let args = arguments(&[
+            "--p", ".", "--re=a", "--req", "a", "--ro", "feature", "--q", "-.5", "--w", "-",
+        ]);
+        let actual = cli_payload(&args, "2026-12-24").unwrap();
+        assert_eq!(actual["required_docs"], json!(["a", "a"]));
+        assert_eq!(actual["route"], "feature");
+        assert_eq!(actual["query"], "-.5");
+        assert_eq!(actual["worker_id"], "-");
+    }
+
     #[cfg(unix)]
     #[test]
     fn project_resolution_preserves_missing_suffix_without_writes() {
@@ -162,7 +211,9 @@ mod tests {
     fn diagnostics_and_unordinary_paths_keep_the_original_launcher() {
         for args in [
             &["--help"][..],
-            &["--pro", "."],
+            &["--pro", ".", "--r=ambiguous"],
+            &["--project=.", "--=ambiguous"],
+            &["--project=.", "--q", "-not-a-number"],
             &["--project", "--help"],
             &["--project", ".", "--query"],
             &["--query=cache"],

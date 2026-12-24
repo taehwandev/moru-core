@@ -1085,6 +1085,33 @@ class NativeMemoryContextTests(unittest.TestCase):
         with patch.dict(os.environ,self.env,clear=True):
             return source.recall_lines(self.project,"task",records=rows,**kwargs)
 
+    def test_context_bundle_projection_matches_python_without_an_interpreter(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory(dir=self.project) as directory:
+            root = Path(directory)
+            local = root / ".moru"
+            local.mkdir()
+            plan = {"workers": [
+                {"id": "other", "contract": 10**30},
+                {"id": "-", "owned_scope": [{"ready": True}, " ", False, None, "extra"],
+                 "contract": {"z": [-0.0, 1.0, 1e-7, 2**64 - 1], "a": "한글"}},
+            ]}
+            (local / "agent-delegation-plan.json").write_text(json.dumps(plan))
+            (local / "project-memory.json").write_text(json.dumps([
+                {"id": 10**30, "summary": "extra"},
+                {"id": 1, "summary": False, "lesson": ["한국어", None], "applies_when": {"ready": True}},
+                {"id": 2, "summary": "false"},
+            ]))
+            cmd = [str(self.entry), "context-bundle", "--pro", ".", "--re=a", "--re=a", "--w", "-"]
+            env = {**environment(self.base), "MORU_LAUNCHER_BACKEND": "python"}
+            for extra in ([], ["--q", "-.5"]):
+                expected = subprocess.run(cmd + extra, cwd=root, env=env, capture_output=True, timeout=8, check=True)
+                actual = subprocess.run(cmd + extra, cwd=root, env=self.env, capture_output=True, timeout=8)
+                self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+                rows = json.loads(actual.stdout)["project_memory"]
+                self.assertEqual([] if extra else [1, 2], [row["id"] for row in rows])
+
     def test_native_selection_projection_budget_use_one_request_without_python_replay(self):
         rows = [row("a", body="first"), row("b", body="second", applies_when="when", not_when="unless")]
         expected = self.reference(rows)
