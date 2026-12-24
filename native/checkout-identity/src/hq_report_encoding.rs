@@ -20,76 +20,74 @@ fn supported(value: &Value) -> bool {
     }
 }
 
-// Cut at a character boundary to at most max_bytes UTF-8 bytes plus an
-// ellipsis, keeping at least the first character (Python `_trim_utf8`).
-fn trim_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
+// Only called for a nonempty field and a strictly smaller target. Python
+// strips whitespace after cutting at the last complete UTF-8 scalar, keeping
+// at least the first scalar even if the target is smaller than the ellipsis.
+fn prefix_bytes(text: &str, target: usize) -> Option<usize> {
+    let mut cut = target.saturating_sub(ELLIPSIS.len()).min(text.len());
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
     }
-    let budget = max_bytes.saturating_sub(ELLIPSIS.len());
-    let mut used = 0;
-    let mut kept = String::new();
-    for ch in text.chars() {
-        if used + ch.len_utf8() > budget {
-            break;
-        }
-        kept.push(ch);
-        used += ch.len_utf8();
-    }
-    let mut prefix = kept.trim_end_matches(PythonText::whitespace).to_owned();
-    if prefix.is_empty() {
-        prefix = text.chars().next().map(String::from).unwrap_or_default();
-    }
-    prefix + ELLIPSIS
-}
-
-fn floor(floors: &[(&str, usize)], key: &str) -> usize {
-    floors
-        .iter()
-        .find(|(name, _)| *name == key)
-        .map_or(1, |(_, bytes)| *bytes)
+    let prefix = text[..cut].trim_end_matches(PythonText::whitespace);
+    Some(prefix.len().max(text.chars().next()?.len_utf8()))
 }
 
 fn shrink_to_fit(
     fields: &mut Map<String, Value>,
     max_bytes: usize,
-    floors: &[(&str, usize)],
+    question_floor: usize,
 ) -> Option<String> {
-    let mut encoded = serde_json::to_string(fields).ok()?;
-    while encoded.len() > max_bytes {
-        let mut shrinkable: Vec<(&'static str, usize)> = Vec::new();
-        for &key in &SHRINK {
-            if let Some(text) = fields.get(key).and_then(Value::as_str) {
-                if !text.is_empty() && trim_utf8(text, floor(floors, key)).len() < text.len() {
-                    shrinkable.push((key, text.len()));
-                }
-            }
-        }
-        // Python max() keeps the first field with the most bytes.
-        let mut selected: Option<(&'static str, usize)> = None;
-        for &(key, size) in &shrinkable {
-            if selected.map_or(true, |(_, best)| size > best) {
-                selected = Some((key, size));
-            }
-        }
-        let Some((key, current)) = selected else {
-            break;
-        };
-        let others = shrinkable
-            .iter()
-            .filter(|(name, _)| *name != key)
-            .map(|(_, size)| *size)
-            .max()
-            .unwrap_or(0);
-        let overflow = encoded.len() - max_bytes;
-        let target = floor(floors, key)
-            .max(current.saturating_sub(overflow))
-            .max(others.min(current - 1));
-        let text = fields.get(key)?.as_str()?.to_owned();
-        fields.insert(key.into(), Value::String(trim_utf8(&text, target)));
-        encoded = serde_json::to_string(fields).ok()?;
+    let original = serde_json::to_string(fields).ok()?;
+    let mut size = original.len();
+    if size <= max_bytes {
+        return Some(original);
     }
-    Some(encoded)
+    drop(original);
+    let mut removed = Vec::new();
+    while size > max_bytes {
+        // Rank raw UTF-8 sizes, preserving the first maximum on ties. The
+        // other largest field determines when Python switches fields.
+        let (mut selected, mut current, mut minimum, mut others) = ("", 0, 0, 0);
+        for key in SHRINK {
+            let Some(text) = fields.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let floor = if key == "decisionNeeded" {
+                question_floor
+            } else {
+                1
+            };
+            if text.len() <= floor || text.len() <= text.chars().next()?.len_utf8() + ELLIPSIS.len()
+            {
+                continue;
+            }
+            if text.len() > current {
+                others = current;
+                (selected, current, minimum) = (key, text.len(), floor);
+            } else {
+                others = others.max(text.len());
+            }
+        }
+        if current == 0 {
+            break;
+        }
+        let target = minimum
+            .max(current.saturating_sub(size - max_bytes))
+            .max(others.min(current - 1));
+        let Value::String(text) = fields.get_mut(selected)? else {
+            return None;
+        };
+        let cut = prefix_bytes(text, target)?;
+        // Equal-sized fields can alternate one byte at a time. Charge only
+        // the JSON-escaped suffix being removed, excluding its two quotes.
+        removed.clear();
+        serde_json::to_writer(&mut removed, &text[cut..]).ok()?;
+        size = size.checked_sub(removed.len().checked_sub(2)?)? + ELLIPSIS.len();
+        text.truncate(cut);
+        text.push_str(ELLIPSIS);
+    }
+    let encoded = serde_json::to_string(fields).ok()?;
+    (encoded.len() == size).then_some(encoded)
 }
 
 pub(super) fn encode(request: &Value) -> Option<Value> {
@@ -106,18 +104,62 @@ pub(super) fn encode(request: &Value) -> Option<Value> {
 
     // preserve_order keeps the order of the Python caller's original dict.
     let decision = fields.get("status").and_then(Value::as_str) == Some("decision_needed");
-    let floors: &[(&str, usize)] = if decision {
-        &[("decisionNeeded", QUESTION_FLOOR_BYTES)]
-    } else {
-        &[]
-    };
-    let mut encoded = shrink_to_fit(&mut fields, max_bytes, floors)?;
+    let minimum = if decision { QUESTION_FLOOR_BYTES } else { 1 };
+    let mut encoded = shrink_to_fit(&mut fields, max_bytes, minimum)?;
     let no_options = fields
         .get("decisionOptions")
         .and_then(Value::as_array)
         .map_or(true, Vec::is_empty);
     if decision && no_options && encoded.len() > max_bytes {
-        encoded = shrink_to_fit(&mut fields, max_bytes, &[])?;
+        encoded = shrink_to_fit(&mut fields, max_bytes, 1)?;
     }
     Some(json!({"encoded": encoded}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounded(payload: Value, cap: usize) -> Value {
+        let reply = encode(&json!({"payload":payload,"max_bytes":cap})).unwrap();
+        serde_json::from_str(reply["encoded"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn ties_follow_field_priority_even_after_many_alternations() {
+        for count in [25, 32_768] {
+            let fields = json!({"result":"b".repeat(count),"evidence":"a".repeat(count)});
+            assert_eq!(
+                bounded(fields, 52),
+                json!({"result":"bbbbbbbbbb…","evidence":"aaaaaaaaa…"})
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_suffix_and_first_scalar_match_reference() {
+        let fields = json!({"result":"x\"\\\n".repeat(8),"evidence":"한🙂\u{1c}".repeat(4)});
+        assert_eq!(
+            bounded(fields, 68),
+            json!({"result":"x\"\\\nx\"\\\nx\"\\…","evidence":"한🙂\u{1c}한…"})
+        );
+        let fields =
+            json!({"result":"🙂".repeat(3),"evidence":" \n \t ".repeat(3),"operatorLabel":""});
+        assert_eq!(
+            bounded(fields, 0),
+            json!({"result":"🙂…","evidence":" …","operatorLabel":""})
+        );
+    }
+
+    #[test]
+    fn only_an_empty_option_list_releases_the_question_floor() {
+        for (options, kept) in [(json!(["A"]), 59), (json!([]), 9)] {
+            let fields = json!({
+                "status":"decision_needed","decisionNeeded":"가".repeat(80),"decisionOptions":options
+            });
+            let actual = bounded(fields, 100);
+            assert_eq!(actual["decisionNeeded"], "가".repeat(kept) + ELLIPSIS);
+            assert_eq!(actual["decisionOptions"], options);
+        }
+    }
 }

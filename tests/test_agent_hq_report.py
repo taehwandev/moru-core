@@ -25,6 +25,18 @@ from native_pretool_support import environment, prepare
 from support.native_probe_transport import NativeProbe
 
 
+def encoding_cases():
+    yield ({"result": "b" * 25, "evidence": "a" * 25}, 52,
+           {"result": "b" * 10 + "…", "evidence": "a" * 9 + "…"})
+    yield ({"result": 'x"\\\n' * 8, "evidence": "한🙂\x1c" * 4}, 68,
+           {"result": 'x"\\\n' * 2 + 'x"\\…', "evidence": "한🙂\x1c한…"})
+    yield ({"result": "🙂" * 3, "evidence": " \n \t " * 3, "operatorLabel": ""}, 0,
+           {"result": "🙂…", "evidence": " …", "operatorLabel": ""})
+    for options, kept in [(["A"], 59), ([], 9)]:
+        source = {"status": "decision_needed", "decisionNeeded": "가" * 80, "decisionOptions": options}
+        yield source, 100, {**source, "decisionNeeded": "가" * kept + "…"}
+
+
 class HqReportSourceBindingTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -81,6 +93,16 @@ class HqReportSourceBindingTests(unittest.TestCase):
             self.assertNotIn("hq-report-encode", operations)
             shrink.assert_not_called()
         path.unlink()
+
+    def test_encoding_reference_handles_ties_escaped_suffixes_and_question_floors(self):
+        for source, cap, expected in encoding_cases():
+            with self.subTest(cap=cap, options=source.get("decisionOptions")):
+                payload = source.copy()
+                encoded = hq._bound_payload_reference(payload, cap)
+                self.assertEqual(expected, payload)
+                self.assertEqual(hq._encode_compact(expected), encoded)
+                accepted = hq._checked_encoding({"encoded": encoded.decode()}, source, cap)
+                self.assertEqual(encoded if len(encoded) <= cap else None, accepted)
 
     def test_finish_rejects_substituted_ids_text_types_and_duplicate_keys(self):
         expected = self.reference(emit_hq_finish_report, self.finish)
@@ -323,6 +345,12 @@ class AgentHqReportTests(unittest.TestCase):
                 hq, "_bound_payload_reference", side_effect=AssertionError("native HQ encoding declined"),
             ):
                 self.assertEqual(encoded, hq._bound_payload(payload))
+                for source, cap, expected_fields in encoding_cases():
+                    with self.subTest(cap=cap, options=source.get("decisionOptions")):
+                        reply = NativeProbe.request("--completion-probe", "hq-report-encode", {
+                            "payload": source, "max_bytes": cap,
+                        })
+                        self.assertEqual({"encoded": hq._encode_compact(expected_fields).decode()}, reply)
             self.assertEqual(expected, payload)
             self.assertEqual("a" * 60, payload["result"])
             self.assertEqual("한" * 58 + "\u2026", payload["evidence"])
