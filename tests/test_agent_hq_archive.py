@@ -43,6 +43,55 @@ class HQArchiveTests(unittest.TestCase):
                 self.assertIsNone(_verified_closure(eligible, links))
         self.assertEqual(len(eligible), 130)
 
+    def test_sparse_graph_preserves_isolates_cycles_and_original_edge_positions(self):
+        retained = {f"isolated-{i}" for i in range(16385)} | {"solo", "x", "y"}
+        eligible = retained | {"a", "b", "c"}
+        links = [("solo", "solo"), ("a", "b"), ("missing", "open"), ("b", "c"),
+                 ("b", "b"), ("missing", "c"), ("x", "y"), ("y", "x")]
+        links.extend([("missing", "open")] * 120)
+        with patch("support.native_probe_transport.NativeProbe.request", return_value={"edges": [5, 3, 1]}) as probe:
+            self.assertEqual(retained, _verified_closure(eligible, links))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertEqual(5, payload["count"])
+            self.assertEqual(len(links), len(payload["links"]))
+            self.assertEqual([5, 5], payload["links"][0])
+            self.assertEqual([5, 5], payload["links"][2])
+            self.assertTrue(all(type(v) is int for pair in payload["links"] for v in pair))
+            for edges in ([5, 3], [2, 1, 0], [5, 4, 3, 1], [5, 3, 1, 6], [5, 3, True], [128]):
+                with self.subTest(edges=edges):
+                    probe.return_value = {"edges": edges}
+                    self.assertIsNone(_verified_closure(eligible, links))
+        self.assertEqual(retained | {"a", "b", "c"}, eligible)
+
+    def test_sparse_projection_keeps_connected_and_original_link_limits(self):
+        eligible = {str(i) for i in range(16385)}
+        linked = [(str(i), "open") for i in range(16384)]
+        at_limit = linked + [("open", "missing")] * 16384
+        with patch("support.native_probe_transport.NativeProbe.request") as probe:
+            for links in (linked[:127], linked + [("16384", "open")], at_limit + [("0", "0")]):
+                self.assertIsNone(_verified_closure(eligible, links))
+            self.assertEqual(eligible, _verified_closure(eligible, [("0", "1")] * 128))
+            probe.assert_not_called()
+            probe.return_value = {"edges": list(range(16384))}
+            self.assertEqual({"16384"}, _verified_closure(eligible, at_limit))
+            probe.assert_called_once()
+
+    def test_sparse_chain_keeps_python_protection_on_decline_or_bad_witness(self):
+        def done(key, **extra):
+            return {"runId": key, "state": "done", "finishedAt": "2026-12-01T00:00:00Z", **extra}
+
+        runs = {f"r{i}": done(f"r{i}", continuedBy=f"r{i + 1}") for i in range(128)}
+        isolated = {f"solo-{i}" for i in range(16385)}
+        runs.update({key: done(key) for key in isolated})
+        for reply in (None, {"edges": [125]}, OSError("transport unavailable"), {"edges": list(range(125, -1, -1))}):
+            with (self.subTest(reply=reply), patch("agent_hq_archive._records", return_value=(runs, {}, {}, {})),
+                  patch("support.native_probe_transport.NativeProbe.request", side_effect=[reply]) as probe):
+                closed, *_ = agent_hq_archive._closed_groups(self.archive)
+                self.assertEqual(isolated, closed)
+                probe.assert_called_once()
+                self.assertEqual(126, probe.call_args.args[2]["count"])
+
     def test_preview_protects_full_chain_when_native_reply_is_incomplete(self):
         for i in range(128):
             self.run_record(f"r{i}", "done", continuedBy=f"r{i + 1}")

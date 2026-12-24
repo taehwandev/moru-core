@@ -152,13 +152,26 @@ def _records(archive):
 
 def _verified_closure(eligible, links):
     """Replay only justified removals and reject incomplete traversal."""
-    if not 128 <= len(links) <= 32768 or not 0 < len(eligible) <= 16384:
+    if not 128 <= len(links) <= 32768 or not eligible:
         return None
-    if not any((a in eligible) != (b in eligible) for a, b in links):
+    # Only candidates on non-self links can be removed. Keep every edge in
+    # its original position so the witness cannot refer to a filtered index.
+    ids = {}
+    mixed = False
+    for a, b in links:
+        if a == b:
+            continue
+        left, right = a in eligible, b in eligible
+        if left:
+            ids.setdefault(a, len(ids))
+        if right:
+            ids.setdefault(b, len(ids))
+        if len(ids) > 16384:
+            return None
+        mixed |= left != right
+    if not mixed:
         return eligible
-    keys = list(eligible)
-    ids = {key: i for i, key in enumerate(keys)}
-    count = len(keys)
+    count = len(ids)
     pairs = [[ids.get(a, count), ids.get(b, count)] for a, b in links]
     try:
         from support.native_probe_transport import NativeProbe
@@ -181,7 +194,7 @@ def _verified_closure(eligible, links):
         remaining.difference_update((a, b))
     if any((a in remaining) != (b in remaining) for a, b in pairs):
         return None
-    return {keys[index] for index in remaining}
+    return eligible.difference(key for key, index in ids.items() if index not in remaining)
 
 
 def _closed_groups(archive):
