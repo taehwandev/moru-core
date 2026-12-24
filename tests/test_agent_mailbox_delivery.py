@@ -98,6 +98,36 @@ class SessionDeliveryTests(unittest.TestCase):
                     self.assertEqual("", out.getvalue())
                     self.assertEqual(payload["prompt"], current_request(session))
 
+    def test_queue_metadata_never_hides_mail_or_orphan_lease_cleanup(self):
+        payload = {"cwd": str(self.project), "session_id": "metadata"}
+        local = self.project / ".moru/agent-mailbox"
+        run = local / "runs" / ("b" * 32)
+        queues = [run / "inbox/claude", local / "leases/claude",
+                  self.store.root / "inbox/claude", self.store.root / "leases/claude"]
+        for queue in queues:
+            queue.mkdir(parents=True)
+            (queue / ".DS_Store").write_bytes(b"metadata")
+        with redirect_stdout(io.StringIO()):
+            hook.deliver(payload, "claude")
+        with redirect_stdout(io.StringIO()) as out:
+            hook.deliver(payload, "claude")
+        self.assertEqual("", out.getvalue())
+        self.assertEqual([], pending_hq_results(self.project, "claude", "session"))
+        orphan = queues[-1] / ".orphan.json"
+        orphan.write_text("{}")
+        hook.acknowledge(payload, "claude")
+        self.assertFalse(orphan.exists())
+        (queues[0] / ".bad.json").write_text("{")
+        packet = self.send()
+        with redirect_stdout(io.StringIO()) as out:
+            hook.deliver(payload, "claude")
+        self.assertIn(packet["message_id"], out.getvalue())
+        self.assertTrue((run / "rejected/claude/.bad.json").is_file())
+        hook.acknowledge(payload, "claude")
+        self.assertEqual(1, self.store.status("claude")["acked"])
+        for queue in queues:
+            self.assertEqual(b"metadata", (queue / ".DS_Store").read_bytes())
+
     def test_warm_session_delivers_from_run_inbox_before_acknowledgement(self):
         from agent_mailbox_store import MailboxStore
         payload = {"cwd": str(self.project), "session_id": "warm"}

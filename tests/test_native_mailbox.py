@@ -256,6 +256,61 @@ class NativeMailboxTests(unittest.TestCase):
                     self.assertEqual((0, raw, b""), result(done))
         self.assertEqual(before, snapshot(self.base, self.project))
 
+    def test_queue_metadata_keeps_warm_callbacks_native_until_a_packet_arrives(self):
+        from native_mailbox_support import enqueue_run_message
+        local = self.project / ".moru/agent-mailbox"
+        run = local / "runs" / ("b" * 32)
+        for queue in (run / "inbox/claude", local / "leases/claude",
+                      self.store.root / "inbox/claude", self.store.root / "leases/claude"):
+            queue.mkdir(parents=True, exist_ok=True)
+            (queue / ".DS_Store").touch()
+            (queue / "pending.json.tmp").touch()
+        (local / ".mailbox.lock").touch()
+        before = snapshot(self.base, self.project)
+        stop = dict(args=["claude-stop-gate"], MORU_CLAUDE_STOP_GATE="0")
+        status = ["agent-mailbox", "status", "--runtime", "claude", "--to-moru-session=session"]
+        for options in ({}, {"action": "ack"}, stop):
+            self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin), **options)))
+        self.assertEqual((0, b"[]\n", b""), result(self.run_hook(args=status, PATH=str(self.bin))))
+        self.assertEqual(before, snapshot(self.base, self.project))
+
+        packet = enqueue_run_message(self.project, "claude")
+        self.assertEqual(127, self.run_hook(args=status, PATH=str(self.bin)).returncode)
+        self.assertIn(packet["message_id"].encode(), self.fallback().stdout)
+        self.fallback(**stop)
+        self.assertTrue((run / "acked/claude" / (packet["message_id"] + ".json")).is_file())
+        self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin))))
+
+    def test_queue_metadata_defers_ambiguous_entries_and_bounds_total_work(self):
+        inbox = self.store.root / "inbox/claude"
+        leases = self.store.root / "leases/claude"
+        for directory in (inbox, leases):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / ".DS_Store").touch()
+            for name in (".json", ".hidden.json", "packet.JSON", "mixed.JsoN", "name.json "):
+                path = directory / name
+                path.touch()
+                with self.subTest(directory=directory, name=name):
+                    self.assertEqual(127, self.run_hook(action="ack", PATH=str(self.bin)).returncode)
+                path.unlink()
+        target = self.base / "metadata"
+        target.touch()
+        path = leases / "ambiguous.tmp"
+        path.symlink_to(target)
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        path.unlink()
+        os.link(target, path)
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        path.unlink()
+        path.mkdir()
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+        path.rmdir()
+        for index in range(126):
+            (inbox / f"{index}.tmp").touch()
+        self.assertEqual((0, b"", b""), result(self.run_hook(PATH=str(self.bin))))
+        (leases / "overflow.tmp").touch()
+        self.assertEqual(127, self.run_hook(PATH=str(self.bin)).returncode)
+
     def test_run_inbox_requires_delivery_even_with_no_outstanding_leases(self):
         from native_mailbox_support import enqueue_run_message
         packet = enqueue_run_message(self.project, "claude")

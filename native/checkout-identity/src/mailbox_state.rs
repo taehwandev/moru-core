@@ -122,6 +122,35 @@ impl Mailboxes {
         Some(())
     }
 
+    // Inbox and lease readers select JSON names only. Under their lock, skip
+    // plain metadata files but never assume an unfamiliar entry is harmless.
+    fn quiet_queue(directory: &Path, remaining: &mut usize) -> Option<()> {
+        if State::absent_dir(directory)? {
+            return Some(());
+        }
+        for entry in fs::read_dir(directory).ok()? {
+            *remaining = remaining.checked_sub(1)?;
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                || name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("json"))
+            {
+                return None;
+            }
+            // DirEntry::metadata does not follow symlinks.
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn quiet(project: &Path, runtime: &str) -> Option<Self> {
         let state = env::var("MORU_STATE_HOME")
             .ok()
@@ -145,6 +174,7 @@ impl Mailboxes {
         State::safe_path(&state, &proof.reference)?;
         let local = project.join(".moru/agent-mailbox");
         State::safe_path(project, &local)?;
+        let mut remaining = 128;
         for root in [&local, &proof.reference] {
             if State::absent_dir(root)? {
                 continue;
@@ -159,13 +189,13 @@ impl Mailboxes {
                 for run in MailboxStatusState::run_directories(project)? {
                     let inbox = run.join("inbox").join(runtime);
                     State::safe_path(&run, &inbox)?;
-                    State::empty(&inbox)?;
+                    Self::quiet_queue(&inbox, &mut remaining)?;
                 }
             }
             for category in ["inbox", "leases"] {
                 let path = root.join(category).join(runtime);
                 State::safe_path(root, &path)?;
-                State::empty(&path)?;
+                Self::quiet_queue(&path, &mut remaining)?;
             }
         }
         Some(proof)
