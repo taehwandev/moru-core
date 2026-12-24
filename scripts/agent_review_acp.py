@@ -25,13 +25,6 @@ import time
 
 from support.native_probe_transport import NativeProbe
 
-_ACP_SETUP_ERRORS = frozenset({
-    'unsupported_protocol',
-    'session_observation_unavailable',
-    'missing_session',
-    'read_only_mode_unavailable',
-})
-
 
 def _native_acp_setup(payload):
     if not NativeProbe.available():
@@ -46,19 +39,22 @@ def _validate_time_limits(idle_timeout, max_seconds, cancel_timeout):
 
 
 def _validate_initialize(initial, resume_session):
-    reply = _native_acp_setup({
-        'mode': 'initialize',
-        'initial': initial,
-        'resume_session': resume_session,
-    })
-    if type(reply) is dict:
-        if reply == {'ok': True}:
+    version = initial.get('protocolVersion') if isinstance(initial, dict) else None
+    capabilities = initial.get('agentCapabilities') if isinstance(initial, dict) else None
+    load = isinstance(capabilities, dict) and capabilities.get('loadSession') is True
+    resume = bool(resume_session)
+    # Non-integer versions retain the Python reference's equality semantics.
+    if type(version) is int:
+        reply = _native_acp_setup({
+            'mode': 'initialize', 'protocol_one': version == 1,
+            'resume_requested': resume, 'load_session': load,
+        })
+        if (type(reply) is dict and len(reply) == 1 and reply.get('ok') is True
+                and version == 1 and (not resume or load)):
             return
-        if set(reply) == {'ok', 'error'} and reply['ok'] is False and reply['error'] in _ACP_SETUP_ERRORS:
-            raise ValueError(reply['error'])
-    if initial.get('protocolVersion') != 1:
+    if version != 1:
         raise ValueError('unsupported_protocol')
-    if resume_session and initial.get('agentCapabilities', {}).get('loadSession') is not True:
+    if resume and not load:
         raise ValueError('session_observation_unavailable')
 
 
@@ -86,69 +82,69 @@ def _validate_session_new(result, client, checkpoint):
         raise ValueError('read_only_mode_unavailable')
 
 
+def _turn_decision(stop_reason, response_nonempty, permissions_denied, prompt_sent):
+    event = None
+    if stop_reason == 'cancelled':
+        event = 'review.cancel_confirmed'
+    elif prompt_sent and stop_reason != 'end_turn':
+        event = 'review.submission_ambiguous'
+    elif stop_reason == 'end_turn' and not response_nonempty:
+        event = 'review.empty_result'
+
+    if permissions_denied:
+        changes = dict(status='blocked', failure_code='permission_denied',
+                       next_action='review_supplied_source_without_tools')
+    elif stop_reason == 'end_turn' and response_nonempty:
+        changes = dict(status='ok', failure_code='', next_action='inspect_review_findings')
+    elif stop_reason == 'end_turn':
+        changes = dict(status='needs_inspection', failure_code='missing_final_response',
+                       next_action='inspect_completed_session')
+    elif stop_reason == 'cancelled':
+        changes = dict(next_action='narrow_review_or_use_available_evidence')
+    elif prompt_sent:
+        changes = dict(status='needs_inspection', next_action='observe_existing_session')
+    else:
+        changes = {}
+    return {'changes': changes, 'checkpoint_event': event}
+
+
 def _apply_turn_verdict(result, stopped, client, checkpoint):
+    if result.get('cleanup_error'):
+        return
     reason = stopped.get('stopReason')
-    prompt_sent = client is not None and client.prompt_sent
+    observations = {
+        'stop_reason': reason if reason in ('cancelled', 'end_turn') else None,
+        'response_nonempty': bool(result['response'].strip()),
+        'permissions_denied': bool(result['permissions_denied']),
+        'prompt_sent': client is not None and bool(client.prompt_sent),
+    }
+    decision = _turn_decision(**observations)
     if NativeProbe.available() and (reason is None or isinstance(reason, str)):
-        reply = NativeProbe.request('--completion-probe', 'review-acp-turn-verdict', {
-            'stop_reason': reason,
-            'response_nonempty': bool(result['response'].strip()),
-            'permissions_denied': int(result['permissions_denied']),
-            'prompt_sent': bool(prompt_sent),
-            'status': str(result['status']),
-            'failure_code': str(result['failure_code']),
-            'next_action': str(result['next_action']),
-        })
-        if (
-            type(reply) is dict
-            and set(reply) == {'status', 'failure_code', 'next_action', 'cancellation_confirmed', 'checkpoint_event'}
-            and reply['status'] in {'ok', 'blocked', 'needs_inspection'}
-            and type(reply['failure_code']) is str
-            and type(reply['next_action']) is str
-            and type(reply['cancellation_confirmed']) is bool
-            and (reply['checkpoint_event'] is None or reply['checkpoint_event'] in {
-                'review.cancel_confirmed', 'review.submission_ambiguous', 'review.empty_result',
-            })
-        ):
-            result['cancellation_confirmed'] = reply['cancellation_confirmed']
-            if checkpoint and reply['checkpoint_event']:
-                checkpoint({'_event': reply['checkpoint_event']})
-            result.update(status=reply['status'], failure_code=reply['failure_code'], next_action=reply['next_action'])
-            return
+        reply = NativeProbe.request('--completion-probe', 'review-acp-turn-verdict', observations)
+        # Only accept the exact event and partial update justified by this turn.
+        # No session data, prior failure codes or response text cross the probe.
+        if type(reply) is dict and reply == decision:
+            decision = reply
     result['cancellation_confirmed'] = reason == 'cancelled'
-    if checkpoint:
-        if reason == 'cancelled':
-            checkpoint({'_event': 'review.cancel_confirmed'})
-        elif prompt_sent and reason != 'end_turn':
-            checkpoint({'_event': 'review.submission_ambiguous'})
-        elif reason == 'end_turn' and not result['response'].strip():
-            checkpoint({'_event': 'review.empty_result'})
-    if reason == 'end_turn' and result['response'].strip() and not result['permissions_denied']:
-        result.update(status='ok', failure_code='', next_action='inspect_review_findings')
-    elif result['permissions_denied']:
-        result.update(status='blocked', failure_code='permission_denied',
-                      next_action='review_supplied_source_without_tools')
-    elif reason == 'end_turn':
-        result.update(status='needs_inspection', failure_code='missing_final_response',
-                      next_action='inspect_completed_session')
-    elif prompt_sent and reason != 'cancelled':
-        result.update(status='needs_inspection', next_action='observe_existing_session')
-    elif reason == 'cancelled':
-        result.update(next_action='narrow_review_or_use_available_evidence')
+    if checkpoint and decision['checkpoint_event']:
+        checkpoint({'_event': decision['checkpoint_event']})
+    result.update(decision['changes'])
 
 
 def _should_launch_review(state):
+    cleanup_error = bool(state.get('cleanup_error'))
+    finished = state.get('phase') == 'finished'
+    inspection = state.get('status') == 'needs_inspection'
     reply = _native_acp_setup({
         'mode': 'should-launch',
-        'cleanup_error': bool(state.get('cleanup_error')),
-        'phase': str(state.get('phase') or ''),
-        'status': str(state.get('status') or ''),
+        'cleanup_error': cleanup_error,
+        'phase': 'finished' if finished else '',
+        'status': 'needs_inspection' if inspection else '',
     })
-    if type(reply) is dict and set(reply) == {'launch'} and type(reply['launch']) is bool:
+    expected = not cleanup_error and (not finished or inspection)
+    if type(reply) is dict and len(reply) == 1 and reply.get('launch') is expected:
         return reply['launch']
-    return not state.get('cleanup_error') and (
-        state.get('phase') != 'finished' or state.get('status') == 'needs_inspection'
-    )
+    return expected
 
 
 class _TransportError(Exception):

@@ -243,6 +243,87 @@ class ReviewInputsBatch2NativeTests(unittest.TestCase):
                 acp._validate_session_new(result, SimpleNamespace(), None)
                 probe.assert_not_called()
 
+    def test_acp_initialize_requires_observed_protocol_and_resume_support(self):
+        for reply in ({"ok": True}, {"ok": 1}, {"ok": False, "error": []},
+                      {"ok": False, "error": "missing_session"}, None):
+            with self.subTest(reply=reply), patch.object(acp, "_native_acp_setup", return_value=reply) as probe:
+                initial = {"protocolVersion": 1, "opaque": "private",
+                           "agentCapabilities": {"loadSession": True, "extra": "private"}}
+                acp._validate_initialize(initial, "secret-session")
+                probe.assert_called_once_with({"mode": "initialize", "protocol_one": True,
+                                               "resume_requested": True, "load_session": True})
+                with self.assertRaisesRegex(ValueError, "unsupported_protocol"):
+                    acp._validate_initialize({"protocolVersion": 2}, "secret-session")
+                for capabilities in (None, [], {}, {"loadSession": 1}, {"loadSession": False}):
+                    with self.assertRaisesRegex(ValueError, "session_observation_unavailable"):
+                        acp._validate_initialize({"protocolVersion": 1, "agentCapabilities": capabilities}, "secret")
+        with patch.object(acp, "_native_acp_setup") as probe:
+            for value in (1.0, True):
+                acp._validate_initialize({"protocolVersion": value}, "")
+            for value in (None, "1", [], {}):
+                with self.assertRaisesRegex(ValueError, "unsupported_protocol"):
+                    acp._validate_initialize({"protocolVersion": value}, "")
+            probe.assert_not_called()
+
+    def test_acp_launch_decision_cannot_ignore_cleanup_or_replay_a_finished_turn(self):
+        for state, expected in (
+            ({"phase": "finished", "status": "needs_inspection", "cleanup_error": "opaque"}, False),
+            ({"phase": "finished", "status": "ok"}, False),
+            ({"phase": "finished", "status": "needs_inspection"}, True),
+            ({"phase": "opaque", "status": "opaque", "session_id": "opaque"}, True),
+        ):
+            for reply in ({"launch": True}, {"launch": False}, {"launch": 1}, None):
+                with self.subTest(state=state, reply=reply), \
+                        patch.object(acp, "_native_acp_setup", return_value=reply) as probe:
+                    self.assertIs(acp._should_launch_review(state), expected)
+                    probe.assert_called_once()
+                    self.assertNotIn("opaque", str(probe.call_args))
+
+    def test_acp_verdict_uses_observations_without_leaking_prior_state_or_replaying_events(self):
+        success = {"status": "ok", "failure_code": "", "next_action": "inspect_review_findings"}
+        for reason, text, denied, status, failure, action, event in (
+            ("end_turn", "private", 2, "blocked", "permission_denied", "review_supplied_source_without_tools", None),
+            ("end_turn", "\t", 0, "needs_inspection", "missing_final_response",
+             "inspect_completed_session", "review.empty_result"),
+            ("cancelled", "private", 0, "blocked", "private-failure",
+             "narrow_review_or_use_available_evidence", "review.cancel_confirmed"),
+            ("private-stop", "private", 0, "needs_inspection", "private-failure",
+             "observe_existing_session", "review.submission_ambiguous"),
+            (None, "private", 1, "blocked", "permission_denied",
+             "review_supplied_source_without_tools", "review.submission_ambiguous"),
+        ):
+            for reply in ({"changes": success, "checkpoint_event": None},
+                          {**success, "cancellation_confirmed": False, "checkpoint_event": None},
+                          {**success, "status": [], "cancellation_confirmed": True, "checkpoint_event": {}},
+                          {"changes": [], "checkpoint_event": []}, None):
+                result = {"status": "blocked", "failure_code": "private-failure", "next_action": "private-action",
+                          "session_id": "private-session", "response": text, "permissions_denied": denied}
+                events = []
+                with self.subTest(reason=reason, reply=reply), patch.object(NativeProbe, "available", return_value=True), \
+                        patch.object(NativeProbe, "request", return_value=reply) as probe:
+                    acp._apply_turn_verdict(result, {"stopReason": reason}, SimpleNamespace(prompt_sent=True), events.append)
+                    probe.assert_called_once_with("--completion-probe", "review-acp-turn-verdict", {
+                        "stop_reason": None if reason == "private-stop" else reason,
+                        "response_nonempty": bool(text.strip()), "permissions_denied": bool(denied),
+                        "prompt_sent": True,
+                    })
+                    self.assertEqual((status, failure, action, reason == "cancelled"),
+                                     tuple(result[key] for key in
+                                           ("status", "failure_code", "next_action", "cancellation_confirmed")))
+                    self.assertEqual(events, [{"_event": event}] if event else [])
+
+    def test_acp_valid_update_with_forged_event_cannot_change_observation(self):
+        changes = {"status": "needs_inspection", "next_action": "observe_existing_session"}
+        for event in ("review.cancel_confirmed", "review.submission_ambiguous", None):
+            result = {"response": "partial", "permissions_denied": 0, "failure_code": "transport_failure"}
+            events = []
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value={"changes": changes, "checkpoint_event": event}):
+                acp._apply_turn_verdict(result, {}, SimpleNamespace(prompt_sent=True), events.append)
+            self.assertFalse(result["cancellation_confirmed"])
+            self.assertEqual(events, [{"_event": "review.submission_ambiguous"}])
+            self.assertEqual(result["failure_code"], "transport_failure")
+
     def test_acp_native_setup_and_turn_verdict(self) -> None:
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={"ok": False, "error": "unsupported_protocol"}
@@ -267,8 +348,8 @@ class ReviewInputsBatch2NativeTests(unittest.TestCase):
         events = []
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={
-                "status": "ok", "failure_code": "", "next_action": "inspect_review_findings",
-                "cancellation_confirmed": False, "checkpoint_event": None,
+                "changes": {"status": "ok", "failure_code": "", "next_action": "inspect_review_findings"},
+                "checkpoint_event": None,
             }
         ) as probe:
             acp._apply_turn_verdict(result, {"stopReason": "end_turn"}, SimpleNamespace(prompt_sent=True), events.append)

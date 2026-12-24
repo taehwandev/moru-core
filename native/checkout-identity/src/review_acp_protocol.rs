@@ -4,7 +4,7 @@
 //! callers/tests: scripts/agent_review_acp.py and tests/test_agent_review_acp.py.
 //! verification: protocolVersion/loadSession/plan-mode checks, verdict table parity, and inline tests.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
@@ -14,14 +14,27 @@ pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     }
 }
 
+fn initialize(protocol_one: bool, resume: bool, load: bool) -> Value {
+    if !protocol_one {
+        json!({"ok": false, "error": "unsupported_protocol"})
+    } else if resume && !load {
+        json!({"ok": false, "error": "session_observation_unavailable"})
+    } else {
+        json!({"ok": true})
+    }
+}
+
 fn validate_setup(payload: &Value) -> Option<Value> {
     let map = payload.as_object()?;
     let mode = map.get("mode")?.as_str()?;
     match mode {
-        "initialize" => {
-            if map.len() != 3 {
-                return None;
-            }
+        "initialize" if map.len() == 4 => Some(initialize(
+            map.get("protocol_one")?.as_bool()?,
+            map.get("resume_requested")?.as_bool()?,
+            map.get("load_session")?.as_bool()?,
+        )),
+        // Earlier callers supplied the capability document and resume identifier.
+        "initialize" if map.len() == 3 => {
             let initial = map.get("initial")?.as_object()?;
             let resume = map.get("resume_session")?.as_str()?;
             let proto_ok = initial
@@ -29,21 +42,12 @@ fn validate_setup(payload: &Value) -> Option<Value> {
                 .filter(|v| !v.is_boolean())
                 .and_then(Value::as_i64)
                 == Some(1);
-            if !proto_ok {
-                return Some(json!({"ok": false, "error": "unsupported_protocol"}));
-            }
-            if !resume.is_empty() {
-                let load_ok = initial
-                    .get("agentCapabilities")
-                    .and_then(Value::as_object)
-                    .and_then(|c| c.get("loadSession"))
-                    .and_then(Value::as_bool)
-                    == Some(true);
-                if !load_ok {
-                    return Some(json!({"ok": false, "error": "session_observation_unavailable"}));
-                }
-            }
-            Some(json!({"ok": true}))
+            let load_ok = initial
+                .get("agentCapabilities")
+                .and_then(|c| c.get("loadSession"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            Some(initialize(proto_ok, !resume.is_empty(), load_ok))
         }
         "session-new-plan" if map.len() == 2 => {
             let ids = map.get("ids")?.as_array()?;
@@ -67,7 +71,11 @@ fn validate_setup(payload: &Value) -> Option<Value> {
                 return None;
             }
             let result = map.get("result")?.as_object()?;
-            let Some(session) = result.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            let Some(session) = result
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
                 return Some(json!({"ok": false, "error": "missing_session"}));
             };
             let has_plan = result
@@ -76,12 +84,17 @@ fn validate_setup(payload: &Value) -> Option<Value> {
                 .and_then(|m| m.get("availableModes"))
                 .and_then(Value::as_array)
                 .is_some_and(|modes| {
-                    modes
-                        .iter()
-                        .any(|m| m.as_object().and_then(|o| o.get("id")).and_then(Value::as_str) == Some("plan"))
+                    modes.iter().any(|m| {
+                        m.as_object()
+                            .and_then(|o| o.get("id"))
+                            .and_then(Value::as_str)
+                            == Some("plan")
+                    })
                 });
             if !has_plan {
-                return Some(json!({"ok": false, "error": "read_only_mode_unavailable", "session_id": session}));
+                return Some(
+                    json!({"ok": false, "error": "read_only_mode_unavailable", "session_id": session}),
+                );
             }
             Some(json!({"ok": true, "session_id": session}))
         }
@@ -100,21 +113,21 @@ fn validate_setup(payload: &Value) -> Option<Value> {
 }
 
 fn turn_verdict(payload: &Value) -> Option<Value> {
-    let map: &Map<String, Value> = payload.as_object()?;
-    if map.len() != 7 {
-        return None;
-    }
+    let map = payload.as_object()?;
+    let denied = match map.len() {
+        4 => map.get("permissions_denied")?.as_bool()?,
+        7 => map.get("permissions_denied")?.as_u64()? > 0,
+        _ => return None,
+    };
     let stop_reason = match map.get("stop_reason")? {
         Value::Null => None,
-        Value::String(s) => Some(s.as_str()),
+        Value::String(s) if map.len() == 7 || matches!(s.as_str(), "cancelled" | "end_turn") => {
+            Some(s.as_str())
+        }
         _ => return None,
     };
     let response_nonempty = map.get("response_nonempty")?.as_bool()?;
-    let permissions_denied = map.get("permissions_denied")?.as_u64()?;
     let prompt_sent = map.get("prompt_sent")?.as_bool()?;
-    let mut status = map.get("status")?.as_str()?.to_string();
-    let mut failure_code = map.get("failure_code")?.as_str()?.to_string();
-    let mut next_action = map.get("next_action")?.as_str()?.to_string();
 
     let cancellation_confirmed = stop_reason == Some("cancelled");
     let checkpoint_event: Option<&'static str> = if cancellation_confirmed {
@@ -127,37 +140,110 @@ fn turn_verdict(payload: &Value) -> Option<Value> {
         None
     };
 
-    if stop_reason == Some("end_turn") && response_nonempty && permissions_denied == 0 {
-        status = "ok".to_string();
-        failure_code.clear();
-        next_action = "inspect_review_findings".to_string();
-    } else if permissions_denied > 0 {
-        status = "blocked".to_string();
-        failure_code = "permission_denied".to_string();
-        next_action = "review_supplied_source_without_tools".to_string();
+    let changes = if denied {
+        json!({"status":"blocked", "failure_code":"permission_denied",
+               "next_action":"review_supplied_source_without_tools"})
+    } else if stop_reason == Some("end_turn") && response_nonempty {
+        json!({"status":"ok", "failure_code":"", "next_action":"inspect_review_findings"})
     } else if stop_reason == Some("end_turn") {
-        status = "needs_inspection".to_string();
-        failure_code = "missing_final_response".to_string();
-        next_action = "inspect_completed_session".to_string();
-    } else if prompt_sent && !cancellation_confirmed {
-        status = "needs_inspection".to_string();
-        next_action = "observe_existing_session".to_string();
+        json!({"status":"needs_inspection", "failure_code":"missing_final_response",
+               "next_action":"inspect_completed_session"})
     } else if cancellation_confirmed {
-        next_action = "narrow_review_or_use_available_evidence".to_string();
+        json!({"next_action":"narrow_review_or_use_available_evidence"})
+    } else if prompt_sent {
+        json!({"status":"needs_inspection", "next_action":"observe_existing_session"})
+    } else {
+        json!({})
+    };
+    if map.len() == 4 {
+        return Some(json!({"changes":changes, "checkpoint_event":checkpoint_event}));
     }
 
-    Some(json!({
-        "status": status,
-        "failure_code": failure_code,
-        "next_action": next_action,
+    // Older callers expect the entire state, including unchanged fields.
+    let mut result = json!({
         "cancellation_confirmed": cancellation_confirmed,
         "checkpoint_event": checkpoint_event,
-    }))
+    });
+    for field in ["status", "failure_code", "next_action"] {
+        let previous = map.get(field)?.as_str()?;
+        result[field] = json!(changes
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or(previous));
+    }
+    Some(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_checks_projected_flags_and_preserves_legacy_readers() {
+        let setup = |payload| evaluate("review-acp-setup-validate", &payload);
+        let mut input = json!({
+            "mode":"initialize", "protocol_one":true, "resume_requested":true, "load_session":false
+        });
+        assert_eq!(
+            setup(input.clone()).unwrap()["error"],
+            "session_observation_unavailable"
+        );
+        input["protocol_one"] = json!(false);
+        assert_eq!(
+            setup(input.clone()).unwrap()["error"],
+            "unsupported_protocol"
+        );
+        input["protocol_one"] = json!(1);
+        assert_eq!(setup(input), None);
+        assert_eq!(
+            setup(json!({
+                "mode":"initialize", "initial":{"protocolVersion":1}, "resume_session":""
+            })),
+            Some(json!({"ok":true}))
+        );
+        assert_eq!(
+            setup(json!({
+                "mode":"should-launch", "phase":"finished", "status":"needs_inspection", "cleanup_error":true
+            })),
+            Some(json!({"launch":false}))
+        );
+    }
+
+    #[test]
+    fn projected_turn_updates_preserve_other_fields_and_independent_events() {
+        let verdict = |reason: Value, nonempty, denied| {
+            turn_verdict(&json!({
+                "stop_reason":reason, "response_nonempty":nonempty,
+                "permissions_denied":denied, "prompt_sent":true
+            }))
+        };
+        assert_eq!(
+            verdict(json!("cancelled"), true, false),
+            Some(json!({
+                "changes":{"next_action":"narrow_review_or_use_available_evidence"},
+                "checkpoint_event":"review.cancel_confirmed"
+            }))
+        );
+        assert_eq!(
+            verdict(Value::Null, true, false),
+            Some(json!({
+                "changes":{"status":"needs_inspection","next_action":"observe_existing_session"},
+                "checkpoint_event":"review.submission_ambiguous"
+            }))
+        );
+        let denied = verdict(json!("end_turn"), false, true).unwrap();
+        assert_eq!(denied["changes"]["failure_code"], "permission_denied");
+        assert_eq!(denied["checkpoint_event"], "review.empty_result");
+        assert_eq!(
+            verdict(json!("end_turn"), false, false).unwrap()["changes"]["failure_code"],
+            "missing_final_response"
+        );
+        assert_eq!(
+            verdict(json!("end_turn"), true, false).unwrap()["changes"]["status"],
+            "ok"
+        );
+        assert_eq!(verdict(json!("opaque"), true, false), None);
+    }
 
     #[test]
     fn plan_selection_checks_all_ids_without_session_data() {
@@ -180,10 +266,13 @@ mod tests {
     #[test]
     fn validates_setup_and_decides_turn_verdicts() {
         assert_eq!(
-            evaluate("review-acp-setup-validate", &json!({
-                "mode": "session-new",
-                "result": {"sessionId": "s1", "modes": {"availableModes": [{"id": "default"}]}},
-            })),
+            evaluate(
+                "review-acp-setup-validate",
+                &json!({
+                    "mode": "session-new",
+                    "result": {"sessionId": "s1", "modes": {"availableModes": [{"id": "default"}]}},
+                })
+            ),
             Some(json!({"ok": false, "error": "read_only_mode_unavailable", "session_id": "s1"}))
         );
         let verdict = evaluate("review-acp-turn-verdict", &json!({
