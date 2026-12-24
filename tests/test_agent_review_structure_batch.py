@@ -12,6 +12,32 @@ from support.native_probe_transport import _process_environment
 
 
 class StructureDeclarationBatchTests(unittest.TestCase):
+    def test_wide_baselines_only_reread_the_deferred_previous_path(self):
+        root = Path(".").resolve()
+        paths = [Path(name + ".py") for name in ("first", "renamed", "last", "absent")]
+        metadata = {"renamed.py": {"previous_path": "original.py"}}
+        large = "#" + "x" * (48 * 1024) + "\n"
+        rows = [large + "class First: pass", None, large + "class Last: pass", False]
+        with patch.object(purpose.NativeProbe, "request", return_value={"rows": rows}) as probe:
+            baselines = purpose.native_review_baselines(root, "HEAD", paths, metadata)
+        probe.assert_called_once_with("--completion-probe", "structure-review-baseline", {
+            "project": str(root), "revision": "HEAD",
+            "paths": ["first.py", "original.py", "last.py", "absent.py"],
+        })
+        calls = []
+
+        def git(argv, project):
+            calls.append((argv, project))
+            return {"returncode": 0, "stdout": "class Middle: pass\n"}
+
+        with patch.object(purpose.NativeProbe, "request", return_value=None):
+            owners = [purpose.previous_top_level_type_declarations(
+                root, path, metadata, git, baseline_text=baselines.get(path),
+            ) for path in paths]
+        self.assertEqual(calls, [(["git", "show", "HEAD:original.py"], root)])
+        self.assertEqual([[row["name"] for row in group] for group in owners],
+                         [["First"], ["Middle"], ["Last"], []])
+
     def test_source_batch_binds_names_and_does_not_grant_wrong_exemptions(self):
         names = ["src/a.py", "src/scenes/view.py", "tests/test_a.py"]
         reply = {"names": names, "creative": [True, True, 0],
