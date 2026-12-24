@@ -1023,7 +1023,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "claude-prompt-hook; direct Python CLI",
-      "remaining": "After request, task and quota processing, Rust can prove repeated Claude prompt delivery has no mailbox work in larger run stores. Python retains advisory routing, grouped and nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
+      "remaining": "After request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
       "verification": {}
     },
     {

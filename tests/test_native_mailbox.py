@@ -57,6 +57,43 @@ class NativeMailboxTests(unittest.TestCase):
         self.assertTrue(_idle_claude_inboxes(delivery))
         self.assertFalse(_idle_claude_inboxes(SessionDelivery(self.project, "claude", "new-session")))
 
+    def test_group_idle_proof_checks_last_sibling_locks_runs_and_leases(self):
+        from agent_mailbox_delivery import SessionDelivery
+        from agent_mailbox_hook import _idle_claude_inboxes
+
+        delivery = SessionDelivery(self.project, "claude", "synthetic-mailbox")
+        peers = [self.base / f"peer-{n}" for n in range(3)]
+        for peer in peers:
+            (peer / ".git/objects").mkdir(parents=True)
+            (peer / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        registry = self.base / "home/.moru/projects.json"
+        registry.write_text(json.dumps({
+            "projects": {"last": {"path": str(peers[-1])}},
+            "workspace_groups": {"team": {"members": [
+                {"root": str(self.project), "aliases": ["primary"]},
+                {"root": str(peers[0])}, {"path": str(peers[1])}, {"project": "last"},
+            ]}},
+        }))
+        local = peers[-1] / ".moru/agent-mailbox"
+        shared = reference(self.base, peers[-1]).root
+        for store in (self.project / ".moru/agent-mailbox", self.store.root, local, shared):
+            store.mkdir(parents=True, exist_ok=True)
+            (store / ".mailbox.lock").touch()
+        self.assertTrue(_idle_claude_inboxes(delivery))
+        self.assertFalse((peers[0] / ".moru").exists())
+        with (shared / ".mailbox.lock").open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertFalse(_idle_claude_inboxes(delivery))
+        for path in (local / "runs" / ("a" * 32) / "inbox", shared / "inbox", local / "leases", shared / "leases"):
+            folder = path / "claude"
+            folder.mkdir(parents=True, exist_ok=True)
+            pending = folder / "pending.json"
+            pending.write_text("{}")
+            self.assertFalse(_idle_claude_inboxes(delivery))
+            self.assertTrue(pending.is_file())
+            pending.unlink()
+        self.assertTrue(_idle_claude_inboxes(delivery))
+
     def parity(self, **kwargs):
         before = snapshot(self.base, self.project)
         expected = self.run_hook(backend="python", **kwargs)

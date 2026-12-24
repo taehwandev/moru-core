@@ -83,6 +83,7 @@ class IdleDeliveryTests(unittest.TestCase):
             (self.runs / f"{i:032x}").mkdir(parents=True)
         self.payload = {"hook_event_name": "UserPromptSubmit", "session_id": "test-session",
                         "cwd": str(self.project), "prompt": "local prompt"}
+        self.resolve = lambda _: ("", [])
         env = patch.dict(os.environ, MORU_STATE_HOME=str(self.project / "state"), MORU_PROJECTS_JSON="")
         env.start()
         self.addCleanup(env.stop)
@@ -99,7 +100,7 @@ class IdleDeliveryTests(unittest.TestCase):
               patch("agent_mailbox_delivery.SessionDelivery.retry_rejected") as retry,
               patch("agent_mailbox_delivery.SessionDelivery.claim", return_value=[]) as claim,
               patch("agent_mailbox_hook._continuity_context", return_value=("guide", None, "")),
-              patch("agent_shared_memory_bridge.resolve_group_and_siblings", return_value=("", [])),
+              patch("agent_shared_memory_bridge.resolve_group_and_siblings", side_effect=self.resolve),
               patch.object(NativeProbe, "available", return_value=True),
               patch.object(NativeProbe, "request", side_effect=reply) as probe,
               patch.object(sys, "stdin", io.StringIO(json.dumps(self.payload))), redirect_stdout(out)):
@@ -140,6 +141,53 @@ class IdleDeliveryTests(unittest.TestCase):
         _, probe, *effects = self.submit(None)
         probe.assert_not_called()
         self.assertEqual([1, 0, 1], effects)
+
+    def _group(self):
+        peers = [self.project / f"peer-{i}" for i in range(7)]
+        for peer in peers:
+            (peer / ".git/objects").mkdir(parents=True)
+            (peer / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        for run in self.runs.iterdir():
+            run.rmdir()
+        self.resolve = lambda _: ("group-team", peers)
+        return peers
+
+    def test_group_probe_binds_all_eight_projects_after_quota(self):
+        from agent_mailbox_reference import ReferenceMailboxStore
+
+        peers = self._group()
+        _, old, *effects = self.submit(lambda *_: None)
+        old.assert_called_once()
+        self.assertEqual([8, 0, 8], effects)
+        result, probe, *effects = self.submit(lambda _, op, query: dict(query, idle=True))
+        probe.assert_called_once()
+        self.assertEqual(("advisory\n", [0, 0, 0]), (result, effects))
+        expected = [[str(peer), str(ReferenceMailboxStore(peer).root)] for peer in peers]
+        query = probe.call_args.args[2]
+        self.assertEqual(expected, query["siblings"])
+        self.assertNotIn(self.payload["prompt"], str(query))
+        for deadline, expected in ((float("inf"), [0, 0, 0]), (1, [0, 8, 8])):
+            _, probe, *effects = self.submit(None, deadline)
+            probe.assert_not_called()
+            self.assertEqual(expected, effects)
+
+    def test_group_requires_a_complete_current_ordered_proof(self):
+        peers = self._group()
+        for changed in (lambda pairs: pairs[:-1], lambda pairs: pairs[::-1],
+                        lambda pairs: [*pairs[:-1], [pairs[-1][0], "foreign"]]):
+            _, _, *effects = self.submit(lambda _, op, q: dict(q, idle=True, siblings=changed(q["siblings"])))
+            self.assertEqual([8, 0, 8], effects)
+
+        def drift(_, op, query):
+            peers.pop()
+            return dict(query, idle=True)
+
+        _, _, *effects = self.submit(drift)
+        self.assertEqual([7, 0, 7], effects)
+        peers.append(peers[-1])
+        _, probe, *effects = self.submit(None)
+        probe.assert_not_called()
+        self.assertEqual([8, 0, 8], effects)
 
 
 class UnifiedDeliveryTests(unittest.TestCase):

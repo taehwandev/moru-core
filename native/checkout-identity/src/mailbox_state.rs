@@ -163,15 +163,10 @@ impl Mailboxes {
         let project = Path::new(input.get("project")?.as_str()?);
         let reference = Path::new(input.get("reference")?.as_str()?);
         let session = input.get("session")?.as_str()?;
-        let id = reference.file_name()?.to_str()?;
+        let siblings = input.get("siblings");
         let source = core.join("common/skills/agent-operating-skill/SKILL.md");
-        if input.as_object()?.len() != 4
+        if input.as_object()?.len() != 4 + usize::from(siblings.is_some())
             || input.get("source")?.as_str()? != source.to_str()?
-            || !project.is_absolute()
-            || DiscoveryFs::resolve(project)? != project
-            || !project.join(".git").try_exists().ok()?
-            || id.len() != 24
-            || !id.bytes().all(|b| b.is_ascii_hexdigit())
             || session.is_empty()
             || session.len() > 128
             || !session.is_ascii()
@@ -179,15 +174,56 @@ impl Mailboxes {
         {
             return None;
         }
-        Self::outside_workspace_groups(project)?;
-        let proof = Self::quiet_repository(project, "claude", id)?;
-        if proof.reference != reference {
-            return None;
+        // Keep every acquired lock through the last scan and receipt check.
+        // The bridge binds the ordered sibling list before and after this call.
+        let mut peers = Vec::<Self>::new();
+        if let Some(value) = siblings {
+            let entries = value.as_array()?;
+            if !(3..=15).contains(&entries.len()) {
+                return None;
+            }
+            for entry in entries {
+                let [root, store] = entry.as_array()?.as_slice() else {
+                    return None;
+                };
+                let root = Path::new(root.as_str()?);
+                let store = Path::new(store.as_str()?);
+                if root == project
+                    || store == reference
+                    || peers
+                        .iter()
+                        .any(|p| p.project == root || p.reference == store)
+                {
+                    return None;
+                }
+                peers.push(Self::claude_repository(root, store)?);
+            }
+        } else {
+            Self::outside_workspace_groups(project)?;
         }
+        let proof = Self::claude_repository(project, reference)?;
+        for peer in &peers {
+            peer.verify_mailbox_locks()?;
+        }
+        proof.verify_mailbox_locks()?;
         proof.prompt_ready(core, "claude", session)?;
         let mut result = input.clone();
         result["idle"] = Value::Bool(true);
         Some(result)
+    }
+
+    fn claude_repository(project: &Path, reference: &Path) -> Option<Self> {
+        let id = reference.file_name()?.to_str()?;
+        if !project.is_absolute()
+            || DiscoveryFs::resolve(project)? != project
+            || !project.join(".git").try_exists().ok()?
+            || id.len() != 24
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let proof = Self::quiet_repository(project, "claude", id)?;
+        (proof.reference == reference).then_some(proof)
     }
 
     fn quiet_repository(project: &Path, runtime: &str, id: &str) -> Option<Self> {
@@ -249,10 +285,13 @@ impl Mailboxes {
         {
             return None;
         }
-        let proof = Self::quiet(project, runtime)?;
-        let local = project.join(".moru/agent-mailbox");
-        let mut locks = proof.locks.iter();
-        for root in [&local, &proof.reference] {
+        Self::quiet(project, runtime)?.verify_mailbox_locks()
+    }
+
+    fn verify_mailbox_locks(&self) -> Option<()> {
+        let local = self.project.join(".moru/agent-mailbox");
+        let mut locks = self.locks.iter();
+        for root in [&local, &self.reference] {
             if State::absent_dir(root)? {
                 continue;
             }

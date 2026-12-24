@@ -132,23 +132,46 @@ def _idle_claude_inboxes(delivery) -> bool:
         return False
     try:
         from agent_mailbox_reference import ReferenceMailboxStore
+        from agent_shared_memory_bridge import resolve_group_and_siblings
         from support.native_probe_transport import NativeProbe
 
-        # Keep small stores in process. Only inspect names for the threshold.
         if not NativeProbe.available():
             return False
-        runs = delivery.project / ".moru" / "agent-mailbox" / "runs"
-        if any(path.is_symlink() for path in (runs.parent.parent, runs.parent, runs)):
-            return False
-        with os.scandir(runs) as entries:
-            if any(next(entries, None) is None for _ in range(8)):
+        # Only the bridge resolves aliases, membership and project order.
+        group, resolved = resolve_group_and_siblings(delivery.project)
+        siblings = tuple(resolved)
+        if siblings:
+            if not group.startswith("group-") or not 3 <= len(siblings) <= 15:
                 return False
+            projects = (delivery.project, *siblings)
+            if len(set(projects)) != len(projects) or any(not (p / ".git").exists() for p in projects):
+                return False
+        else:
+            # Keep small ungrouped stores in process. Inspect only names.
+            runs = delivery.project / ".moru" / "agent-mailbox" / "runs"
+            if any(path.is_symlink() for path in (runs.parent.parent, runs.parent, runs)):
+                return False
+            with os.scandir(runs) as entries:
+                if any(next(entries, None) is None for _ in range(8)):
+                    return False
         reference = ReferenceMailboxStore(delivery.project).root
-        query = {"project": str(delivery.project), "reference": str(reference),
-                 "session": delivery.session_id, "source": str(_CONTINUITY_SOURCE)}
+        query: dict[str, object] = {
+            "project": str(delivery.project), "reference": str(reference),
+            "session": delivery.session_id, "source": str(_CONTINUITY_SOURCE),
+        }
+        if siblings:
+            pairs = [[str(p), str(ReferenceMailboxStore(p).root)] for p in siblings]
+            if len({str(reference), *(ref for _, ref in pairs)}) != len(projects):
+                return False  # Shared worktrees can hold the same reference lock.
+            query["siblings"] = pairs
         reply = NativeProbe.request("--completion-probe", "claude-prompt-idle", query)
-        return type(reply) is dict and reply.get("idle") is True and reply == {**query, "idle": True}
-    except (ImportError, OSError, RuntimeError, ValueError):
+        if type(reply) is not dict or reply.get("idle") is not True or reply != {**query, "idle": True}:
+            return False
+        if siblings:
+            current, members = resolve_group_and_siblings(delivery.project)
+            return current == group and tuple(members) == siblings
+        return True
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
         return False
 
 
