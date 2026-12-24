@@ -119,6 +119,8 @@ Choose the right target for each unit of work. Pass every brief on stdin with
     <PATH_OR_WORKTREE>` each. Worktrees in use and branches with unmerged commits are still kept.
   - Clean up one idle worktree yourself, without a sub run: `$CLI retire-worktree --target <TARGET_REPO> --worktree <NAME_OR_PATH>`
     removes it and its merged branch. Add `--discard` only for the exact worktree the owner approved discarding; a branch with unmerged commits stays.
+  - Retire cleanup archives yourself, without a sub run: `$CLI retire-archives --target <TARGET_REPO> [--minimum-age <SEC>] [--discard <NAME> ...] [--discard-all] [--dry-run]`
+    retires proven items directly under `<TARGET_REPO>/.moru/cleanup-archives` and `<TARGET_REPO>/.moru/recovery-*`. Add `--discard <NAME>` or `--discard-all` only after explicit owner approval; symlinks, receipts, `.git`, source files, and other `.moru` directories are never removed.
   - A run whose finish names an exhaustive manifest resolves each listed item with the command that failure
     prints (items outside the request are marked `--remaining preserved --reason "..."`).
   - Pass `--target <TARGET_REPO>` for work in a registered member repository, including research.

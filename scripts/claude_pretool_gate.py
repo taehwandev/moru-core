@@ -3377,6 +3377,12 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
                                       session_evidence, evidence_is_fresh)
         if recovered:
             return _approve(recovered)
+    if len(tokens) >= 3 and scope.syntax_is_simple and Path(tokens[1]).name == "agent_retire_archives.py":
+        from agent_approved_recovery import approved_archive_retirement
+        retired = approved_archive_retirement(cwd, str(payload.get("session_id") or ""), command, tokens,
+                                              session_evidence, evidence_is_fresh)
+        if retired:
+            return _approve(retired)
     if tokens:
         if not (("worktree" in tokens and "remove" in tokens)
                 or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):

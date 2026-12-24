@@ -220,7 +220,22 @@ class ArchiveTests(Repo):
         self.sweep(minimum_age=3600)
         self.sweep(dry_run=True)
         self.sweep(minimum_age=3600, discard=[draft.name])
+        self.sweep(minimum_age=3600, discard_all=True)
         self.assertTrue(done.exists() and draft.exists())
+
+    def test_discard_all_with_owner_approval_removes_only_safe_direct_items(self):
+        draft = self.archive("draft-abcdefgh", {"index.patch": "diff"})
+        recovery = self.root / ".moru" / "recovery-4321"
+        recovery.mkdir()
+        (recovery / "stash.diff").write_text("diff")
+        receipt = self.archive("receipt-abcdefgh", {"moru-checkout-retirement.ndjson": "base"})
+        linked = self.archive("linked-abcdefgh", {})
+        os.symlink(self.root / "base.txt", linked / "link")
+        rows = self.sweep(minimum_age=3600, discard_all=True, owner_approved=True)
+        removed = {Path(row["path"]).name for row in rows if row["removed"]}
+        self.assertEqual(removed, {"draft-abcdefgh", "recovery-4321"})
+        self.assertFalse(draft.exists() or recovery.exists())
+        self.assertTrue(receipt.exists() and linked.exists() and (self.root / "base.txt").exists())
 
 
 if __name__ == "__main__":
