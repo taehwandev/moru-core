@@ -35,7 +35,7 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             git("init", "-b", "main")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
                 "commit", "--allow-empty", "-m", "fixture")
-            paths = [base / name for name in ("plain", "plain ", "line\nbreak", "한글\u2028path")]
+            paths = [base / name for name in ("plain", "plain ", "line\nbreak", "한글\u2028path", "line\nHEAD part")]
             for path in paths:
                 git("worktree", "add", "--detach", str(path), "main")
             expected = sorted(map(str, paths))
@@ -50,6 +50,28 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
                 fresh = scope.enumerate_worktrees(paths[0])
                 report = scope.reconcile_manifest(evidence, current_items=fresh)
                 self.assertEqual(expected, list(report.unexamined_ids))
+
+                real_run = subprocess.run
+
+                def old_git(cmd, **kwargs):
+                    if cmd[-1] == "-z":
+                        return _completed(b"", 129)
+                    return real_run(cmd, **kwargs)
+
+                with patch.object(scope.subprocess, "run", side_effect=old_git):
+                    self.assertEqual(expected, scope.enumerate_worktrees(repo))
+
+    def test_older_git_worktree_blocks_keep_exact_paths_on_both_paths(self):
+        raw = ("worktree /main\nbare\n\nworktree /a \nHEAD abc\ndetached\n\n"
+               "worktree /a\nHEAD abc\n\nworktree /한글\u2028line\nbreak\nHEAD abc\n\n")
+        expected = ["/a", "/a ", "/한글\u2028line\nbreak"]
+        for reply in (None, {"worktrees": expected}, {"worktrees": [False]}):
+            with patch.object(scope.subprocess, "run", side_effect=[
+                _completed(b"", 129), _completed(raw.encode()),
+            ]), patch.object(NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(expected, scope.enumerate_worktrees(Path("/main")))
+                probe.assert_called_once_with("--completion-probe", "exhaustive-worktree-porcelain",
+                                              {"porcelain_lf": raw})
 
     def test_nul_worktree_probe_and_fallback_preserve_raw_paths(self):
         raw = ("worktree /main\0\0worktree /a \0locked note\nworktree /fake\0\0"

@@ -67,8 +67,8 @@ def _native_string_list(operation: str, payload: dict, key: str) -> list[str] | 
 def _native_worktrees(stdout: str) -> list[str] | None:
     if len(stdout.encode("utf-8")) > _NATIVE_MAX_STDOUT_BYTES:
         return None
-    # Older readers must decline NUL records instead of seeing one long line.
-    key = "porcelain_z" if "\0" in stdout else "stdout"
+    # Older readers must decline structured records before trimming paths.
+    key = "porcelain_z" if "\0" in stdout else "porcelain_lf" if stdout.endswith("\n\n") else "stdout"
     return _native_string_list("exhaustive-worktree-porcelain", {key: stdout}, "worktrees")
 
 
@@ -124,6 +124,18 @@ def enumerate_worktrees(project: Path) -> list[str]:
         records = (record for record in stdout.split("\0\0") if record.startswith("worktree "))
         next(records, None)  # Primary checkout.
         return sorted({record.partition("\0")[0].removeprefix("worktree ") for record in records})
+    if stdout.endswith("\n\n"):
+        # Legacy Git writes blank-line-delimited blocks. The HEAD field
+        # ends a path, not Unicode whitespace or an embedded single LF.
+        records = stdout[:-2].split("\n\n")
+        linked = set()
+        for record in records[1:]:
+            path, head, _ = record.rpartition("\nHEAD ")
+            if not head or not path.startswith("worktree ") or path == "worktree ":
+                break
+            linked.add(path.removeprefix("worktree "))
+        else:
+            return sorted(linked)
     paths: list[str] = []
     for line in stdout.splitlines():
         if line.startswith("worktree "):

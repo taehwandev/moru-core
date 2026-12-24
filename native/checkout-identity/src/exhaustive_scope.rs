@@ -23,15 +23,27 @@ pub(crate) fn decide(operation: &str, payload: &Value) -> Option<Value> {
 }
 
 fn worktrees(payload: &Value) -> Option<Value> {
-    if let Some(listing) = payload.get("porcelain_z") {
+    let legacy = payload.get("porcelain_lf");
+    if let Some(listing) = payload.get("porcelain_z").or(legacy) {
         let raw = listing.as_str()?;
-        if payload.as_object()?.len() != 1 || raw.len() > MAX_STDOUT_BYTES || !raw.ends_with("\0\0")
+        let separator = if legacy.is_some() { "\n\n" } else { "\0\0" };
+        if payload.as_object()?.len() != 1
+            || raw.len() > MAX_STDOUT_BYTES
+            || !raw.ends_with(separator)
+            || (legacy.is_some() && raw.contains('\0'))
         {
             return None;
         }
         let mut linked = BTreeSet::new();
-        for (index, record) in raw.split_terminator("\0\0").enumerate() {
-            let path = record.split('\0').next()?.strip_prefix("worktree ")?;
+        for (index, record) in raw.split_terminator(separator).enumerate() {
+            let record = record.strip_prefix("worktree ")?;
+            let path = if legacy.is_none() {
+                record.split('\0').next()?
+            } else if index == 0 {
+                record // The primary checkout may be bare.
+            } else {
+                record.rsplit_once("\nHEAD ")?.0
+            };
             if index >= MAX_ENTRIES || path.is_empty() {
                 return None;
             }
@@ -147,6 +159,22 @@ fn bounded_stdout(payload: &Value) -> Option<&str> {
 mod tests {
     use super::decide;
     use serde_json::json;
+
+    #[test]
+    fn legacy_worktree_blocks_keep_whitespace_until_head() {
+        let op = "exhaustive-worktree-porcelain";
+        let raw = "worktree /main\nbare\n\nworktree /a \nHEAD 123\ndetached\n\nworktree /a\nHEAD abc\n\nworktree /한글\u{2028}line\nbreak\nHEAD xyz\n\n";
+        assert_eq!(
+            decide(op, &json!({"porcelain_lf":raw})),
+            Some(json!({"worktrees":["/a", "/a ", "/한글\u{2028}line\nbreak"]}))
+        );
+        assert!(decide(
+            op,
+            &json!({"porcelain_lf":format!("{raw}worktree /missing\n\n")})
+        )
+        .is_none());
+        assert!(decide(op, &json!({"porcelain_lf":raw,"stdout":raw})).is_none());
+    }
 
     #[test]
     fn worktrees_excludes_primary_deduplicates_and_sorts_linked() {
