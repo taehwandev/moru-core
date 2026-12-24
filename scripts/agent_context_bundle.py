@@ -68,6 +68,13 @@ def _worker_reply(reply: Any, worker_id: str | None) -> bool:
             and all(type(worker[key]) is list for key in sequences))
 
 
+def _bundle_terms(query, worker_slice):
+    terms = [tok for tok in query.split() if len(tok) >= 2]
+    if worker_slice and not terms:
+        return [str(p) for p in worker_slice.get("owned_scope", [])[:4]]
+    return terms
+
+
 def _native_bundle(root, route, required_docs, query, worker_id):
     if (type(root) is type(Path())
             and type(route) is str and type(query) is str
@@ -77,10 +84,14 @@ def _native_bundle(root, route, required_docs, query, worker_id):
         today = date.today().isoformat()
         reply = _native_read("bundle-compile", root, route=route, query=query,
                              worker_id=worker_id, required_docs=required_docs or [],
-                             today=today)
-        if (type(reply) is dict and set(reply) == {"bundle"}
-                and type(reply["bundle"]) is dict):
+                             today=today, allow_deferred_memory=bool(worker_id))
+        if type(reply) is dict and type(reply.get("bundle")) is dict:
             bundle = reply["bundle"]
+            deferred = (set(reply) == {"bundle", "memory_deferred"} and reply["memory_deferred"] is True
+                        and bool(worker_id) and type(bundle.get("worker_slice")) is dict
+                        and bundle.get("project_memory") is None)
+            if not deferred and set(reply) != {"bundle"}:
+                return None
             limits = bundle.get("memory_limits")
             if (set(bundle) == {"schema_version", "stage", "project", "route", "required_docs",
                                 "project_memory", "memory_limits", "worker_slice"}
@@ -90,10 +101,33 @@ def _native_bundle(root, route, required_docs, query, worker_id):
                     and bundle["required_docs"] == (required_docs or [])
                     and limits == {"max_items": MAX_MEMORY_ITEMS, "max_chars": MAX_MEMORY_CHARS}
                     and all(type(value) is int for value in limits.values())
-                    and _memory_reply({"items": bundle["project_memory"]}, today)
+                    and (deferred or _memory_reply({"items": bundle["project_memory"]}, today))
                     and _worker_reply({"worker": bundle["worker_slice"]}, worker_id)):
+                if deferred:
+                    terms = _bundle_terms(query, bundle["worker_slice"])
+                    items = ContextBundleCompiler._local_memory(root / ".moru/project-memory.json", terms, today)
+                    return {**bundle, "project_memory": items}
                 return bundle
     return None
+
+
+def _bounded_memories(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
+    scored.sort(key=lambda item: item[0], reverse=True)
+    selected: list[dict[str, Any]] = []
+    used_chars = 0
+    for _, item in scored:
+        if len(selected) >= MAX_MEMORY_ITEMS:
+            break
+        text_len = len(item["summary"])
+        if used_chars + text_len > MAX_MEMORY_CHARS:
+            remaining = MAX_MEMORY_CHARS - used_chars
+            if remaining < 40:
+                break
+            item = {**item, "summary": item["summary"][: remaining - 3] + "..."}
+            text_len = len(item["summary"])
+        selected.append(item)
+        used_chars += text_len
+    return selected
 
 
 class ContextBundleCompiler:
@@ -120,6 +154,10 @@ class ContextBundleCompiler:
         native = _native_memory(mem_path, query_terms, cutoff) if cls is ContextBundleCompiler else None
         if _memory_reply(native, cutoff):
             return native["items"]
+        return cls._local_memory(mem_path, query_terms, cutoff)
+
+    @classmethod
+    def _local_memory(cls, mem_path: Path, query_terms: list[str], cutoff: str) -> list[dict[str, Any]]:
         raw = cls._load_json(mem_path)
         records = raw.get("records") if isinstance(raw, dict) else raw
         if not isinstance(records, list):
@@ -145,22 +183,7 @@ class ContextBundleCompiler:
                 "source_path": rec.get("source_path"),
                 "summary": body,
             }))
-        scored.sort(key=lambda item: item[0], reverse=True)
-        selected: list[dict[str, Any]] = []
-        used_chars = 0
-        for _, item in scored:
-            if len(selected) >= MAX_MEMORY_ITEMS:
-                break
-            text_len = len(item["summary"])
-            if used_chars + text_len > MAX_MEMORY_CHARS:
-                remaining = MAX_MEMORY_CHARS - used_chars
-                if remaining < 40:
-                    break
-                item = {**item, "summary": item["summary"][: remaining - 3] + "..."}
-                text_len = len(item["summary"])
-            selected.append(item)
-            used_chars += text_len
-        return selected
+        return _bounded_memories(scored)
 
     @classmethod
     def _select_worker_slice(cls, project_root: Path, worker_id: str | None) -> dict[str, Any] | None:
@@ -199,11 +222,8 @@ class ContextBundleCompiler:
             native = _native_bundle(root, route, required_docs, query, worker_id)
             if native is not None:
                 return native
-        terms = [tok for tok in query.split() if len(tok) >= 2]
         worker_slice = cls._select_worker_slice(root, worker_id)
-        if worker_slice and not terms:
-            terms = [str(p) for p in worker_slice.get("owned_scope", [])[:4]]
-        memories = cls._select_memory(root, terms)
+        memories = cls._select_memory(root, _bundle_terms(query, worker_slice))
         return {
             "schema_version": 1,
             "stage": "subagent_slice" if worker_id else "lead_pre_execution",

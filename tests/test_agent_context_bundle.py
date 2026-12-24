@@ -258,6 +258,59 @@ class TestAgentContextBundle(unittest.TestCase):
             with patch(probe, side_effect=[{"bundle": dict(lead, worker_slice=stray)}, None]):
                 self.assertEqual(ContextBundleCompiler.compile(root), lead)
 
+    def test_deferred_memory_uses_one_worker_probe_and_only_reads_the_large_memory_locally(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            moru = root / ".moru"
+            moru.mkdir()
+            worker = {"id": "build", "owned_scope": ["src/auth", " ", 17, "검색", "ignored"]}
+            (moru / "agent-delegation-plan.json").write_text(json.dumps({"workers": [worker]}))
+            memory = moru / "project-memory.json"
+            memory.write_text(json.dumps({"padding": "a" * (1024 * 1024), "records": [
+                {"id": 1, "summary": "ignored"},
+                {"id": 2, "summary": "검색 src/auth 17"},
+                {"id": 3, "summary": "src/auth"},
+                {"id": 4, "summary": "검색", "review_on": "2001-01-01"},
+            ]}))
+            probe = "support.native_probe_transport.NativeProbe.request"
+            for query, ids in (("a", [2, 3]), ("ignored", [1])):
+                args = dict(route="feature", required_docs=["a", "a"], worker_id="build", query=query)
+                with patch(probe, return_value=None):
+                    expected = ContextBundleCompiler.compile(root, **args)
+                self.assertEqual(ids, [item["id"] for item in expected["project_memory"]])
+                partial = dict(expected, project_memory=None)
+                with (patch(probe, return_value={"bundle": partial, "memory_deferred": True}) as request,
+                      patch.object(ContextBundleCompiler, "_load_json", wraps=ContextBundleCompiler._load_json) as read):
+                    self.assertEqual(expected, ContextBundleCompiler.compile(root, **args))
+                request.assert_called_once()
+                self.assertEqual("bundle-compile", request.call_args.args[1])
+                self.assertIs(True, request.call_args.args[2]["allow_deferred_memory"])
+                read.assert_called_once_with(memory)
+                self.assertIsNone(partial["project_memory"])
+
+    def test_partial_replies_must_bind_the_worker_and_intentionally_defer_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            moru = root / ".moru"
+            moru.mkdir()
+            (moru / "agent-delegation-plan.json").write_text(json.dumps({"workers": [{"id": "build"}]}))
+            (moru / "project-memory.json").write_text('[{"summary":"local"}]')
+            args = dict(worker_id="build", required_docs=["a"])
+            probe = "support.native_probe_transport.NativeProbe.request"
+            with patch(probe, return_value=None):
+                expected = ContextBundleCompiler.compile(root, **args)
+            partial = dict(expected, project_memory=None)
+            worker = dict(expected["worker_slice"], id="other")
+            reply = {"bundle": partial, "memory_deferred": True}
+            for bad in ({"bundle": partial}, dict(reply, extra=True), dict(reply, memory_deferred=1),
+                        dict(reply, bundle=dict(partial, worker_slice=worker)),
+                        dict(reply, bundle=dict(partial, worker_slice=None)),
+                        dict(reply, bundle=dict(partial, required_docs=[])),
+                        dict(reply, bundle=dict(partial, project_memory=[]))):
+                with self.subTest(reply=bad), patch(probe, side_effect=[bad, None, None]) as request:
+                    self.assertEqual(expected, ContextBundleCompiler.compile(root, **args))
+                    self.assertEqual(3, request.call_count)
+
     def test_memory_limits_apply_to_full_and_individual_replies(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

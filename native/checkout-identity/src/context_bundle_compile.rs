@@ -37,14 +37,21 @@ pub(super) fn compile(payload: &Value) -> Option<Value> {
     if terms.is_empty() {
         terms = scope_terms(&worker);
     }
-    let mut memories = evaluate(
+    let memories = evaluate(
         "bundle-memory",
         &json!({
             "path": root.join(".moru/project-memory.json").to_str()?,
             "terms": terms,
             "today": payload.get("today")?.as_str()?
         }),
-    )?;
+    );
+    // The installed CLI and older callers must never print a partial bundle.
+    let deferred = memories.is_none()
+        && worker.is_object()
+        && payload.get("allow_deferred_memory") == Some(&Value::Bool(true));
+    if memories.is_none() && !deferred {
+        return None;
+    }
     let mut result = json!({"bundle": {
         "schema_version": 1,
         "stage": if worker_id.is_empty() { "lead_pre_execution" } else { "subagent_slice" },
@@ -55,7 +62,11 @@ pub(super) fn compile(payload: &Value) -> Option<Value> {
         "memory_limits": {"max_items": 3, "max_chars": 1200},
         "worker_slice": null
     }});
-    result["bundle"]["project_memory"] = memories.get_mut("items")?.take();
+    if let Some(mut memories) = memories {
+        result["bundle"]["project_memory"] = memories.get_mut("items")?.take();
+    } else {
+        result["memory_deferred"] = Value::Bool(true);
+    }
     result["bundle"]["worker_slice"] = worker;
     Some(result)
 }
@@ -80,6 +91,42 @@ fn scope_terms(worker: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_opted_in_worker_probe_can_defer_an_oversized_memory() {
+        let root = std::env::temp_dir().join(format!("bundle-defer-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join(".moru");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("agent-delegation-plan.json"),
+            br#"{"workers":[{"id":"build","owned_scope":["src"]}]}"#,
+        )
+        .unwrap();
+        let memory = dir.join("project-memory.json");
+        std::fs::File::create(&memory)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        let mut args = json!({"path":root,"route":"feature","worker_id":"build",
+            "required_docs":["a"],"query":"","today":"2026-12-24"});
+        assert!(compile(&args).is_none());
+        args["allow_deferred_memory"] = json!(1);
+        assert!(compile(&args).is_none());
+        args["allow_deferred_memory"] = json!(true);
+        let reply = compile(&args).unwrap();
+        assert_eq!(reply["memory_deferred"], true);
+        assert!(reply["bundle"]["project_memory"].is_null());
+        assert_eq!(reply["bundle"]["worker_slice"]["id"], "build");
+        args["worker_id"] = json!("other");
+        assert!(compile(&args).is_none());
+        args["worker_id"] = json!("build");
+        std::fs::write(&memory, b"[]").unwrap();
+        let full = compile(&args).unwrap();
+        assert!(full.get("memory_deferred").is_none());
+        assert_eq!(full["bundle"]["project_memory"], json!([]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn scope_uses_python_repr_before_search_and_keeps_positions() {
