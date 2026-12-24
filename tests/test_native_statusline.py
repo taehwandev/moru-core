@@ -260,6 +260,35 @@ class NativeStatuslineTests(unittest.TestCase):
                     self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
                                      (actual.returncode, actual.stdout, actual.stderr))
 
+    def test_shared_chain_order_and_diagnostics_without_python(self):
+        marker = self.base / "unexpected-chain"
+        unused = f"--chain=printf ran > {shlex.quote(str(marker))}"
+        for alias in ("agy-statusline", "claude-statusline"):
+            options = dict(alias=alias, COLUMNS="80", LC_ALL="C")
+            for args in (
+                [unused, "--he", "--chain"],
+                ["--unknown", unused, "-h"],
+                [unused, "--c", "--help"],
+                [unused, "--chain", "--other"],
+                [unused, "--cha", "--c=printf ignored"],
+                [unused, "--cha"],
+                ["--bad", unused, "tail", "--other"],
+                [unused, "--chain="],
+                [unused, "--ch", "-.25", "--c=printf final=value"],
+                [unused, "--c", "-٣.٤", "--chain", "printf final"],
+            ):
+                with self.subTest(alias=alias, args=args):
+                    actual = self.cli(b'{"model":"M"}', *args, path=self.empty, **options)
+                    reference = self.cli(b'{"model":"M"}', *args, backend="python", **options)
+                    self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
+                                     (actual.returncode, actual.stdout, actual.stderr))
+                    self.assertFalse(marker.exists())
+            # Unknown argparse/terminal layouts still defer before reading or running a command.
+            for args, columns in (([unused, "--help"], "60"), ([unused, "--help=bad"], "80")):
+                actual = self.cli(b"{}", *args, alias=alias, COLUMNS=columns, path=self.empty, LC_ALL="C")
+                self.assertEqual(127, actual.returncode)
+                self.assertFalse(marker.exists())
+
     def test_diagnostics_chain_and_custom_root_before_read(self):
         for args in [("--help",), ("--invalid",), ("--cha", "printf abbreviated")]:
             actual = self.cli(b'{"model":"kept"}', *args)

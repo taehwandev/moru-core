@@ -64,6 +64,17 @@ class EntryPointTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual("/nowhere  theirs", out)
 
+    def test_both_parsers_preserve_last_chain_after_numeric_and_attached_values(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            for value in ("-", "-1", "-.25", "-٣.٤", "", "printf unused"):
+                with self.subTest(script=script, value=value):
+                    done = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts" / script), "--ch", value, "--c=printf final=value"],
+                        input=b'{"model":"M"}', capture_output=True, timeout=10,
+                        env={"PATH": "/usr/bin:/bin", "NO_COLOR": "1", "PYTHONUTF8": "1"},
+                    )
+                    self.assertEqual((0, b"M  final=value", b""), (done.returncode, done.stdout, done.stderr))
+
 
 class LauncherTests(unittest.TestCase):
     def test_the_renderer_is_reachable_through_the_stable_launcher(self) -> None:

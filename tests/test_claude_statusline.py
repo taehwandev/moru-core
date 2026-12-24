@@ -7,6 +7,7 @@ What the line is made of is shared with Antigravity and tested once, in
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,34 @@ import unittest
 from pathlib import Path
 
 class ExplicitEncodingTests(unittest.TestCase):
+    def test_both_parsers_resolve_errors_and_help_before_running_a_chain(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / "unexpected"
+            chain = f"--chain=printf ran > {shlex.quote(str(marker))}"
+            missing = "argument --chain: expected one argument"
+            for script in ("agy_statusline.py", "claude_statusline.py"):
+                usage = f"usage: {script} [-h] [--chain CHAIN]\n"
+                for args, error in (
+                    ([chain, "--he", "--chain"], ""),
+                    (["--unknown", chain, "-h"], ""),
+                    ([chain, "--c", "--help"], missing),
+                    ([chain, "--chain", "--other"], missing),
+                    ([chain, "--cha", "--c=printf ignored"], missing),
+                    ([chain, "--cha"], missing),
+                    (["--bad", chain, "tail", "--other"], "unrecognized arguments: --bad tail --other"),
+                ):
+                    with self.subTest(script=script, args=args):
+                        result = subprocess.run([sys.executable, str(ROOT / "scripts" / script), *args],
+                            input=b'{"model":"unused"}', capture_output=True, timeout=10,
+                            env={"COLUMNS": "80", "LC_ALL": "C", "NO_COLOR": "1"})
+                        self.assertFalse(marker.exists())
+                        if error:
+                            self.assertEqual((2, b"", (usage + f"{script}: error: {error}\n").encode()),
+                                             (result.returncode, result.stdout, result.stderr))
+                        else:
+                            self.assertEqual((0, b""), (result.returncode, result.stderr))
+                            self.assertTrue(result.stdout.startswith(usage.encode()))
+
     def test_standalone_help_and_errors(self):
         for script in ("agy_statusline.py", "claude_statusline.py"):
             usage = f"usage: {script} [-h] [--chain CHAIN]\n"

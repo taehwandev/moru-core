@@ -19,33 +19,33 @@ impl StatuslineProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         let agy = args[0] == "agy-statusline";
         let grok = args[0] == "grok-statusline";
-        let chain = if grok {
-            (args.len() == 1).then(String::new)
-        } else if agy {
-            Self::agy_chain(&args[1..])
-        } else {
-            Self::chain(&args[1..])
-        };
         let Some(home) = Self::home() else {
             crate::exec_python(launcher, args)
         };
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
         let encoding = env::var_os("PYTHONIOENCODING");
-        if !Self::same_root(launcher, &home)
-            || !Self::encoding_supported(chain.as_deref().unwrap_or(""), encoding.as_deref())
-            || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
-        {
+        if !Self::same_root(launcher, &home) || env::var("PYTHONUTF8").is_ok_and(|s| s == "0") {
             crate::exec_python(launcher, args)
         }
-        let Some(chain) = chain else {
-            if !grok {
-                if let Some(status) = cli::standalone(agy, &args[1..]) {
+        let selection = if grok {
+            (args.len() == 1).then_some(cli::Selection::Render(""))
+        } else {
+            cli::Selection::parse(&args[1..])
+        };
+        let chain = match selection {
+            Some(cli::Selection::Render(chain)) => chain,
+            Some(diagnostic) if Self::encoding_supported("", encoding.as_deref()) => {
+                if let Some(status) = diagnostic.standalone(agy) {
                     return status;
                 }
+                crate::exec_python(launcher, args)
             }
-            crate::exec_python(launcher, args)
+            _ => crate::exec_python(launcher, args),
         };
+        if !Self::encoding_supported(chain, encoding.as_deref()) {
+            crate::exec_python(launcher, args)
+        }
         let color = match env::var("NO_COLOR") {
             Ok(value) => Renderer::strip(&value).is_empty(),
             Err(env::VarError::NotPresent) => true,
@@ -72,8 +72,8 @@ impl StatuslineProcess {
         let Some(mut line) = mine else {
             return Self::python_input(launcher, args, &raw);
         };
-        if !Renderer::strip(&chain).is_empty() {
-            let Ok(chained) = Chain::run(&chain, text.into_owned()) else {
+        if !Renderer::strip(chain).is_empty() {
+            let Ok(chained) = Chain::run(chain, text.into_owned()) else {
                 return 1; // Do not replay a chain after a decode failure.
             };
             let suffix = Renderer::strip(&chained);
@@ -212,32 +212,6 @@ impl StatuslineProcess {
         Some(line)
     }
 
-    fn chain(args: &[OsString]) -> Option<String> {
-        let mut chain = "";
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            let arg = arg.to_str()?;
-            let (flag, inline) = arg
-                .split_once('=')
-                .map_or((arg, None), |(flag, value)| (flag, Some(value)));
-            // Match argparse's unique long-option prefixes and last-value rule.
-            if flag.len() <= 2 || !"--chain".starts_with(flag) {
-                return None;
-            }
-            chain = match inline {
-                Some(value) => value,
-                None => {
-                    let value = args.next()?.to_str()?;
-                    if value.starts_with('-') && value != "-" {
-                        return None;
-                    }
-                    value
-                }
-            };
-        }
-        Some(chain.to_owned())
-    }
-
     fn home() -> Option<String> {
         Self::home_path(env::var("HOME").ok()?)
     }
@@ -257,43 +231,6 @@ impl StatuslineProcess {
             return path.into_os_string().into_string().ok();
         }
         Some(home)
-    }
-
-    fn agy_chain(args: &[OsString]) -> Option<String> {
-        let mut chain = "";
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            let arg = arg.to_str()?;
-            let (flag, inline) = arg
-                .split_once('=')
-                .map_or((arg, None), |(flag, value)| (flag, Some(value)));
-            // AGY argparse accepts unique long-option prefixes.
-            if flag.len() <= 2 || !"--chain".starts_with(flag) {
-                return None;
-            }
-            chain = match inline {
-                Some(value) => value,
-                None => {
-                    let value = args.next()?.to_str()?;
-                    if !Self::agy_value(value) {
-                        return None;
-                    }
-                    value
-                }
-            };
-        }
-        Some(chain.to_owned())
-    }
-
-    fn agy_value(value: &str) -> bool {
-        let Some(number) = value.strip_prefix('-') else {
-            return true;
-        };
-        let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
-        match number.split_once('.') {
-            Some((whole, fraction)) => digits(whole) && !fraction.is_empty() && digits(fraction),
-            None => digits(number), // Includes the single dash.
-        }
     }
 
     fn encoding_supported(chain: &str, encoding: Option<&std::ffi::OsStr>) -> bool {
