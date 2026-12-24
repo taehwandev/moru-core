@@ -664,34 +664,11 @@ def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None
     return None
 
 
-def _table_reasons(rows):
-    """Share repeated long reasons in projected rows only. Keep source verdicts intact."""
-    if sum(len(row["reason"]) for row in rows) > 16384:
-        first = {}
-        for index, row in enumerate(rows):
-            reason = row["reason"]
-            if len(reason) >= 64:
-                origin = first.setdefault(reason, index)
-                if origin != index:
-                    row["reason"] = {"reason_ref": origin}
-    return rows
-
-
-def _oversized_table(rows):
-    # The renderer charges expanded UTF-8 bytes, even for shared reasons.
-    remaining = 400_000 - len(_TABLE_HEADER) - 11 * len(rows)
-    for row in rows:
-        for key in ("id", "verdict", "reason"):
-            value = row[key]
-            if len(value) > remaining:
-                return True
-            remaining -= len(value) if value.isascii() else len(value.encode("utf-8", "surrogatepass"))
-            if remaining < 0:
-                return True
-    return False
-
-
-def _slotted_round(rows):
+def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
+    """Bind the table and counts to the same positions, keeping all report literals local."""
+    rows = native_verdict_fields(results, 4096)
+    if rows is None:
+        return None
     effects = []
     for row in rows:
         if row["verdict"] == "pass":
@@ -723,30 +700,6 @@ def _bind_table(text, rows):
     # Parse only the checked template. Source strings can contain any delimiters.
     fields = [row[key] for row in rows for key in ("id", "reason")]
     return text.replace("\0", "{}").format(*fields)
-
-
-def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
-    rows = native_verdict_fields(results, 4096)
-    if rows is None:
-        return None
-    if len(rows) <= 1024 or _oversized_table(rows):
-        return _slotted_round(rows)
-    if sum(len(value) for row in rows for value in row.values()) > 400_000:
-        return None
-    _table_reasons(rows)
-    reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "large_round", "rows": rows})
-    if type(reply) is not dict or set(reply) != {"table", "summary"}:
-        return None
-    table = reply["table"]
-    summary = _round_summary_fields(reply["summary"], len(rows))
-    if (summary is None or type(table) is not str or not table.startswith(_TABLE_HEADER + "\n| ")
-            or summary[1] != [row["id"] for row in rows if row["verdict"] == "fail"]):
-        return None
-    last = results[-1]
-    if (table.count("\n| ") < len(rows) + 1
-            or not table.endswith(f"\n| {last['id']} | {last['verdict']} | {last['reason']} |")):
-        return None
-    return table, summary
 
 
 def log_round(items: list[dict], results: list[dict], judged: bool, seconds: float) -> None:
@@ -850,18 +803,8 @@ def finalize(results: list[dict], evidence: dict) -> list[dict]:
 
 
 def render(results: list[dict]) -> str:
-    if type(results) is list and 0 < len(results) <= 4096 and NativeProbe.available():
-        keys = ("id", "verdict", "reason")
-        if all(type(row) is dict and all(type(row.get(key)) is str for key in keys) for row in results):
-            if _oversized_table(results):
-                report = _slotted_round(results)
-                return report[0] if report is not None else _local_table(results)
-            native = native_projection("page-verify-result-table", _table_reasons([
-                {key: row[key] for key in keys} for row in results
-            ]))
-            if native is not None:
-                return native
-    return _local_table(results)
+    report = _native_round_report(results)
+    return report[0] if report is not None else _local_table(results)
 
 
 def _local_table(results: list[dict]) -> str:

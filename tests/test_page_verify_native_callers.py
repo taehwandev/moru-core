@@ -13,27 +13,45 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
-    def test_long_standalone_reports_keep_source_and_byte_limits(self):
-        for render, row, operation in (
-            (verify.render, dict(id="x", verdict="pass", reason="ok"), "result-table"),
-            (verify_judging.observation_step_text, dict(label="seen", seconds=1, text="ok"), "step-text"),
-        ):
-            for n in (1025, 4096, 4097):
-                rows = [dict(row, private="hidden")] * n
-                with patch.object(verify.NativeProbe, "available", return_value=False):
-                    expected = render(rows)
-                with (patch.object(verify.NativeProbe, "available", return_value=True),
-                      patch.object(verify.NativeProbe, "request", return_value={"text": False}) as probe):
-                    self.assertEqual(render(rows), expected)
-                    if n > 4096:
+    def test_standalone_tables_accept_only_bound_templates_through_4096_rows(self):
+        row = dict(id="x\0|", verdict="pass", reason="{}\n한", private="hidden")
+        for n in (0, 1, 1025, 4096, 4097):
+            rows = [row] * n
+            expected = verify._local_table(rows)
+            template = verify._local_table([dict(row, id="\0", reason="\0")] * n)
+            good = {"table": template, "summary": {"counts": [n, 0, 0, 0], "failing": []}}
+            for reply in (good, {"text": "foreign"}, dict(good, table="foreign"), None):
+                with (self.subTest(n=n), patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=reply) as probe,
+                      patch.object(verify, "_local_table", wraps=verify._local_table) as local):
+                    self.assertEqual(verify.render(rows), expected)
+                    admitted = 0 < n <= 4096
+                    self.assertEqual(local.call_count, int(not admitted or reply is not good))
+                    if admitted:
+                        probe.assert_called_once_with("--completion-probe", "page-verify-output", {
+                            "mode": "round_slots", "rows": [None] * n,
+                        })
+                    else:
                         probe.assert_not_called()
-                        continue
-                    self.assertEqual(probe.call_args.args[1], "page-verify-" + operation)
-                    sent = probe.call_args.args[-1]["rows"]
-                    self.assertEqual(len(sent), n)
-                    self.assertNotIn("private", sent[0])
-                    probe.return_value = {"text": expected}
-                    self.assertEqual(render(rows), expected)
+
+    def test_long_standalone_reports_keep_source_and_byte_limits(self):
+        render = verify_judging.observation_step_text
+        for n in (1025, 4096, 4097):
+            rows = [dict(label="seen", seconds=1, text="ok", private="hidden")] * n
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = render(rows)
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"text": False}) as probe):
+                self.assertEqual(render(rows), expected)
+                if n > 4096:
+                    probe.assert_not_called()
+                    continue
+                self.assertEqual(probe.call_args.args[1], "page-verify-step-text")
+                sent = probe.call_args.args[-1]["rows"]
+                self.assertEqual(len(sent), n)
+                self.assertNotIn("private", sent[0])
+                probe.return_value = {"text": expected}
+                self.assertEqual(render(rows), expected)
         with (patch.object(verify.NativeProbe, "available", return_value=True),
               patch.object(verify.NativeProbe, "request") as probe):
             self.assertIsNone(verify_evidence.native_projection("page-verify-source-packet", [{}] * 1025))
@@ -405,10 +423,6 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     {"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflowX": 0, "ignored": "x"},
                 ]), [{"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflow": 0}],
                  "- mobile-1 (0.5s): " + "界" * 400 + " [overflowX=0]"),
-                ("result-table", lambda: verify.render([
-                    {"id": "a", "verdict": "pass", "reason": "ok", "ignored": "x"},
-                ]), [{"id": "a", "verdict": "pass", "reason": "ok"}],
-                 "| item | verdict | reason |\n| --- | --- | --- |\n| a | pass | ok |"),
             ]
             for operation, project_rows, rows, expected in cases:
                 calls = [call("--completion-probe", f"page-verify-{operation}", {"rows": rows})]

@@ -262,39 +262,50 @@ class PageOutputBatchTests(unittest.TestCase):
                     self.assertIsNone(result)
                 self.assertTrue(verify.render(rows) == table)
 
-    def test_repeated_report_reasons_use_prior_literals_and_preserve_last_row(self):
+    def test_repeated_report_reasons_stay_local_and_preserve_last_row(self):
         reason = "observer failed: " + "x" * 330
         results = [dict(self.rows[0], reason=reason)] * 1025
         table = verify._local_table(results)
-        summary = {"counts": [0, 0, 1025, 0], "failing": ["item"] * 1025}
-        with patch.object(verify.NativeProbe, "request", return_value={"table": table, "summary": summary}) as send:
+        template = verify._local_table([dict(self.rows[0], id="\0", reason="\0")] * 1025)
+        summary = {"counts": [0, 0, 1025, 0], "failing": list(range(1025))}
+        with (patch.object(verify.NativeProbe, "request", return_value={"table": template, "summary": summary}) as send,
+              patch.object(verify, "_local_table", side_effect=AssertionError)):
             self.assertEqual(verify._native_round_report(results)[0], table)
-            rows = send.call_args.args[-1]["rows"]
-            self.assertEqual(rows[0]["reason"], reason)
-            self.assertEqual(rows[-1]["reason"], {"reason_ref": 0})
-            send.return_value = {"text": table}
+            payload = {"mode": "round_slots", "rows": ["unverified"] * 1025}
+            send.assert_called_once_with("--completion-probe", "page-verify-output", payload)
+            send.reset_mock()
             self.assertEqual(verify.render(results), table)
-            self.assertEqual(send.call_args.args[-1]["rows"][1]["reason"], {"reason_ref": 0})
-            send.return_value = None
-            self.assertEqual(verify.render(results), table)
-            self.assertEqual(results[-1]["reason"], reason)
+            send.assert_called_once_with("--completion-probe", "page-verify-output", payload)
+        self.assertEqual(results[-1]["reason"], reason)
 
     def test_large_round_keeps_duplicate_failure_ids_and_declines_partial_output(self):
         results = [dict(id="x", verdict="pass", reason="ok", claim="private")] * 1024
-        results[1] = dict(self.rows[0])
+        results[512] = dict(self.rows[0], reason="한글\0{}\n| fail |")
         results.append(dict(self.rows[0], basis="unchecked", reason="later"))
         with patch.object(verify.NativeProbe, "available", return_value=False):
             table = verify.render(results)
         ids = ["item", "item"]
         counts = [1023, 0, 1, 1]
-        reply = {"table": table, "summary": {"counts": counts, "failing": ids}}
-        for value in (reply, dict(reply, table=table.rsplit("\n", 1)[0]),
-                      dict(reply, summary={"counts": counts, "failing": ["item", "x"]}), None):
-            with patch.object(verify.NativeProbe, "request", return_value=value) as send:
+        template = verify._local_table([dict(row, id="\0", reason="\0") for row in results])
+        summary = {"counts": counts, "failing": [512, 1024]}
+        reply = {"table": template, "summary": summary}
+        for value in (reply, dict(reply, table=template.rsplit("\n", 1)[0]),
+                      dict(reply, table=template.replace("fail", "pass", 1)),
+                      dict(reply, summary=dict(summary, counts=[1023, 1, 0, 1])),
+                      dict(reply, summary=dict(summary, failing=[511, 1024])),
+                      dict(reply, summary=dict(summary, failing=[1024, 512])),
+                      {"table": table, "summary": {"counts": counts, "failing": ids}}, None):
+            with (patch.object(verify.NativeProbe, "request", return_value=value) as send,
+                  patch.object(verify, "_local_table", wraps=verify._local_table) as local):
                 expected = (table, (dict(zip(verify._ROUND_BUCKETS, counts)), ids)) if value is reply else None
                 self.assertEqual(verify._native_round_report(results), expected)
-                self.assertEqual(send.call_args.args[-1]["mode"], "large_round")
-                self.assertNotIn("private", str(send.call_args.args[-1]))
+                send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                    "mode": "round_slots", "rows": [None] * 512 + ["unverified"] + [None] * 511 + ["unchecked"],
+                })
+                send.reset_mock()
+                self.assertEqual(verify.render(results), table)
+                self.assertEqual(local.call_count, int(value is not reply))
+                send.assert_called_once()
 
     def test_large_checklists_share_verdict_classes_and_restore_local_identity(self):
         pointer = "input-reaches-controls"
