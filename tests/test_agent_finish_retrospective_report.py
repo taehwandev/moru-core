@@ -17,7 +17,7 @@ finish = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(finish)
 
 from agent_finish_retrospective_default import friction_summary
-from agent_hq_report import emit_hq_report_for_finish
+from agent_hq_report import emit_hq_finish_report, emit_hq_report_for_finish, finish_hq_run_id
 from support.native_probe_transport import NativeProbe
 
 
@@ -69,6 +69,39 @@ class FinishRetrospectiveReportTests(unittest.TestCase):
         self.assertEqual(len(batches), 1)
         self.assertEqual(batches[0]["signals"],
                          [{"gate": row["gate"], "signal": row["signal"]} for row in signals])
+
+    def test_hq_assembly_decline_preserves_selected_id_and_does_not_repeat_resolution(self):
+        unused = "unused-hq-field-must-stay-local"
+        cases = [
+            ("env", unused, unused, "env", {"env_id": "env"}),
+            (None, "pre", unused, "pre", {"preflight_id": "pre"}),
+            (None, None, "attempt", "attempt", {"env_id": "attempt"}),
+            (None, None, None, "agent", {"origin": "HQ", "agent_id": "agent"}),
+            ("../invalid", "pre", "attempt", None, {}),
+            (None, "not..safe", "attempt", None, {}),
+            (None, None, "../invalid", None, {}),
+        ]
+        for env_id, pre_id, attempt, expected, fields in cases:
+            env = {"MORU_HQ_RUN_ID": env_id, "MORU_HQ_ATTEMPT_RUN_ID": attempt, "other": unused}
+            pre = {"hq_run_id": pre_id, "origin": "HQ", "agent_run_id": "agent", "other": unused}
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=None) as probe:
+                path = emit_hq_finish_report(project=Path(tmp).resolve(), preflight=pre, passed_gates=[], env=env)
+                if not expected:
+                    self.assertIsNone(path)
+                    probe.assert_not_called()
+                    continue
+                self.assertEqual(expected, path.stem)
+                self.assertEqual(expected, json.loads(path.read_bytes())["runId"])
+                self.assertEqual(["hq-finish-assemble", "hq-report-encode", "hq-report-replace"],
+                                 [call.args[1] for call in probe.call_args_list])
+                self.assertNotIn(unused, repr(probe.call_args_list))
+                source = dict.fromkeys(("env_id", "preflight_id", "origin", "agent_id")) | fields
+                self.assertEqual(source, probe.call_args_list[0].args[2]["run_source"])
+                probe.reset_mock()
+                self.assertEqual(expected, finish_hq_run_id(pre, env))
+                probe.assert_called_once_with("--completion-probe", "hq-report-run-id", source)
 
     def test_legacy_or_commit_route_does_not_claim_a_check(self):
         output = self.report(["tests", "review hook"], [])

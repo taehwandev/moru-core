@@ -72,8 +72,6 @@ class HqReportSourceBindingTests(unittest.TestCase):
 
         def probe(protocol, operation, request):
             operations.append(operation)
-            if operation == "hq-report-run-id":
-                return {"run_id": ""}
             if operation == "hq-report-replace":
                 self.assertEqual(expected, request["encoded"].encode())
                 return None  # Decline before replacement. Exercise the actual Python writer.
@@ -90,7 +88,8 @@ class HqReportSourceBindingTests(unittest.TestCase):
         writer.assert_called_once_with(path, expected)
         self.assertEqual(1, operations.count("hq-report-replace"))
         if valid:
-            self.assertNotIn("hq-report-encode", operations)
+            assembly = "hq-finish-from-signals" if emit is emit_hq_finish_report else "hq-decision-assemble"
+            self.assertEqual([assembly, "hq-report-replace"], operations)
             shrink.assert_not_called()
         path.unlink()
 
@@ -390,7 +389,7 @@ class AgentHqReportTests(unittest.TestCase):
                         self.assertEqual(path, emit(**args))
                         self.assertEqual(b"old contents", old_file.read())
                         operations = [call.args[1] for call in transport.call_args_list]
-                        self.assertEqual(["hq-report-run-id", "hq-finish-assemble" if emit is emit_hq_finish_report
+                        self.assertEqual(["hq-finish-assemble" if emit is emit_hq_finish_report
                                           else "hq-decision-assemble", "hq-report-replace"], operations)
                         for call in transport.call_args_list:
                             self.assertEqual("--completion-probe", call.args[0])

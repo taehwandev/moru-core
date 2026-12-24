@@ -50,15 +50,17 @@ def hq_run_id_from_env(environ: Mapping[str, str] | None = None) -> str:
     return _resolve_hq_run_id({}, os.environ if environ is None else environ) or ""
 
 
-def _resolve_hq_run_id(preflight: Mapping[str, Any], environ: Mapping[str, str]) -> str | None:
-    # Read lower-priority fields only when the higher-priority one is blank:
-    # callers may pass lazy mappings, and unused metadata need not enter the probe.
+def _resolve_hq_run_id(preflight: Mapping[str, Any], environ: Mapping[str, str], *,
+                       finish=False, assembly=None) -> str | None:
+    # Read only the selected fields. Callers may pass lazy mappings.
     env_id = environ.get("MORU_HQ_RUN_ID")
     preflight_id = origin = agent_id = None
     candidate = _one_line(env_id)
     if not candidate:
         preflight_id = preflight.get("hq_run_id")
         candidate = _one_line(preflight_id)
+    if finish and not candidate and (attempt := _one_line(environ.get("MORU_HQ_ATTEMPT_RUN_ID"))):
+        env_id, preflight_id, candidate = attempt, None, attempt
     if not candidate:
         origin = preflight.get("origin")
         if _one_line(origin).lower() != "hq":
@@ -69,13 +71,12 @@ def _resolve_hq_run_id(preflight: Mapping[str, Any], environ: Mapping[str, str])
         return None
     fields = {"env_id": env_id, "preflight_id": preflight_id, "origin": origin, "agent_id": agent_id}
     if all(value is None or type(value) is str for value in fields.values()):
-        reply = NativeProbe.request("--completion-probe", "hq-report-run-id", fields)
-        if type(reply) is dict and set(reply) == {"run_id"} and type(reply["run_id"]) is str:
-            selected = reply["run_id"]
-            # This identifier names the eventual file. Bind it to the chosen
-            # source and enforce the filename boundary before returning it.
-            if selected == candidate and _is_safe_run_id(selected):
-                return selected
+        if assembly is not None:
+            assembly["run_source"] = fields
+        else:
+            reply = NativeProbe.request("--completion-probe", "hq-report-run-id", fields)
+            if type(reply) is dict and reply == {"run_id": candidate} and type(reply["run_id"]) is str:
+                candidate = reply["run_id"]
     return candidate if _is_safe_run_id(candidate) else None
 
 
@@ -360,11 +361,7 @@ def _finish_projection(preflight, environ, gates):
 
 
 def finish_hq_run_id(preflight, environ):
-    # Sub-run dispatch exports the attempt ID instead of the legacy run ID.
-    if not _one_line(environ.get("MORU_HQ_RUN_ID")) and not _one_line(preflight.get("hq_run_id")):
-        if attempt := _one_line(environ.get("MORU_HQ_ATTEMPT_RUN_ID")):
-            return _resolve_hq_run_id(preflight, {"MORU_HQ_RUN_ID": attempt})
-    return _resolve_hq_run_id(preflight, environ)
+    return _resolve_hq_run_id(preflight, environ, finish=True)
 
 
 def emit_hq_finish_report(
@@ -379,7 +376,8 @@ def emit_hq_finish_report(
     """Write `<project>/.moru/hq/reports/<runId>.json` for HQ-originated runs."""
 
     environ = os.environ if env is None else env
-    run_id = finish_hq_run_id(preflight, environ)
+    assembly = {}
+    run_id = _resolve_hq_run_id(preflight, environ, finish=True, assembly=assembly)
     if run_id is None:
         return None
     encoded = project_name = finished_at = None
@@ -399,7 +397,7 @@ def emit_hq_finish_report(
                                 request["preflight"].get("project_id"))
             project_name = "" if any(_one_line(value) for value in explicit_project) else project.resolve().name
             finished_at = int(time.time() * 1000)
-            request.update(run_id=run_id, project_name=project_name, finished_at=finished_at)
+            request.update(run_id=run_id, project_name=project_name, finished_at=finished_at, **assembly)
             if failure:
                 request["failure"] = failure
             if signals is not None:
@@ -485,7 +483,8 @@ def emit_hq_decision_report(
     """
 
     environ = os.environ if env is None else env
-    run_id = finish_hq_run_id({}, environ)
+    assembly = {}
+    run_id = _resolve_hq_run_id({}, environ, finish=True, assembly=assembly)
     question = _one_line(question)
     if not run_id or not question:
         return None
@@ -498,7 +497,7 @@ def emit_hq_decision_report(
             project_name = "" if _one_line(selected.get("MORU_HQ_PROJECT_ID")) else project.resolve().name
             finished_at = int(time.time() * 1000)
             encoded = _native_assembly("hq-decision-assemble", {
-                "run_id": run_id, "project_name": project_name, "finished_at": finished_at,
+                **assembly, "run_id": run_id, "project_name": project_name, "finished_at": finished_at,
                 "env": selected, "question": question, "evidence": evidence, "options": options, "result": result,
             })
     if encoded is None:

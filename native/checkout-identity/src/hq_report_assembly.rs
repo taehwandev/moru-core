@@ -1,5 +1,5 @@
 //! Owner: assemble finished and decision-needed HQ reports from selected values.
-//! Allowed imports: bounded HQ encoding, Python text and JSON.
+//! Allowed imports: HQ run ID selection, bounded HQ encoding, Python text and JSON.
 //! Forbidden imports: filesystem, environment, clocks and providers.
 //! Callers/tests: completion probe and HQ report finish and decision tests.
 use super::{hq_report_encoding, hq_report_run_id::HqReportRunId};
@@ -128,6 +128,11 @@ pub(super) fn assemble(request: &Value, decision: bool) -> Option<Value> {
     if !HqReportRunId::valid(run) {
         return None;
     }
+    if let Some(source) = request.get("run_source") {
+        if HqReportRunId::resolve(source)?.get("run_id")?.as_str()? != run {
+            return None;
+        }
+    }
     let project = request.get("project_name")?.as_str()?;
     let env = request.get("env")?;
     env.as_object()?;
@@ -165,6 +170,27 @@ pub(super) fn assemble(request: &Value, decision: bool) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assembly_binds_run_to_the_first_selected_source() {
+        let mut request = json!({
+            "run_id": "run", "project_name": "project", "env": {}, "finished_at": 1,
+            "preflight": {}, "gates": [], "question": "Which?", "options": [],
+            "evidence": "", "result": ""
+        });
+        for decision in [false, true] {
+            request.as_object_mut().unwrap().remove("run_source");
+            let expected = assemble(&request, decision).unwrap();
+            request["run_source"] = json!({
+                "env_id": null, "preflight_id": " run ", "origin": null, "agent_id": null
+            });
+            assert_eq!(assemble(&request, decision), Some(expected));
+            for first in [json!("other"), json!("../run"), json!(true)] {
+                request["run_source"]["env_id"] = first;
+                assert!(assemble(&request, decision).is_none());
+            }
+        }
+    }
 
     #[test]
     fn failure_overrides_success_defaults() {
