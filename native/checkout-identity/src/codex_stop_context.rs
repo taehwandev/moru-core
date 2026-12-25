@@ -1,7 +1,7 @@
 //! owner: one Codex Stop snapshot of the session's active run and unanswered operator approval.
 //! allowed imports: RegistryRead session matching, bounded LocalState reads and JSON.
 //! forbidden imports: writes, Git, environment, clocks, owner selection, Stop verdicts and reason text.
-//! callers/tests: completion_process; agent_mailbox_task_binding, codex_stop_gate and their focused tests.
+//! callers/tests: completion_process, claude_stop_context; agent_mailbox_task_binding, codex_stop_gate and their tests.
 //! verification: module tests, Python reference parity, reply replay and fallback on decline.
 use crate::{callback_state::LocalState, registry_read::RegistryRead};
 use serde_json::{json, Value};
@@ -21,50 +21,59 @@ impl CodexStopContext {
         }
         let session = fields.get("session")?.as_str()?;
         let now = fields.get("now")?.as_f64()?;
-        let found = RegistryRead::session_evidence(payload, fields.get("states")?)?;
-        let claim = match found.get("matches")?.as_array()?.as_slice() {
-            [] => Value::Null,
-            [index] => {
-                let index = usize::try_from(index.as_u64()?).ok()?;
-                found.get("claims")?.get(index)?.clone()
-            }
-            // Only Python may choose between live peers by process ownership.
-            _ => return None,
-        };
+        let claim = Self::active_claim(payload)?;
         let reviews = Path::new(fields.get("reviews")?.as_str()?);
-        let (pending, reviewed) = pending_review(reviews, session, now)?;
+        let (pending, reviewed) = Self::pending_review(reviews, session, now)?;
         Some(json!({"claim": claim, "pending": pending, "reviewed": reviewed}))
     }
-}
 
-/// Name the first record that waits for this session, and count the records read.
-fn pending_review(directory: &Path, session: &str, now: f64) -> Option<(Option<String>, usize)> {
-    if !directory.is_absolute() {
-        return None;
-    }
-    if LocalState::absent_dir(directory)? {
-        return Some((None, 0));
-    }
-    let mut names = Vec::new();
-    for entry in fs::read_dir(directory).ok()? {
-        let name = entry.ok()?.file_name().into_string().ok()?;
-        if name.ends_with(".json") {
-            names.push(name);
+    /// The session's only active claim, or null when it has none.
+    pub(super) fn active_claim(payload: &Value) -> Option<Value> {
+        let found = RegistryRead::session_evidence(payload, payload.get("states")?)?;
+        match found.get("matches")?.as_array()?.as_slice() {
+            [] => Some(Value::Null),
+            [index] => {
+                let index = usize::try_from(index.as_u64()?).ok()?;
+                Some(found.get("claims")?.get(index)?.clone())
+            }
+            // Only Python may choose between live peers by process ownership.
+            _ => None,
         }
-        if names.len() > MAX_REVIEWS {
+    }
+
+    /// Name the first record that waits for this session, and count the records read.
+    pub(super) fn pending_review(
+        directory: &Path,
+        session: &str,
+        now: f64,
+    ) -> Option<(Option<String>, usize)> {
+        if !directory.is_absolute() {
             return None;
         }
-    }
-    names.sort_unstable();
-    let mut pending = None;
-    for name in &names {
-        let text = LocalState::read(&directory.join(name), MAX_REVIEW_BYTES)?;
-        let record: Value = serde_json::from_str(&text).ok()?;
-        if waits(&record, session, now)? && pending.is_none() {
-            pending = Some(name.clone());
+        if LocalState::absent_dir(directory)? {
+            return Some((None, 0));
         }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(directory).ok()? {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            if name.ends_with(".json") {
+                names.push(name);
+            }
+            if names.len() > MAX_REVIEWS {
+                return None;
+            }
+        }
+        names.sort_unstable();
+        let mut pending = None;
+        for name in &names {
+            let text = LocalState::read(&directory.join(name), MAX_REVIEW_BYTES)?;
+            let record: Value = serde_json::from_str(&text).ok()?;
+            if waits(&record, session, now)? && pending.is_none() {
+                pending = Some(name.clone());
+            }
+        }
+        Some((pending, names.len()))
     }
-    Some((pending, names.len()))
 }
 
 fn waits(record: &Value, session: &str, now: f64) -> Option<bool> {

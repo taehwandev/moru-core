@@ -408,7 +408,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Port active continuation, interruption, close markers, mailbox acknowledgement and Stop decisions.",
+      "remaining": "Rust handles quiet and settled Stops. For other Claude Stops one request reads the active run of every edited project, an unanswered operator approval, and which close, report or age limit already answers for the session's edits. Python replays each claim, approval and marker, and keeps mailbox acknowledgement and delivery, task continuation, work-packet and publication decisions, the edit report and its marker write, interruption writes, HQ leader checks, reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
       "verification": {}
     },
     {

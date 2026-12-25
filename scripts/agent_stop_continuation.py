@@ -151,7 +151,7 @@ def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Pa
         if leader is not None and leader.resolve() == project.resolve():
             return None
         identity = {"runtime": runtime, "session_id": str(payload.get("session_id") or "")}
-        evidence = evidence or resolve_runtime_evidence(project, identity)
+        evidence = evidence or (resolve_runtime_evidence(project, identity) if context is None else context.evidence)
         if evidence is None:
             return None
         preflight = read_json_object(evidence)

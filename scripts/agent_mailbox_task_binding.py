@@ -3,7 +3,8 @@
 Owner: mailbox task authorization and Stop eligibility checks.
 Allowed imports: stdlib, directory reads, private native transport, existing capsule/session/packet validators.
 Forbidden imports: provider clients, execution, credentials, prompt classifiers.
-Callers/tests: agent_mailbox_task, Stop gates; test_agent_mailbox_task, test_codex_stop_context.
+Callers/tests: agent_mailbox_task, Stop gates; test_agent_mailbox_task, test_codex_stop_context,
+test_claude_stop_context.
 Verification: stale, foreign, read-only and pending-decision cases fail closed.
 """
 from __future__ import annotations
@@ -113,16 +114,38 @@ def _awaits_review(record: dict, session_id: str) -> bool:
             and record.get("expires_at", 0) > time.time())
 
 
-def stop_context(project: Path, identity: dict) -> StopContext | None:
-    """Read both facts of one Stop in one native request; None means read them separately.
+def _native_stop_facts_allowed() -> bool:
+    """Worker and sub-run evidence can move a claim, so ``resolve_runtime_evidence`` keeps those."""
+    return NativeProbe.available() and not any(
+        os.environ.get(name) for name in (WORKER_EVIDENCE_ENV, "MORU_SUB_RUN_EVIDENCE"))
 
-    Worker and sub-run evidence can move a claim, and live peers need process
-    ownership, so those cases stay with ``resolve_runtime_evidence``.
-    """
-    if any(os.environ.get(name) for name in (WORKER_EVIDENCE_ENV, "MORU_SUB_RUN_EVIDENCE")):
+
+def _claimed_run(project: Path, claim: object, identity: dict) -> tuple[bool, Path | None]:
+    """Whether a native claim is proven, and the run it names if any."""
+    if claim is None:
+        return True, None
+    evidence = claimed_evidence_path(project, claim)
+    if evidence is None or not same_runtime_session(read_json_object(evidence).get("runtime_session"), identity):
+        return False, None
+    return True, evidence
+
+
+def _approval_waits(reply: dict, reviews: Path, session_id: str) -> bool | None:
+    """Replay a native approval answer; None when the records do not support it."""
+    names = {name for name in os.listdir(reviews) if name.endswith(".json")} if reviews.exists() else set()
+    pending = reply["pending"]
+    if type(reply["reviewed"]) is not int or reply["reviewed"] != len(names) or len(names) > 128:
         return None
+    if pending is not None and (type(pending) is not str or pending not in names
+                                or not _awaits_review(read_json_object(reviews / pending), session_id)):
+        return None
+    return pending is not None
+
+
+def stop_context(project: Path, identity: dict) -> StopContext | None:
+    """Read both facts of one Stop in one native request; None means read them separately."""
     project = project.resolve()
-    if not NativeProbe.available() or not registry_path(project).is_file():
+    if not _native_stop_facts_allowed() or not registry_path(project).is_file():
         return None
     session_id, reviews = identity["session_id"], _review_directory()
     reply = NativeProbe.request("--completion-probe", "codex-stop-context", {
@@ -131,19 +154,45 @@ def stop_context(project: Path, identity: dict) -> StopContext | None:
     })
     if type(reply) is not dict or set(reply) != {"claim", "pending", "reviewed"}:
         return None
-    evidence = None
-    if reply["claim"] is not None:
-        evidence = claimed_evidence_path(project, reply["claim"])
-        if evidence is None or not same_runtime_session(read_json_object(evidence).get("runtime_session"), identity):
-            return None
-    names = {name for name in os.listdir(reviews) if name.endswith(".json")} if reviews.exists() else set()
-    pending = reply["pending"]
-    if type(reply["reviewed"]) is not int or reply["reviewed"] != len(names) or len(names) > 128:
-        return None
-    if pending is not None and (type(pending) is not str or pending not in names
-                                or not _awaits_review(read_json_object(reviews / pending), session_id)):
-        return None
-    return StopContext(evidence, pending is not None)
+    proven, evidence = _claimed_run(project, reply["claim"], identity)
+    waits = _approval_waits(reply, reviews, session_id)
+    return StopContext(evidence, waits) if proven and waits is not None else None
+
+
+def stop_contexts(
+    projects: dict[Path, float | None], identity: dict, marker: str,
+) -> dict[Path, tuple[StopContext, str]]:
+    """Read the Stop facts of every edited project, with its age limit, in one native request.
+
+    The text says what already answers for the session's edits; its caller owns
+    the markers and must confirm it. A project left out is read separately.
+    """
+    asked: dict[Path, Path] = {}
+    if not _native_stop_facts_allowed():
+        return {}
+    for root in projects:
+        if len(asked) < 8 and registry_path(root).is_file():
+            asked.setdefault(root.resolve(), root)
+    if not asked:
+        return {}
+    session_id, reviews = identity["session_id"], _review_directory()
+    reply = NativeProbe.request("--completion-probe", "claude-stop-context", {
+        "session": session_id, "marker": marker, "reviews": str(reviews), "now": time.time(),
+        "projects": [{**active_session_fields(project, runtime=identity["runtime"], session_id=session_id),
+                      "max_age": projects[root]} for project, root in asked.items()],
+    })
+    if type(reply) is not dict or set(reply) != {"pending", "reviewed", "projects"}:
+        return {}
+    waits, rows, found = _approval_waits(reply, reviews, session_id), reply["projects"], {}
+    if waits is None or type(rows) is not list or len(rows) != len(asked):
+        return {}
+    for (project, root), row in zip(asked.items(), rows):
+        if type(row) is not dict or set(row) != {"claim", "edits"} or type(row["edits"]) is not str:
+            continue
+        proven, evidence = _claimed_run(project, row["claim"], identity)
+        if proven:
+            found[root] = StopContext(evidence, waits), row["edits"]
+    return found
 
 
 def stop_signal_ready(payload: dict, identity: dict, context: StopContext | None = None) -> bool:

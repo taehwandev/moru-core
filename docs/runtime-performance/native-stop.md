@@ -89,7 +89,7 @@ separate reads.
 Python does not ask when worker or sub-run evidence is set, when the project has no
 registry, or when no native launcher is installed. Mailbox task continuation still
 resolves its own run, and the work continuation still checks the registry row, its
-state and generation just before it decides. Claude Stop is unchanged.
+state and generation just before it decides. Claude Stop has its own snapshot, below.
 
 The approval answer is taken once at the start of the Stop. An approval that
 changes during the same callback is seen by the next Stop.
@@ -98,6 +98,33 @@ The Python tests compare every Stop case with the separate reads, using a Python
 model of the Rust rules. The Rust source has only been checked with `rustfmt`; it
 has not been compiled or run. When the native side declines, a Stop pays for one
 extra process. No timing has been measured for this path.
+
+## Claude Stop snapshot
+
+A Claude Stop checks every project the session edited, not only the current one.
+For each project with an active run, Python started one process for the active
+claims and up to three for the same session match: before continuing, while
+checking that the turn may continue, and before recording the interruption.
+`claude-stop-context` now answers for up to eight projects in one process.
+`claude_stop_context.rs` owns it and reuses the run and approval facts from
+`codex_stop_context.rs`.
+
+For each project it also names what already answers for the session's newest edit:
+no edit, an edit too old to report from another repository, an earlier report, a
+finish, a settled run, or the shared finish record. A close or report counts only
+when it is at least as new as the edit. File times are compared as the same floats
+that Python uses.
+
+An answer never releases an edit by itself. Python reads the edit marker and the
+one marker that was named, and falls back to the full check when they do not agree.
+Runs and approvals are replayed as for Codex. An uncertain project is returned as
+null and read separately, without hiding the others. Worker and sub-run evidence,
+projects without a registry and projects after the eighth are not asked.
+
+The facts are taken once, after mailbox continuation and before the first project.
+The interruption write still checks the exact run again under its locks. As with
+Codex, the Rust source has only been checked with `rustfmt`, a decline costs one
+extra process, and no timing has been measured.
 
 ## Verification
 
