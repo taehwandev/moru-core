@@ -146,6 +146,8 @@ pub(crate) mod hq_decision_ingress;
 mod hq_decision_cli;
 #[path = "hq_report_replace.rs"]
 mod hq_report_replace;
+#[path = "hq_report_policy.rs"]
+mod hq_report_policy;
 #[path = "hq_lead_wait_observe.rs"]
 mod hq_lead_wait_observe;
 #[path = "hq_delegation_status.rs"]
@@ -1055,6 +1057,12 @@ impl CompletionProcess {
             Some("skill-bundle-render") => skill_bundle_render::render(&payload),
             Some("skill-bundle-sources") => skill_bundle_sources::discover(&payload),
             Some("hq-report-encode") => hq_report_encoding::encode(&payload),
+            Some(
+                operation @ ("hq-report-cli-validate"
+                | "hq-report-normalize-fields"
+                | "hq-report-overwrite-guard"
+                | "hq-report-validate-envelope"),
+            ) => hq_report_policy::HqReportPolicy::probe(operation, &payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
             Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),

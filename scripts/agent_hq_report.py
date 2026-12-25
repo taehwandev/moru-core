@@ -35,6 +35,198 @@ _ELLIPSIS = "\u2026"
 QUESTION_FLOOR_BYTES = 180
 MAX_DECISION_OPTIONS = 3
 MAX_OPTION_CHARS = 60
+_DECISION_CLI_FLAGS = ("--help", "--project", "--question", "--evidence", "--result", "--option")
+_NEG_NUM_RE = re.compile(r"^-\d+$|^-\d*\.\d+$")
+_FINISH_ENVELOPE_KEYS = frozenset({
+    "schema", "runId", "projectId", "taskId", "operatorLabel",
+    "status", "result", "evidence", "decisionNeeded", "finishedAt",
+})
+_DECISION_ENVELOPE_KEYS = _FINISH_ENVELOPE_KEYS | {"decisionOptions"}
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_hq_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def validate_hq_cli_args(argv: list[str]) -> dict[str, Any]:
+    """Fail-closed CLI argument classification mirroring argparse for agent_hq_report."""
+    def _res(status: str, *, action: str | None = None, project: str | None = None,
+             question: str | None = None, evidence: str | None = None, result: str | None = None,
+             options: list[str] | None = None, exit_code: int = 0,
+             error_kind: str | None = None, error_detail: str | None = None) -> dict[str, Any]:
+        return {
+            "status": status, "action": action, "project": project, "question": question,
+            "evidence": evidence, "result": result, "options": [] if options is None else options,
+            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
+        }
+
+    def _ref() -> dict[str, Any]:
+        if not argv:
+            return _res("error", exit_code=2, error_kind="missing_action", error_detail="action")
+        if argv[0] == "-h" or (len(argv[0]) >= 3 and "--help".startswith(argv[0])):
+            return _res("help")
+        if argv[0] != "decision":
+            return _res("error", exit_code=2, error_kind="invalid_action", error_detail=argv[0])
+        project = question = None
+        evidence = result = ""
+        options: list[str] = []
+        extras: list[str] = []
+        after_dd, idx = False, 1
+        while idx < len(argv):
+            tok = argv[idx]
+            idx += 1
+            if after_dd or tok == "--":
+                after_dd = True
+                extras.append(tok)
+                continue
+            if tok == "-h":
+                return _res("help")
+            if tok.startswith("-h"):
+                return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+            opt_name, sep, inline = tok.partition("=")
+            matched = next((f for f in _DECISION_CLI_FLAGS if len(opt_name) >= 3 and f.startswith(opt_name)), None)
+            if matched == "--help":
+                return (_res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+                        if sep else _res("help"))
+            if matched is not None:
+                if sep:
+                    val = inline
+                elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEG_NUM_RE.match(argv[idx]))):
+                    val = argv[idx]
+                    idx += 1
+                else:
+                    return _res("error", exit_code=2, error_kind="expected_argument", error_detail=matched)
+                if matched == "--project":
+                    project = val
+                elif matched == "--question":
+                    question = val
+                elif matched == "--evidence":
+                    evidence = val
+                elif matched == "--result":
+                    result = val
+                elif matched == "--option":
+                    options.append(val)
+            else:
+                extras.append(tok)
+        if project is None and question is None:
+            return _res("error", exit_code=2, error_kind="missing_required", error_detail="--project, --question")
+        if project is None:
+            return _res("error", exit_code=2, error_kind="missing_required", error_detail="--project")
+        if question is None:
+            return _res("error", exit_code=2, error_kind="missing_required", error_detail="--question")
+        if extras:
+            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
+        return _res("ok", action="decision", project=project, question=question,
+                    evidence=evidence, result=result, options=options)
+
+    fallback = _ref()
+    if not isinstance(argv, list) or not all(type(item) is str for item in argv):
+        return fallback
+    return _exact_hq_policy("hq-report-cli-validate", {"argv": list(argv)}, fallback)
+
+
+def normalize_hq_fields(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Fail-closed field normalization and precedence policy for HQ library callers."""
+    if mode == "finish_fields":
+        result = (_one_line(payload.get("env_result"))
+                  or _one_line(payload.get("preflight_result"))
+                  or _one_line(payload.get("target_summary")))
+        if not result:
+            cmd = _one_line(payload.get("route_command"))
+            result = f"finish passed ({cmd})" if cmd else "finish passed"
+        explicit_ev = _one_line(payload.get("env_evidence"))
+        if explicit_ev:
+            evidence = explicit_ev
+        elif isinstance(payload.get("gate_signals"), list):
+            gates = [_one_line(r.get("gate")) for r in payload["gate_signals"]
+                     if isinstance(r, dict) and r.get("signal") == "SUCCESS" and _one_line(r.get("gate"))]
+            evidence = ", ".join(dict.fromkeys(gates)) if gates else "all required gates passed"
+        else:
+            gates = [_one_line(g) for g in (payload.get("passed_gates") or []) if _one_line(g)]
+            evidence = ", ".join(dict.fromkeys(gates)) if gates else "all required gates passed"
+        decision = _one_line(payload.get("env_decision")) or _one_line(payload.get("preflight_decision"))
+        fallback = {"result": result, "evidence": evidence, "decision_needed": decision}
+    else:
+        question = _one_line(payload.get("question"))
+        ev = _one_line(payload.get("evidence")) or "contradiction found"
+        res = _one_line(payload.get("result")) or "stopped before building on a contradiction"
+        choices = [_one_line(o)[:MAX_OPTION_CHARS] for o in (payload.get("options") or []) if _one_line(o)]
+        fallback = {
+            "question": question, "question_valid": bool(question),
+            "result": res, "evidence": ev, "options": choices[:MAX_DECISION_OPTIONS],
+        }
+    return _exact_hq_policy("hq-report-normalize-fields", {"mode": mode, **payload}, fallback)
+
+
+def evaluate_overwrite_guard(
+    run_id: str, encoded_bytes: int, *, max_bytes: int = MAX_REPORT_BYTES,
+    failure_present: bool = False, previous_status: str | None = None,
+    target_parent_matches: bool = True, target_name_matches: bool = True,
+) -> dict[str, Any]:
+    if not _is_safe_run_id(run_id):
+        reason = "unsafe_run_id"
+    elif encoded_bytes <= 0 or encoded_bytes > max_bytes:
+        reason = "exceeds_byte_budget"
+    elif not target_parent_matches or not target_name_matches:
+        reason = "target_path_mismatch"
+    elif failure_present and previous_status == "decision_needed":
+        reason = "preserve_decision_needed"
+    else:
+        reason = None
+    return _exact_hq_policy("hq-report-overwrite-guard", {
+        "run_id": run_id, "encoded_bytes": encoded_bytes, "max_bytes": max_bytes,
+        "failure_present": failure_present, "previous_status": previous_status,
+        "target_parent_matches": target_parent_matches, "target_name_matches": target_name_matches,
+    }, {"allow_write": reason is None, "reason": reason})
+
+
+def validate_report_envelope(
+    payload: Any, *, encoded_bytes: int | None = None, max_bytes: int = MAX_REPORT_BYTES,
+) -> dict[str, Any]:
+    size = len(_encode_compact(payload)) if (encoded_bytes is None and isinstance(payload, dict)) else (encoded_bytes or 0)
+    if type(payload) is not dict:
+        reason = "envelope_shape"
+    elif size <= 0 or size > max_bytes:
+        reason = "exceeds_byte_budget"
+    elif type(payload.get("schema")) is not int or payload.get("schema") != SCHEMA_VERSION:
+        reason = "invalid_schema"
+    elif type(payload.get("runId")) is not str or not _is_safe_run_id(payload["runId"]):
+        reason = "unsafe_run_id"
+    elif not all(type(payload.get(k)) is str and bool(payload[k]) for k in ("projectId", "taskId", "operatorLabel")):
+        reason = "missing_identity"
+    elif type(payload.get("finishedAt")) is not int:
+        reason = "invalid_finished_at"
+    elif payload.get("status") in ("finished", "failed"):
+        reason = None if set(payload) == _FINISH_ENVELOPE_KEYS else "envelope_shape"
+    elif payload.get("status") == "decision_needed":
+        opts = payload.get("decisionOptions")
+        if set(payload) != _DECISION_ENVELOPE_KEYS:
+            reason = "envelope_shape"
+        elif type(payload.get("decisionNeeded")) is not str or not payload["decisionNeeded"]:
+            reason = "empty_question"
+        elif (type(opts) is not list or len(opts) > MAX_DECISION_OPTIONS
+              or not all(type(o) is str and 0 < len(o) <= MAX_OPTION_CHARS for o in opts)):
+            reason = "invalid_decision_options"
+        else:
+            reason = None
+    else:
+        reason = "invalid_status"
+    return _exact_hq_policy("hq-report-validate-envelope", {
+        "payload": payload, "encoded_bytes": size, "max_bytes": max_bytes,
+    }, {"valid": reason is None, "reason": reason})
 
 
 def _one_line(value: Any) -> str:
@@ -580,6 +772,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(result["stdout"])
             sys.stderr.write(result["stderr"])
             return result["code"]
+    elif type(args) is list and all(type(arg) is str for arg in args):
+        validate_hq_cli_args(args)
 
     import argparse
 
