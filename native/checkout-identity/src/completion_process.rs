@@ -405,6 +405,8 @@ mod continuation_hook_policy;
 mod codex_pretool_policy;
 #[path = "claude_prompt_policy.rs"]
 mod claude_prompt_policy;
+#[path = "muse_hook_policy.rs"]
+mod muse_hook_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
@@ -814,6 +816,11 @@ impl CompletionProcess {
                 | "claude-prompt-quota-decision"
                 | "claude-prompt-continuity-policy"),
             ) => claude_prompt_policy::ClaudePromptPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("muse-hook-pretool-plan"
+                | "muse-hook-pretool-verdict"
+                | "muse-hook-stop-verdict"),
+            ) => muse_hook_policy::MuseHookPolicy::probe(operation, &payload),
             Some(
                 operation @ ("mailbox-packet-build"
                 | "mailbox-delivery-policy"

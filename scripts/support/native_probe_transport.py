@@ -146,6 +146,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "marketing-bot-score", "marketing-copy-claims", "marketing-funnel-stage",
     "marketing-keyword-templates", "marketing-profile-ledger",
     "memory-cli-guard", "memory-retire-policy", "memory-summary-notice",
+    "muse-hook-pretool-plan", "muse-hook-pretool-verdict", "muse-hook-stop-verdict",
     "native-bundle-install-plan",
     "native-bundle-pack-plan", "native-bundle-validate-manifest",
     "next-action-no-active", "next-action-porcelain-paths",
