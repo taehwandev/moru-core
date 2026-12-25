@@ -337,6 +337,8 @@ pub(crate) mod lesson_compaction_cli;
 mod lesson_compaction_merge;
 #[path = "lesson_compaction_preview.rs"]
 mod lesson_compaction_preview;
+#[path = "lesson_compaction_policy.rs"]
+mod lesson_compaction_policy;
 #[path = "live_web_edit_log.rs"]
 pub(crate) mod live_web_edit_log;
 #[path = "device_mcp_registration.rs"]
@@ -1029,6 +1031,12 @@ impl CompletionProcess {
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
             Some("lesson-compaction-preview") => lesson_compaction_preview::LessonCompactionPreview::probe(&payload),
             Some("lesson-compaction-apply-report") => lesson_compaction_preview::LessonCompactionPreview::apply_report(&payload),
+            Some(
+                operation @ ("lesson-compaction-validate-report"
+                | "lesson-compaction-validate-resume"
+                | "lesson-compaction-format-report"
+                | "lesson-compaction-write-receipt"),
+            ) => lesson_compaction_policy::LessonCompactionPolicy::probe(operation, &payload),
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),

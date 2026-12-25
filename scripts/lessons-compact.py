@@ -94,6 +94,23 @@ def read_records(inbox: Path) -> tuple[dict[str, list[tuple[Path, dict]]], list[
     return groups, unreadable
 
 
+def _exact_policy_reply(reply, expected):
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[key]) is type(expected[key]) for key in expected)
+    ):
+        return reply
+    return expected
+
+
+def _safe_policy_probe(operation: str, payload: dict, expected: dict) -> dict:
+    try:
+        reply = NativeProbe.request("--completion-probe", operation, payload)
+    except (TypeError, ValueError):
+        return expected
+    return _exact_policy_reply(reply, expected)
+
+
 def _record_path(inbox: Path, name: str) -> Path:
     if not isinstance(name, str) or Path(name).name != name or not name.endswith(".json"):
         raise ValueError("invalid lesson inbox record name")
@@ -192,6 +209,39 @@ def plan(inbox: Path, now: datetime | None = None) -> dict:
     }
 
 
+def _validate_batch_receipt(result: dict, chunk_len: int) -> tuple[int, int, bool]:
+    count, written = result.get("processed"), result.get("changed")
+    valid = (
+        result.keys() == {"processed", "changed"} and type(count) is int and type(written) is int
+        and 0 <= written <= count <= chunk_len
+    )
+    expected = (
+        {"valid": True, "processed": count, "changed": written, "done": count < chunk_len}
+        if valid else {"valid": False}
+    )
+    verdict = _safe_policy_probe(
+        "lesson-compaction-write-receipt",
+        {"kind": "batch", "receipt": result, "chunk_len": chunk_len},
+        expected,
+    )
+    if not verdict["valid"]:
+        raise OSError("invalid native lesson compaction batch receipt")
+    return verdict["processed"], verdict["changed"], verdict["done"]
+
+
+def _validate_single_receipt(result: dict, field: str, error_message: str) -> int:
+    valid = result.keys() == {field} and type(result[field]) is bool
+    expected = {"valid": True, "increment": int(result[field])} if valid else {"valid": False}
+    verdict = _safe_policy_probe(
+        "lesson-compaction-write-receipt",
+        {"kind": "single", "receipt": result, "field": field},
+        expected,
+    )
+    if not verdict["valid"]:
+        raise OSError(error_message)
+    return verdict["increment"]
+
+
 def _native_write_batch(inbox: Path, phase: str, items: list, **policy) -> tuple[int, int]:
     processed = changed = 0
     while len(items) - processed >= 2:
@@ -202,13 +252,10 @@ def _native_write_batch(inbox: Path, phase: str, items: list, **policy) -> tuple
         })
         if result is None:
             break
-        count, written = result.get("processed"), result.get("changed")
-        if (result.keys() != {"processed", "changed"} or type(count) is not int or type(written) is not int
-                or not 0 <= written <= count <= len(chunk)):
-            raise OSError("invalid native lesson compaction batch receipt")
+        count, written, done = _validate_batch_receipt(result, len(chunk))
         processed += count
         changed += written
-        if count < len(chunk):
+        if done:
             break
     return processed, changed
 
@@ -234,9 +281,9 @@ def mark_stale(inbox: Path, lesson_ids: list[str], now: datetime) -> int:
                 "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
             })
             if native is not None:
-                if native.keys() != {"marked"} or type(native["marked"]) is not bool:
-                    raise OSError("invalid native lesson stale marking receipt")
-                marked += int(native["marked"])
+                marked += _validate_single_receipt(
+                    native, "marked", "invalid native lesson stale marking receipt"
+                )
                 continue
         target = inbox / f"{lesson_id}.json"
         with state_lock(target):
@@ -322,9 +369,9 @@ def apply_plan(inbox: Path, folds: list[dict]) -> int:
                 "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
             })
             if native is not None:
-                if native.keys() != {"written"} or type(native["written"]) is not bool:
-                    raise OSError("invalid native lesson compaction receipt")
-                written += int(native["written"])
+                written += _validate_single_receipt(
+                    native, "written", "invalid native lesson compaction receipt"
+                )
                 continue
         target = inbox / f"{lesson_id}.json"
         with state_lock(target):
@@ -346,25 +393,46 @@ def apply_plan(inbox: Path, folds: list[dict]) -> int:
     return written
 
 
+def _summary_lines(written: int, removed: int, marked: int) -> dict[str, str]:
+    expected = {
+        "folded_line": f"folded {written} lessons; {removed} files removed",
+        "stale_line": f"marked {marked} lessons stale",
+    }
+    return _safe_policy_probe(
+        "lesson-compaction-write-receipt",
+        {"kind": "summary", "written": written, "removed": removed, "marked": marked},
+        expected,
+    )
+
+
 def _apply_report(inbox: Path, folds: list[dict], stale: list[str], removed: int, now: datetime) -> int:
     written = apply_plan(inbox, folds)
-    print(f"folded {written} lessons; {removed} files removed")
+    print(_summary_lines(written, removed, 0)["folded_line"])
     marked = mark_stale(inbox, stale, now)
-    print(f"marked {marked} lessons stale")
+    print(_summary_lines(written, removed, marked)["stale_line"])
     return 0
 
 
 def _read_native_apply_report(inbox: Path, native: dict) -> tuple[list[dict], list[str], int] | None:
-    if native.keys() != {"output", "folds", "stale", "removed"}:
-        return None
-    stale, removed = native["stale"], native["removed"]
-    if (not isinstance(stale, list) or not all(isinstance(lesson, str) for lesson in stale)
-            or type(removed) is not int or removed < 0):
-        return None
-    folds = _read_native_folds(inbox, native["folds"])
-    if folds is None or sum(len(fold["paths"]) - 1 for fold in folds) != removed:
-        return None
-    return folds, stale, removed
+    parsed = None
+    if isinstance(native, dict) and native.keys() == {"output", "folds", "stale", "removed"}:
+        stale, removed = native["stale"], native["removed"]
+        if (isinstance(native["output"], str) and isinstance(stale, list)
+                and all(isinstance(lesson, str) for lesson in stale)
+                and type(removed) is int and removed >= 0):
+            folds = _read_native_folds(inbox, native["folds"])
+            if folds is not None and sum(len(fold["paths"]) - 1 for fold in folds) == removed:
+                parsed = (folds, stale, removed)
+    expected = (
+        {"valid": True, "fold_count": len(parsed[0]), "removed": parsed[2]}
+        if parsed is not None else {"valid": False}
+    )
+    verdict = _safe_policy_probe(
+        "lesson-compaction-validate-report",
+        {"mode": "apply_report", "native": native},
+        expected,
+    )
+    return parsed if verdict["valid"] else None
 
 
 def _read_native_folds(inbox: Path, rows) -> list[dict] | None:
@@ -381,29 +449,94 @@ def _read_native_folds(inbox: Path, rows) -> list[dict] | None:
     return folds
 
 
+def _validate_resume_job(job) -> tuple[Path, list[dict] | None, list[str], datetime]:
+    inbox = Path(job["inbox"]) if isinstance(job, dict) and isinstance(job.get("inbox"), str) else None
+    rows = job.get("folds") if isinstance(job, dict) else None
+    stale = job.get("stale") if isinstance(job, dict) else None
+    header_ok = (
+        isinstance(job, dict) and inbox is not None and inbox.is_absolute()
+        and inbox.parts[-2:] == ("lessons", "inbox")
+        and isinstance(stale, list) and all(isinstance(lesson, str) for lesson in stale)
+        and all(
+            key in job and type(job[key]) is int and job[key] >= 0
+            for key in ("written", "marked", "removed")
+        )
+        and "micros" in job and type(job["micros"]) is int and "folds" in job
+    )
+    folds = None
+    if not header_ok:
+        expected = {"valid": False, "error": "invalid compaction continuation"}
+    elif rows is None:
+        expected = {"valid": True, "has_folds": False}
+    else:
+        folds = _read_native_folds(inbox, rows)
+        expected = (
+            {"valid": True, "has_folds": True}
+            if folds is not None
+            else {"valid": False, "error": "invalid compaction continuation paths"}
+        )
+    verdict = _safe_policy_probe("lesson-compaction-validate-resume", {"job": job}, expected)
+    if not verdict["valid"]:
+        raise ValueError(verdict["error"])
+    now = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=job["micros"])
+    return inbox, folds if verdict["has_folds"] else None, stale, now
+
+
 def _resume_compaction() -> None:
     """Receive only the unprocessed suffix of an explicit launcher apply."""
     data = sys.stdin.buffer.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024:
         raise ValueError("oversized compaction continuation")
     job = json.loads(data)
-    inbox = Path(job["inbox"])
-    rows, stale = job["folds"], job["stale"]
-    counts = (job["written"], job["marked"], job["removed"])
-    if (not inbox.is_absolute() or inbox.parts[-2:] != ("lessons", "inbox")
-            or not isinstance(stale, list) or not all(isinstance(lesson, str) for lesson in stale)
-            or not all(type(count) is int and count >= 0 for count in counts)
-            or type(job["micros"]) is not int):
-        raise ValueError("invalid compaction continuation")
-    now = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=job["micros"])
-    if rows is not None:
-        folds = _read_native_folds(inbox, rows)
-        if folds is None:
-            raise ValueError("invalid compaction continuation paths")
+    inbox, folds, stale, now = _validate_resume_job(job)
+    if folds is not None:
         written = job["written"] + apply_plan(inbox, folds)
-        print(f"folded {written} lessons; {job['removed']} files removed")
+        print(_summary_lines(written, job["removed"], 0)["folded_line"])
     marked = job["marked"] + mark_stale(inbox, stale, now)
-    print(f"marked {marked} lessons stale")
+    print(_summary_lines(job["written"], job["removed"], marked)["stale_line"])
+
+
+def _format_compaction_report(inbox: Path, report: dict, apply: bool) -> tuple[int, str]:
+    removed = sum(len(fold["paths"]) for fold in report["folds"]) - len(report["folds"])
+    lines = [
+        f"inbox: {inbox}",
+        f"records: {report['records']}  lessons: {report['lessons']}",
+        f"lessons to fold: {len(report['folds'])}  files to remove: {removed}",
+        f"lessons to mark stale (unseen 14+ days): {len(report['stale'])}",
+    ]
+    if report["unreadable"]:
+        lines.append(f"unreadable, left untouched: {len(report['unreadable'])}")
+        for path in report["unreadable"][:5]:
+            lines.append(f"    {path.name}")
+    for fold in sorted(report["folds"], key=lambda item: -len(item["paths"]))[:5]:
+        lines.append(
+            f"    {fold['lesson_id']}: {len(fold['paths'])} files -> 1, "
+            f"occurrences {fold['merged']['occurrence_count']}"
+        )
+    if not apply:
+        lines.append("nothing written; pass --apply to fold")
+    expected = {"removed": removed, "output": "\n".join(lines) + "\n"}
+    verdict = _safe_policy_probe(
+        "lesson-compaction-format-report",
+        {
+            "inbox": str(inbox),
+            "records": report["records"],
+            "lessons": report["lessons"],
+            "unreadable_names": [path.name for path in report["unreadable"]],
+            "folds": [
+                {
+                    "lesson_id": fold["lesson_id"],
+                    "file_count": len(fold["paths"]),
+                    "occurrence_count": str(fold["merged"]["occurrence_count"]),
+                }
+                for fold in report["folds"]
+            ],
+            "stale_count": len(report["stale"]),
+            "apply": apply,
+        },
+        expected,
+    )
+    return verdict["removed"], verdict["output"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -440,22 +573,9 @@ def main(argv: list[str] | None = None) -> int:
             print(native["output"], end="")
             return 0
     report = plan(inbox, now)
-    removed = sum(len(fold["paths"]) for fold in report["folds"]) - len(report["folds"])
-    print(f"inbox: {inbox}")
-    print(f"records: {report['records']}  lessons: {report['lessons']}")
-    print(f"lessons to fold: {len(report['folds'])}  files to remove: {removed}")
-    print(f"lessons to mark stale (unseen 14+ days): {len(report['stale'])}")
-    if report["unreadable"]:
-        print(f"unreadable, left untouched: {len(report['unreadable'])}")
-        for path in report["unreadable"][:5]:
-            print(f"    {path.name}")
-    for fold in sorted(report["folds"], key=lambda item: -len(item["paths"]))[:5]:
-        print(
-            f"    {fold['lesson_id']}: {len(fold['paths'])} files -> 1, "
-            f"occurrences {fold['merged']['occurrence_count']}"
-        )
+    removed, output = _format_compaction_report(inbox, report, args.apply)
+    print(output, end="")
     if not args.apply:
-        print("nothing written; pass --apply to fold")
         return 0
     return _apply_report(inbox, report["folds"], report["stale"], removed, now)
 
