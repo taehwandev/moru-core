@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_execution_capsule_state import atomic_write_json
+from support.native_probe_transport import NativeProbe
 
 _MAX_RECORDS = 64
 _DEDUPE_KEY = re.compile(r"^[A-Za-z0-9:._-]{1,160}$")
@@ -126,10 +127,10 @@ def write_dedupe_record(
 
 
 def dedupe_packets(packets: list[dict]) -> list[dict]:
-    unique: list[dict] = []
+    expected_indices: list[int] = []
     seen_ids: set[str] = set()
     seen_keys: set[tuple[str, str, str]] = set()
-    for packet in packets:
+    for index, packet in enumerate(packets):
         mid = str(packet.get("message_id") or "")
         if mid and mid in seen_ids:
             continue
@@ -140,5 +141,22 @@ def dedupe_packets(packets: list[dict]) -> list[dict]:
             seen_ids.add(mid)
         if scope is not None:
             seen_keys.add(scope)
-        unique.append(packet)
-    return unique
+        expected_indices.append(index)
+    if packets and len(packets) <= 256:
+        meta = [
+            {
+                "message_id": p["message_id"] if isinstance(p.get("message_id"), str) else None,
+                "sender": p["sender"] if isinstance(p.get("sender"), str) else None,
+                "moru_session_id": p["moru_session_id"] if isinstance(p.get("moru_session_id"), str) else None,
+                "dedupe_key": p["dedupe_key"] if isinstance(p.get("dedupe_key"), str) else None,
+            }
+            for p in packets
+        ]
+        reply = NativeProbe.request("--completion-probe", "mailbox-dedupe-packets", {"packets": meta})
+        if (
+            isinstance(reply, dict) and set(reply) == {"keep_indices"}
+            and reply["keep_indices"] == expected_indices
+            and all(type(i) is int for i in reply["keep_indices"])
+        ):
+            return [packets[i] for i in reply["keep_indices"]]
+    return [packets[i] for i in expected_indices]

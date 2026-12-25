@@ -185,8 +185,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-mailbox",
-      "remaining": "Rust counts supported inbox packets for status. Targeted result queries can prove every inbox empty under locks even when unrelated leases remain. Python handles uncertain packets, nonempty targeted queries, sending, receiving, claims, acknowledgements and recovery. Verify native and installed status.",
-      "verification": {}
+      "remaining": "Rust counts supported inbox packets for status, proves empty targeted result queries under locks, and now also owns mailbox packet validation/assembly (mailbox-packet-build), lease/session/ack/HQ-filter delivery policy (mailbox-delivery-policy), metadata-only packet deduplication (mailbox-dedupe-packets), and CLI text formatting (mailbox-cli-format) in mailbox_policy_probe.rs and mailbox_packet_build.rs with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, and porting uncertain-packet handling, nonempty targeted queries, locked send/receive/claim/ack persistence, and recovery.",
+      "verification": {
+        "policy_probe": "Source-level Rust mailbox_policy_probe.rs and mailbox_packet_build.rs wired into agent-mailbox.py, agent_mailbox_store.py, agent_mailbox_reference.py, agent_mailbox_delivery.py, and agent_mailbox_dedupe.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/agent-os-maintenance.py",

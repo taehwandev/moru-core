@@ -32,6 +32,7 @@ from agent_mailbox_dedupe import (
 from agent_mailbox_reference import ReferenceMailboxStore
 from agent_mailbox_store import MailboxStore, _aware, _runtime
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 
 LEASE_SECONDS = 30 * 60
@@ -72,11 +73,74 @@ def matches_moru_session(packet: dict, current_moru_session_id: str | None) -> b
     return bool(current) and target.lower() == current.lower()
 
 
+def _lease_match_policy(
+    packet: dict, current_moru_session: str | None, lease: dict, current_session_id: str, lease_live: bool,
+) -> dict[str, bool]:
+    pkt_sess = packet_moru_session_id(packet)
+    cur_moru = (current_moru_session or "").strip()
+    matches_moru = (not pkt_sess) or (bool(cur_moru) and pkt_sess.lower() == cur_moru.lower())
+    lease_sid = lease.get("session_id") if isinstance(lease.get("session_id"), str) else None
+    leased_other = bool(lease) and lease.get("session_id") != current_session_id and lease_live
+    held = leased_other or not matches_moru
+    reply = NativeProbe.request("--completion-probe", "mailbox-delivery-policy", {
+        "kind": "lease_match", "packet_moru_session": pkt_sess or None,
+        "current_moru_session": cur_moru, "lease_session_id": lease_sid,
+        "current_session_id": current_session_id, "lease_live": bool(lease_live),
+    })
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"matches_moru_session", "leased_elsewhere", "held_elsewhere"}
+        and reply["matches_moru_session"] is matches_moru
+        and reply["leased_elsewhere"] is leased_other
+        and reply["held_elsewhere"] is held
+    ):
+        return reply
+    return {"matches_moru_session": matches_moru, "leased_elsewhere": leased_other, "held_elsewhere": held}
+
+
+def _ack_decision(in_pending: bool, lease: dict, current_session_id: str) -> str:
+    lease_sid = lease.get("session_id") if isinstance(lease.get("session_id"), str) else None
+    lease_state = lease.get("state") if isinstance(lease.get("state"), str) else None
+    expected = (
+        "prune_stale_lease" if not in_pending
+        else "acknowledge" if (lease.get("session_id") == current_session_id and lease.get("state") == DELIVERED)
+        else "skip"
+    )
+    reply = NativeProbe.request("--completion-probe", "mailbox-delivery-policy", {
+        "kind": "ack_decision", "in_pending": in_pending,
+        "lease_session_id": lease_sid, "current_session_id": current_session_id,
+        "lease_state": lease_state,
+    })
+    if isinstance(reply, dict) and set(reply) == {"action"} and reply["action"] == expected:
+        return reply["action"]
+    return expected
+
+
+def _hq_result_include(
+    packet: dict, key: str, moru_session_id: str, lease_live_delivered: bool, dedupe_acked: bool,
+) -> bool:
+    pkt_sess = packet_moru_session_id(packet)
+    expected = (
+        packet.get("sender") == "hq" and key.startswith("hq:run:")
+        and bool(pkt_sess) and matches_moru_session(packet, moru_session_id)
+        and not lease_live_delivered and not dedupe_acked
+    )
+    reply = NativeProbe.request("--completion-probe", "mailbox-delivery-policy", {
+        "kind": "hq_result_filter", "sender": str(packet.get("sender") or ""),
+        "dedupe_key": key, "packet_moru_session": pkt_sess,
+        "target_moru_session": moru_session_id,
+        "lease_live_delivered": lease_live_delivered, "dedupe_acked": dedupe_acked,
+    })
+    if isinstance(reply, dict) and set(reply) == {"include"} and reply["include"] is expected:
+        return reply["include"]
+    return expected
+
+
 def leased_elsewhere(lease_dir: Path, packet: dict, session_id: str, now: datetime) -> bool:
     """Whether another session holds a live lease on this packet."""
 
     lease = _read_lease(lease_dir / f"{packet['message_id']}.json")
-    return bool(lease) and lease.get("session_id") != session_id and _live(lease, now)
+    return _lease_match_policy(packet, None, lease, session_id, _live(lease, now))["leased_elsewhere"]
 
 
 def _active_delivered_keys(
@@ -169,16 +233,21 @@ def pending_hq_results(project: Path, runtime: str, moru_session_id: str) -> lis
         with state_lock(store.lock_path):
             for _, _, packet in store.pending(runtime):
                 key = packet_dedupe_key(packet)
-                if (packet.get("sender") != "hq" or not key.startswith("hq:run:")
-                        or not packet_moru_session_id(packet)
-                        or not matches_moru_session(packet, moru_session_id)):
-                    continue
-                lease = _read_lease(store.lease_dir(runtime) / f"{packet['message_id']}.json")
-                if _live(lease, now) and lease.get("state") == DELIVERED:
-                    continue
-                record = check_dedupe_record(store.dedupe_dir(runtime), "hq", runtime,
-                                             moru_session_id, key, now)
-                if not record or record.get("state") != "acked":
+                candidate = (
+                    packet.get("sender") == "hq"
+                    and key.startswith("hq:run:")
+                    and bool(packet_moru_session_id(packet))
+                    and matches_moru_session(packet, moru_session_id)
+                )
+                lease = _read_lease(store.lease_dir(runtime) / f"{packet['message_id']}.json") if candidate else {}
+                live_delivered = bool(candidate and _live(lease, now) and lease.get("state") == DELIVERED)
+                record = (
+                    check_dedupe_record(store.dedupe_dir(runtime), "hq", runtime, moru_session_id, key, now)
+                    if candidate and not live_delivered
+                    else None
+                )
+                dedupe_acked = bool(record and record.get("state") == "acked")
+                if _hq_result_include(packet, key, moru_session_id, live_delivered, dedupe_acked):
                     keys.add(key)
     return sorted(keys)
 
@@ -271,11 +340,12 @@ class SessionDelivery:
                 for lease_path in ordered_paths(lease_dir, "*.json"):
                     lease = _read_lease(lease_path)
                     message_id = lease_path.stem
-                    if message_id not in pending:
+                    action = _ack_decision(message_id in pending, lease, self.session_id)
+                    if action == "prune_stale_lease":
                         # Committed or expired already: the lease is all that is left.
                         lease_path.unlink(missing_ok=True)
                         continue
-                    if lease.get("session_id") != self.session_id or lease.get("state") != DELIVERED:
+                    if action != "acknowledge":
                         continue
                     path, receipt, packet = pending[message_id]
                     store.commit(path, receipt, packet)

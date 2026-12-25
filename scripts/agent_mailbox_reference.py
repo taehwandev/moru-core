@@ -15,9 +15,9 @@ from agent_mailbox_dedupe import (
 )
 from agent_mailbox_store import (
     _MAX_ACKS, _MAX_BODY_BYTES, _MAX_PENDING, _MAX_TTL_SECONDS, _MESSAGE_ID,
-    _OPTIONAL_PACKET_FIELDS, _aware, _expired, _json_files, _moru_session_id,
-    _parse_time, _require_local_path, _runtime, _sender, _validate_content,
-    quarantine_packet, _preserve_delivery,
+    _OPTIONAL_PACKET_FIELDS, _aware, _build_packet_with_native, _expired, _json_files,
+    _moru_session_id, _parse_time, _require_local_path, _runtime, _sender,
+    _validate_content, quarantine_packet, _preserve_delivery,
 )
 from agent_project_memory import repository_key
 from agent_state_lock import state_lock
@@ -167,18 +167,26 @@ def _reference_packet(
     repository_id: str, sender: str, recipient: str, kind: str, body: str,
     now: datetime, ttl_seconds: int, target_session: str, dedupe_key: str = "",
 ) -> dict[str, object]:
-    packet: dict[str, object] = {
-        "schema_version": 2, "message_id": uuid.uuid4().hex,
+    message_id = uuid.uuid4().hex
+    created_at, expires_at = now.isoformat(), (now + timedelta(seconds=ttl_seconds)).isoformat()
+    expected: dict[str, object] = {
+        "schema_version": 2, "message_id": message_id,
         "repository_id": repository_id,
         "sender": sender, "recipient": recipient, "kind": kind,
-        "body": body.strip(), "created_at": now.isoformat(),
-        "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
+        "body": body.strip(), "created_at": created_at,
+        "expires_at": expires_at,
     }
     if target_session:
-        packet["moru_session_id"] = target_session
+        expected["moru_session_id"] = target_session
     if dedupe_key:
-        packet["dedupe_key"] = dedupe_key
-    return packet
+        expected["dedupe_key"] = dedupe_key
+    return _build_packet_with_native(
+        schema_version=2, sender=sender, recipient=recipient, kind=kind, body=body,
+        ttl_seconds=ttl_seconds, moru_session_id=target_session or None,
+        dedupe_key=dedupe_key or None, message_id=message_id,
+        created_at=created_at, expires_at=expires_at,
+        binding={"repository_id": repository_id}, expected=expected,
+    )
 
 
 def _deliverable(store: ReferenceMailboxStore, recipient: str) -> list[tuple[Path, Path, dict[str, object]]]:

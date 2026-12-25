@@ -393,6 +393,8 @@ mod maintenance_owner;
 mod maintenance_retention;
 #[path = "scheduler_recovery.rs"]
 mod scheduler_recovery;
+#[path = "mailbox_policy_probe.rs"]
+mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
 mod setup_hooks_policy;
 #[path = "status_trends.rs"]
@@ -783,6 +785,12 @@ impl CompletionProcess {
             Some("claude-prompt-idle") => {
                 crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
             }
+            Some(
+                operation @ ("mailbox-packet-build"
+                | "mailbox-delivery-policy"
+                | "mailbox-dedupe-packets"
+                | "mailbox-cli-format"),
+            ) => mailbox_policy_probe::MailboxPolicyProbe::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),

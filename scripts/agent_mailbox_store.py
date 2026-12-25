@@ -21,6 +21,7 @@ from agent_mailbox_dedupe import (
 )
 from agent_state_lock import state_lock
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 
 
@@ -138,27 +139,59 @@ class MailboxStore:
         }
 
 
+def _build_packet_with_native(
+    *, schema_version: int, sender: str, recipient: str, kind: str, body: str, ttl_seconds: int,
+    moru_session_id: str | None, dedupe_key: str | None, message_id: str,
+    created_at: str, expires_at: str, binding: dict[str, str], expected: dict[str, object],
+) -> dict[str, object]:
+    if type(ttl_seconds) is int and len(body.encode("utf-8")) <= _MAX_BODY_BYTES:
+        reply = NativeProbe.request("--completion-probe", "mailbox-packet-build", {
+            "schema_version": schema_version, "sender": sender, "recipient": recipient,
+            "kind": kind, "body": body, "ttl_seconds": ttl_seconds,
+            "moru_session_id": moru_session_id, "dedupe_key": dedupe_key,
+            "message_id": message_id, "created_at": created_at, "expires_at": expires_at,
+            "binding": binding,
+        })
+        if (
+            isinstance(reply, dict) and set(reply) == {"ok", "error", "packet"}
+            and reply["ok"] is True and reply["error"] == "" and reply["packet"] == expected
+        ):
+            return reply["packet"]
+    return expected
+
+
 def _enqueue_run_packet(
     store: MailboxStore, *, sender: str, recipient: str, kind: str, body: str,
     ttl_seconds: int, moru_session_id: str | None, dedupe_key: str | None,
 ) -> dict[str, object]:
+    raw_sender, raw_recipient = sender, recipient
     sender, recipient = _sender(sender), _runtime(recipient)
     target_session = _moru_session_id(moru_session_id)
     key = validate_dedupe_key(dedupe_key)
     _validate_content(kind, body, ttl_seconds)
     run_id, evidence_fingerprint = _source_binding(store.project, store.evidence_path)
     now = _aware(store._clock())
-    packet: dict[str, object] = {
-        "schema_version": 1, "message_id": uuid.uuid4().hex,
-        "project_fingerprint": _project_fingerprint(store.project),
+    message_id = uuid.uuid4().hex
+    created_at, expires_at = now.isoformat(), (now + timedelta(seconds=ttl_seconds)).isoformat()
+    proj_fp = _project_fingerprint(store.project)
+    expected: dict[str, object] = {
+        "schema_version": 1, "message_id": message_id,
+        "project_fingerprint": proj_fp,
         "source_run_id": run_id, "evidence_fingerprint": evidence_fingerprint,
         "sender": sender, "recipient": recipient, "kind": kind, "body": body.strip(),
-        "created_at": now.isoformat(), "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
+        "created_at": created_at, "expires_at": expires_at,
     }
     if target_session:
-        packet["moru_session_id"] = target_session
+        expected["moru_session_id"] = target_session
     if key:
-        packet["dedupe_key"] = key
+        expected["dedupe_key"] = key
+    packet = _build_packet_with_native(
+        schema_version=1, sender=raw_sender, recipient=raw_recipient, kind=kind, body=body,
+        ttl_seconds=ttl_seconds, moru_session_id=moru_session_id, dedupe_key=dedupe_key,
+        message_id=message_id, created_at=created_at, expires_at=expires_at,
+        binding={"project_fingerprint": proj_fp, "source_run_id": run_id, "evidence_fingerprint": evidence_fingerprint},
+        expected=expected,
+    )
     _require_local_path(store.project, store.root)
     inbox = store.root / "runs" / run_id / "inbox" / recipient
     inbox.mkdir(parents=True, exist_ok=True)
