@@ -377,6 +377,8 @@ mod device_mcp_registration;
 mod device_mcp_policy;
 #[path = "live_device_report.rs"]
 mod live_device_report;
+#[path = "live_device_policy.rs"]
+mod live_device_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1208,6 +1210,12 @@ impl CompletionProcess {
             Some("live-device-check-selection") => {
                 live_device_report::LiveDeviceReport::check(&payload)
             }
+            Some(
+                operation @ ("live-device-cli-parse"
+                | "live-device-outcome-policy"
+                | "live-device-describe-policy"
+                | "live-device-arm-policy"),
+            ) => live_device_policy::LiveDevicePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
