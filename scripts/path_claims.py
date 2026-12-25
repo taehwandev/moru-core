@@ -24,12 +24,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 import live_web_checks
 from support.native_probe_transport import NativeProbe
@@ -39,6 +41,236 @@ DEFAULT_TTL_SECONDS = 1800
 WAIT_INTERVAL_SECONDS = 1.0
 MODERN_ISO_EXPIRY = sys.version_info >= (3, 11)
 HOOK_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+_NEGATIVE_NUM_RE = re.compile(r"^-(?:\d+(?:\.\d+)?|\.\d+)\n?\Z")
+_CLI_FLAGS = {
+    "claim": ("--help", "--project", "--holder", "--path", "--ttl", "--wait"),
+    "release": ("--help", "--project", "--holder", "--path", "--all"),
+    "status": ("--help", "--project", "--holder", "--json"),
+    "record": ("--help", "--project", "--holder", "--files", "--from-hook"),
+    "check": ("--help", "--project", "--holder", "--files", "--json", "--since"),
+}
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_path_claim_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _cli_result(status: str, **overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "status": status, "command": None, "project": None, "holder": None, "paths": [],
+        "all": False, "ttl": DEFAULT_TTL_SECONDS, "wait": 0.0, "json": False, "files": [],
+        "from_hook": False, "since": None, "record_missing_target": False,
+        "exit_code": 0, "error_kind": None, "error_detail": None,
+    }
+    base.update(overrides)
+    return base
+
+
+def _cli_err(kind: str, detail: str) -> dict[str, Any]:
+    return _cli_result("error", exit_code=2, error_kind=kind, error_detail=detail)
+
+
+def _match_cli_flag(name: str, flags: tuple[str, ...]) -> tuple[str, str | None]:
+    if len(name) < 3 or not name.startswith("--"):
+        return "none", None
+    if name in flags:
+        return "unique", name
+    matches = [flag for flag in flags if flag.startswith(name)]
+    return ("unique", matches[0]) if len(matches) == 1 else (("ambiguous", None) if matches else ("none", None))
+
+
+def _ordinary_val(value: str) -> bool:
+    return not value.startswith("-") or value == "-" or bool(_NEGATIVE_NUM_RE.match(value))
+
+
+def _parse_cli_args_python(argv: list[str]) -> dict[str, Any]:
+    if not argv:
+        return _cli_err("missing_command", "command")
+    first = argv[0]
+    if first == "-h" or (len(first) >= 3 and "--help".startswith(first)):
+        return _cli_result("help")
+    if first.startswith("-h") or first.startswith("--help="):
+        return _cli_err("ignored_argument", "-h/--help")
+    flags = _CLI_FLAGS.get(first)
+    if flags is None:
+        return _cli_err("invalid_command", first)
+    st: dict[str, Any] = {"project": None, "holder": None, "since": None, "paths": [], "files": [],
+                          "all": False, "json": False, "from_hook": False, "ttl": DEFAULT_TTL_SECONDS, "wait": 0.0}
+    extras: list[str] = []
+    after_dd, idx = False, 1
+    while idx < len(argv):
+        tok = argv[idx]
+        idx += 1
+        if after_dd:
+            extras.append(tok)
+            continue
+        if tok == "--":
+            after_dd = True
+            continue
+        if tok == "-h":
+            return _cli_result("help")
+        if tok.startswith("-h"):
+            return _cli_err("ignored_argument", "-h/--help")
+        name, sep, inline = tok.partition("=")
+        kind, matched = _match_cli_flag(name, flags)
+        if kind == "ambiguous":
+            return _cli_err("ambiguous_option", name)
+        if kind == "none":
+            extras.append(tok)
+            continue
+        if matched == "--help":
+            return _cli_err("ignored_argument", "-h/--help") if sep else _cli_result("help")
+        if matched in ("--all", "--json", "--from-hook"):
+            if sep:
+                return _cli_err("ignored_argument", matched)
+            st[{"--all": "all", "--json": "json", "--from-hook": "from_hook"}[matched]] = True
+            continue
+        if matched == "--files":
+            got = [inline] if sep else []
+            while not sep and idx < len(argv) and _ordinary_val(argv[idx]):
+                got.append(argv[idx])
+                idx += 1
+            if not got:
+                return _cli_err("expected_argument", "--files")
+            st["files"] = got
+            continue
+        if sep:
+            val = inline
+        elif idx < len(argv) and _ordinary_val(argv[idx]):
+            val, idx = argv[idx], idx + 1
+        else:
+            return _cli_err("expected_argument", matched)
+        if matched == "--path":
+            st["paths"].append(val)
+        elif matched in ("--ttl", "--wait"):
+            try:
+                st[matched[2:]] = int(val) if matched == "--ttl" else float(val)
+            except ValueError:
+                return _cli_err("invalid_int" if matched == "--ttl" else "invalid_float", matched)
+        else:
+            st[matched[2:]] = val
+    if first == "release" and st["all"] and st["paths"]:
+        return _cli_err("mutually_exclusive", "--all/--path")
+    missing = [f for f, bad in (("--project", first != "record" and st["project"] is None),
+                                ("--path", first == "claim" and not st["paths"])) if bad]
+    if missing:
+        return _cli_err("missing_required", ", ".join(missing))
+    if first == "release" and not st["all"] and not st["paths"]:
+        return _cli_err("missing_required_group", "--path/--all")
+    if extras:
+        return _cli_err("unrecognized_arguments", " ".join(extras))
+    return _cli_result("ok", command=first, **st,
+                       record_missing_target=first == "record" and not st["from_hook"] and (st["project"] is None or not st["files"]))
+
+
+def _parse_cli_args(argv: list[str]) -> dict[str, Any]:
+    fallback = _parse_cli_args_python(argv)
+    return _exact_path_claim_policy("path-claim-cli-parse", {"argv": list(argv)}, fallback) if all(type(x) is str for x in argv) else fallback
+
+
+def _classify_claim_overlap_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "pair":
+        fallback: dict[str, Any] = {"overlaps": overlaps(payload["first"], payload["second"])}
+    elif mode == "conflicts":
+        now, active, expired, blocking = payload.get("now"), [], [], []
+        for idx, claim in enumerate(payload["claims"]):
+            if now is not None and (claim.get("expires_epoch") is None or claim["expires_epoch"] <= now):
+                expired.append(idx)
+                continue
+            active.append(idx)
+            if claim.get("holder") != payload["holder"] and any(overlaps(claim["path"], w) for w in payload["wanted"]):
+                blocking.append(idx)
+        fallback = {"active_indices": active, "expired_indices": expired, "blocking_indices": blocking}
+    elif mode == "arbitrate":
+        blocking, lost, started, holder = [], [], payload["started"], payload["holder"]
+        for idx, claim in enumerate(payload["claims"]):
+            if claim.get("holder") != holder and any(overlaps(claim["path"], w) for w in payload["wanted"]):
+                blocking.append(idx)
+                if (claim.get("since") or "", claim.get("holder") or "") < (started, holder):
+                    lost.append(idx)
+        fallback = {"blocking_indices": blocking, "lost_indices": lost}
+    else:
+        owned, refused, target_paths, holder = [], [], payload["paths"], payload["holder"]
+        for idx, claim in enumerate(payload["claims"]):
+            if target_paths is None or claim["path"] in target_paths:
+                (owned if claim.get("holder") == holder else refused if target_paths is not None else []).append(idx)
+        fallback = {"owned_indices": owned, "refused_indices": refused}
+    return _exact_path_claim_policy("path-claim-overlap-classify", {"mode": mode, **payload}, fallback)
+
+
+def _validate_scan_row_policy(row: Any) -> bool:
+    return _exact_path_claim_policy("path-claim-lease-policy", {"mode": "scan_row_valid", "row": row}, {"valid": _valid_scan_row(row)})["valid"]
+
+
+def _lease_renewal_policy(
+    existing_holder: Optional[str], existing_since: Optional[str], holder: str, now_iso: str, expires_iso: str,
+) -> dict[str, Any]:
+    if existing_holder is None:
+        fallback: dict[str, Any] = {"allowed": True, "action": "create", "since": now_iso, "expires": expires_iso}
+    elif existing_holder == holder:
+        fallback = {"allowed": True, "action": "renew", "since": existing_since or now_iso, "expires": expires_iso}
+    else:
+        fallback = {"allowed": False, "action": "conflict", "since": None, "expires": None}
+    return _exact_path_claim_policy("path-claim-lease-policy", {
+        "mode": "renewal", "existing_holder": existing_holder, "existing_since": existing_since,
+        "holder": holder, "now_iso": now_iso, "expires_iso": expires_iso,
+    }, fallback)
+
+
+def _wait_step_policy(now: float, deadline: float) -> dict[str, Any]:
+    infinite = math.isinf(deadline) and deadline > 0
+    if infinite:
+        fallback = {"timed_out": False, "use_native_wait": False, "sleep_seconds": WAIT_INTERVAL_SECONDS}
+    elif now >= deadline:
+        fallback = {"timed_out": True, "use_native_wait": False, "sleep_seconds": 0.0}
+    else:
+        rem = deadline - now
+        fallback = {"timed_out": False, "use_native_wait": rem > 0, "sleep_seconds": min(WAIT_INTERVAL_SECONDS, max(rem, 0.05))}
+    return _exact_path_claim_policy("path-claim-lease-policy", {
+        "mode": "wait_step", "now": now, "deadline": None if infinite else deadline,
+        "infinite_deadline": infinite, "interval_seconds": WAIT_INTERVAL_SECONDS, "min_sleep_seconds": 0.05,
+    }, fallback)
+
+
+def _describe_claim_policy(claim: dict) -> str:
+    return _exact_path_claim_policy("path-claim-report-format", {"mode": "describe", "claim": claim}, {"line": _describe(claim)})["line"]
+
+
+def _format_claim_report(holder: str, paths: list[str], blocking: list[dict]) -> dict[str, Any]:
+    fallback = ({"exit_code": 0, "lines": [f"claimed by {holder}: {p}" for p in paths], "stderr": None}
+                if not blocking else {"exit_code": CONFLICT_EXIT, "lines": [_describe(c) for c in blocking], "stderr": None})
+    return _exact_path_claim_policy("path-claim-report-format", {"mode": "claim", "holder": holder, "paths": paths, "blocking": blocking}, fallback)
+
+
+def _format_release_report(paths_empty: bool, refused: list[dict]) -> dict[str, Any]:
+    fallback = ({"exit_code": 2, "lines": [], "stderr": "release needs --path or --all"}
+                if paths_empty else {"exit_code": CONFLICT_EXIT if refused else 0, "lines": [_describe(c) for c in refused], "stderr": None})
+    return _exact_path_claim_policy("path-claim-report-format", {"mode": "release", "paths_empty": paths_empty, "refused": refused}, fallback)
+
+
+def _format_status_report(claims: list[dict], as_json: bool) -> dict[str, Any]:
+    indexed = sorted(enumerate(claims), key=lambda item: item[1]["path"])
+    lines = ([] if as_json else ["no active claims"] if not indexed
+             else [f"{_describe(c)} (expires {c.get('expires')})" for _, c in indexed])
+    return _exact_path_claim_policy("path-claim-report-format", {"mode": "status", "claims": claims, "as_json": as_json},
+                                    {"exit_code": 0, "sorted_indices": [i for i, _ in indexed], "lines": lines})
 
 
 class PathError(ValueError):
@@ -211,9 +443,17 @@ def _find_conflicts(
     matches = _fresh_projection(result, key, "matches")
     if isinstance(matches, list) and all(isinstance(raw, str) for raw in matches):
         return [json.loads(raw) for raw in matches]
+    active = _active_claims(directory, result)
+    if started is not None and type(holder) is str and all(
+        type(c.get("path")) is str for c in active if c.get("holder") != holder
+    ):
+        arb = _classify_claim_overlap_policy(
+            "arbitrate", {"claims": active, "wanted": wanted, "holder": holder, "started": started},
+        )
+        return [active[idx] for idx in arb["lost_indices"]]
     blocking = [
         claim
-        for claim in _active_claims(directory, result)
+        for claim in active
         if claim.get("holder") != holder and any(overlaps(claim["path"], p) for p in wanted)
     ]
     if started is None:
@@ -253,9 +493,12 @@ def _write_claim(project: Path, path: str, holder: str, ttl: int) -> bool:
             current = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        if current.get("holder") != holder:
+        decision = _lease_renewal_policy(
+            current.get("holder"), current.get("since"), holder, body["since"], body["expires"],
+        )
+        if not decision["allowed"]:
             return False
-        body["since"] = current.get("since", body["since"])
+        body["since"] = decision["since"]
         temporary = target.with_suffix(f".{os.getpid()}.tmp")
         temporary.write_text(json.dumps(body), encoding="utf-8")
         os.replace(temporary, target)
@@ -340,6 +583,17 @@ def release(project: Path, paths: Optional[list[str]], holder: str) -> list[dict
         return refused
     claims = _active_claims(directory, scan)
     if type(holder) is str and ordinary_paths and all(type(claim.get("path")) is str for claim in claims):
+        if claims and scan is None:
+            selection = _classify_claim_overlap_policy(
+                "release_select", {"claims": claims, "paths": paths, "holder": holder},
+            )
+            owned = [claims[idx]["path"] for idx in selection["owned_indices"]]
+            refused_claims = [claims[idx] for idx in selection["refused_indices"]]
+            if owned and _native_release(project, owned, holder):
+                return refused_claims
+            for path in owned:
+                _claim_file(project, path).unlink(missing_ok=True)
+            return refused_claims
         selected = [claim for claim in claims if paths is None or claim["path"] in paths]
         owned = [claim["path"] for claim in selected if claim.get("holder") == holder]
         if owned and _native_release(project, owned, holder):
@@ -430,15 +684,18 @@ def _cmd_claim(project: Path, args: argparse.Namespace) -> int:
     while True:
         blocking = try_claim(project, paths, args.holder, args.ttl)
         if not blocking:
-            for path in paths:
-                print(f"claimed by {args.holder}: {path}")
-            return 0
-        if _now() >= deadline:
-            for claim in blocking:
-                print(_describe(claim))
-            return CONFLICT_EXIT
+            report = _format_claim_report(args.holder, paths, [])
+            for line in report["lines"]:
+                print(line)
+            return report["exit_code"]
+        step = _wait_step_policy(_now(), deadline)
+        if step["timed_out"]:
+            report = _format_claim_report(args.holder, paths, blocking)
+            for line in report["lines"]:
+                print(line)
+            return report["exit_code"]
         observed_at = _now()
-        if 0 < deadline - observed_at < float("inf"):
+        if step["use_native_wait"] and 0 < deadline - observed_at < float("inf"):
             waited = NativeProbe.request("--completion-probe", "path-claim-wait", {
                 "project": str(project), "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
                 "conflict": {"paths": paths, "holder": args.holder},
@@ -446,18 +703,21 @@ def _cmd_claim(project: Path, args: argparse.Namespace) -> int:
             })
             if waited == {"waited": True}:
                 continue
-        time.sleep(min(WAIT_INTERVAL_SECONDS, max(deadline - _now(), 0.05)))
+        sleep_step = _wait_step_policy(_now(), deadline)
+        time.sleep(max(sleep_step["sleep_seconds"], 0.05))
 
 
 def _cmd_release(project: Path, args: argparse.Namespace) -> int:
     paths = None if args.all else _claim_paths(project, args.path or [])
     if paths == []:
-        print("release needs --path or --all", file=sys.stderr)
-        return 2
+        report = _format_release_report(True, [])
+        print(report["stderr"], file=sys.stderr)
+        return report["exit_code"]
     refused = release(project, paths, args.holder)
-    for claim in refused:
-        print(_describe(claim))
-    return CONFLICT_EXIT if refused else 0
+    report = _format_release_report(False, refused)
+    for line in report["lines"]:
+        print(line)
+    return report["exit_code"]
 
 
 def _claim_paths(project: Path, raw_paths: list[str]) -> list[str]:
@@ -480,14 +740,20 @@ def _cmd_status(project: Path, args: argparse.Namespace) -> int:
     if isinstance(output, str):
         print(output)
         return 0
-    claims = sorted(_active_claims(directory, result), key=lambda claim: claim["path"])
+    raw_claims = _active_claims(directory, result)
+    if raw_claims or result is None:
+        report = _format_status_report(raw_claims, args.json)
+        claims = [raw_claims[idx] for idx in report["sorted_indices"]]
+        if args.json:
+            print(json.dumps(claims, indent=2))
+        else:
+            for line in report["lines"]:
+                print(line)
+        return report["exit_code"]
     if args.json:
-        print(json.dumps(claims, indent=2))
-    elif not claims:
-        print("no active claims")
+        print("[]")
     else:
-        for claim in claims:
-            print(f"{_describe(claim)} (expires {claim.get('expires')})")
+        print("no active claims")
     return 0
 
 
@@ -525,7 +791,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv or raw_argv[0] not in ("status", "record"):
+        _parse_cli_args(raw_argv)
+    args = build_parser().parse_args(raw_argv)
     args.holder = args.holder or default_holder()
     project = args.project.expanduser().resolve() if args.project else None
     handlers = {"claim": _cmd_claim, "release": _cmd_release, "status": _cmd_status, "record": _cmd_record}

@@ -494,6 +494,8 @@ pub(crate) mod path_claim_release;
 mod path_claim_filename;
 #[path = "path_claim_write.rs"]
 mod path_claim_write;
+#[path = "path_claim_policy.rs"]
+mod path_claim_policy;
 
 #[path = "exhaustive_scope.rs"]
 mod exhaustive_scope;
@@ -1197,6 +1199,12 @@ impl CompletionProcess {
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
+            Some(
+                operation @ ("path-claim-cli-parse"
+                | "path-claim-overlap-classify"
+                | "path-claim-lease-policy"
+                | "path-claim-report-format"),
+            ) => path_claim_policy::PathClaimPolicy::probe(operation, &payload),
             Some("structure-move-matching") => structure_move_matching::StructureMoveMatching::compare(&payload),
             Some("structure-merge-baseline") => structure_merge_baseline::StructureMergeBaseline::classify(&payload),
             Some("review-merge-baseline-scan") => review_merge_baseline_scan::ReviewMergeBaselineScan::scan(&payload),
