@@ -42,6 +42,7 @@ from support.setup_config_files import (
 )
 from support.stable_launcher import ensure_stable_launcher, stable_launcher_path
 from support.bounded_git import run_git
+from support.native_probe_transport import NativeProbe
 from agent_worktree_identity import worktree_root
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -120,48 +121,117 @@ def _argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _plan_setup_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    selected_list = list(args.runtime)
+    selected = set(selected_list)
+    installed = {
+        "claude": _has_claude(),
+        "codex": _has_codex(),
+        "agy": _has_agy(),
+        "grok": _has_grok(),
+        "muse": _has_muse(),
+    }
+    bad_auto = bool(args.codex_auto_review and (args.reset_codex_permission_default or (selected and "codex" not in selected)))
+    bad_reset = bool(args.reset_codex_permission_default and (args.target or args.github_projects or selected_list not in ([], ["codex"])))
+    bad_clean = bool(args.cleanup_runtime_bridges and (args.target or args.github_projects or selected or args.check or args.profile))
+    runtimes = [
+        name for name, opt_in in (("claude", False), ("codex", False), ("agy", False), ("grok", False), ("muse", True))
+        if installed[name] and (name in selected if opt_in else (not selected or name in selected))
+    ]
+    bad_no_codex = bool(not args.reset_codex_permission_default and not args.cleanup_runtime_bridges and args.codex_auto_review and "codex" not in runtimes)
+    must_fail = bad_auto or bad_reset or bad_clean or bad_no_codex
+    exp_mode = "reset_codex_default" if args.reset_codex_permission_default else ("cleanup_runtime_bridges" if args.cleanup_runtime_bridges else "setup")
+    exp_dry = bool(args.dry_run) if exp_mode == "cleanup_runtime_bridges" else bool(args.dry_run or args.check)
+    if not any(installed.values()) and not (
+        args.codex_auto_review or args.reset_codex_permission_default or args.cleanup_runtime_bridges
+    ):
+        return {
+            "ok": True, "error": "", "mode": "setup", "dry_run": exp_dry,
+            "runtimes": [], "launcher_configured": False, "configure_scheduler": False,
+        }
+    reply = NativeProbe.request("--completion-probe", "setup-cli-plan", {
+        "kind": "validate_args",
+        "codex_auto_review": bool(args.codex_auto_review),
+        "reset_codex_permission_default": bool(args.reset_codex_permission_default),
+        "cleanup_runtime_bridges": bool(args.cleanup_runtime_bridges),
+        "has_target": bool(args.target),
+        "github_projects": bool(args.github_projects),
+        "selected_runtimes": selected_list,
+        "check": bool(args.check),
+        "has_profile": bool(args.profile),
+        "dry_run": bool(args.dry_run),
+        "installed": installed,
+    })
+    keys = {"ok", "error", "mode", "dry_run", "runtimes", "launcher_configured", "configure_scheduler"}
+    if (
+        isinstance(reply, dict) and set(reply) == keys
+        and type(reply["ok"]) is bool and type(reply["error"]) is str
+        and reply["ok"] == (reply["error"] == "")
+        and (not must_fail or not reply["ok"])
+        and (
+            not reply["ok"]
+            or (
+                reply["mode"] == exp_mode and reply["dry_run"] is exp_dry
+                and (exp_mode != "setup" or (
+                    reply["runtimes"] == runtimes
+                    and reply["launcher_configured"] is bool(runtimes)
+                    and reply["configure_scheduler"] is bool(runtimes and not selected)
+                ))
+            )
+        )
+    ):
+        if not reply["ok"]:
+            parser.error(reply["error"])
+        return reply
+    if bad_auto:
+        parser.error("--codex-auto-review requires Codex setup and cannot be combined with permission-default reset")
+    if bad_reset:
+        parser.error("--reset-codex-permission-default cannot be combined with other setup targets")
+    if bad_clean:
+        parser.error("--cleanup-runtime-bridges combines only with --dry-run")
+    if bad_no_codex:
+        parser.error("--codex-auto-review requires an installed Codex runtime")
+    return {
+        "ok": True, "error": "", "mode": exp_mode, "dry_run": exp_dry,
+        "runtimes": runtimes if exp_mode == "setup" else [],
+        "launcher_configured": bool(runtimes) if exp_mode == "setup" else False,
+        "configure_scheduler": bool(runtimes and not selected) if exp_mode == "setup" else False,
+    }
+
+
 def _main() -> None:
     parser = _argument_parser()
     args = parser.parse_args()
 
-    if args.codex_auto_review and (
-        args.reset_codex_permission_default
-        or (args.runtime and "codex" not in args.runtime)
-    ):
-        parser.error("--codex-auto-review requires Codex setup and cannot be combined with permission-default reset")
-    if args.reset_codex_permission_default:
+    plan = _plan_setup_cli(args, parser)
+    if plan["mode"] == "reset_codex_default":
         _reset_codex_default(args, parser)
         return
-    if args.cleanup_runtime_bridges:
-        if args.target or args.github_projects or args.runtime or args.check or args.profile:
-            parser.error("--cleanup-runtime-bridges combines only with --dry-run")
-        print_cleanup(cleanup_runtime_bridges(args.dry_run), args.dry_run)
+    if plan["mode"] == "cleanup_runtime_bridges":
+        print_cleanup(cleanup_runtime_bridges(plan["dry_run"]), plan["dry_run"])
         return
 
-    dry_run = args.dry_run or args.check
+    dry_run = bool(plan["dry_run"])
     selected_runtimes = set(args.runtime)
     spill_available = _has_spill_setup_helper()
     results: list[dict] = []
     from support.project_guidance import refresh_project_guidance
 
-    configure_claude_runtime = _runtime_selected("claude", selected_runtimes) and _has_claude()
-    configure_codex_runtime = _runtime_selected("codex", selected_runtimes) and _has_codex()
-    configure_agy_runtime = _runtime_selected("agy", selected_runtimes) and _has_agy()
-    configure_grok_runtime = _runtime_selected("grok", selected_runtimes) and _has_grok()
-    configure_muse_runtime = "muse" in selected_runtimes and _has_muse()
-    if args.codex_auto_review and not configure_codex_runtime:
-        parser.error("--codex-auto-review requires an installed Codex runtime")
+    active_runtimes = set(plan["runtimes"])
+    configure_claude_runtime = "claude" in active_runtimes
+    configure_codex_runtime = "codex" in active_runtimes
+    configure_agy_runtime = "agy" in active_runtimes
+    configure_grok_runtime = "grok" in active_runtimes
+    configure_muse_runtime = "muse" in active_runtimes
     if args.codex_auto_review:
         _check_codex_approval_setup(Path.home() / ".codex" / "config.toml")
     for project in args.refresh_project_guidance:
         results.append(refresh_project_guidance(project, ROOT, dry_run=dry_run))
-    launcher_configured = any(
-        (configure_claude_runtime, configure_codex_runtime, configure_agy_runtime, configure_grok_runtime, configure_muse_runtime)
-    )
+    launcher_configured = bool(plan["launcher_configured"])
     if launcher_configured:
         results += ensure_stable_launcher(ROOT, dry_run)
         results.append(moru_launcher_result())
-    if launcher_configured and not selected_runtimes:
+    if plan["configure_scheduler"]:
         results += configure_maintenance_scheduler(ROOT, dry_run)
 
     if configure_claude_runtime:
@@ -311,17 +381,39 @@ def configure_target_projects(
 
 
 def fail_if_setup_incomplete(args: argparse.Namespace, results: list[dict]) -> None:
-    if any(result["status"] == "conflict" for result in results):
+    if not results:
+        return
+    has_conflict = any(result["status"] == "conflict" for result in results)
+    missing = [result for result in results if result["status"] == "missing" or (
+        result["status"] == "would_update" and result["tool"] in {"codex", "claude"}
+        and (result.get("hook", "").startswith("agents.") or result.get("hook") == "approvalsReviewer")
+    )]
+    must_fail = has_conflict or bool(args.check and missing)
+    rows = [
+        {"tool": str(r.get("tool", "")), "hook": str(r.get("hook", "")), "status": str(r.get("status", ""))}
+        for r in results
+    ]
+    reply = NativeProbe.request("--completion-probe", "setup-cli-plan", {
+        "kind": "check_incomplete", "check": bool(args.check), "results": rows,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"should_fail", "exit_code", "message"}
+        and type(reply["should_fail"]) is bool and type(reply["exit_code"]) is int
+        and type(reply["message"]) is str
+        and reply["should_fail"] is must_fail
+        and (not must_fail or (reply["exit_code"] == 1 and bool(reply["message"])))
+    ):
+        if reply["should_fail"]:
+            print(reply["message"], file=sys.stderr)
+            raise SystemExit(reply["exit_code"])
+        return
+    if has_conflict:
         print(
             "\nSetup conflicts with user-owned files or symlinks. Preserve them and "
             "resolve the reported paths before retrying.",
             file=sys.stderr,
         )
         raise SystemExit(1)
-    missing = [result for result in results if result["status"] == "missing" or (
-        result["status"] == "would_update" and result["tool"] in {"codex", "claude"}
-        and (result.get("hook", "").startswith("agents.") or result.get("hook") == "approvalsReviewer")
-    )]
     if args.check and missing:
         if any(result.get("hook") == "approvalsReviewer" for result in missing):
             print("\nRun `python3 scripts/setup-agent-hooks.py --runtime codex --codex-auto-review` to apply the requested reviewer setting.", file=sys.stderr)

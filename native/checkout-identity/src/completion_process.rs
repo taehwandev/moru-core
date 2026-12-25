@@ -393,6 +393,8 @@ mod maintenance_owner;
 mod maintenance_retention;
 #[path = "scheduler_recovery.rs"]
 mod scheduler_recovery;
+#[path = "setup_hooks_policy.rs"]
+mod setup_hooks_policy;
 #[path = "status_trends.rs"]
 mod status_trends;
 #[path = "status_trend_windows.rs"]
@@ -910,6 +912,12 @@ impl CompletionProcess {
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),
             Some("scheduler-stale-tasks") => scheduler_recovery::SchedulerRecovery::stale(&payload),
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
+            Some(
+                operation @ ("setup-cli-plan"
+                | "setup-permissions-allow-plan"
+                | "setup-codex-rules-plan"
+                | "setup-bridge-cleanup-plan"),
+            ) => setup_hooks_policy::SetupHooksPolicy::probe(operation, &payload),
             Some("status-trend-groups") => status_trends::StatusTrends::summarize(&payload),
             Some("status-trend-windows") => status_trend_windows::TrendWindows::bind(&payload),
             Some("status-trend-db" | "status-trend-db-utc") => status_trend_sqlite::TrendSqlite::read(&payload),

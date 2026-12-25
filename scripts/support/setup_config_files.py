@@ -9,6 +9,8 @@ import stat
 import uuid
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 
 def merge_codex_prefix_rules(
     target: Path,
@@ -18,6 +20,31 @@ def merge_codex_prefix_rules(
     cleanup_entries: list[str] | None = None,
 ) -> str:
     original = target.read_text() if target.exists() else ""
+    cleanup_list = list(cleanup_entries or [])
+    if len(original.encode("utf-8")) <= 512 * 1024 and all(type(e) is str for e in (*entries, *cleanup_list)):
+        reply = NativeProbe.request("--completion-probe", "setup-codex-rules-plan", {
+            "original": original, "entries": list(entries),
+            "cleanup_entries": cleanup_list, "dry_run": bool(dry_run),
+        })
+        if (
+            isinstance(reply, dict) and set(reply) == {"status", "updated"}
+            and reply["status"] in {"ok", "missing", "installed"}
+        ):
+            if reply["status"] == "ok" and reply["updated"] is None:
+                if "# moru-hooks:begin" in original and all(e in original for e in entries):
+                    return "ok"
+            elif reply["status"] == "missing" and dry_run and reply["updated"] is None:
+                return "missing"
+            elif (
+                reply["status"] == "installed" and not dry_run
+                and type(reply["updated"]) is str
+                and "# moru-hooks:begin" in reply["updated"]
+                and "# moru-hooks:end" in reply["updated"]
+                and all(e in reply["updated"] for e in entries)
+            ):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(reply["updated"])
+                return "installed"
     block = "\n".join([
         "# moru-hooks:begin",
         "# Managed by Moru Core setup. Keep narrow; do not replace with broad python3 rules.",
@@ -76,18 +103,36 @@ def merge_permissions_allow(
         and entry in cleanup_set
     ]
     missing = [entry for entry in entries if entry not in allow]
-    # Matching is set-like, so a repeated entry grants nothing. Appending only
-    # what was absent left any copy another tool added in place for good, which
-    # is how an entry setup already owns came to sit in the list twice.
     duplicated = len(allow) != len({entry for entry in allow})
+    exp_status = (
+        "ok" if (not missing and not stale and not duplicated)
+        else ("would_remove" if (stale and not missing) else ("would_update" if (stale or duplicated) else "missing"))
+        if dry_run else "installed"
+    )
+    if all(type(e) is str for e in allow) and all(type(e) is str for e in entries):
+        reply = NativeProbe.request("--completion-probe", "setup-permissions-allow-plan", {
+            "allow": list(allow), "entries": list(entries),
+            "cleanup_entries": list(cleanup_entries or []), "dry_run": bool(dry_run),
+        })
+        if isinstance(reply, dict) and set(reply) == {"status", "updated_allow"} and reply["status"] == exp_status:
+            if exp_status != "installed" and reply["updated_allow"] is None:
+                return exp_status
+            updated_allow = reply["updated_allow"]
+            stale_set = set(stale)
+            kept_foreign = {e for e in allow if e not in stale_set}
+            if (
+                exp_status == "installed" and isinstance(updated_allow, list)
+                and all(type(e) is str for e in updated_allow)
+                and kept_foreign.issubset(updated_allow) and entry_set.issubset(updated_allow)
+            ):
+                permissions["allow"] = updated_allow
+                config["permissions"] = permissions
+                write_json(target, config)
+                return "installed"
     if not missing and not stale and not duplicated:
         return "ok"
     if dry_run:
-        if stale and not missing:
-            return "would_remove"
-        if stale or duplicated:
-            return "would_update"
-        return "missing"
+        return exp_status
 
     cleaned = _first_of_each(entry for entry in allow if entry not in stale)
     permissions["allow"] = cleaned + missing
