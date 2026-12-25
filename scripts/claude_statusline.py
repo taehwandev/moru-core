@@ -15,25 +15,102 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support.statusline import color_enabled, render  # noqa: E402
+from support.statusline import (  # noqa: E402
+    _exact_statusline_policy,
+    _render_policy_python,
+    color_enabled,
+    render,
+)
+
+
+def _is_chain_flag(flag: str) -> bool:
+    return len(flag) >= 3 and "--chain".startswith(flag)
+
+
+def _ordinary_option_value(value: str) -> bool:
+    if not value.startswith("-") or value == "-":
+        return True
+    number = value[1:]
+    if number.endswith("\n"):
+        number = number[:-1]
+    if "." in number:
+        whole, fraction = number.split(".", 1)
+        return (not whole or whole.isdecimal()) and bool(fraction) and fraction.isdecimal()
+    return bool(number) and number.isdecimal()
+
+
+def _cli_policy_python(mode: str, payload: dict) -> dict:
+    if mode == "parse_chain":
+        argv = list(payload["argv"])
+        chain = ""
+        index = 0
+        while index < len(argv):
+            token = argv[index]
+            if "=" in token:
+                flag, inline = token.split("=", 1)
+                if _is_chain_flag(flag):
+                    chain = inline
+                    index += 1
+                    continue
+                return {"parsed": False, "chain": None}
+            if _is_chain_flag(token):
+                if index + 1 >= len(argv):
+                    return {"parsed": False, "chain": None}
+                nxt = argv[index + 1]
+                if not _ordinary_option_value(nxt):
+                    return {"parsed": False, "chain": None}
+                chain = nxt
+                index += 2
+                continue
+            return {"parsed": False, "chain": None}
+        return {"parsed": True, "chain": chain}
+    if mode == "color_enabled":
+        return {"color": not payload["no_color"].strip()}
+    if mode == "output_plan":
+        return {"write_stdout": bool(payload["line"]), "exit_code": 0}
+    raise ValueError(f"unsupported claude statusline cli mode: {mode}")
+
+
+def _cli_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
+    return _exact_statusline_policy(
+        "claude-statusline-cli-policy",
+        {"mode": mode, **payload},
+        _cli_policy_python(mode, payload),
+        native=native,
+    )
+
+
+def _render_policy(payload: dict, *, native: bool = True) -> dict:
+    return _exact_statusline_policy(
+        "claude-statusline-render-policy",
+        payload,
+        _render_policy_python(payload),
+        native=native,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Render the Moru status line for Claude Code."
-    )
-    parser.add_argument(
-        "--chain",
-        default="",
-        help="shell command that previously held the status line; it is given "
-        "the same payload and its output is kept",
-    )
-    arguments = parser.parse_args(argv)
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    fast = _cli_policy("parse_chain", {"argv": raw_args}, native=False)
+    if fast["parsed"]:
+        chain = fast["chain"]
+    else:
+        parser = argparse.ArgumentParser(
+            description="Render the Moru status line for Claude Code."
+        )
+        parser.add_argument(
+            "--chain",
+            default="",
+            help="shell command that previously held the status line; it is given "
+            "the same payload and its output is kept",
+        )
+        chain = parser.parse_args(raw_args).chain
 
-    line = render(_read_stdin(), arguments.chain, color=color_enabled())
-    if line:
+    line = render(_read_stdin(), chain, color=color_enabled())
+    outcome = _cli_policy("output_plan", {"line": line}, native=False)
+    if outcome["write_stdout"]:
         sys.stdout.write(line)
-    return 0
+    return outcome["exit_code"]
 
 
 def _read_stdin() -> str:

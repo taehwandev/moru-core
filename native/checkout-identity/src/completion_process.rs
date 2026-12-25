@@ -415,6 +415,8 @@ mod codex_statusline_policy;
 mod build_runtime_policy;
 #[path = "agy_statusline_policy.rs"]
 mod agy_statusline_policy;
+#[path = "claude_statusline_policy.rs"]
+mod claude_statusline_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1352,6 +1354,11 @@ impl CompletionProcess {
                 | "agy-statusline-merge-policy"
                 | "agy-statusline-cli-policy"),
             ) => agy_statusline_policy::AgyStatuslinePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("claude-statusline-render-policy"
+                | "claude-statusline-merge-policy"
+                | "claude-statusline-cli-policy"),
+            ) => claude_statusline_policy::ClaudeStatuslinePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),

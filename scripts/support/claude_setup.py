@@ -15,6 +15,7 @@ from support.claude_ask_override_notice import notice_claude_ask_overrides
 from support.claude_continuation_setup import configure_claude_continuation
 from support.global_state import global_state_dir
 from support.setup_config_files import merge_permissions_allow, quote, read_json, write_json
+from support.statusline import _exact_statusline_policy
 
 # Identify the managed hook by the command it runs, not by the launcher's
 # filename. Keying on the launcher name means a renamed launcher stops matching
@@ -120,6 +121,41 @@ def configure_claude(
     return results
 
 
+def _merge_statusline_policy_python(payload: dict) -> dict:
+    existing, command, dry_run = payload["existing_statusline"], payload["command"], bool(payload["dry_run"])
+    existing_command = (
+        str(existing.get("command") or "")
+        if isinstance(existing, dict) and str(existing.get("type") or "") == "command"
+        else ""
+    )
+    chained = _chained_command(existing_command) if _is_managed_statusline(existing_command) else existing_command
+    while _is_managed_statusline(chained):
+        chained = _chained_command(chained)
+    desired = f"{command} --chain {quote(chained)}" if chained.strip() else command
+    if existing_command == desired:
+        status, should_write = "ok", False
+    elif dry_run:
+        status, should_write = "would_update", False
+    else:
+        status, should_write = "installed", True
+    return {
+        "status": status,
+        "should_write": should_write,
+        "desired_command": desired,
+        "chained_command": chained,
+        "entry": {"type": "command", "command": desired},
+    }
+
+
+def _merge_statusline_policy(payload: dict, *, native: bool = True) -> dict:
+    return _exact_statusline_policy(
+        "claude-statusline-merge-policy",
+        payload,
+        _merge_statusline_policy_python(payload),
+        native=native,
+    )
+
+
 def _merge_claude_statusline(target: Path, command: str, dry_run: bool) -> str:
     """Put Moru in the status line without evicting whoever already holds it.
 
@@ -134,36 +170,18 @@ def _merge_claude_statusline(target: Path, command: str, dry_run: bool) -> str:
     """
 
     config = read_json(target)
-    existing = config.get("statusLine")
-    existing_command = ""
-    if isinstance(existing, dict) and str(existing.get("type") or "") == "command":
-        existing_command = str(existing.get("command") or "")
-
-    if _is_managed_statusline(existing_command):
-        # Already managed: keep whatever it was chaining to rather than reading
-        # the whole command back out, and rewrite it from the current launcher
-        # path so a moved installation is repaired.
-        chained = _chained_command(existing_command)
-    else:
-        chained = existing_command
-    while _is_managed_statusline(chained):
-        chained = _chained_command(chained)
-
-    desired = command
-    if chained.strip():
-        desired = f"{command} --chain {quote(chained)}"
-
-    # These three words are the installer's vocabulary, and the report reads
-    # them literally: anything it does not recognise prints as MISSING. Saying
-    # "unchanged" for an entry that is already correct therefore told the
-    # operator to reinstall something that was in place, on every check.
-    if existing_command == desired:
-        return "ok"
-    if dry_run:
-        return "would_update"
-    config["statusLine"] = {"type": "command", "command": desired}
-    write_json(target, config)
-    return "installed"
+    plan = _merge_statusline_policy(
+        {
+            "existing_statusline": config.get("statusLine"),
+            "command": command,
+            "dry_run": bool(dry_run),
+        },
+        native=False,
+    )
+    if plan["should_write"]:
+        config["statusLine"] = plan["entry"]
+        write_json(target, config)
+    return plan["status"]
 
 
 def _is_managed_statusline(command: str) -> bool:
