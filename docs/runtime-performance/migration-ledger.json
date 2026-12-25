@@ -432,7 +432,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Port active continuation, interruption, close markers, mailbox acknowledgement and Stop decisions.",
+      "remaining": "Rust handles quiet and settled Stops. For other Claude Stops one request reads the active run of every edited project, an unanswered operator approval, and which close, report or age limit already answers for the session's edits. Python replays each claim, approval and marker, and keeps mailbox acknowledgement and delivery, task continuation, work-packet and publication decisions, the edit report and its marker write, interruption writes, HQ leader checks, reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
       "verification": {}
     },
     {
@@ -465,7 +465,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust handles quiet and settled Stops. For an active Codex Stop it also reads the active claims, matches the exact session and finds an unanswered operator approval in one request. Python replays the claim, session and approval on each reply, and keeps mailbox acknowledgement and delivery, task continuation, work-packet and publication decisions, unreported-edit and legacy closeout, interruption writes, reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
       "verification": {}
     },
     {
@@ -531,7 +531,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agy-hook",
-      "remaining": "Port remaining AGY event translation and dispatch, PreInvocation evidence/marker and injection flow, gate and stop/verifier state. Preserve exact IO and effects, and verify supported hosts and installed acceptance.",
+      "remaining": "One agy-invocation-context request now reads a model step's compaction count, decoded request and the active run of each workspace; Python replays every run and rereads it after guidance scripts. Build and test that Rust source natively, then verify installed PreInvocation callbacks and timing on supported hosts. Port remaining AGY event translation and dispatch, PreInvocation guidance, input markers and injection flow, the Stop run lookups, inflight-task scan, gate and verifier state. Preserve exact IO and effects.",
       "verification": {
         "doc_transcript": "Actual AGY CHECKPOINT delivery/whole-read marker flow compares source/native; native file scans and encoding/stream fallbacks are verified. See native-doc-transcript.md.",
         "callback_ingress": "PASS: source-bound macOS debug Rust handles bounded no-op pre-tool callbacks and malformed JSON with exact per-event fail-open bytes. The generated AGY PreToolUse command traverses the default shell launcher with empty PATH for ordinary file reads. Gated calls and unsupported or oversized input use one Python invocation with the full original stream. Prompt and stop retain the default Python path; no gate, stop or verifier authority moved.",
@@ -1101,9 +1101,9 @@
       "id": "scripts/claude_pretool_scope_firewall.py",
       "inventory_id": 72,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Opt-in Claude PreToolUse hook",
-      "remaining": "Port existing opt-in write scope and path checks, preserving verdicts and failures.",
+      "remaining": "Rust resolves write and read targets through symlinks, checks project and rules containment, and selects secret-file, forbidden and owned scope codes for one call or patch batch. Python replays the name and glob rules on each returned path, renders reasons, checks Bash text, reads hook input and settings, writes denials and handles unsupported globs and fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed hook acceptance remain pending.",
       "verification": {}
     },
     {
@@ -1143,9 +1143,9 @@
       "id": "scripts/agent_sub_run_preflight.py",
       "inventory_id": 76,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Port HQ sub-run preflight preparation while retaining exact session ownership and evidence checks.",
+      "remaining": "Rust resolves the requesting project, target, work directory and rules root, checks worktree containment and selects the route and effects. It also reads start evidence and confirms its session, project and runs directory. Python replays the containment, effect and ownership rules on each reply, words every refusal, checks the task branch, runs start, writes binding and grant records, handles approved discards, renders the worker prompt and keeps fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed sub-run acceptance remain pending.",
       "verification": {}
     },
     {

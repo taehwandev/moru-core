@@ -21,11 +21,20 @@ _RUNTIME_ENTRIES = frozenset({
 })
 _TOOL_CACHES = {".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"}
 _BUILD_DIRS = {"macos/.build", "macos/Generated"}
+_UNITY_MARKERS = ("ProjectSettings/ProjectVersion.txt",)
+_SWIFTPM_MARKERS = ("Package.swift",)
+_GRADLE_MARKERS = ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
 _BUILD_MARKERS = {
-    ".utmp": ("ProjectSettings/ProjectVersion.txt",),
-    ".build": ("Package.swift",),
+    ".utmp": _UNITY_MARKERS,
+    "Library": _UNITY_MARKERS,
+    "Temp": _UNITY_MARKERS,
+    "Logs": _UNITY_MARKERS,
+    "obj": _UNITY_MARKERS,
+    ".build": _SWIFTPM_MARKERS,
+    ".swiftpm": _SWIFTPM_MARKERS,
     "build": ("build.gradle", "build.gradle.kts"),
-    ".gradle": ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"),
+    ".gradle": _GRADLE_MARKERS,
+    ".kotlin": _GRADLE_MARKERS,
 }
 # Which commit the archived records belong to; read by agent_retire_archives.
 PROVENANCE = "retired-checkout.json"

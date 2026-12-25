@@ -12,11 +12,15 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import agent_sub_run as sub  # noqa: E402
 import agent_sub_run_preflight as preflight  # noqa: E402
+from support import native_probe_transport  # noqa: E402
+
+PROBE = "support.native_probe_transport.NativeProbe.request"
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -561,6 +565,180 @@ class SubRunPreflightTests(unittest.TestCase):
             # Invalid env values fall back to the default 180s timeout.
             self.assertEqual(180.0, preflight._resolve_start_timeout(None, {"MORU_SUB_RUN_START_TIMEOUT_SECONDS": "nope"}))
             self.assertEqual(600.0, preflight._resolve_start_timeout(None, {"MORU_SUB_RUN_START_TIMEOUT_SECONDS": "9999"}))
+
+
+class SubRunNativePreflightTests(unittest.TestCase):
+    """Rust resolves directories and reads evidence. Python replays the rules and words every refusal."""
+
+    setUp = SubRunPreflightTests.setUp
+
+    def _plan(self, reply=None, *, error=None, **changes):
+        request = {"paths": (self.requesting, self.target, self.work_dir, ROOT), "isolation": "worktree",
+                   "req_id": self.req_id, "effects": (None, None, None), **changes}
+        with patch(PROBE, return_value=reply, side_effect=error) as probe:
+            plan = preflight._plan_run(**request)
+        return plan, probe
+
+    @staticmethod
+    def _reply(plan):
+        return {name: str(value) for name, value in plan._asdict().items()}
+
+    def _evidence(self, session="sess-1", project=None, folder=None):
+        folder = folder or self.work_dir / ".moru" / "runs" / "run-1"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "preflight.json"
+        path.write_text(json.dumps({"runtime_session": {"session_id": session},
+                                    "project": str(project or self.work_dir)}), encoding="utf-8")
+        return path
+
+    def test_native_plan_supplies_the_resolved_directories_and_effects(self):
+        linked = self.target.parent / "linked"
+        linked.symlink_to(self.target)
+        work = linked / ".moru" / "worktrees" / f"hq-{self.req_id}"
+        cases = (
+            dict(paths=(self.requesting, linked, work, ROOT)),
+            dict(req_id=None),
+            dict(req_id="", effects=("git_write", "git_write", "commit")),
+            dict(effects=("destructive", "destructive", None)),
+            dict(paths=(self.requesting, linked, self.target, ROOT), isolation="readonly"),
+            dict(paths=(self.requesting, self.target, linked, ROOT), isolation="shared", effects=(None, "read", None)),
+        )
+        for changes in cases:
+            with self.subTest(**changes):
+                expected, _ = self._plan(**changes)
+                with patch.object(preflight, "_verify_target_and_workdir", side_effect=AssertionError("local")):
+                    plan, probe = self._plan(self._reply(expected), **changes)
+                self.assertEqual(expected, plan)
+                protocol, operation, payload = probe.call_args.args
+                self.assertEqual(("--completion-probe", "sub-run-preflight-plan"), (protocol, operation))
+                self.assertIn(operation, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
+                self.assertEqual(
+                    {"requesting_project", "target", "work", "rules", "isolation", "req_id",
+                     "requested_effect", "approved_effect", "command"}, set(payload))
+                self.assertTrue(all(Path(payload[name]).is_absolute() for name in preflight._Plan._fields[:4]))
+
+    def test_unusable_or_permissive_plan_replies_keep_the_local_result(self):
+        expected, _ = self._plan()
+        good = self._reply(expected)
+        other = self.target / ".moru" / "worktrees" / "hq-other"
+        other.mkdir()
+        replies = [None, [], {}, {"verdicts": []}, {**good, "extra": "x"}, {**good, "route": None},
+                   {**good, "route": "cleanup"}, {**good, "approved_effect": "destructive"},
+                   {**good, "requested_effect": "git_write", "approved_effect": "git_write"},
+                   {**good, "work": str(other)}, {**good, "work": str(self.target)},
+                   {**good, "target": str(self.requesting)}, {**good, "requesting_project": str(self.target)},
+                   {**good, "rules": str(self.target)}, {**good, "rules": str(self.target / "absent")},
+                   {**good, "rules": "."}, {**good, "rules": f"{ROOT}/tests/.."}]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                self.assertEqual(expected, self._plan(reply)[0])
+        for error in (ImportError("x"), OSError("x"), ValueError("x"), RuntimeError("x")):
+            with self.subTest(error=error):
+                self.assertEqual(expected, self._plan(error=error)[0])
+
+    def test_native_plan_cannot_admit_a_refused_request(self):
+        good = self._reply(self._plan()[0])
+        shared = (self.requesting, self.target, self.target, ROOT)
+        cases = (
+            ("requires explicit approval", {"effects": ("git_write", None, None)},
+             {"requested_effect": "git_write", "approved_effect": "git_write"}),
+            ("cannot widen", {"effects": ("local_write", "git_write", None)}, {"approved_effect": "git_write"}),
+            ("cannot use writable route", {"paths": shared, "isolation": "readonly", "effects": (None, None, "feature")},
+             {"work": str(self.target), "requested_effect": "read", "approved_effect": "read"}),
+            ("disagrees with target worktree", {"req_id": "other"}, {}),
+            ("disagrees with target_repo", {"isolation": "shared"}, {}),
+            ("isolation must be one of", {"paths": shared, "isolation": "none"}, {"work": str(self.target)}),
+            ("target_repo does not exist", {"paths": (self.requesting, self.target / "no", self.work_dir, ROOT)}, {}),
+            ("agent-hook.py not found", {"paths": (self.requesting, self.target, self.work_dir, self.target)}, {}),
+        )
+        for message, changes, forged in cases:
+            for reply in (None, {**good, **forged}):
+                with self.subTest(message=message, native=reply is not None):
+                    with self.assertRaisesRegex(ValueError, message):
+                        self._plan(reply, **changes)
+
+    def test_reserved_branch_is_refused_after_a_native_plan(self):
+        good = self._reply(self._plan()[0])
+        subprocess.run(["git", "checkout", "-q", "-b", "release/26.52"], cwd=self.work_dir, check=True)
+        with self.assertRaisesRegex(ValueError, "task branch outside reserved"):
+            self._plan(good)
+
+    def test_native_evidence_is_accepted_only_for_the_exact_owner(self):
+        evidence = self._evidence()
+        owner = {"evidence": str(evidence), "session_id": "sess-1", "project": str(self.work_dir)}
+        with patch(PROBE, return_value=owner) as probe, \
+                patch.object(preflight.json, "loads", side_effect=AssertionError("local read")):
+            self.assertEqual(evidence, preflight._bound_evidence(evidence, self.work_dir, "sess-1"))
+        operation, payload = probe.call_args.args[1:]
+        self.assertEqual("sub-run-preflight-evidence", operation)
+        self.assertIn(operation, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
+        self.assertEqual({"evidence": str(evidence), "work": str(self.work_dir), "session_id": "sess-1"}, payload)
+        # A reply for another owner is ignored, and the local read still decides.
+        replies = [None, {}, {**owner, "session_id": "sess-2"}, {**owner, "project": str(self.target)},
+                   {**owner, "evidence": str(evidence.parent)}, {**owner, "extra": "x"}, {**owner, "project": None}]
+        for reply in replies:
+            with self.subTest(reply=reply), patch(PROBE, return_value=reply), \
+                    patch.object(preflight.json, "loads", wraps=json.loads) as local:
+                self.assertEqual(evidence, preflight._bound_evidence(evidence, self.work_dir, "sess-1"))
+                local.assert_called_once()
+
+    def test_declined_evidence_keeps_every_ownership_refusal(self):
+        outside = self._evidence(folder=self.target / "elsewhere")
+        linked = self.work_dir / ".moru" / "runs" / "run-2" / "preflight.json"
+        linked.parent.mkdir(parents=True)
+        linked.symlink_to(outside)
+        for path in (outside, linked):
+            forged = {"evidence": str(path), "session_id": "sess-1", "project": str(self.work_dir)}
+            with self.subTest(path=path), patch(PROBE, return_value=forged) as probe:
+                with self.assertRaisesRegex(RuntimeError, "is outside work_dir"):
+                    preflight._bound_evidence(path, self.work_dir, "sess-1")
+                probe.assert_not_called()
+        for message, stamp in (("session binding does not match", {"session": "sess-2"}),
+                               ("project does not match work_dir", {"project": self.target})):
+            evidence = self._evidence(**stamp)
+            with self.subTest(message=message), patch(PROBE, return_value=None):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    preflight._bound_evidence(evidence, self.work_dir, "sess-1")
+
+    def test_a_linked_runs_directory_stays_with_the_local_check(self):
+        store = self.target.parent / "store"
+        evidence = self._evidence(folder=store / "run-1")
+        runs = self.work_dir / ".moru" / "runs"
+        runs.parent.mkdir(exist_ok=True)
+        runs.symlink_to(store)
+        with patch(PROBE) as probe:
+            found = preflight._bound_evidence(runs / "run-1" / "preflight.json", self.work_dir, "sess-1")
+        self.assertEqual(evidence, found)
+        probe.assert_not_called()
+
+    def test_prepared_handoff_is_the_same_with_native_replies(self):
+        evidence = self._evidence()
+        started = subprocess.CompletedProcess([], 0, f"- run id: run-1\n- evidence: {evidence}\n", "")
+        real_run, seen = subprocess.run, []
+
+        def run(argv, *args, **kwargs):
+            return started if "start" in map(str, argv[:3]) else real_run(argv, *args, **kwargs)
+
+        def native(_protocol, operation, payload):
+            seen.append(operation)
+            if operation == "sub-run-preflight-plan":
+                return plan
+            if operation == "sub-run-preflight-evidence":
+                return {"evidence": payload["evidence"], "session_id": "sess-1", "project": payload["work"]}
+            return None
+
+        def prepare():
+            return preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting, target_repo=self.target, work_dir=self.work_dir, rules=ROOT,
+                runtime="claude", prompt="Edit.", req_id=self.req_id, session_id="sess-1")
+
+        plan = self._reply(self._plan()[0])
+        with patch.object(preflight.subprocess, "run", side_effect=run):
+            with patch(PROBE, return_value=None):
+                expected = prepare()
+            with patch(PROBE, side_effect=native):
+                self.assertEqual(expected, prepare())
+        self.assertEqual(["sub-run-preflight-plan", "sub-run-preflight-evidence"], seen[:2])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -60,7 +61,11 @@ class _Leader(unittest.TestCase):
         self.lead_as()
         registry = self.base / "projects.json"
         registry.write_text(json.dumps({"projects": [{"root": str(self.project)}, {"root": str(self.member)}]}))
-        environment = patch.dict(os.environ, {"MORU_PROJECT_REGISTRY": str(registry), "MORU_SESSION_ID": LEADER,
+        self.control_home = self.base / "moru-control"
+        self.control_home.mkdir()
+        environment = patch.dict(os.environ, {"MORU_PROJECT_REGISTRY": str(registry),
+                                              "MORU_CONTROL_HOME": str(self.control_home),
+                                              "MORU_SESSION_ID": LEADER,
                                               "MORU_PRETOOL_RUNTIME": "claude"})
         environment.start()
         self.addCleanup(environment.stop)
@@ -78,6 +83,21 @@ class _Leader(unittest.TestCase):
                              str(target or self.project), "--worktree", str(worktree or self.work), *options])
         self.error = error.getvalue()
         return json.loads(out.getvalue()) if code == 0 else None
+
+    def run_archives_cli(self, *options, target=None):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as error:
+            code = sub.main(["--project", str(self.project), "retire-archives", "--target",
+                             str(target or self.project), *options])
+        self.error = error.getvalue()
+        return json.loads(out.getvalue()) if code == 0 else None
+
+    def register_control_services(self, rows):
+        db = self.control_home / "control.sqlite"
+        with sqlite3.connect(db) as con:
+            con.execute("CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY, config TEXT NOT NULL, active INTEGER NOT NULL)")
+            for sid, cfg, active in rows:
+                con.execute("INSERT OR REPLACE INTO services (id, config, active) VALUES (?, ?, ?)",
+                            (sid, json.dumps(cfg), active))
 
     def kept(self, reason, *options, worktree=None, target=None):
         self.assertIsNone(self.run_cli(worktree, *options, target=target))
@@ -156,6 +176,76 @@ class RetireTests(_Leader):
         self.assertTrue(self.run_cli(member, target=self.member)["branchRemoved"])
         self.assertEqual(["main"], self.branches(self.member))
 
+    def test_moru_control_registered_member_repos_recognized(self):
+        control_member = self.repository("moru-control-member")
+        inactive_repo = self.repository("inactive-member")
+        self.register_control_services([
+            ("moru-control", {"repo": str(control_member)}, 1),
+            ("old-service", {"repo": str(inactive_repo)}, 0),
+        ])
+        wt = self.worktree("hq-subreq-ctrl", control_member)
+        self.worktree("hq-subreq-old", inactive_repo)
+        self.kept("registered repository", worktree="hq-subreq-old", target=inactive_repo)
+        self.assertTrue(self.run_cli(wt, target=control_member)["branchRemoved"])
+        # Also works for retire-archives on the moru-control registered member repo.
+        arch = control_member / ".moru/cleanup-archives/old-draft"
+        arch.mkdir(parents=True)
+        (arch / "draft.txt").write_text("draft\n")
+        res = self.run_archives_cli("--discard-all", target=control_member)
+        self.assertTrue(res and res["removedCount"] == 1, self.error)
+        self.assertFalse(arch.exists())
+        self.assertIsNone(self.run_archives_cli("--discard-all", target=inactive_repo))
+        self.assertIn("registered repository", self.error)
+
+
+class RetireArchivesTests(_Leader):
+    def _archive(self, repo, name, files):
+        path = repo / ".moru/cleanup-archives" / name
+        path.mkdir(parents=True, exist_ok=True)
+        for rel, text in files.items():
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (path / rel).write_text(text)
+        return path
+
+    def test_leader_retire_archives_discard_all_respects_boundaries(self):
+        draft = self._archive(self.project, "draft-1", {"note.txt": "wip"})
+        recovery = self.project / ".moru/recovery-999"
+        recovery.mkdir(parents=True)
+        (recovery / "patch.diff").write_text("diff")
+        receipt = self._archive(self.project, "receipt-1", {"moru-checkout-retirement.ndjson": "{}"})
+        linked_inside = self._archive(self.project, "linked-in", {})
+        os.symlink(self.project / "a", linked_inside / "escape")
+        top_link = self.project / ".moru/cleanup-archives/top-link"
+        os.symlink(self.project / "a", top_link)
+        other_moru = self.project / ".moru/runs/keep-me"
+        other_moru.mkdir(parents=True)
+        (other_moru / "preflight.json").write_text("{}")
+
+        preview = self.run_archives_cli("--discard-all", "--dry-run")
+        self.assertTrue(preview and preview["dryRun"] and preview["removedCount"] == 0, self.error)
+        self.assertTrue(draft.exists() and recovery.exists())
+
+        result = self.run_archives_cli("--discard-all")
+        self.assertTrue(result and result["removedCount"] == 2, self.error)
+        self.assertFalse(draft.exists() or recovery.exists())
+        # Receipts, symlinks, source, .git, active worktrees, and other .moru dirs stay intact.
+        self.assertTrue(receipt.exists() and linked_inside.exists() and top_link.is_symlink())
+        self.assertTrue((self.project / "a").is_file() and (self.project / ".git").is_dir())
+        self.assertTrue(self.work.is_dir() and (other_moru / "preflight.json").is_file())
+
+    def test_leader_retire_archives_refuses_non_leader_unregistered_and_bad_names(self):
+        draft = self._archive(self.project, "draft-1", {"note.txt": "wip"})
+        self.assertIsNone(self.run_archives_cli("--discard", "../a"))
+        self.assertIn("direct archive names", self.error)
+        self.assertIsNone(self.run_archives_cli("--minimum-age", "-1"))
+        self.assertIn("non-negative", self.error)
+        self.assertIsNone(self.run_archives_cli("--discard-all", target=self.stranger))
+        self.assertIn("registered repository", self.error)
+        self.lead_as(sessionId="another")
+        self.assertIsNone(self.run_archives_cli("--discard-all"))
+        self.assertIn("HQ leader session", self.error)
+        self.assertTrue(draft.exists())
+
 
 class RefusalTests(_Leader):
     def test_primary_escaping_linked_and_locked_paths(self):
@@ -228,6 +318,7 @@ class GateTests(_Leader):
         super().setUp()
         self.cli = shlex.join(["python3", str(ROOT / "scripts/agent_sub_run.py"), "--project", str(self.project)])
         self.retire = f"{self.cli} retire-worktree --target {self.project} --worktree"
+        self.retire_archives = f"{self.cli} retire-archives --target {self.project}"
 
     def decision(self, command, cwd=None):
         payload = {"tool_name": "Bash", "cwd": str(cwd or self.project), "session_id": LEADER,
@@ -287,6 +378,80 @@ class GateTests(_Leader):
         # Only the action itself is refused, never text that mentions it.
         self.assertEqual("allow", self.decision(f"grep -rn 'agent_sub_run.py retire-worktree' {self.project}"))
         self.assertEqual("allow", self.decision(f"{self.cli} retire-worktree --help"))
+
+    def test_leader_retire_archives_gate_admits_literal_and_blocks_bypasses(self):
+        for command in (
+            self.retire_archives,
+            f"{self.retire_archives} --dry-run",
+            f"{self.retire_archives} --minimum-age 0 --discard draft-1 --discard recovery-2",
+            f"{self.cli} retire-archives --target={self.member} --discard-all --minimum-age=0",
+        ):
+            with self.subTest(admitted=command):
+                self.assertEqual("allow", self.decision(command))
+                self.assertTrue(shell_allowed(command, self.project))
+
+        for bad in (
+            f"{self.cli} retire-archives",
+            f"{self.cli} retire-archives --target .",
+            f"{self.cli} retire-archives --target {self.project}/../project",
+            f"{self.retire_archives} --target {self.member}",
+            f"{self.retire_archives} --minimum-age -1",
+            f"{self.retire_archives} --discard ../escape",
+            f"{self.retire_archives} --discard /etc/passwd",
+            f"{self.retire_archives} --unknown",
+            f"{self.retire_archives} && touch x",
+            f"{self.retire_archives} > out",
+            f"echo x | {self.retire_archives}",
+            f"{self.retire_archives} $(echo --discard-all)",
+        ):
+            with self.subTest(denied=bad):
+                self.assertIsNone(gate.hq_lead_effect(bad, cwd=self.project))
+                self.assertEqual("deny", self.decision(bad))
+
+        self.assertEqual("allow", self.decision(f"{self.cli} retire-archives --help"))
+        self.lead_as(sessionId="another")
+        for cwd in (self.project, self.work):
+            with self.subTest(non_leader_cwd=cwd):
+                self.assertIsNone(gate.hq_lead_effect(self.retire_archives, cwd=cwd))
+                self.assertEqual("deny", self.decision(self.retire_archives, cwd))
+
+    def test_sub_run_with_destructive_approval_may_run_agent_retire_archives(self):
+        self.lead_as(sessionId="another")
+        script = ROOT / "scripts/agent_retire_archives.py"
+        cmd = shlex.join(["python3", str(script), str(self.project), "--minimum-age", "0", "--dry-run"])
+
+        def run_with_effect(effect, command=cmd, read_only=False):
+            ev = self.work / ".moru/runs/run-1/preflight.json"
+            ev.parent.mkdir(parents=True, exist_ok=True)
+            ev.write_text(json.dumps({
+                "agent_run_id": "run-1",
+                "project": str(self.work),
+                "runtime_session": {"session_id": LEADER},
+                "execution_mode": {"read_only": read_only},
+                "route": {
+                    "command": "cleanup",
+                    "request_classification": {
+                        "intent_envelope": {
+                            "authority": "envelope",
+                            "schema_valid": True,
+                            "failures": [],
+                            "effective_effect": effect,
+                        }
+                    },
+                },
+            }))
+            with patch.object(gate, "session_evidence", return_value=ev), \
+                 patch.object(gate, "evidence_is_fresh", return_value=True):
+                return self.decision(command, cwd=self.work)
+
+        self.assertEqual("allow", run_with_effect("destructive"))
+        self.assertEqual("deny", run_with_effect("local_write"))
+        self.assertEqual("deny", run_with_effect("git_write"))
+        self.assertNotEqual("allow", run_with_effect("destructive", read_only=True))
+        other_cmd = shlex.join(["python3", str(script), str(self.stranger), "--dry-run"])
+        self.assertEqual("deny", run_with_effect("destructive", command=other_cmd))
+        chained = f"{cmd} && touch {self.project}/x"
+        self.assertNotEqual("allow", run_with_effect("destructive", command=chained))
 
 
 if __name__ == "__main__":

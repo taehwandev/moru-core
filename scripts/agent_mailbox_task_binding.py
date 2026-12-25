@@ -1,25 +1,34 @@
 """Validate exact task continuation bindings; messages never supply authority.
 
 Owner: mailbox task authorization and Stop eligibility checks.
-Allowed imports: stdlib, directory reads, existing capsule/session/packet validators.
+Allowed imports: stdlib, directory reads, private native transport, existing capsule/session/packet validators.
 Forbidden imports: provider clients, execution, credentials, prompt classifiers.
-Callers/tests: agent_mailbox_task; test_agent_mailbox_task.
+Callers/tests: agent_mailbox_task, Stop gates; test_agent_mailbox_task, test_codex_stop_context,
+test_claude_stop_context.
 Verification: stale, foreign, read-only and pending-decision cases fail closed.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from agent_execution_capsule import capsule_path_for_evidence, read_execution_capsule, validate_execution_capsule
 from agent_execution_capsule_state import read_json_object
 from agent_mailbox_store import _expired, _validate_packet, _require_local_path
+from agent_registry_read import active_session_fields
 from agent_route_state import request_fingerprint
 from agent_run_registry import ACTIVE_RUN_STATES, registered_run
-from agent_runtime_session import is_run_local_continuation_evidence, resolve_runtime_evidence, same_runtime_session
+from agent_runtime_session import (
+    is_run_local_continuation_evidence, launcher_binding_decides_run, proven_claim, resolve_runtime_evidence,
+    same_runtime_session,
+)
+from agent_state_read import registry_path
 from support.global_state import global_state_dir, project_state_dir_target
+from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 from workflow_effect_policy import route_minimum_effect
 
@@ -90,26 +99,112 @@ def validate_completion_binding(project: Path, identity: dict, binding: dict) ->
         raise ValueError("task completion request binding has changed")
 
 
-def stop_signal_ready(payload: dict, identity: dict) -> bool:
+class StopContext(NamedTuple):
+    """One Stop's exact active run, if any, and whether an operator approval is unanswered."""
+
+    evidence: Path | None
+    approval_pending: bool
+
+
+def _review_directory() -> Path:
+    return global_state_dir() / "codex-operator-review"
+
+
+def _awaits_review(record: dict, session_id: str) -> bool:
+    return (record.get("session_id") == session_id and record.get("status") == "pending"
+            and record.get("expires_at", 0) > time.time())
+
+
+def _native_stop_facts_allowed() -> bool:
+    return NativeProbe.available() and not launcher_binding_decides_run()
+
+
+def _approval_waits(reply: dict, reviews: Path, session_id: str) -> bool | None:
+    """Replay a native approval answer; None when the records do not support it."""
+    names = {name for name in os.listdir(reviews) if name.endswith(".json")} if reviews.exists() else set()
+    pending = reply["pending"]
+    if type(reply["reviewed"]) is not int or reply["reviewed"] != len(names) or len(names) > 128:
+        return None
+    if pending is not None and (type(pending) is not str or pending not in names
+                                or not _awaits_review(read_json_object(reviews / pending), session_id)):
+        return None
+    return pending is not None
+
+
+def stop_context(project: Path, identity: dict) -> StopContext | None:
+    """Read both facts of one Stop in one native request; None means read them separately."""
+    project = project.resolve()
+    if not _native_stop_facts_allowed() or not registry_path(project).is_file():
+        return None
+    session_id, reviews = identity["session_id"], _review_directory()
+    reply = NativeProbe.request("--completion-probe", "codex-stop-context", {
+        **active_session_fields(project, runtime=identity["runtime"], session_id=session_id),
+        "reviews": str(reviews), "now": time.time(),
+    })
+    if type(reply) is not dict or set(reply) != {"claim", "pending", "reviewed"}:
+        return None
+    proven, evidence = proven_claim(project, reply["claim"], identity)
+    waits = _approval_waits(reply, reviews, session_id)
+    return StopContext(evidence, waits) if proven and waits is not None else None
+
+
+def stop_contexts(
+    projects: dict[Path, float | None], identity: dict, marker: str,
+) -> dict[Path, tuple[StopContext, str]]:
+    """Read the Stop facts of every edited project, with its age limit, in one native request.
+
+    The text says what already answers for the session's edits; its caller owns
+    the markers and must confirm it. A project left out is read separately.
+    """
+    asked: dict[Path, Path] = {}
+    if not _native_stop_facts_allowed():
+        return {}
+    for root in projects:
+        if len(asked) < 8 and registry_path(root).is_file():
+            asked.setdefault(root.resolve(), root)
+    if not asked:
+        return {}
+    session_id, reviews = identity["session_id"], _review_directory()
+    reply = NativeProbe.request("--completion-probe", "claude-stop-context", {
+        "session": session_id, "marker": marker, "reviews": str(reviews), "now": time.time(),
+        "projects": [{**active_session_fields(project, runtime=identity["runtime"], session_id=session_id),
+                      "max_age": projects[root]} for project, root in asked.items()],
+    })
+    if type(reply) is not dict or set(reply) != {"pending", "reviewed", "projects"}:
+        return {}
+    waits, rows, found = _approval_waits(reply, reviews, session_id), reply["projects"], {}
+    if waits is None or type(rows) is not list or len(rows) != len(asked):
+        return {}
+    for (project, root), row in zip(asked.items(), rows):
+        if type(row) is not dict or set(row) != {"claim", "edits"} or type(row["edits"]) is not str:
+            continue
+        proven, evidence = proven_claim(project, row["claim"], identity)
+        if proven:
+            found[root] = StopContext(evidence, waits), row["edits"]
+    return found
+
+
+def stop_signal_ready(payload: dict, identity: dict, context: StopContext | None = None) -> bool:
     """User stops and approval waits outrank both active and finished work reminders."""
     if payload.get("stop_hook_active") or any(payload.get(key) for key in
             ("user_interrupted", "interrupted", "approval_pending", "waiting_for_approval")):
         return False
     if payload.get("stop_reason") not in (None, "", "end_turn", "completed"):
         return False
-    directory = global_state_dir() / "codex-operator-review"
+    if context is not None:
+        return not context.approval_pending
+    directory = _review_directory()
     paths = ordered_paths(directory, "*.json") if directory.exists() else []
     if len(paths) > 128:
         return False
-    return not any(record.get("session_id") == identity["session_id"] and record.get("status") == "pending"
-                   and record.get("expires_at", 0) > time.time()
-                   for record in (read_json_object(path) for path in paths))
+    return not any(_awaits_review(read_json_object(path), identity["session_id"]) for path in paths)
 
 
-def stop_ready(payload: dict, identity: dict, project: Path, *, independent_work: bool = False) -> bool:
-    if not stop_signal_ready(payload, identity):
+def stop_ready(payload: dict, identity: dict, project: Path, *, independent_work: bool = False,
+               context: StopContext | None = None) -> bool:
+    if not stop_signal_ready(payload, identity, context):
         return False
-    evidence = resolve_runtime_evidence(project, identity)
+    evidence = resolve_runtime_evidence(project, identity) if context is None else context.evidence
     if evidence is None:
         return False
     from agent_continuation_store import continuation_path, read_continuation_packet

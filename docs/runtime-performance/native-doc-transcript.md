@@ -40,6 +40,33 @@ helper for unsupported integer/customized profiles or failed/old native packets.
 It does not parse transcript lines. Marker locks, atomic replacement, offsets,
 compaction budget and advisory fail-quiet behavior remain in the original owner.
 
+## One AGY model step
+
+Antigravity runs PreInvocation before every model step. A step that repeats an
+answered prompt still started six native processes in the ordinary case: the
+compaction count, the decoded request, the nearest project, its active claims,
+the session match, and the delivery decision. `agy-invocation-context` answers the
+first five in one completion probe, so such a step needs two.
+`agy_invocation_context.rs` owns it and reuses the transcript count, the request
+decoder and the run claim from `codex_stop_context.rs`.
+
+An uncertain count or run is null on its own and Python reads only that fact
+again. Python rebuilds the request from the event, finds the nearest project
+itself, and follows a claim only when its registry key and the evidence's session
+match. A workspace is skipped only when it has no project or no active run.
+
+The run facts are used only when no guidance script ran in that step. The first
+step of a prompt runs scripts that can open, settle or rebind a run, so it looks
+the run up again. Worker and sub-run evidence can move a claim, so those sessions
+ask without run states and keep Python's selection. More than eight workspaces
+decline. Delivery markers, guidance, PreToolUse and Stop are unchanged.
+
+The Rust source has only been checked with `rustfmt`. Compilation, its module
+tests, an installed run and timing remain open, and a decline costs one extra
+process.
+
+## Acceptance
+
 Acceptance uses real synthetic files and source/native results, partial/replaced
 transcripts, byte-encoding edge cases, no-write and inherited-descriptor checks,
 shared delivery/Antigravity marker flows, and a transported empty-PATH consumer.

@@ -1,9 +1,10 @@
 //! owner: batch path exclusion, creative-path classification, and structure-review file thresholds.
-//! allowed imports: serde_json and standard-library path helpers.
+//! allowed imports: serde_json, the bounded glob matcher and standard-library path helpers.
 //! forbidden imports: git execution, filesystem reads, lifecycle state, and approval logic.
 //! callers/tests: agent_review_structure, agent_review_structure_policy, test_agent_structure_limits_config.
 //! verification: code extensions remain non-excludable, creative catch-alls are rejected, and review-file limits match.
 
+use super::bounded_glob::BoundedGlob;
 use serde_json::{json, Map, Value};
 use std::path::{Component, Path};
 
@@ -111,7 +112,7 @@ fn match_imports(rule: &Value, rows: &[Value], grouped: bool) -> Option<Value> {
         .chain(&allowed)
         .chain(&prefixes)
         .chain(&patterns)
-        .any(|p| p.contains('[') && (!grouped || !simple_classes(p)))
+        .any(|p| p.contains('[') && (!grouped || !BoundedGlob::supported(p)))
     {
         return None;
     }
@@ -288,24 +289,9 @@ fn wildcard_ext(segment: &str) -> Option<&str> {
         .then_some(ext)
 }
 
-// Limit classes to short literal sets or one ascending range. Let Python handle
-// ambiguous hyphens, escaped characters, nested brackets and malformed classes.
-fn simple_classes(pattern: &str) -> bool {
-    pattern.split('[').skip(1).all(|part| {
-        let Some((class, _)) = part.split_once(']') else {
-            return false;
-        };
-        let literal = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
-        match class.strip_prefix('!').unwrap_or(class).as_bytes() {
-            [lo, b'-', hi] => literal(lo) && literal(hi) && lo <= hi,
-            set => (1..=64).contains(&set.len()) && set.iter().all(literal),
-        }
-    })
-}
-
 fn matches_one(value: &str, pattern: &str) -> bool {
     let (value, pattern) = (value.trim_matches('/'), pattern.trim_matches('/'));
-    if fnmatch(value, pattern) {
+    if BoundedGlob::matches(value, pattern) {
         return true;
     }
     !pattern.contains('*')
@@ -315,52 +301,6 @@ fn matches_one(value: &str, pattern: &str) -> bool {
             || value
                 .strip_prefix(pattern)
                 .is_some_and(|rest| rest.starts_with('/')))
-}
-
-fn fnmatch(text: &str, pattern: &str) -> bool {
-    let (t, p): (Vec<char>, Vec<char>) = (text.chars().collect(), pattern.chars().collect());
-    let (mut ti, mut pi, mut star_pi, mut star_ti) = (0usize, 0usize, None, 0usize);
-    while ti < t.len() {
-        let width = match p.get(pi).copied() {
-            Some('[') => {
-                let Some(end) = p[pi..].iter().position(|&c| c == ']') else {
-                    return false;
-                };
-                let set = &p[pi + 1..pi + end];
-                let members = set.strip_prefix(&['!']).unwrap_or(set);
-                let hit = match members {
-                    [lo, '-', hi] => *lo <= t[ti] && t[ti] <= *hi,
-                    _ => members.contains(&t[ti]),
-                };
-                if hit != set.starts_with(&['!']) {
-                    end + 1
-                } else {
-                    0
-                }
-            }
-            Some('?') => 1,
-            Some(ch) if ch != '*' && ch == t[ti] => 1,
-            _ => 0,
-        };
-        if width > 0 {
-            ti += 1;
-            pi += width;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 fn py_suffix_lower(path: &str) -> String {
@@ -453,7 +393,7 @@ mod tests {
         ],null]});
         assert_eq!(classify_paths(&payload), Some(expected));
         for invalid in ["[", "[]", "[!]", "[a-]", "[[a]", "[z-a]", "[a-b-c]", "[^a]"] {
-            assert!(!simple_classes(invalid));
+            assert!(!BoundedGlob::supported(invalid));
         }
         assert!(matches_one("a7b8한", "*[0-9][!ab]"));
         assert!(!matches_one("src/a/x", "src/[ab]"));

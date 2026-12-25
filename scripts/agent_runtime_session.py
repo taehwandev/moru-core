@@ -34,10 +34,10 @@ from agent_run_states import (
     TRANSFER_CANCELLABLE_RUN_STATES,
 )
 from agent_registry_read import (
-    active_run_bindings, active_runs, completed_session_matches, latest_run_id,
+    active_run_bindings, active_runs, claimed_evidence_path, completed_session_matches, latest_run_id,
     registered_evidence_candidates, registered_session_matches,
 )
-from agent_state_read import evidence_binding_key
+from agent_state_read import evidence_binding_key, read_json_object
 from agent_worker_evidence import is_isolated_worker_evidence
 from support.global_state import project_state_dir_target
 
@@ -292,6 +292,21 @@ def _resolve_runtime_evidence(
 
 
 _REAL_RESOLVE_RUNTIME_EVIDENCE = resolve_runtime_evidence
+
+
+def launcher_binding_decides_run() -> bool:
+    """Worker and sub-run evidence can move a claim, so only ``resolve_runtime_evidence`` may follow those."""
+    return any(os.environ.get(name) for name in (WORKER_EVIDENCE_ENV, "MORU_SUB_RUN_EVIDENCE"))
+
+
+def proven_claim(project: Path, claim: object, identity: dict) -> tuple[bool, Path | None]:
+    """Whether a native snapshot's active claim is proven, and the run it names if any."""
+    if claim is None:
+        return True, None
+    evidence = claimed_evidence_path(project, claim)
+    if evidence is None or not same_runtime_session(read_json_object(evidence).get("runtime_session"), identity):
+        return False, None
+    return True, evidence
 
 
 def resolve_followup_evidence(

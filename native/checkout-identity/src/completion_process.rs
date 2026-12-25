@@ -421,6 +421,18 @@ mod claude_statusline_policy;
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
 pub(crate) mod project_relative_path;
+#[path = "bounded_glob.rs"]
+mod bounded_glob;
+#[path = "scope_firewall_verdicts.rs"]
+mod scope_firewall_verdicts;
+#[path = "sub_run_preflight.rs"]
+mod sub_run_preflight;
+#[path = "codex_stop_context.rs"]
+mod codex_stop_context;
+#[path = "claude_stop_context.rs"]
+mod claude_stop_context;
+#[path = "agy_invocation_context.rs"]
+mod agy_invocation_context;
 #[path = "loop_budget.rs"]
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
@@ -1407,6 +1419,12 @@ impl CompletionProcess {
             ) => lesson_compaction_policy::LessonCompactionPolicy::probe(operation, &payload),
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
+            Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
+            Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
+            Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
+            Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
+            Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
+            Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some(

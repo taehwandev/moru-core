@@ -101,7 +101,7 @@ def _format_reused_takeaways(takeaways: list[str]) -> str:
 
 
 def delivery_text(payload: dict, evidence_for, read_in_context=None, *,
-                  closeout: bool = False, agy: bool = False) -> str:
+                  closeout: bool = False, agy: bool = False, evidence: Path | None = None) -> str:
     """The unread required docs to show with this edit, or "" (also on any failure).
 
     `evidence_for(project)` returns this session's active run evidence for a
@@ -111,10 +111,11 @@ def delivery_text(payload: dict, evidence_for, read_in_context=None, *,
     Moru closeout command: it may spend one redelivery beyond the edits' budget,
     which an edit-heavy run would otherwise have used up before its last step.
     `agy` enables the native transactions with AGY's coverage semantics.
+    `evidence` is the run its caller already proved, so it is not looked up again.
     """
 
     try:
-        evidence = _session_run(payload, evidence_for)
+        evidence = evidence or _session_run(payload, evidence_for)
         if evidence is None:
             return ""
         if _is_core_profile_for_evidence(evidence, payload):

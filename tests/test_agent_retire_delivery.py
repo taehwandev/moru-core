@@ -195,6 +195,63 @@ class RetirementTests(unittest.TestCase):
                                 for call in git.call_args_list))
         self.assertFalse(self.work.exists())
 
+    def test_retirement_recognizes_extended_kotlin_unity_and_swiftpm_caches_and_rejects_secrets(self):
+        import agent_checkout_judgment as judgment
+
+        markers = ("unity/ProjectSettings/ProjectVersion.txt", "swift/Package.swift",
+                   "gradle/settings.gradle.kts", "gradle/app/build.gradle.kts")
+        for name in markers:
+            marker = self.repo / name
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        (self.repo / ".gitignore").write_text(
+            ".moru/\n.kotlin/\n.swiftpm/\nLibrary/\nTemp/\nLogs/\nobj/\n.env\n*.key\nuser-output/\n"
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "extended project markers")
+        self.git("-C", str(self.work), "merge", "--ff-only", "main")
+        self.tip = self.git("rev-parse", "main")
+
+        caches = (
+            "gradle/.kotlin",
+            "gradle/app/.kotlin",
+            "unity/Library",
+            "unity/Temp",
+            "unity/Logs",
+            "unity/obj",
+            "swift/.swiftpm",
+        )
+        for name in caches:
+            output = self.work / name
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "generated").touch()
+            self.assertTrue(judgment._generated_checkout_path(self.work, name + "/"))
+
+        self.assertEqual([], archive.checkout_leftovers(self.work, delivery._git))
+
+        for bad_dir in ("unrelated/Library", "unrelated/Temp", "unrelated/Logs",
+                        "unrelated/obj", "unrelated/.kotlin", "unrelated/.swiftpm",
+                        "unity/user-output"):
+            bad = self.work / bad_dir
+            bad.mkdir(parents=True, exist_ok=True)
+            (bad / "keep").touch()
+            self.assertFalse(judgment._generated_checkout_path(self.work, bad_dir + "/"))
+            with self.assertRaisesRegex(ValueError, "ignored files require inspection"):
+                self.cleanup(local_only=True)
+            (bad / "keep").unlink()
+            bad.rmdir()
+
+        for secret in ("unity/.env", "gradle/signing.key", "swift/.env"):
+            path = self.work / secret
+            path.write_text("do-not-delete")
+            self.assertFalse(judgment._generated_checkout_path(self.work, secret))
+            with self.assertRaisesRegex(ValueError, "ignored files require inspection"):
+                self.cleanup(local_only=True)
+            path.unlink()
+
+        self.cleanup(local_only=True)
+        self.assertFalse(self.work.exists())
+
     def test_merge_diagnostics_do_not_expose_stderr(self):
         for command, error, message in (
             ("merge", b"Unable to create '/private/.git/index.lock'", "could not acquire"),

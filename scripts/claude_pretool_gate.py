@@ -3160,15 +3160,13 @@ def _scope_firewall_denial(payload: dict) -> tuple[str, str] | None:
         if target:
             checks.append((tool_name, target))
 
-    for check_tool, target_path in checks:
-        verdict = ScopeFirewall.evaluate(
-            tool_name=check_tool,
-            target_path=target_path,
-            project_root=project_root,
-            owned_scope=owned,
-            forbidden_scope=forbidden,
-            rules_root=rules_root,
-        )
+    for verdict in ScopeFirewall.evaluate_batch(
+        checks,
+        project_root=project_root,
+        owned_scope=owned,
+        forbidden_scope=forbidden,
+        rules_root=rules_root,
+    ):
         if not verdict.get("allowed"):
             code = str(verdict.get("code") or "denied")
             reason = str(verdict.get("reason") or "Blocked by scope firewall")
@@ -3438,6 +3436,12 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
                                       session_evidence, evidence_is_fresh)
         if recovered:
             return _approve(recovered)
+    if len(tokens) >= 3 and scope.syntax_is_simple and Path(tokens[1]).name == "agent_retire_archives.py":
+        from agent_approved_recovery import approved_archive_retirement
+        retired = approved_archive_retirement(cwd, str(payload.get("session_id") or ""), command, tokens,
+                                              session_evidence, evidence_is_fresh)
+        if retired:
+            return _approve(retired)
     if tokens:
         if not (("worktree" in tokens and "remove" in tokens)
                 or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):

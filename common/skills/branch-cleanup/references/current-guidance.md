@@ -97,11 +97,12 @@ It moves recognized, ignored Moru run records to
 `<project>/.moru/cleanup-archives/` before normal worktree removal. A failed
 archive or unexpected ignored files keep the checkout. Recognized regenerable
 build and tool output can be removed by Git with the checkout. For ignored
-directories, recognize Unity `.utmp/` beside tracked
-`ProjectSettings/ProjectVersion.txt`, SwiftPM `.build/` beside tracked
-`Package.swift`, and Gradle `build/` or `.gradle/` beside a tracked
-`build.gradle` or `build.gradle.kts`. A tracked `settings.gradle` or
-`settings.gradle.kts` also identifies a root `.gradle/` cache. Store evidence
+directories, recognize Unity `.utmp/`, `Library/`, `Temp/`, `Logs/`, and `obj/`
+beside tracked `ProjectSettings/ProjectVersion.txt`, SwiftPM `.build/` and
+`.swiftpm/` beside tracked `Package.swift`, and Gradle/Kotlin `build/`,
+`.gradle/`, or `.kotlin/` beside a tracked `build.gradle` or
+`build.gradle.kts` (a tracked `settings.gradle` or `settings.gradle.kts` also
+identifies root `.gradle/` and `.kotlin/` caches). Store evidence
 outside these generated directories, in run-owned paths that can be archived.
 
 ## Uncommitted Copies And Stale Index Locks

@@ -318,15 +318,36 @@ def _content_proof(root, files, base, *, dry_run=False):
     return ""
 
 
-def _judge(root, item, base, minimum_age, discard, *, dry_run=False):
+def _direct_archive_item(root, item):
+    """True only for a non-symlink direct child under .moru/cleanup-archives or .moru/recovery-*."""
+    state = root / ".moru"
+    archives = state / "cleanup-archives"
+    if item.is_symlink() or ".." in item.parts:
+        return False
+    try:
+        resolved = item.resolve(strict=True)
+    except OSError:
+        return False
+    if resolved != item:
+        return False
+    if item.parent == state:
+        return item.name.startswith("recovery-")
+    return item.parent == archives and archives.is_dir() and not archives.is_symlink() and archives.resolve() == archives
+
+
+def _judge(root, item, base, minimum_age, discard, *, discard_all=False, owner_approved=False, dry_run=False):
     """Return (removal reason, kept reason); exactly one is non-empty."""
-    if item.resolve() != item:
+    if not _direct_archive_item(root, item):
         return "", "unsafe path"
     files = list(_files(item))
     if any(path.name.startswith(_RECEIPTS) for path in files):
         return "", "holds a deletion receipt"
+    if discard_all:
+        if owner_approved:
+            return "owner approved discard-all", ""
+        return "", "discard-all requires owner approval"
     if item.name in discard:
-        if _request_names_target(root, item.name, "", None, Path.cwd().resolve(), True):
+        if owner_approved or _request_names_target(root, item.name, "", None, Path.cwd().resolve(), True):
             return "owner named discard", ""
         return "", "no owner message names this item"
     if time.time() - item.lstat().st_mtime < minimum_age:
@@ -340,20 +361,22 @@ def _judge(root, item, base, minimum_age, discard, *, dry_run=False):
     return (proof, "") if proof else ("", "integration not proven")
 
 
-def retire_archives(project, *, minimum_age=86400, discard=(), dry_run=False):
+def retire_archives(project, *, minimum_age=86400, discard=(), discard_all=False, owner_approved=False, dry_run=False):
     root = Path(project).resolve()
     state = root / ".moru"
-    if not (root / ".git").is_dir() or state.resolve() != state:
+    if (not (root / ".git").is_dir() or (root / ".git").is_symlink()
+            or state.is_symlink() or state.resolve() != state):
         raise ValueError("expected a primary checkout")
     archives = state / "cleanup-archives"
     items = list(state.glob("recovery-*"))
-    if archives.is_dir() and archives.resolve() == archives:
+    if archives.is_dir() and not archives.is_symlink() and archives.resolve() == archives:
         items += archives.iterdir()
     base = default_integration_ref(root)
     rows = []
     for item in sorted(items):
         try:
-            reason, kept = _judge(root, item, base, minimum_age, set(discard), dry_run=dry_run)
+            reason, kept = _judge(root, item, base, minimum_age, set(discard),
+                                  discard_all=discard_all, owner_approved=owner_approved, dry_run=dry_run)
             if reason and not dry_run:
                 record_removal_attempt(root, item, "archive retired: " + reason, _git)
                 if item.is_dir():

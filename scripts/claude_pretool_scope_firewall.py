@@ -2,9 +2,9 @@
 """Opt-in worker scope and secret pretool firewall gate.
 
 owner: ScopeFirewall; allowed imports: Python stdlib and support.native_probe_transport;
-forbidden imports: workflow mutators, subprocess execution, network;
-callers/tests: PreToolUse hook (opt-in via MORU_SCOPE_FIREWALL=1), tests/test_claude_pretool_scope_firewall.py;
-verification: python3 -m unittest tests/test_claude_pretool_scope_firewall.py.
+forbidden imports: workflow mutators, direct subprocess execution, network;
+callers/tests: PreToolUse hook (opt-in via MORU_SCOPE_FIREWALL=1), tests/test_claude_pretool_scope_firewall.py, tests/test_codex_pretool_policy_native.py;
+verification: python3 -m unittest tests.test_claude_pretool_scope_firewall tests.test_codex_pretool_policy_native.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from support.native_probe_transport import NativeProbe
 
@@ -29,7 +29,30 @@ SAFE_ENV_TEMPLATES = frozenset({
     ".env.defaults",
     ".env.schema",
 })
-BASH_SECRET_ENV_RE = re.compile(r"(?:^|[\s'\"/])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|defaults\b|schema\b)[A-Za-z0-9_.-]+)?(?=$|[\s'\"])")
+BASH_SECRET_ENV_RE = re.compile(
+    r"(?:^|[\s'\"/])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|defaults\b|schema\b)[A-Za-z0-9_.-]+)?(?=$|[\s'\"])"
+)
+
+
+class _Scope(NamedTuple):
+    project_root: Path
+    rules_root: Path | None
+    owned: list[str]
+    forbidden: list[str]
+
+
+def _denied(code: str, reason: str) -> dict[str, Any]:
+    return {"allowed": False, "code": code, "reason": reason}
+
+
+def _invalid_verdict(target_path: str) -> dict[str, Any] | None:
+    if target_path and "\x00" not in target_path:
+        return None
+    return _denied("invalid_path", "Empty or invalid target path")
+
+
+def _outside_verdict(target_path: str) -> dict[str, Any]:
+    return _denied("outside_repo", f"Path escapes bound project root: {target_path}")
 
 
 class ScopeFirewall:
@@ -64,78 +87,171 @@ class ScopeFirewall:
         return False
 
     @classmethod
-    def _evaluate_reference(
-        cls,
-        *,
-        tool_name: str,
-        target_path: str,
-        rel_posix: str | None,
-        rules_rel: str | None,
-        owned: list[str],
-        forbidden: list[str],
-    ) -> dict[str, Any]:
-        if tool_name == "Bash":
-            if BASH_SECRET_ENV_RE.search(target_path or ""):
-                return {
-                    "allowed": False,
-                    "code": "secret_env_blocked",
-                    "reason": "Bash command references a secret .env file",
-                }
-            return {"allowed": True, "code": "ok", "reason": "Bash command allowed"}
-        if not target_path or "\x00" in target_path:
-            return {"allowed": False, "code": "invalid_path", "reason": "Empty or invalid target path"}
-        if tool_name in READ_TOOLS and rules_rel is not None and not cls._is_secret_env(rules_rel):
-            return {"allowed": True, "code": "ok_rules_read", "reason": "Allowed Moru rules read", "relative_path": rules_rel}
-        if rel_posix is None:
-            return {"allowed": False, "code": "outside_repo", "reason": f"Path escapes bound project root: {target_path}"}
-        if cls._is_secret_env(rel_posix):
-            return {"allowed": False, "code": "secret_env_blocked", "reason": f"Access to secret env file is blocked by scope firewall: {rel_posix}"}
-        if tool_name in WRITE_TOOLS:
-            if forbidden and cls._matches_any(rel_posix, forbidden):
-                return {"allowed": False, "code": "forbidden_scope", "reason": f"Write targets forbidden_scope: {rel_posix}"}
-            if owned and not cls._matches_any(rel_posix, owned):
-                return {"allowed": False, "code": "outside_owned_scope", "reason": f"Write falls outside worker owned_scope: {rel_posix}"}
-        return {"allowed": True, "code": "ok", "reason": "Allowed within bound scope", "relative_path": rel_posix}
+    def evaluate(cls, *, tool_name: str, target_path: str, **scope: Any) -> dict[str, Any]:
+        """Judge one call. Scope options are those of evaluate_batch."""
+        return cls.evaluate_batch([(tool_name, target_path)], **scope)[0]
 
     @classmethod
-    def evaluate(
+    def evaluate_batch(
         cls,
+        checks: list[tuple[str, str]],
         *,
-        tool_name: str,
-        target_path: str,
         project_root: Path,
         owned_scope: list[str] | None = None,
         forbidden_scope: list[str] | None = None,
         rules_root: Path | None = None,
-    ) -> dict[str, Any]:
-        owned, forbidden = list(owned_scope or []), list(forbidden_scope or [])
-        rel_posix: str | None = None
-        rules_rel: str | None = None
-        if tool_name != "Bash" and target_path and "\x00" not in target_path:
-            root = project_root.resolve()
-            candidate = Path(target_path)
-            resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
-            if tool_name in READ_TOOLS and rules_root is not None:
-                try:
-                    rules_rel = resolved.relative_to(rules_root.resolve()).as_posix()
-                except ValueError:
-                    rules_rel = None
+    ) -> list[dict[str, Any]]:
+        """Judge (tool, target) calls in order and stop after the first denial."""
+        scope = _Scope(project_root, rules_root, list(owned_scope or []), list(forbidden_scope or []))
+        verdicts = _native_verdicts(checks, scope)
+        if verdicts is not None:
+            return verdicts
+        verdicts = []
+        single_file_check = len(checks) == 1 and checks[0][0] in WRITE_TOOLS | READ_TOOLS
+        for tool_name, target_path in checks:
+            verdict = cls._local_verdict(tool_name, target_path, scope)
+            if single_file_check:
+                verdict = _verify_single_policy(tool_name, target_path, scope, verdict)
+            verdicts.append(verdict)
+            if not verdicts[-1]["allowed"]:
+                break
+        return verdicts
+
+    @classmethod
+    def _local_verdict(cls, tool_name: str, target_path: str, scope: _Scope) -> dict[str, Any]:
+        if tool_name == "Bash":
+            if BASH_SECRET_ENV_RE.search(target_path or ""):
+                return _denied("secret_env_blocked", "Bash command references a secret .env file")
+            return {"allowed": True, "code": "ok", "reason": "Bash command allowed"}
+
+        invalid = _invalid_verdict(target_path)
+        if invalid is not None:
+            return invalid
+
+        root = scope.project_root.resolve()
+        candidate = Path(target_path)
+        resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+
+        # Allow read-only access to Moru Core rules docs when explicitly bound.
+        if tool_name in READ_TOOLS and scope.rules_root is not None:
             try:
-                rel_posix = resolved.relative_to(root).as_posix()
+                verdict = cls._rules_verdict(resolved.relative_to(scope.rules_root.resolve()).as_posix())
+                if verdict is not None:
+                    return verdict
             except ValueError:
-                rel_posix = None
-        expected = cls._evaluate_reference(
-            tool_name=tool_name, target_path=target_path or "",
-            rel_posix=rel_posix, rules_rel=rules_rel, owned=owned, forbidden=forbidden,
-        )
-        reply = NativeProbe.request("--completion-probe", "codex-pretool-scope-firewall", {
-            "tool_name": tool_name, "target_path": target_path or "",
-            "rel_posix": rel_posix, "rules_rel_posix": rules_rel,
-            "owned_scope": owned, "forbidden_scope": forbidden,
+                pass
+
+        try:
+            rel_posix = resolved.relative_to(root).as_posix()
+        except ValueError:
+            return _outside_verdict(target_path)
+        return cls._scope_verdict(tool_name, rel_posix, scope)
+
+    @classmethod
+    def _rules_verdict(cls, rules_rel: str) -> dict[str, Any] | None:
+        if cls._is_secret_env(rules_rel):
+            return None
+        return {"allowed": True, "code": "ok_rules_read", "reason": "Allowed Moru rules read", "relative_path": rules_rel}
+
+    @classmethod
+    def _scope_verdict(cls, tool_name: str, rel_posix: str, scope: _Scope) -> dict[str, Any]:
+        """Apply the name and glob rules to a path already resolved inside the project."""
+        if cls._is_secret_env(rel_posix):
+            return _denied(
+                "secret_env_blocked", f"Access to secret env file is blocked by scope firewall: {rel_posix}"
+            )
+
+        if tool_name in WRITE_TOOLS:
+            if cls._matches_any(rel_posix, scope.forbidden):
+                return _denied("forbidden_scope", f"Write targets forbidden_scope: {rel_posix}")
+            if scope.owned and not cls._matches_any(rel_posix, scope.owned):
+                return _denied("outside_owned_scope", f"Write falls outside worker owned_scope: {rel_posix}")
+
+        return {"allowed": True, "code": "ok", "reason": "Allowed within bound scope", "relative_path": rel_posix}
+
+
+def _verify_single_policy(
+    tool_name: str, target_path: str, scope: _Scope, expected: dict[str, Any]
+) -> dict[str, Any]:
+    """Fallback single-item pure policy verification when batch path probe declines."""
+    rel_posix: str | None = None
+    rules_rel: str | None = None
+    if target_path and "\x00" not in target_path:
+        root = scope.project_root.resolve()
+        candidate = Path(target_path)
+        resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+        if tool_name in READ_TOOLS and scope.rules_root is not None:
+            try:
+                rules_rel = resolved.relative_to(scope.rules_root.resolve()).as_posix()
+            except ValueError:
+                rules_rel = None
+        try:
+            rel_posix = resolved.relative_to(root).as_posix()
+        except ValueError:
+            rel_posix = None
+    try:
+        from support.native_probe_transport import NativeProbe as _Probe
+
+        reply = _Probe.request("--completion-probe", "codex-pretool-scope-firewall", {
+            "tool_name": tool_name,
+            "target_path": target_path or "",
+            "rel_posix": rel_posix,
+            "rules_rel_posix": rules_rel,
+            "owned_scope": scope.owned,
+            "forbidden_scope": scope.forbidden,
         })
-        if isinstance(reply, dict) and reply == expected:
-            return reply
+    except (ImportError, OSError, ValueError, RuntimeError):
         return expected
+    return reply if isinstance(reply, dict) and reply == expected else expected
+
+
+def _native_verdicts(checks: list[tuple[str, str]], scope: _Scope) -> list[dict[str, Any]] | None:
+    """Resolve and judge paths in Rust; None selects the local rules."""
+    if not checks or any(tool not in WRITE_TOOLS | READ_TOOLS for tool, _ in checks):
+        return None
+    rules_root = scope.rules_root
+    try:
+        from support.native_probe_transport import NativeProbe as _Probe
+
+        reply = _Probe.request("--completion-probe", "scope-firewall-verdicts", {
+            "root": str(scope.project_root.absolute()),
+            "rules_root": None if rules_root is None else str(rules_root.absolute()),
+            "owned": scope.owned,
+            "forbidden": scope.forbidden,
+            "checks": [list(check) for check in checks],
+        })
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    rows = reply["verdicts"] if type(reply) is dict and set(reply) == {"verdicts"} else None
+    if type(rows) is not list or not 0 < len(rows) <= len(checks):
+        return None
+    verdicts: list[dict[str, Any]] = []
+    for (tool_name, target_path), row in zip(checks, rows):
+        verdict = _replayed_verdict(tool_name, target_path, row, scope)
+        if verdict is None or (verdicts and not verdicts[-1]["allowed"]):
+            return None
+        verdicts.append(verdict)
+    # A reply may stop early only at a denial.
+    return verdicts if len(rows) == len(checks) or not verdicts[-1]["allowed"] else None
+
+
+def _replayed_verdict(tool_name: str, target_path: str, row: Any, scope: _Scope) -> dict[str, Any] | None:
+    """Rust supplies the resolved path. Replay every name rule on it before accepting the code."""
+    if type(row) is not dict or set(row) != {"code", "path"}:
+        return None
+    code, path = row["code"], row["path"]
+    verdict = _invalid_verdict(target_path)
+    if verdict is None and path is None:
+        verdict = _outside_verdict(target_path)
+    elif verdict is None:
+        if type(path) is not str or not path or path.startswith("/") or ".." in path.split("/"):
+            return None
+        if code == "ok_rules_read":
+            readable = tool_name in READ_TOOLS and scope.rules_root is not None
+            verdict = ScopeFirewall._rules_verdict(path) if readable else None
+        else:
+            verdict = ScopeFirewall._scope_verdict(tool_name, path, scope)
+    return verdict if verdict is not None and verdict["code"] == code else None
 
 
 def _emit_deny(reason: str) -> None:
