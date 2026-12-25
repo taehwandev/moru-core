@@ -409,6 +409,8 @@ mod claude_prompt_policy;
 mod muse_hook_policy;
 #[path = "lab_worker_policy.rs"]
 mod lab_worker_policy;
+#[path = "bg_worker_policy.rs"]
+mod bg_worker_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
@@ -905,6 +907,12 @@ impl CompletionProcess {
                 | "lab-worker-turn-policy"
                 | "lab-worker-open-report"),
             ) => lab_worker_policy::LabWorkerPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("bg-worker-resume-command"
+                | "bg-worker-parse-stream"
+                | "bg-worker-child-env"
+                | "bg-worker-turn-summary"),
+            ) => bg_worker_policy::BgWorkerPolicy::probe(operation, &payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(

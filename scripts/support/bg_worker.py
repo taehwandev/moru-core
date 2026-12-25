@@ -23,9 +23,11 @@ from pathlib import Path
 if __package__:
     from .bg_worker_protocol import (RUNTIMES, build_command, clip, parse_stream_line,
                                      resume_command)
+    from .native_probe_transport import NativeProbe
 else:
     from bg_worker_protocol import (RUNTIMES, build_command, clip, parse_stream_line,
                                     resume_command)
+    from native_probe_transport import NativeProbe
 
 BG_PREFIX = "bgw-"
 ACTIVE_STATES = frozenset({"starting", "running"})
@@ -41,9 +43,30 @@ _PARENT_SESSION_ENV = (
 )
 
 
+def _exact_bg_policy(operation: str, payload: dict, expected: dict) -> dict:
+    try:
+        reply = NativeProbe.request("--completion-probe", operation, payload)
+    except (TypeError, ValueError):
+        return expected
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[key]) is type(expected[key]) for key in expected)
+    ):
+        return reply
+    return expected
+
+
 def child_environment(environ: dict[str, str]) -> dict[str, str]:
-    env = {key: value for key, value in environ.items() if key not in _PARENT_SESSION_ENV}
-    env.update({"MORU_SESSION_ID": "", "MORU_RUN_ID": "", "MORU_HQ_ATTEMPT_RUN_ID": ""})
+    keys = list(environ.keys())
+    expected = {
+        "strip": [key for key in keys if key in _PARENT_SESSION_ENV],
+        "clear": ["MORU_SESSION_ID", "MORU_RUN_ID", "MORU_HQ_ATTEMPT_RUN_ID"],
+    }
+    verdict = _exact_bg_policy("bg-worker-child-env", {"keys": keys}, expected)
+    strip_set = set(verdict["strip"])
+    env = {key: value for key, value in environ.items() if key not in strip_set}
+    for key in verdict["clear"]:
+        env[key] = ""
     return env
 
 
@@ -162,17 +185,32 @@ def start(
 
 
 def send(run_id: str, prompt: str, *, environ: dict[str, str] | None = None) -> str:
+    folder_path = run_dir(run_id, environ) if prompt.strip() else None
+    current = status(run_id, environ=environ) if folder_path is not None else None
+    state = str((current or {}).get("state") or "")
+    conversation_id = (current or {}).get("conversationId") or (current or {}).get("sessionId")
+    error = None
     if not prompt.strip():
-        raise ValueError("The prompt is empty.")
-    folder_path = run_dir(run_id, environ)
-    current = status(run_id, environ=environ)
-    if current is None:
-        raise ValueError("That background worker was not found.")
-    if current.get("state") in ACTIVE_STATES:
-        raise ValueError("That background worker is still running; wait for it to finish before sending a follow-up.")
-    conversation_id = current.get("conversationId") or current.get("sessionId")
-    if not conversation_id:
-        raise ValueError("That background worker has no conversationId to resume; start a new one.")
+        error = "The prompt is empty."
+    elif current is None:
+        error = "That background worker was not found."
+    elif state in ACTIVE_STATES:
+        error = "That background worker is still running; wait for it to finish before sending a follow-up."
+    elif not conversation_id:
+        error = "That background worker has no conversationId to resume; start a new one."
+    verdict = _exact_bg_policy(
+        "bg-worker-turn-summary",
+        {
+            "kind": "send_guard",
+            "prompt": prompt,
+            "found": current is not None,
+            "state": state,
+            "has_conversation_id": bool(conversation_id),
+        },
+        {"allowed": error is None, "error": error},
+    )
+    if not verdict["allowed"]:
+        raise ValueError(verdict["error"])
     now = _now_iso()
     updated = {
         **current, "state": "starting", "turn": int(current.get("turn") or 1) + 1,
@@ -231,11 +269,43 @@ def wait(
 
 def _with_denials(answer: str, denials: object) -> str:
     """A permission the worker could not ask for is part of its answer, never dropped."""
+    tools = [str(item.get("tool_name") or "?") for item in denials if isinstance(item, dict)] if isinstance(denials, list) else []
     if not isinstance(denials, list) or not denials:
-        return answer
-    names = ", ".join(sorted({str(item.get("tool_name") or "?") for item in denials if isinstance(item, dict)}))
-    return f"{answer}\n\n[moru-hook worker] Permission was refused in the background for: {names}. " \
-        "Approve it and `send` a follow-up, or rerun the worker with --visible."
+        expected_text = answer
+    else:
+        names = ", ".join(sorted(set(tools)))
+        expected_text = (
+            f"{answer}\n\n[moru-hook worker] Permission was refused in the background for: {names}. "
+            "Approve it and `send` a follow-up, or rerun the worker with --visible."
+        )
+    verdict = _exact_bg_policy(
+        "bg-worker-turn-summary",
+        {"kind": "with_denials", "answer": answer, "denial_tools": tools if isinstance(denials, list) and denials else []},
+        {"text": expected_text},
+    )
+    return verdict["text"]
+
+
+def _finalize_turn_summary(code: int, parsed_state: dict, stderr_text: str) -> dict:
+    answer = parsed_state["result"] if parsed_state["result"] is not None else parsed_state["lastText"]
+    if answer is None and parsed_state["plain"]:
+        answer = "\n".join(parsed_state["plain"])
+    answer = str(answer or "").strip()
+    final_state = "done" if code == 0 else "failed"
+    summary = (clip(answer, 500) or "Finished") if code == 0 else (clip(answer or stderr_text, 500) or f"Exited with code {code}")
+    expected = {"answer": answer, "state": final_state, "summary": summary, "last_step": clip(summary, 120)}
+    return _exact_bg_policy(
+        "bg-worker-turn-summary",
+        {
+            "kind": "finalize_turn",
+            "exit_code": code,
+            "result": parsed_state["result"] if isinstance(parsed_state["result"], str) else None,
+            "last_text": parsed_state["lastText"] if isinstance(parsed_state["lastText"], str) else None,
+            "plain": [str(item) for item in parsed_state["plain"]],
+            "stderr_tail": stderr_text,
+        },
+        expected,
+    )
 
 
 def _execute_turn(run_id: str) -> int:
@@ -303,16 +373,12 @@ def _execute_turn(run_id: str) -> int:
     stderr_text = stderr_file.read()[-2048:]
     stderr_file.close()
     finished = _now_iso()
-    answer = parsed_state["result"] if parsed_state["result"] is not None else parsed_state["lastText"]
-    if answer is None and parsed_state["plain"]:
-        answer = "\n".join(parsed_state["plain"])
-    answer = str(answer or "").strip()
-    final_state = "done" if code == 0 else "failed"
-    summary = (clip(answer, 500) or "Finished") if code == 0 else (clip(answer or stderr_text, 500) or f"Exited with code {code}")
+    finalized = _finalize_turn_summary(code, parsed_state, stderr_text)
+    answer = finalized["answer"]
     if answer:
         _write_json_atomic(folder_path / "final.json", {"answer": answer})
     doc.update({
-        "state": final_state, "summary": summary, "lastStep": clip(summary, 120),
+        "state": finalized["state"], "summary": finalized["summary"], "lastStep": finalized["last_step"],
         "conversationId": parsed_state["conversationId"], "sessionId": parsed_state["conversationId"],
         "denials": parsed_state["denials"], "updatedAt": finished, "finishedAt": finished,
     })
