@@ -1118,8 +1118,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "context-budget; direct Python CLI",
-      "remaining": "Rust streams regular UTF-8 files up to 8 MiB through a fixed buffer and counts bytes after universal newline conversion. Python retains direct CLI handling, unsupported inputs, usage budget parsing and context storage. Verify portable and installed execution.",
-      "verification": {}
+      "remaining": "Rust streams regular UTF-8 files up to 8 MiB through a fixed buffer and counts bytes after universal newline conversion. context_budget_policy.rs now also owns usage-budget TOKENS[:CALLS] parsing with Unicode decimal validation (context-budget-parse-usage), UTF-8 byte measurement (context-budget-measure), and bounded-context fit/abbreviation/UTF-8-boundary planning (context-budget-truncate-plan) with fail-closed Python fallback. Remaining work: native compilation, portable and installed execution verification, direct Python CLI handling, unsupported file inputs, and atomic context file storage.",
+      "verification": {
+        "policy_probe": "Source-level Rust context_budget_policy.rs wired into agent_context_budget.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/agent_exhaustive_record.py",

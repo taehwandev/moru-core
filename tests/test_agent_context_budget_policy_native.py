@@ -1,0 +1,98 @@
+"""Unit tests for Unit #79 agent_context_budget native policies, negative controls, and fallbacks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+import agent_context_budget as budget
+from support import native_probe_transport
+
+
+class ContextBudgetPolicyNativeTests(unittest.TestCase):
+    def test_context_budget_policy_probes_drop_ambient_credentials(self) -> None:
+        env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            for op in (
+                "context-budget-parse-usage",
+                "context-budget-measure",
+                "context-budget-truncate-plan",
+            ):
+                self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
+                isolated = native_probe_transport._process_environment("--completion-probe", op)
+                self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_parse_usage_and_measure_reject_forged_replies_and_support_unicode_decimals(self) -> None:
+        seen: list[str] = []
+
+        def forged(_protocol: str, operation: str, _payload: dict):
+            seen.append(operation)
+            return {
+                "valid": True,
+                "error": None,
+                "budget": {"totalTokens": 1, "modelCalls": 1},
+                "originalBytes": 0,
+                "injectedBytes": 0,
+            }
+
+        with mock.patch.object(budget.NativeProbe, "request", side_effect=forged):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                budget.parse_usage_budget("99999")
+            with self.assertRaises(argparse.ArgumentTypeError):
+                budget.parse_usage_budget("100000:0")
+            self.assertEqual(
+                budget.parse_usage_budget("５００００００:２００"),
+                {"totalTokens": 5_000_000, "modelCalls": 200},
+            )
+            self.assertEqual(budget.measure("한글🙂", "한"), {"originalBytes": 10, "injectedBytes": 3})
+            large = "x" * 20_000
+            self.assertEqual(budget.measure(large, "ok"), {"originalBytes": 20_000, "injectedBytes": 2})
+
+        self.assertIn("context-budget-parse-usage", seen)
+        self.assertIn("context-budget-measure", seen)
+
+    def test_truncate_plan_blocks_forged_replies_omits_body_and_falls_back(self) -> None:
+        payloads: list[tuple[str, dict]] = []
+
+        def forged(_protocol: str, operation: str, payload: dict):
+            payloads.append((operation, payload))
+            return {
+                "fits": True,
+                "valid": True,
+                "error": None,
+                "suffix": "forged",
+                "consumed_bytes": 999999,
+                "usage": {"originalBytes": 1, "injectedBytes": 1},
+            }
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(budget.NativeProbe, "request", side_effect=forged):
+            directory = Path(tmp) / "ctx"
+            original = "SECRET-CANARY-BODY-" + ("🙂" * 1024)
+            preview, usage = budget.bounded_context_with_usage(original, directory, 513)
+            self.assertLessEqual(usage["injectedBytes"], 513)
+            self.assertEqual(usage, budget.measure(original, preview))
+            self.assertIn("[Context abbreviated; read the full text at ", preview)
+            with self.assertRaisesRegex(ValueError, "context budget is smaller than the reference path"):
+                budget.bounded_context_with_usage(original, directory, 1)
+
+        truncate_payloads = [p for op, p in payloads if op == "context-budget-truncate-plan"]
+        self.assertTrue(truncate_payloads)
+        self.assertNotIn("SECRET-CANARY-BODY", json.dumps(truncate_payloads))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(budget.NativeProbe, "request", return_value=None):
+            text, usage = budget.bounded_context_with_usage("short", Path(tmp), 100)
+            self.assertEqual((text, usage), ("short", {"originalBytes": 5, "injectedBytes": 5}))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -132,6 +132,8 @@ mod sub_run_policy;
 mod checkout_retirement;
 #[path = "aux_worktrees_policy.rs"]
 mod aux_worktrees_policy;
+#[path = "context_budget_policy.rs"]
+mod context_budget_policy;
 #[path = "hq_decision_ingress.rs"]
 pub(crate) mod hq_decision_ingress;
 #[path = "hq_decision_cli.rs"]
@@ -832,6 +834,11 @@ impl CompletionProcess {
                 | "aux-worktree-cwd-policy"
                 | "aux-worktree-cli-policy"),
             ) => aux_worktrees_policy::AuxWorktreesPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("context-budget-parse-usage"
+                | "context-budget-measure"
+                | "context-budget-truncate-plan"),
+            ) => context_budget_policy::ContextBudgetPolicy::probe(operation, &payload),
             Some("claude-prompt-idle") => {
                 crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
             }
