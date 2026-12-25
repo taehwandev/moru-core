@@ -235,7 +235,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 51 | `scripts/runs-prune.py` | runs-prune; direct Python compatibility CLI | Partial native ordinary read-only report | Exact output/options; Python apply, exceptional IO and maintenance remain open |
 | 52 | `scripts/support/codex_statusline_setup.py` | `codex-statusline-setup`, setup import and direct Python CLI | Native ordinary regular-file setup, including plan and apply in the installer | Legacy direct CLI and exceptional compatibility remain owned scope; actual config setup requires matching authority |
 | 53 | `scripts/third_party/wikimap/wikimap.py` | Direct CLI | Python retained | Upstream dependency; retain ownership/license boundary and optimize adapters separately |
-| 54 | `scripts/native-runtime-bundle.py` | Direct CLI | Python delivery tooling | Explicit local pack/install, host/source/hash checks; no compiler on consumer |
+| 54 | `scripts/native-runtime-bundle.py` | Direct CLI | Partial native | Rust validates bundle manifests, host/source/artifact digests, and pack/install metadata plans behind `--completion-probe`; tar/gzip I/O, atomic staging, CLI, and native/installed acceptance remain open |
 | 55 | `scripts/page_verify/judge_service.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
 | 56 | `scripts/page_verify/verify.py` | Direct CLI | Partial native | Owned tooling; native conversion required by full Goal |
 | 57 | `scripts/agent_behavior_eval.py` | `behavior-eval` and direct CLI | Partial native | Ordinary source-bound grading without Python startup; direct and exceptional compatibility and installed evidence remain |

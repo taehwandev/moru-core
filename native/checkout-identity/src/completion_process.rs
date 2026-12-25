@@ -6,6 +6,8 @@
 mod agent_input_normalizer;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
+#[path = "native_bundle.rs"]
+mod native_bundle;
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -752,6 +754,11 @@ impl CompletionProcess {
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
+            Some(
+                operation @ ("native-bundle-validate-manifest"
+                | "native-bundle-pack-plan"
+                | "native-bundle-install-plan"),
+            ) => native_bundle::NativeBundle::probe(operation, &payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),

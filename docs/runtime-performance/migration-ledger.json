@@ -778,9 +778,9 @@
       "id": "scripts/native-runtime-bundle.py",
       "inventory_id": 54,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust owns bounded bundle manifest validation, host platform normalization, checkout source and binary artifact digest verification, canonical manifest projection/size checks, and install receipt projection behind --completion-probe. Python retains the direct CLI, gzip/tar archive parsing and writing, symlink/path safety checks, atomic staging/publication, and fail-closed fallback. Native compilation, parity, portable and installed acceptance remain pending.",
       "verification": {}
     },
     {
