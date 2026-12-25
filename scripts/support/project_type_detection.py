@@ -16,10 +16,59 @@ class PermissionPreview(NamedTuple):
     scripts: list[list[str]] | None
 
 
+_SWIFT_CMDS = ("swift build", "swift test", "swift run", "swift package")
+_GRADLE_CMDS = ("./gradlew", "gradle")
+_RUST_CMDS = ("cargo build", "cargo test", "cargo check", "cargo run", "cargo clippy")
+_GO_CMDS = ("go build", "go test", "go run", "go vet", "go generate", "go mod download", "go get")
+_PYTHON_CMDS = (
+    "uv run", "uv pip install", "uv sync", "poetry run", "poetry install", "pip install", "pip3 install",
+)
+
+
+def expand_project_permissions(
+    markers: dict[str, bool], node_scripts: list[list[str]], *, native: bool = True,
+) -> list[str]:
+    """Expand observed project markers and Node script groups into permission entries."""
+    if (
+        native and _valid_markers(markers) and type(node_scripts) is list
+        and all(type(g) is list and all(type(n) is str for n in g) for g in node_scripts)
+    ):
+        res = NativeProbe.request("--completion-probe", "doctor-permission-expand", {
+            "markers": markers, "node_scripts": node_scripts,
+        })
+        if (
+            isinstance(res, dict) and set(res) == {"entries", "count"}
+            and type(res["entries"]) is list and all(type(e) is str for e in res["entries"])
+            and type(res["count"]) is int and res["count"] == len(res["entries"])
+        ):
+            return res["entries"]
+    return _expand_permissions_python(markers, node_scripts)
+
+
+def _expand_permissions_python(markers: dict[str, bool], node_scripts: list[list[str]]) -> list[str]:
+    entries: list[str] = []
+    if markers.get("swift"):
+        entries += _cmd_list(_SWIFT_CMDS)
+    if node_scripts:
+        entries += _dedupe([entry for group in node_scripts for entry in _entries_for_scripts(group)])
+    if markers.get("gradle"):
+        entries += _cmd_list(_GRADLE_CMDS)
+    if markers.get("rust"):
+        entries += _cmd_list(_RUST_CMDS)
+    if markers.get("go"):
+        entries += _cmd_list(_GO_CMDS)
+    if markers.get("python_packaged") or markers.get("python_scripts"):
+        entries.append("Edit(**/*.py)")
+        if markers.get("python_packaged"):
+            entries += _cmd_list(_PYTHON_CMDS)
+    return entries
+
+
 def detect_project_permissions(
     project_path: Path, *, native_node_scan: bool = False, native_markers: bool = False,
     preview_markers: dict[str, bool] | None = None,
     preview_scripts: list[list[str]] | None = None,
+    native_expand: bool = False,
 ) -> list[str]:
     """Return permission entries for a project based on detected build tools.
 
@@ -27,16 +76,10 @@ def detect_project_permissions(
     handles any argument combination at runtime.
     """
     markers = _native_permission_markers(project_path) if native_markers else (preview_markers or {})
-    entries: list[str] = []
-    entries += _swift_permissions(project_path, present=markers.get("swift"))
-    entries += _node_permissions(project_path, native_scan=native_node_scan, preview=preview_scripts)
-    entries += _gradle_permissions(project_path, present=markers.get("gradle"))
-    entries += _rust_permissions(project_path, present=markers.get("rust"))
-    entries += _go_permissions(project_path, present=markers.get("go"))
-    entries += _python_permissions(
-        project_path, packaged=markers.get("python_packaged"), scripts=markers.get("python_scripts"),
-    )
-    return entries
+    use_native = (native_expand or native_markers or native_node_scan) and preview_markers is None
+    resolved = _resolve_all_markers(project_path, markers)
+    node_groups = _collect_node_groups(project_path, native_scan=native_node_scan, preview=preview_scripts)
+    return expand_project_permissions(resolved, node_groups, native=use_native)
 
 
 def _native_permission_markers(project_path: Path) -> dict[str, bool]:
@@ -93,28 +136,36 @@ def preview_project_markers(projects: list[Path]) -> dict[Path, PermissionPrevie
     return previews
 
 
-# ── Swift / Xcode ──────────────────────────────────────────────────────────
+def _resolve_all_markers(project_path: Path, markers: dict[str, bool]) -> dict[str, bool]:
+    if _valid_markers(markers):
+        return markers
+    packaged = markers["python_packaged"] if "python_packaged" in markers else _has_python_packaging(project_path)
+    return {
+        "swift": markers["swift"] if "swift" in markers else _has_swift(project_path),
+        "gradle": markers["gradle"] if "gradle" in markers else _has_gradle(project_path),
+        "rust": markers["rust"] if "rust" in markers else (project_path / "Cargo.toml").exists(),
+        "go": markers["go"] if "go" in markers else (project_path / "go.mod").exists(),
+        "python_packaged": packaged,
+        "python_scripts": (
+            markers["python_scripts"] if "python_scripts" in markers
+            else (False if packaged else _has_python_sources(project_path))
+        ),
+    }
 
-def _swift_permissions(project_path: Path, *, present: bool | None = None) -> list[str]:
-    is_swift = present if present is not None else (
+
+def _has_swift(project_path: Path) -> bool:
+    return (
         (project_path / "Package.swift").exists()
         or any(project_path.glob("*.xcodeproj"))
         or any(project_path.glob("*.xcworkspace"))
     )
-    if not is_swift:
-        return []
-    entries: list[str] = []
-    for base in ("swift build", "swift test", "swift run", "swift package"):
-        entries += _cmd_entries(base)
-    return entries
 
 
-# ── Node.js / Bun / npm ────────────────────────────────────────────────────
-
-def _node_permissions(project_path: Path, *, native_scan: bool = False,
-                      preview: list[list[str]] | None = None) -> list[str]:
+def _collect_node_groups(
+    project_path: Path, *, native_scan: bool = False, preview: list[list[str]] | None = None,
+) -> list[list[str]]:
     if preview is not None:
-        return _dedupe([entry for group in preview for entry in _entries_for_scripts(group)])
+        return preview
     if native_scan and locale.getpreferredencoding(False).lower() == "utf-8":
         native = NativeProbe.request("--completion-probe", "doctor-node-manifests", {"project": str(project_path)})
         if native is not None and set(native) == {"scripts"}:
@@ -123,11 +174,15 @@ def _node_permissions(project_path: Path, *, native_scan: bool = False,
                 isinstance(group, list) and all(isinstance(name, str) for name in group)
                 for group in groups
             ):
-                return _dedupe([entry for group in groups for entry in _entries_for_scripts(group)])
-    entries: list[str] = []
+                return groups
+    groups: list[list[str]] = []
     for pkg_json in _find_package_jsons(project_path):
-        entries += _entries_for_package_json(pkg_json)
-    return _dedupe(entries)
+        try:
+            data = json.loads(pkg_json.read_text())
+        except Exception:
+            continue
+        groups.append(list(data.get("scripts", {})))
+    return groups
 
 
 def _find_package_jsons(project_path: Path) -> list[Path]:
@@ -145,104 +200,36 @@ def _find_package_jsons(project_path: Path) -> list[Path]:
     return found
 
 
-def _entries_for_package_json(pkg_json: Path) -> list[str]:
-    try:
-        data = json.loads(pkg_json.read_text())
-    except Exception:
-        return []
-
-    return _entries_for_scripts(data.get("scripts", {}))
-
-
 def _entries_for_scripts(scripts: Iterable[str]) -> list[str]:
     entries: list[str] = []
     for name in scripts:
         for runner in ("npm run", "bun run", "yarn", "pnpm run"):
             entries += _cmd_entries(f"{runner} {name}")
-
-    # Install commands (always needed in a Node project)
     for install_cmd in (
         "npm install", "npm i", "npm ci",
         "bun install", "bun i",
         "yarn install", "yarn",
-        "pnpm install", "pnpm i"
+        "pnpm install", "pnpm i",
     ):
         entries += _cmd_entries(install_cmd)
-
     return entries
 
 
-# ── Gradle (Kotlin/Java) ───────────────────────────────────────────────────
-
-def _gradle_permissions(project_path: Path, *, present: bool | None = None) -> list[str]:
-    has_gradle = present if present is not None else (
+def _has_gradle(project_path: Path) -> bool:
+    return (
         (project_path / "build.gradle.kts").exists()
         or (project_path / "build.gradle").exists()
         or (project_path / "settings.gradle.kts").exists()
-        or any(project_path.rglob("build.gradle.kts"))  # monorepo / nested modules
+        or any(project_path.rglob("build.gradle.kts"))
     )
-    if not has_gradle:
-        return []
-    entries: list[str] = []
-    for base in ("./gradlew", "gradle"):
-        entries += _cmd_entries(base)
-    return entries
 
 
-# ── Rust / Cargo ───────────────────────────────────────────────────────────
-
-def _rust_permissions(project_path: Path, *, present: bool | None = None) -> list[str]:
-    has_cargo = present if present is not None else (project_path / "Cargo.toml").exists()
-    if not has_cargo:
-        return []
-    entries: list[str] = []
-    for base in ("cargo build", "cargo test", "cargo check", "cargo run", "cargo clippy"):
-        entries += _cmd_entries(base)
-    return entries
-
-
-# ── Go ─────────────────────────────────────────────────────────────────────
-
-def _go_permissions(project_path: Path, *, present: bool | None = None) -> list[str]:
-    has_go = present if present is not None else (project_path / "go.mod").exists()
-    if not has_go:
-        return []
-    entries: list[str] = []
-    for base in (
-        "go build", "go test", "go run", "go vet", "go generate",
-        "go mod download", "go get"
-    ):
-        entries += _cmd_entries(base)
-    return entries
-
-
-# ── Python ─────────────────────────────────────────────────────────────────
-
-def _python_permissions(
-    project_path: Path, *, packaged: bool | None = None, scripts: bool | None = None,
-) -> list[str]:
-    packaged = packaged if packaged is not None else (
+def _has_python_packaging(project_path: Path) -> bool:
+    return (
         (project_path / "pyproject.toml").exists()
         or (project_path / "setup.py").exists()
         or (project_path / "requirements.txt").exists()
     )
-    if not (packaged or (scripts if scripts is not None else _has_python_sources(project_path))):
-        return []
-    # Edit only. Claude Code matches file permissions against Edit(path) rules
-    # and not Write(path) ones, so a Write rule approved nothing and printed a
-    # startup warning in every Python project that carried it.
-    entries: list[str] = [
-        "Edit(**/*.py)",
-    ]
-    if not packaged:
-        return entries
-    for base in (
-        "uv run", "uv pip install", "uv sync",
-        "poetry run", "poetry install",
-        "pip install", "pip3 install"
-    ):
-        entries += _cmd_entries(base)
-    return entries
 
 
 def _has_python_sources(project_path: Path) -> bool:
@@ -264,10 +251,11 @@ def _has_python_sources(project_path: Path) -> bool:
 
 def _cmd_entries(base: str) -> list[str]:
     """Return exact and wildcard-arg forms for a base command."""
-    return [
-        f"Bash({base})",
-        f"Bash({base} *)",
-    ]
+    return [f"Bash({base})", f"Bash({base} *)"]
+
+
+def _cmd_list(bases: Iterable[str]) -> list[str]:
+    return [entry for base in bases for entry in _cmd_entries(base)]
 
 
 def _dedupe(values: list[str]) -> list[str]:

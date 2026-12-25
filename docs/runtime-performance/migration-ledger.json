@@ -238,9 +238,9 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "doctor",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust now also owns pure permission-entry expansion (doctor-permission-expand), bounded CLI argument parsing (doctor-cli-args), and stack/status/recommendation health classification (doctor-health-classify) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, artifact-plan verification, and full standalone native doctor CLI orchestration.",
       "verification": {
-        "local": "Source-bound Rust collects project inspection, permission counts (including Node command deduplication), and active runs in one doctor request. Prepared installed launcher diagnostics, project-memory and open-card counts, and JSON and Markdown rendering also use Rust. Python still owns setup permission expansion, doctor fallback, artifact-plan verification and CLI orchestration."
+        "local": "Source-bound Rust collects project inspection, permission counts (including Node command deduplication), and active runs in one doctor request; prepared installed launcher diagnostics, project-memory and open-card counts, and JSON and Markdown rendering also use Rust. Source-level Rust slices for permission expansion, CLI argument parsing, and diagnostic classification are wired with Python unit parity/fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
     },
     {

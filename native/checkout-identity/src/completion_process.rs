@@ -8,6 +8,8 @@ mod agent_input_normalizer;
 mod agent_entry_assembly;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
+#[path = "doctor_diagnostics.rs"]
+mod doctor_diagnostics;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 use self::capsule_doc_drift::CapsuleDocDrift;
@@ -975,6 +977,11 @@ impl CompletionProcess {
             }
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
+            Some(
+                operation @ ("doctor-permission-expand"
+                | "doctor-cli-args"
+                | "doctor-health-classify"),
+            ) => doctor_diagnostics::DoctorDiagnostics::probe(operation, &payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
