@@ -397,6 +397,8 @@ mod scheduler_recovery;
 mod watchdog_policy_probe;
 #[path = "grok_hook_policy.rs"]
 mod grok_hook_policy;
+#[path = "continuation_hook_policy.rs"]
+mod continuation_hook_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -806,6 +808,11 @@ impl CompletionProcess {
                 | "grok-hook-event-classify"
                 | "grok-hook-verdict-policy"),
             ) => grok_hook_policy::GrokHookPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("continuation-hook-event"
+                | "continuation-unresumed-context"
+                | "continuation-resume-brief"),
+            ) => continuation_hook_policy::ContinuationHookPolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
