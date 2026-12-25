@@ -4,6 +4,8 @@
 //! Callers/tests: thin completion adapter; native completion and bundle tests.
 #[path = "agent_input_normalizer.rs"]
 mod agent_input_normalizer;
+#[path = "agent_entry_assembly.rs"]
+mod agent_entry_assembly;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
 #[path = "native_bundle.rs"]
@@ -759,6 +761,11 @@ impl CompletionProcess {
                 | "native-bundle-pack-plan"
                 | "native-bundle-install-plan"),
             ) => native_bundle::NativeBundle::probe(operation, &payload),
+            Some(
+                operation @ ("agent-entry-target-scope"
+                | "agent-entry-runtime-launch"
+                | "agent-entry-manifest-assemble"),
+            ) => agent_entry_assembly::AgentEntryAssembly::probe(operation, &payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),

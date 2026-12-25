@@ -27,7 +27,12 @@ from agent_project_types import (
     format_discovery_text,
     format_entry_text,
 )
-from agent_workspace_scope import add_workspace_group_candidates, workspace_scope_manifest
+from agent_workspace_scope import (
+    add_workspace_group_candidates,
+    resolve_entry_target_scope,
+    workspace_scope_manifest,
+)
+from support.native_probe_transport import NativeProbe
 from support.project_discovery_native import native_discovery
 from workflow_common import ROOT, unique
 
@@ -138,38 +143,61 @@ def build_entry_manifest(
         include_default_search_roots=include_default_search_roots,
         entry_runtime=runtime,
     )
-    manifest: dict[str, object] = {
-        **result.to_dict(),
-        "runtime": runtime,
-        "cwd": str(resolved_cwd),
-        "moru": projection["moru"] if projection is not None else {
-            "root": str(ROOT),
-            "agent_instructions": str(ROOT / "AGENTS.md"),
-            "index": str(ROOT / "index.md"),
-            "workflow": str(ROOT / "scripts" / "workflow.py"),
-            "preflight": str(ROOT / "scripts" / "agent-preflight.py"),
-            "finish_check": str(ROOT / "scripts" / "agent-finish-check.py"),
-        },
-        "next_steps": [],
-    }
     # Task guidance follows the request, not the project: a new or empty
     # workspace has no discoverable project yet but still needs its domain cards.
     from workflow_route import resolve_docs
 
     routed = resolve_docs(command, None, [], request_text=request, request_classified=True, advisory=True)
-    manifest["guidance"] = {
-        "advisory": True,
-        "required_docs": routed["required_docs"],
-        "missing": routed["missing"],
-        "authority": "navigation_only",
+    workspace_scope = (
+        resolve_entry_target_scope(registry, request.lower(), result.selected)
+        if result.selected
+        else (resolve_entry_target_scope(registry, request.lower(), None) if result.status == "ambiguous" else None)
+    )
+    discovery_dict = result.to_dict()
+    launcher_path = str(Path.home() / ".moru" / "bin" / "moru-hook")
+    expected = _build_entry_manifest_local(
+        discovery_dict, result.selected, resolved_cwd, runtime=runtime, command=command,
+        routed=routed, workspace_scope=workspace_scope, projection=projection, launcher_path=launcher_path,
+    )
+    expected_code = {"selected": 0, "ambiguous": 2}.get(result.status, 3)
+    native = NativeProbe.request("--completion-probe", "agent-entry-manifest-assemble", {
+        "discovery": discovery_dict, "runtime": runtime, "cwd": str(resolved_cwd), "command": command,
+        "moru_root": str(ROOT), "launcher_path": launcher_path,
+        "routed": {"required_docs": routed["required_docs"], "missing": routed["missing"]},
+        "workspace_scope": workspace_scope,
+        "precomputed_moru": projection["moru"] if projection is not None else None,
+        "precomputed_launch": projection["runtime_launch"] if projection is not None else None,
+    })
+    if (isinstance(native, dict) and set(native) == {"manifest", "exit_code"}
+            and type(native["exit_code"]) is int and native["exit_code"] == expected_code
+            and native["manifest"] == expected):
+        return native["manifest"]
+    return expected
+
+
+def _build_entry_manifest_local(
+    discovery_dict: dict[str, object], selected: ProjectCandidate | None, resolved_cwd: Path, *,
+    runtime: str, command: str, routed: dict[str, object], workspace_scope: dict[str, object] | None,
+    projection: dict[str, object] | None, launcher_path: str,
+) -> dict[str, object]:
+    manifest: dict[str, object] = {
+        **discovery_dict, "runtime": runtime, "cwd": str(resolved_cwd),
+        "moru": projection["moru"] if projection is not None else {
+            "root": str(ROOT), "agent_instructions": str(ROOT / "AGENTS.md"),
+            "index": str(ROOT / "index.md"), "workflow": str(ROOT / "scripts" / "workflow.py"),
+            "preflight": str(ROOT / "scripts" / "agent-preflight.py"),
+            "finish_check": str(ROOT / "scripts" / "agent-finish-check.py"),
+        },
+        "next_steps": [],
+        "guidance": {"advisory": True, "required_docs": routed["required_docs"],
+                     "missing": routed["missing"], "authority": "navigation_only"},
     }
-    if result.selected:
-        workspace_scope = workspace_scope_manifest(registry, request.lower(), result.selected)
+    if selected:
         if workspace_scope:
             manifest["workspace_scope"] = workspace_scope
         manifest["runtime_launch"] = (
             projection["runtime_launch"] if projection is not None
-            else _runtime_launch_guidance(result.selected, runtime)
+            else _runtime_launch_local(selected, runtime)
         )
         manifest["next_steps"] = [
             "Open the selected project's runtime instruction files before project work.",
@@ -178,12 +206,8 @@ def build_entry_manifest(
             "Run Moru Core workflow routing with the current request before editing.",
             "Run preflight before edits and finish check before final report, commit, release, or handoff.",
         ]
-        manifest["workflow_command"] = (
-            f"python3 {ROOT / 'scripts' / 'workflow.py'} route {command} "
-            "--request \"<USER_REQUEST>\""
-        )
-    elif result.status == "ambiguous":
-        workspace_scope = workspace_scope_manifest(registry, request.lower(), None)
+        manifest["workflow_command"] = f"python3 {ROOT / 'scripts' / 'workflow.py'} route {command} --request \"<USER_REQUEST>\""
+    elif discovery_dict["status"] == "ambiguous":
         if workspace_scope:
             manifest["workspace_scope"] = workspace_scope
         manifest["next_steps"] = [
@@ -194,7 +218,7 @@ def build_entry_manifest(
     else:
         manifest["next_steps"] = [
             "A request that creates a new project in the current or a named empty directory needs no discovered target; read the guidance above before implementing.",
-            f"Then start tracked work: {Path.home() / '.moru' / 'bin' / 'moru-hook'} start --project <ABS_DIR> --rules {ROOT} "
+            f"Then start tracked work: {launcher_path} start --project <ABS_DIR> --rules {ROOT} "
             "--command build --request \"<REQUEST>\" --intent <SAFE_SLUG> --target-summary \"<SUMMARY>\" "
             "(build creates or changes code; feature, bugfix, refactor, review, docs and test also exist).",
             "Otherwise ask the user for the target project path before project work.",
@@ -203,11 +227,10 @@ def build_entry_manifest(
     return manifest
 
 
-def _runtime_launch_guidance(selected: ProjectCandidate, runtime: str) -> dict[str, object]:
+def _runtime_launch_local(selected: ProjectCandidate, runtime: str) -> dict[str, object]:
     project = selected.path
     guidance: dict[str, object] = {
-        "primary_workspace": str(project),
-        "moru_root": str(ROOT),
+        "primary_workspace": str(project), "moru_root": str(ROOT),
         "policy": (
             "Start the runtime with the selected target project as the primary workspace. "
             "Add Moru Core as an extra workspace only when the task may read, run, or edit shared Moru Core files."
@@ -219,19 +242,10 @@ def _runtime_launch_guidance(selected: ProjectCandidate, runtime: str) -> dict[s
         ],
     }
     if runtime == "codex":
-        commands = [
-            {
-                "label": "target project only",
-                "command": f"cd {quote(str(project))} && moru codex",
-            },
-        ]
+        commands = [{"label": "target project only", "command": f"cd {quote(str(project))} && moru codex"}]
         if project != ROOT:
-            commands.append(
-                {
-                    "label": "target project plus Moru Core",
-                    "command": f"cd {quote(str(project))} && moru codex -- --add-dir {quote(str(ROOT))}",
-                }
-            )
+            commands.append({"label": "target project plus Moru Core",
+                             "command": f"cd {quote(str(project))} && moru codex -- --add-dir {quote(str(ROOT))}"})
         guidance["commands"] = commands
         guidance["notes"] = [
             *guidance["notes"],
@@ -245,6 +259,16 @@ def _runtime_launch_guidance(selected: ProjectCandidate, runtime: str) -> dict[s
             *guidance["notes"],
             "For non-Codex runtimes, use the runtime's equivalent workspace or project-root launch option when available.",
         ]
+    return guidance
+
+
+def _runtime_launch_guidance(selected: ProjectCandidate, runtime: str) -> dict[str, object]:
+    guidance = _runtime_launch_local(selected, runtime)
+    native = NativeProbe.request("--completion-probe", "agent-entry-runtime-launch", {
+        "project_path": str(selected.path), "moru_root": str(ROOT), "runtime": runtime,
+    })
+    if isinstance(native, dict) and set(native) == {"runtime_launch"} and native["runtime_launch"] == guidance:
+        return native["runtime_launch"]
     return guidance
 
 
