@@ -407,6 +407,8 @@ mod figma_live_smoke_policy;
 mod figma_validate_policy;
 #[path = "android_manifest_policy.rs"]
 mod android_manifest_policy;
+#[path = "react_rn_manifest_policy.rs"]
+mod react_rn_manifest_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1324,6 +1326,11 @@ impl CompletionProcess {
                 | "android-manifest-filter-policy"
                 | "android-manifest-drift-report"),
             ) => android_manifest_policy::AndroidManifestPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("react-rn-manifest-delegation-policy"
+                | "react-rn-manifest-provenance-policy"
+                | "react-rn-manifest-report-policy"),
+            ) => react_rn_manifest_policy::ReactRnManifestPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
