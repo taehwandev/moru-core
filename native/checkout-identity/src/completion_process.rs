@@ -499,6 +499,8 @@ mod review_boundary_policy;
 mod review_journal_state;
 #[path = "review_acp_protocol.rs"]
 mod review_acp_protocol;
+#[path = "review_acp_policy.rs"]
+mod review_acp_policy;
 #[path = "review_hook_policy.rs"]
 mod review_hook_policy;
 #[path = "review_hook_details.rs"]
@@ -1172,6 +1174,12 @@ impl CompletionProcess {
             Some(operation @ ("review-acp-setup-validate" | "review-acp-turn-verdict")) => {
                 review_acp_protocol::evaluate(operation, &payload)
             }
+            Some(
+                operation @ ("review-acp-cli-validate"
+                | "review-acp-frame-policy"
+                | "review-acp-retry-cleanup"
+                | "review-acp-cli-output"),
+            ) => review_acp_policy::ReviewAcpPolicy::probe(operation, &payload),
             Some(operation @ ("review-hook-input-policy" | "review-hook-scope-policy")) => {
                 review_hook_policy::evaluate(operation, &payload)
             }
