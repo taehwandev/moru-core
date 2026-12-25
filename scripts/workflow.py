@@ -14,6 +14,7 @@ import os
 import sys
 from pathlib import Path
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 from workflow_catalog import COMMANDS, CONCERNS, PLATFORM_CONCERNS, PLATFORMS
 from workflow_common import ROOT, unique
@@ -321,8 +322,6 @@ def print_supported_values() -> None:
     concerns = list(CONCERNS)
     platform_concerns = [key[1] for key in PLATFORM_CONCERNS]
     if all(_bounded_catalog_names(group) for group in (commands, platforms, concerns, platform_concerns)):
-        from support.native_probe_transport import NativeProbe
-
         reply = NativeProbe.request("--workflow-query-probe", "catalog-supported-values", {
             "commands": commands,
             "platforms": platforms,
@@ -413,20 +412,47 @@ def print_request_classification(args: argparse.Namespace) -> int:
     return 0
 
 
+def _route_flag_error(
+    action: str, *, advisory: bool, request_classified: bool, has_evidence: bool,
+) -> str:
+    must_fail = (action == "route" and advisory and request_classified) or (
+        request_classified and not has_evidence
+    )
+    reply = NativeProbe.request("--completion-probe", "workflow-route-flags", {
+        "action": action,
+        "advisory": advisory,
+        "request_classified": request_classified,
+        "has_classification_evidence": has_evidence,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"ok", "error"}
+        and type(reply["ok"]) is bool and type(reply["error"]) is str
+        and reply["ok"] == (reply["error"] == "")
+        and (not must_fail or not reply["ok"])
+    ):
+        return reply["error"]
+    if action == "route" and advisory and request_classified:
+        return (
+            "Route --advisory does not assert request intake, so it cannot be combined "
+            "with --request-classified. Drop one of the two flags."
+        )
+    if request_classified and not has_evidence:
+        prefix = "Route" if action == "route" else "Dispatch"
+        return (
+            f"{prefix} --request-classified requires --classification-evidence "
+            "so request intake cannot be skipped silently."
+        )
+    return ""
+
+
 def print_route(args: argparse.Namespace) -> int:
     advisory = bool(getattr(args, "advisory", False))
-    if advisory and args.request_classified:
-        print(
-            "Route --advisory does not assert request intake, so it cannot be combined "
-            "with --request-classified. Drop one of the two flags.",
-            file=sys.stderr,
-        )
-        return 2
-    if args.request_classified and not args.classification_evidence:
-        print(
-            "Route --request-classified requires --classification-evidence so request intake cannot be skipped silently.",
-            file=sys.stderr,
-        )
+    flag_error = _route_flag_error(
+        "route", advisory=advisory, request_classified=bool(args.request_classified),
+        has_evidence=bool(args.classification_evidence),
+    )
+    if flag_error:
+        print(flag_error, file=sys.stderr)
         return 2
     project_root = Path(args.project).resolve() if args.project else None
     if advisory:
@@ -638,11 +664,12 @@ def _dispatch_request_classification(
 
 
 def print_dispatch(args: argparse.Namespace) -> int:
-    if args.request_classified and not args.classification_evidence:
-        print(
-            "Dispatch --request-classified requires --classification-evidence so request intake cannot be skipped silently.",
-            file=sys.stderr,
-        )
+    flag_error = _route_flag_error(
+        "dispatch", advisory=False, request_classified=bool(args.request_classified),
+        has_evidence=bool(args.classification_evidence),
+    )
+    if flag_error:
+        print(flag_error, file=sys.stderr)
         return 2
     project = Path(args.project).resolve()
     rules = args.rules.expanduser().resolve()
@@ -859,25 +886,48 @@ def _resolve_auto_command(args: argparse.Namespace) -> None:
             conversation_first=True,
         )
         recommended = str(classification.get("route_shape") or "")
-        # This hook sees a message, not the runtime's complete conversation.
-        # Keep classification as a document-retrieval hint. Publishing even a
-        # neutral answer/ask/work, clarity, or Grill-Me value turns a
-        # message-only heuristic into a competing runtime instruction.
-        args._auto_intake_advice = {
-            "effort": str(classification.get("effort") or "standard")
-        }
+        effort = str(classification.get("effort") or "")
+        response_mode = str(classification.get("response_mode") or "")
     except Exception:
         return
+    explicit_request = str(getattr(args, "request", None) or "")
+    valid_commands = sorted(COMMANDS)
+    selected = None
+    if len(valid_commands) <= _MAX_CATALOG_ITEMS:
+        reply = NativeProbe.request("--completion-probe", "workflow-auto-route", {
+            "recommended_shape": recommended,
+            "response_mode": response_mode,
+            "effort": effort,
+            "explicit_request": explicit_request,
+            "prompt": prompt,
+            "valid_commands": valid_commands,
+        })
+        if (
+            isinstance(reply, dict)
+            and set(reply) == {"command", "effort", "effective_request", "set_request"}
+            and reply["command"] in (set(valid_commands) | {"triage", "analysis"})
+            and type(reply["effort"]) is str and bool(reply["effort"])
+            and type(reply["effective_request"]) is str
+            and type(reply["set_request"]) is bool
+        ):
+            selected = reply
+    if selected is not None:
+        args._auto_intake_advice = {"effort": selected["effort"]}
+        args.command = selected["command"]
+        if selected["set_request"]:
+            args.request = selected["effective_request"]
+        return
+    args._auto_intake_advice = {"effort": effort or "standard"}
     if recommended in COMMANDS:
         args.command = recommended
-    elif classification.get("response_mode") == "answer_first":
+    elif response_mode == "answer_first":
         # `route_shape` is "none" for a direct question: intake answers it
         # rather than routing it. The advisory still has to name a command, and
         # falling back to `triage` gave a read-only question the intake
         # procedure and the platform card set. `analysis` is the read-only
         # contract, which is what answering it actually needs.
         args.command = "analysis"
-    if args.command != "triage" and not getattr(args, "request", None):
+    if args.command != "triage" and not explicit_request:
         args.request = prompt
 
 

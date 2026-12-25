@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from support.native_probe_transport import NativeProbe
 from workflow_common import QUESTION_ROUTE_COMMANDS
 from workflow_decision_attribution import verify_envelope_decision_sources
 from workflow_effect_policy import effect_decision, effective_effect
@@ -187,15 +188,32 @@ def _comparison(
     this contract keeps it out of.
     """
 
-    if not legacy:
+    has_legacy = bool(legacy)
+    legacy_mode = str(legacy.get("response_mode") or "") if has_legacy else ""
+    envelope_mode = str(envelope.get("mode") or "") if has_legacy else ""
+    if len(legacy_mode) <= 64 and len(envelope_mode) <= 64:
+        native = NativeProbe.request("--completion-probe", "workflow-dual-run-compare", {
+            "has_legacy": has_legacy,
+            "legacy_response_mode": legacy_mode,
+            "envelope_mode": envelope_mode,
+            "envelope_refused": bool(envelope_refused),
+        })
+        if not has_legacy:
+            if native == {"status": "no_legacy_result"}:
+                return native
+        elif (
+            isinstance(native, dict)
+            and set(native) == {"status", "legacy_response_mode", "envelope_mode", "envelope_refused"}
+            and native["status"] in ("envelope_refused", "legacy_withheld", "agree", "disagree")
+            and native["legacy_response_mode"] == legacy_mode
+            and native["envelope_mode"] == envelope_mode
+            and native["envelope_refused"] is bool(envelope_refused)
+        ):
+            return native
+    if not has_legacy:
         return {"status": "no_legacy_result"}
-    legacy_mode = str(legacy.get("response_mode") or "")
-    envelope_mode = str(envelope.get("mode") or "")
     equivalent = _LEGACY_MODE_EQUIVALENT.get(legacy_mode, "")
     if envelope_refused:
-        # A refusal is an outcome, not a missing answer. Blanking the mode made
-        # a refused envelope and a clarify_first classifier read as `agree`
-        # through two empty strings, hiding the cases worth looking at.
         status = "envelope_refused"
     elif not equivalent:
         status = "legacy_withheld"

@@ -162,7 +162,8 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "status-trend-metadata", "status-trend-snapshot", "structure-declaration-batch", "unittest-discovery-validate",
     "unittest-named-validate", "unittest-selection-encode", "verification-hook-receipt-eval",
     "verification-receipt-binding", "verification-receipt-selection", "verification-target-changed",
-    "verification-target-resolve", "workspace-project-manifest",
+    "verification-target-resolve", "workflow-auto-route", "workflow-dual-run-compare",
+    "workflow-request-decision", "workflow-route-flags", "workspace-project-manifest",
 })
 
 

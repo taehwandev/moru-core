@@ -12,6 +12,8 @@ mod codex_operator_review;
 mod doctor_diagnostics;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "workflow_routing_policy.rs"]
+mod workflow_routing_policy;
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -982,6 +984,12 @@ impl CompletionProcess {
                 | "doctor-cli-args"
                 | "doctor-health-classify"),
             ) => doctor_diagnostics::DoctorDiagnostics::probe(operation, &payload),
+            Some(
+                operation @ ("workflow-request-decision"
+                | "workflow-auto-route"
+                | "workflow-route-flags"
+                | "workflow-dual-run-compare"),
+            ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),

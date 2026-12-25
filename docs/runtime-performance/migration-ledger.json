@@ -467,9 +467,9 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "workflow",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust now also owns the 18-branch request classification decision tree (workflow-request-decision), auto-command route selection (workflow-auto-route), pre-route flag guards (workflow-route-flags), and content-free dual-run comparison (workflow-dual-run-compare) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, and porting the remaining workflow CLI orchestration, retrieval, and JSON/Markdown output paths.",
       "verification": {
-        "local": "Rust parses index descriptions, fuses and orders ordinary Wikimap matches, computes offline weighted scores in bounded batches, and renders ordinary query text. Python retains authorized file reads, caching and normalization, CLI parsing, retrieval, offline result ordering, organization output, JSON reporting and exceptional behavior."
+        "local": "Rust parses index descriptions, fuses and orders ordinary Wikimap matches, computes offline weighted scores in bounded batches, and renders ordinary query text. Source-level Rust slices for request classification decision, auto-route selection, pre-route flag guards, and dual-run comparison are wired with Python unit parity/fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
     },
     {
