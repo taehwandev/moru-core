@@ -14,6 +14,29 @@ const MAX_WORKSPACES: usize = 8;
 pub(super) struct AgyInvocationContext;
 
 impl AgyInvocationContext {
+    /// Standalone delivery needs no transcript scan. Resolve each distinct workspace
+    /// once. The caller retains delivery order. Python replays claims before delivery.
+    pub(super) fn delivery_runs(payload: &Value) -> Option<Value> {
+        let fields = payload.as_object()?;
+        let session = fields.get("session")?.as_str()?;
+        let states = fields.get("states")?;
+        let places = fields.get("workspaces")?.as_array()?;
+        if fields.len() != 3 || session.is_empty() || !(2..=MAX_WORKSPACES).contains(&places.len())
+        {
+            return None;
+        }
+        states.as_array()?;
+        let mut rows = serde_json::Map::new();
+        for place in places {
+            let key = place.as_str()?;
+            if !rows.contains_key(key) {
+                let row = active_run(place, session, states).unwrap_or(Value::Null);
+                rows.insert(key.to_owned(), row);
+            }
+        }
+        Some(json!({"session": session, "runs": rows}))
+    }
+
     /// An uncertain count or run is null on its own, so Python reads only that fact again.
     pub(super) fn probe(payload: &Value) -> Option<Value> {
         let fields = payload.as_object()?;
@@ -102,6 +125,28 @@ mod tests {
         json!({"event": {"conversationId": "bound", "workspacePaths": workspaces,
                 "transcriptPath": base.join("transcript.jsonl")},
             "states": ["paused", "resuming", "running"], "digit_limit": 0})
+    }
+
+    #[test]
+    fn standalone_batches_distinct_workspaces_without_a_transcript() {
+        let base = fixture("standalone");
+        let step = input(&base, &["plain", "project/app", "plain"]);
+        let mut args = json!({"session": "bound", "states": step["states"],
+            "workspaces": step["event"]["workspacePaths"]});
+        let reply = AgyInvocationContext::delivery_runs(&args).unwrap();
+        let rows = reply["runs"].as_object().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[base.join("plain").to_str().unwrap()],
+            json!({"project": null, "claim": null})
+        );
+        assert_eq!(
+            rows[base.join("project/app").to_str().unwrap()]["claim"],
+            claim()
+        );
+        args["states"] = Value::Null;
+        assert!(AgyInvocationContext::delivery_runs(&args).is_none());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
