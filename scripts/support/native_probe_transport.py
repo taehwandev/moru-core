@@ -229,6 +229,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "pending-publication-closeout-policy", "pending-publication-external-block",
     "preflight-read-only-mode", "preflight-route-command", "preflight-worker-env",
     "preflight-worker-evidence",
+    "pretool-bash-git-policy", "pretool-bash-readonly-policy", "pretool-bash-syntax-policy",
     "pretool-finish-readiness-policy", "pretool-publication-policy",
     "pretool-worktree-policy-eval", "pretool-worktree-policy-validate",
     "project-discover-format-output", "project-discover-match-name",

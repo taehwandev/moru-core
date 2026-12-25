@@ -501,6 +501,12 @@ mod pretool_worktree_policy;
 mod pretool_publication_policy;
 #[path = "pretool_finish_readiness_policy.rs"]
 mod pretool_finish_readiness_policy;
+#[path = "pretool_bash_git_policy.rs"]
+mod pretool_bash_git_policy;
+#[path = "pretool_bash_syntax_policy.rs"]
+mod pretool_bash_syntax_policy;
+#[path = "pretool_bash_readonly_policy.rs"]
+mod pretool_bash_readonly_policy;
 #[path = "claude_prompt_policy.rs"]
 mod claude_prompt_policy;
 #[path = "muse_hook_policy.rs"]
@@ -1074,6 +1080,24 @@ impl CompletionProcess {
             Some("pretool-finish-readiness-policy") => {
                 pretool_finish_readiness_policy::PretoolFinishReadinessPolicy::probe(
                     "pretool-finish-readiness-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-bash-git-policy") => {
+                pretool_bash_git_policy::PretoolBashGitPolicy::probe(
+                    "pretool-bash-git-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-bash-syntax-policy") => {
+                pretool_bash_syntax_policy::PretoolBashSyntaxPolicy::probe(
+                    "pretool-bash-syntax-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-bash-readonly-policy") => {
+                pretool_bash_readonly_policy::PretoolBashReadonlyPolicy::probe(
+                    "pretool-bash-readonly-policy",
                     &payload,
                 )
             }
