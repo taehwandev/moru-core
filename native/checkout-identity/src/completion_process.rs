@@ -403,6 +403,8 @@ mod judge_service_policy;
 mod figma_handoff_policy;
 #[path = "figma_live_smoke_policy.rs"]
 mod figma_live_smoke_policy;
+#[path = "figma_validate_policy.rs"]
+mod figma_validate_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1310,6 +1312,11 @@ impl CompletionProcess {
                 | "figma-smoke-coverage-policy"
                 | "figma-smoke-report-policy"),
             ) => figma_live_smoke_policy::FigmaLiveSmokePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("figma-validate-cli-policy"
+                | "figma-validate-classify-problems"
+                | "figma-validate-coverage-metrics"),
+            ) => figma_validate_policy::FigmaValidatePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
