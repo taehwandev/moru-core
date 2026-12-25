@@ -390,7 +390,8 @@ class OpenRouterDecisionTests(unittest.TestCase):
             observed = []
             def observe(protocol, action, payload):
                 result = original(protocol, action, payload)
-                observed.append((action, result is not None))
+                if protocol == "--decision-cache-probe":
+                    observed.append((action, result is not None))
                 return {"order": [0, 0], "unscored": 1} if reject and action == "summarize" else result
             with self.subTest(reject=reject), patch.dict(os.environ, env, clear=True), \
                     patch.object(adapter.NativeProbe, "request", side_effect=observe), \

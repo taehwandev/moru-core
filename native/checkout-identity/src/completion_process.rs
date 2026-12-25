@@ -403,6 +403,8 @@ mod continuation_hook_policy;
 mod codex_pretool_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
+#[path = "research_triage_policy.rs"]
+mod research_triage_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -828,6 +830,12 @@ impl CompletionProcess {
                 | "os-status-snapshot-rollup"
                 | "os-status-long-run-row"),
             ) => os_status_policy::OsStatusPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("triage-cli-policy"
+                | "triage-item-gate"
+                | "triage-error-classify"
+                | "triage-report-assemble"),
+            ) => research_triage_policy::ResearchTriagePolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
