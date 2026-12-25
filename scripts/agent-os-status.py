@@ -37,8 +37,7 @@ def _native_cli(argv: list[str]) -> int | None:
     return done.returncode
 
 
-def _goal_report_matches(report: object, work_type: str) -> bool:
-    """Only the aggregate schema may cross from a local rollout into stdout."""
+def _goal_report_matches_reference(report: object, work_type: str) -> bool:
     if (not isinstance(report, dict) or report.keys() != {"schemaVersion", "workType", "goal", "coverage"}
             or type(report["schemaVersion"]) is not int or report["schemaVersion"] != 1
             or report["workType"] != work_type):
@@ -71,6 +70,22 @@ def _goal_report_matches(report: object, work_type: str) -> bool:
     if goal["freshInput"] or goal["output"]:
         return type(share) is float and 0 <= share <= 1
     return share is None
+
+
+def _goal_report_matches(report: object, work_type: str) -> bool:
+    """Only the aggregate schema may cross from a local rollout into stdout."""
+    expected = _goal_report_matches_reference(report, work_type)
+    from support.native_probe_transport import NativeProbe
+
+    try:
+        reply = NativeProbe.request("--completion-probe", "os-status-goal-schema", {
+            "report": report, "work_type": work_type,
+        })
+    except (TypeError, ValueError):
+        reply = None
+    if isinstance(reply, dict) and set(reply) == {"valid"} and reply["valid"] is expected:
+        return reply["valid"]
+    return expected
 
 
 def _native_goal_report(rollout: Path, work_type: str) -> dict | None:
@@ -146,7 +161,29 @@ def show_long_runs(project: Path) -> None:
             when = updated.astimezone(timezone.utc).isoformat(timespec="seconds") if updated else "—"
             started = doc.get("startedAt")
             started = started if isinstance(started, str) and started.isprintable() else "—"
-            rows.append((when, f"{source}\t{status}\t{name}\t{started}\t{when}\t{os.path.relpath(log, project)}"))
+            log_rel = os.path.relpath(log, project)
+            expected_line = f"{source}\t{status}\t{name}\t{started}\t{when}\t{log_rel}"
+            from support.native_probe_transport import NativeProbe
+
+            doc_name = doc.get("name") if isinstance(doc.get("name"), str) and doc.get("name").isprintable() else None
+            doc_phase = doc.get("phase") if isinstance(doc.get("phase"), str) and doc.get("phase").isprintable() else None
+            reply = NativeProbe.request("--completion-probe", "os-status-long-run-row", {
+                "source": source, "folder_name": folder.name,
+                "state": state if isinstance(state, str) else None,
+                "quota_limited": doc.get("quotaLimited") is True,
+                "usage_pause": doc.get("usagePause") is True,
+                "age_seconds": None if updated is None else float(age),
+                "stale_seconds": float(stale_seconds),
+                "doc_name": doc_name, "doc_phase": doc_phase,
+                "started_at": started, "when_iso": when, "log_relpath": log_rel,
+            })
+            line = (
+                reply["line"]
+                if isinstance(reply, dict) and set(reply) == {"status", "display_name", "line"}
+                and reply["status"] == status and reply["display_name"] == name and reply["line"] == expected_line
+                else expected_line
+            )
+            rows.append((when, line))
     if rows:
         print("종류\t상태\t실행 / 단계\t시작\t마지막 갱신\t로그")
         for _, line in sorted(rows, reverse=True):

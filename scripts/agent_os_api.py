@@ -143,11 +143,22 @@ def _validate_runtime_adapter_contract_reference(contract: Mapping[str, Any]) ->
 
 def validate_api_contract_manifest(manifest: Mapping[str, Any]) -> list[str]:
     expected = api_contract_manifest()
-    return [
+    ref_failures = [
         f"{key} contract version mismatch"
         for key, value in expected.items()
         if manifest.get(key) != value
     ]
+    if isinstance(manifest, dict):
+        projected = {
+            k: manifest[k]
+            for k in expected
+            if k in manifest and (type(manifest[k]) is int or manifest[k] is None or isinstance(manifest[k], str))
+        }
+        if len(projected) == sum(1 for k in expected if k in manifest):
+            native = _native_failures("os-status-snapshot-validate", {"kind": "api_manifest", "manifest": projected})
+            if native == ref_failures:
+                return native
+    return ref_failures
 
 
 def validate_status_snapshot(snapshot: Mapping[str, Any]) -> list[str]:
@@ -161,13 +172,37 @@ def validate_status_snapshot(snapshot: Mapping[str, Any]) -> list[str]:
         failures.append("status snapshot api_version is unsupported")
     if snapshot.get("consistency") != "project-state-lock":
         failures.append("status snapshot consistency contract is unsupported")
-    if isinstance(snapshot.get("api_contract"), Mapping):
-        failures.extend(validate_api_contract_manifest(snapshot["api_contract"]))
+    api_contract = snapshot.get("api_contract")
+    if isinstance(api_contract, Mapping):
+        failures.extend(validate_api_contract_manifest(api_contract))
     else:
         failures.append("status snapshot api_contract is missing")
     adapters = snapshot.get("runtime_adapters")
+    adapter_failures: list[str] = []
     if not isinstance(adapters, list):
         failures.append("status snapshot runtime_adapters is missing")
     else:
-        failures.extend(validate_runtime_adapter_catalog(adapters))
+        adapter_failures = validate_runtime_adapter_catalog(adapters)
+        failures.extend(adapter_failures)
+    if isinstance(snapshot, Mapping):
+        req_keys = ("api_version", "snapshot_id", "captured_at", "consistency", "api_contract", "task_counts", "events")
+        proj_contract = (
+            {k: api_contract[k] for k in api_contract_manifest()
+             if k in api_contract and (type(api_contract[k]) is int or api_contract[k] is None or isinstance(api_contract[k], str))}
+            if isinstance(api_contract, Mapping) else None
+        )
+        api_ver = snapshot.get("api_version")
+        cons = snapshot.get("consistency")
+        if (type(api_ver) in (int, str, type(None)) and type(cons) in (str, int, type(None))):
+            native = _native_failures("os-status-snapshot-validate", {
+                "kind": "snapshot",
+                "present_keys": [k for k in req_keys if k in snapshot],
+                "api_version": api_ver,
+                "consistency": cons,
+                "api_contract": proj_contract,
+                "has_runtime_adapters": isinstance(adapters, list),
+                "adapter_failures": adapter_failures,
+            })
+            if native == failures:
+                return native
     return failures

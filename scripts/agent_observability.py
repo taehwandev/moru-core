@@ -46,11 +46,24 @@ def status_snapshot(project: Path) -> dict[str, Any]:
             continue
         event_type = str(event.get("event_type") or "unknown")
         event_counts[event_type] = event_counts.get(event_type, 0) + 1
+    active_runs = sum(run.get("state") in {"running", "paused"} for run in runs if isinstance(run, dict))
+    if len(runs) <= 16_384 and len(tasks) <= 16_384 and len(events) <= 16_384:
+        reply = NativeProbe.request("--completion-probe", "os-status-snapshot-rollup", {
+            "run_states": [r.get("state") if isinstance(r.get("state"), str) else None for r in runs if isinstance(r, dict)],
+            "task_states": [str(t.get("state")) if t.get("state") else None for t in tasks],
+            "event_types": [str(e.get("event_type")) if e.get("event_type") else None for e in events if isinstance(e, dict)],
+        })
+        if (
+            isinstance(reply, dict) and set(reply) == {"active_runs", "task_counts", "event_counts"}
+            and reply["active_runs"] == active_runs and type(reply["active_runs"]) is int
+            and reply["task_counts"] == task_counts and reply["event_counts"] == event_counts
+        ):
+            active_runs, task_counts, event_counts = reply["active_runs"], reply["task_counts"], reply["event_counts"]
     return {
         "api_version": API_VERSION, "snapshot_id": uuid.uuid4().hex, "captured_at": captured_at,
         "consistency": "project-state-lock", "api_contract": api_contract_manifest(),
         "runtime_adapters": runtime_adapter_catalog(),
-        "active_runs": sum(run.get("state") in {"running", "paused"} for run in runs if isinstance(run, dict)),
+        "active_runs": active_runs,
         "task_counts": task_counts, "events": event_counts,
         "registry_present": registry_path(project).exists(), "scheduler_present": scheduler_path(project).exists(),
     }

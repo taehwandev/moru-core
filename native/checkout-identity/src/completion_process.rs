@@ -401,6 +401,8 @@ mod grok_hook_policy;
 mod continuation_hook_policy;
 #[path = "codex_pretool_policy.rs"]
 mod codex_pretool_policy;
+#[path = "os_status_policy.rs"]
+mod os_status_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -820,6 +822,12 @@ impl CompletionProcess {
                 | "codex-pretool-git-hazard"
                 | "codex-pretool-scope-firewall"),
             ) => codex_pretool_policy::CodexPretoolPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("os-status-snapshot-validate"
+                | "os-status-goal-schema"
+                | "os-status-snapshot-rollup"
+                | "os-status-long-run-row"),
+            ) => os_status_policy::OsStatusPolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
