@@ -40,6 +40,184 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from claude_transcript_overhead import measure_session, new_shared_counters, parse_timestamp  # noqa: E402
 from support.native_overhead import NativeOverhead  # noqa: E402
 from support.native_overhead_report import NativeOverheadReport, native_report_leaders, render_report_pair  # noqa: E402
+from support.native_probe_transport import NativeProbe  # noqa: E402
+
+_COMPARE_SHARE_KEYS = (
+    "lifecycle_share_of_tool_calls_pct",
+    "guidance_read_share_of_reads_pct",
+    "injected_tokens_vs_new_input_pct",
+)
+_COMPARE_MEDIAN_KEYS = ("lifecycle_total", "moru_injected_tokens_est")
+_DEFAULT_BUDGET_THRESHOLDS = {
+    "max_lifecycle_share_pct": 25.0,
+    "max_injected_tokens_pct": 20.0,
+    "max_hook_p90_ms": 250.0,
+}
+
+
+def _same_json(left, right) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_overhead_policy(operation: str, payload: dict, fallback: dict, *, native: bool = True) -> dict:
+    if not native or not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _resolve_default_root(checkout_path: str) -> str:
+    container = Path(checkout_path).parent
+    if container.name.endswith("-worktrees") and len(container.name) > len("-worktrees"):
+        return str(container.with_name(container.name[: -len("-worktrees")]))
+    return checkout_path
+
+
+def _plan_cli_policy_python(payload: dict) -> dict:
+    default_root = _resolve_default_root(payload["checkout_path"])
+    effective = payload["moru_root"] if payload.get("moru_root") is not None else default_root
+    normalized = [root.rstrip("/") for root in [effective, *payload["alias_roots"]] if root]
+    out, md = payload.get("out") or None, payload.get("md") or None
+    eligible = (
+        bool(payload["has_loader"]) and bool(payload["isolated"])
+        and payload.get("stdout_encoding") == "utf-8"
+        and payload["launcher_backend"] in ("auto", "rust")
+        and out is None and md is None
+    )
+    output_mode = (
+        "both" if out and md else "json_file" if out else "stdout_and_md" if md else "stdout_only"
+    )
+    return {
+        "default_moru_root": default_root, "effective_moru_root": effective,
+        "normalized_roots": normalized, "native_stdout_eligible": eligible, "output_mode": output_mode,
+    }
+
+
+def _plan_cli_policy(payload: dict, *, native: bool = True) -> dict:
+    return _exact_overhead_policy("overhead-report-cli-plan", payload, _plan_cli_policy_python(payload), native=native)
+
+
+def _filter_candidates_policy_python(payload: dict) -> dict:
+    since, excludes, batch_size = float(payload["since_epoch"]), payload["exclude_sessions"], int(payload["batch_size"])
+    eligible: list[str] = []
+    skipped: dict[str, int] = {}
+    for row in payload["candidates"]:
+        if not row["readable"]:
+            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+            continue
+        if float(row["mtime_epoch"]) < since:
+            skipped["before_window"] = skipped.get("before_window", 0) + 1
+        elif any(skip in row["basename"] for skip in excludes):
+            skipped["excluded_session"] = skipped.get("excluded_session", 0) + 1
+        else:
+            eligible.append(row["path"])
+    batches = [eligible[offset:offset + batch_size] for offset in range(0, len(eligible), batch_size)]
+    return {
+        "eligible_paths": eligible, "batches": batches, "skipped_counts": dict(sorted(skipped.items())),
+        "total_candidates": len(payload["candidates"]), "eligible_count": len(eligible),
+    }
+
+
+def _filter_candidates_policy(payload: dict, *, native: bool = True) -> dict:
+    return _exact_overhead_policy(
+        "overhead-report-filter-candidates", payload, _filter_candidates_policy_python(payload), native=native,
+    )
+
+
+def _classify_budget_policy_python(payload: dict) -> dict:
+    group, latency, limits = payload["group"], payload["hook_latency_ms"], payload["thresholds"]
+    sessions = int(group["sessions"])
+    if sessions == 0:
+        return {"status": "empty", "sessions": 0, "findings": [], "slow_hooks": [], "max_hook_p90_ms": None}
+    max_p90: float | None = None
+    slow_hooks: list[str] = []
+    for hook, stats in latency.items():
+        if not stats.get("n"):
+            continue
+        p90 = stats.get("p90")
+        if isinstance(p90, (int, float)) and not isinstance(p90, bool):
+            val = float(p90)
+            max_p90 = val if max_p90 is None else max(max_p90, val)
+            if val > float(limits["max_hook_p90_ms"]):
+                slow_hooks.append(hook)
+    slow_hooks.sort()
+    findings: list[str] = []
+    over_budget = False
+    if float(group["lifecycle_share_of_tool_calls_pct"]) > float(limits["max_lifecycle_share_pct"]):
+        findings.append("lifecycle_share_over_budget")
+        over_budget = True
+    if float(group["injected_tokens_vs_new_input_pct"]) > float(limits["max_injected_tokens_pct"]):
+        findings.append("injected_tokens_over_budget")
+        over_budget = True
+    if slow_hooks:
+        findings.append("hook_p90_latency_over_budget")
+        over_budget = True
+    if float((group.get("moru_hook_denials") or {}).get("sum") or 0.0) > 0.0:
+        findings.append("moru_hook_denials_present")
+    if float((group.get("stop_hook_blocks") or {}).get("sum") or 0.0) > 0.0:
+        findings.append("stop_hook_blocks_present")
+    status = "over_budget" if over_budget else "elevated" if findings else "healthy"
+    return {
+        "status": status, "sessions": sessions, "findings": findings,
+        "slow_hooks": slow_hooks, "max_hook_p90_ms": max_p90,
+    }
+
+
+def _classify_budget_policy(group: dict, hook_latency_ms: dict, *,
+                            thresholds: dict | None = None, native: bool = True) -> dict:
+    payload = {"group": group, "hook_latency_ms": hook_latency_ms,
+               "thresholds": dict(_DEFAULT_BUDGET_THRESHOLDS if thresholds is None else thresholds)}
+    return _exact_overhead_policy(
+        "overhead-report-budget-classify", payload, _classify_budget_policy_python(payload), native=native,
+    )
+
+
+def _round2_float(diff: float) -> float:
+    rounded = round(diff, 2)
+    return 0.0 if rounded == 0.0 else float(rounded)
+
+
+def _project_summary_policy_python(mode: str, payload: dict) -> dict:
+    if mode == "summary":
+        report = payload["report"]
+        counts = {g: int(report[g]["sessions"]) for g in ("all", "moru_core", "other_projects")}
+        timings = int(report["timings_jsonl"]["records"])
+        return {
+            "sessions_by_group": counts, "timings_records": timings, "has_timings": timings > 0,
+            "has_leaders": bool(report["top_policy_notes"] or report["top_hook_denials"]),
+        }
+    if mode == "compare":
+        before, after = payload["before"], payload["after"]
+        deltas: dict[str, dict[str, Any]] = {}
+        for key in _COMPARE_SHARE_KEYS:
+            b, a = float(before[key]), float(after[key])
+            d = _round2_float(a - b)
+            deltas[key] = {"before": b, "after": a, "delta": d,
+                           "direction": "improved" if d < 0 else "regressed" if d > 0 else "unchanged"}
+        for key in _COMPARE_MEDIAN_KEYS:
+            b, a = float(before[key]["median"]), float(after[key]["median"])
+            d = _round2_float(a - b)
+            deltas[f"{key}_median"] = {"before": b, "after": a, "delta": d,
+                                       "direction": "improved" if d < 0 else "regressed" if d > 0 else "unchanged"}
+        return {"deltas": deltas}
+    raise ValueError(f"unsupported overhead summary mode: {mode}")
+
+
+def _project_summary_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
+    return _exact_overhead_policy(
+        "overhead-report-project-summary", {"mode": mode, **payload},
+        _project_summary_policy_python(mode, payload), native=native,
+    )
 
 NUMERIC = (
     "assistant_turns", "user_prompts", "tool_calls", "lifecycle_total", "policy_notes",
@@ -133,18 +311,19 @@ def collect_sessions(args: argparse.Namespace, roots: list[str], since: dt.datet
     files = glob.glob(os.path.join(args.projects_dir, "*", "*.jsonl"))
     if args.include_subagents:
         files += glob.glob(os.path.join(args.projects_dir, "*", "*", "subagents", "*.jsonl"))
-    eligible = []
+    candidates = []
     for path in files:
         try:
-            modified = dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc)
+            mtime = dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc).timestamp()
+            candidates.append({"path": path, "basename": os.path.basename(path), "mtime_epoch": mtime, "readable": True})
         except OSError:
-            continue
-        if modified < since or any(skip in os.path.basename(path) for skip in args.exclude_session):
-            continue
-        eligible.append(path)
+            candidates.append({"path": path, "basename": os.path.basename(path), "mtime_epoch": 0.0, "readable": False})
+    plan = _filter_candidates_policy({
+        "since_epoch": since.timestamp(), "exclude_sessions": list(args.exclude_session),
+        "batch_size": 8, "candidates": candidates,
+    }, native=False)
     sessions = []
-    for offset in range(0, len(eligible), 8):
-        paths = eligible[offset:offset + 8]
+    for paths in plan["batches"]:
         rows = NativeOverhead.measure_many(paths, roots, shared, (since, until)) if len(paths) > 1 else None
         if rows is None:
             rows = [measure_session(path, roots, shared, (since, until)) for path in paths]
@@ -153,7 +332,13 @@ def collect_sessions(args: argparse.Namespace, roots: list[str], since: dt.datet
 
 
 def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
-    roots = [root.rstrip("/") for root in [args.moru_root, *args.alias_root] if root]
+    roots = _plan_cli_policy({
+        "checkout_path": str(Path(__file__).resolve().parents[1]),
+        "moru_root": args.moru_root, "alias_roots": list(args.alias_root),
+        "isolated": bool(sys.flags.isolated), "stdout_encoding": sys.stdout.encoding,
+        "launcher_backend": os.environ.get("MORU_LAUNCHER_BACKEND", "auto"),
+        "has_loader": __loader__ is not None, "out": args.out, "md": args.md,
+    }, native=False)["normalized_roots"]
     until = parse_timestamp(args.until) if args.until else now
     since = parse_timestamp(args.since) if args.since else until - dt.timedelta(days=args.days)
     if until is None or since is None:
@@ -226,11 +411,13 @@ def render_markdown(report: dict[str, Any]) -> str:
 def default_moru_root() -> Path:
     """This checkout, or its main checkout when it is a sibling `<name>-worktrees` worktree."""
 
-    checkout = Path(__file__).resolve().parents[1]
-    container = checkout.parent
-    if container.name.endswith("-worktrees"):
-        return container.with_name(container.name[: -len("-worktrees")])
-    return checkout
+    checkout = str(Path(__file__).resolve().parents[1])
+    plan = _plan_cli_policy({
+        "checkout_path": checkout, "moru_root": None, "alias_roots": [],
+        "isolated": False, "stdout_encoding": None, "launcher_backend": "auto",
+        "has_loader": False, "out": None, "md": None,
+    }, native=False)
+    return Path(plan["default_moru_root"])
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -253,8 +440,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _native_stdout(argv: list[str]) -> int | None:
-    if (not sys.flags.isolated or sys.stdout.encoding != "utf-8"
-            or os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in ("auto", "rust")):
+    plan = _plan_cli_policy({
+        "checkout_path": str(Path(__file__).resolve().parents[1]),
+        "moru_root": None, "alias_roots": [], "isolated": bool(sys.flags.isolated),
+        "stdout_encoding": sys.stdout.encoding,
+        "launcher_backend": os.environ.get("MORU_LAUNCHER_BACKEND", "auto"),
+        "has_loader": True, "out": None, "md": None,
+    }, native=False)
+    if not plan["native_stdout_eligible"]:
         return None
     entry = Path.home() / ".moru/bin/moru-hook"
     root = Path(__file__).resolve().parents[1]
