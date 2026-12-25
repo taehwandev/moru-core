@@ -389,6 +389,8 @@ mod mutation_check_policy;
 mod behavior_eval_policy;
 #[path = "behavior_trace_policy.rs"]
 mod behavior_trace_policy;
+#[path = "smoke_checks_policy.rs"]
+mod smoke_checks_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1255,6 +1257,12 @@ impl CompletionProcess {
                 | "behavior-trace-normalize-export"
                 | "behavior-trace-privacy-guard"),
             ) => behavior_trace_policy::BehaviorTracePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("smoke-checks-cli-parse"
+                | "smoke-checks-eval-assertion"
+                | "smoke-checks-validate-fixture"
+                | "smoke-checks-project-report"),
+            ) => smoke_checks_policy::SmokeChecksPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),

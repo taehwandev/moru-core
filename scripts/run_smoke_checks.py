@@ -18,6 +18,136 @@ from support.native_probe_transport import NativeProbe  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_FIXTURE = ROOT / "native/checkout-identity/smoke-gate-records.json"
+_USAGE = "usage: moru-hook smoke-checks"
+_ALLOWED_GIT_ENV = frozenset(("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"))
+_CANONICAL_STEPS = ("start", "alignment_rejection", "gate_batch", "finish", "workflow_query")
+
+
+def _same_json(left, right) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_smoke_policy(operation: str, payload: dict, fallback: dict) -> dict:
+    if not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _parse_cli_args_python(argv: list[str]) -> dict:
+    if not argv:
+        return {"status": "ok", "action": "run", "exit_code": 0, "stdout": None, "stderr": None}
+    if argv in (["-h"], ["--help"]):
+        return {"status": "help", "action": "help", "exit_code": 0, "stdout": _USAGE, "stderr": None}
+    return {"status": "error", "action": "usage_error", "exit_code": 2, "stdout": None, "stderr": _USAGE}
+
+
+def _parse_cli_args(argv: list[str]) -> dict:
+    return _exact_smoke_policy("smoke-checks-cli-parse", {"argv": list(argv)}, _parse_cli_args_python(argv))
+
+
+def _eval_assertion_policy_python(stage: str, payload: dict) -> dict:
+    rc, stdout = int(payload["returncode"]), payload["stdout"]
+    if stage == "start":
+        if rc != 0:
+            return {"passed": False, "error": f"Start hook failed:\nSTDOUT: {stdout}\nSTDERR: {payload['stderr']}"}
+        if not payload["preflight_exists"]:
+            return {"passed": False, "error": "preflight.json was not created!"}
+        return {"passed": True, "error": None}
+    if stage == "alignment_rejection":
+        if rc == 0:
+            return {"passed": False, "error": "Gate should have failed validation due to missing required phrases!"}
+        if rc != 1 or not _alignment_rejection(stdout):
+            return {"passed": False, "error": "Expected gate exit 1 and the missing alignment brief fields on stdout."}
+        return {"passed": True, "error": None}
+    if stage == "gate_batch":
+        if rc != 0:
+            return {"passed": False, "error": f"Failed to record the gate batch:\nSTDOUT: {stdout}\nSTDERR: {payload['stderr']}"}
+        for gate in payload["expected_gates"]:
+            if gate not in stdout and "truncated" not in stdout:
+                return {"passed": False, "error": f"Gate {gate} is missing from the batch result:\n{stdout}"}
+        return {"passed": True, "error": None}
+    if stage == "finish":
+        if rc != 0:
+            return {"passed": False, "error": f"Finish hook failed:\nSTDOUT: {stdout}\nSTDERR: {payload['stderr']}"}
+        return {"passed": True, "error": None}
+    if stage == "workflow_query":
+        if rc != 0:
+            return {"passed": False, "error": f"Workflow query failed: {payload['stderr']}"}
+        try:
+            reply = json.loads(stdout)
+        except ValueError:
+            reply = None
+        matches = reply.get("results") if isinstance(reply, dict) and reply.get("query") == "triage" else None
+        if not isinstance(matches, list) or not any(isinstance(r, dict) and r.get("path") == "triage.md" for r in matches):
+            return {"passed": False, "error": "Expected search results not found!"}
+        return {"passed": True, "error": None}
+    raise ValueError(f"unsupported smoke stage: {stage}")
+
+
+def _eval_assertion_policy(stage: str, payload: dict) -> dict:
+    return _exact_smoke_policy("smoke-checks-eval-assertion", {"stage": stage, **payload},
+                               _eval_assertion_policy_python(stage, payload))
+
+
+def _validate_fixture_policy_python(mode: str, payload: dict) -> dict:
+    if mode == "gate_fixture":
+        records = payload.get("records")
+        if not isinstance(records, list):
+            return {"valid": False, "error": "gate_fixture_not_a_list", "gates": []}
+        if not records:
+            return {"valid": False, "error": "gate_fixture_empty", "gates": []}
+        gates: list[str] = []
+        for idx, item in enumerate(records):
+            if not isinstance(item, dict):
+                return {"valid": False, "error": f"record_{idx}_not_an_object", "gates": []}
+            if not isinstance(item.get("gate"), str) or not item["gate"]:
+                return {"valid": False, "error": f"record_{idx}_missing_gate", "gates": []}
+            if not isinstance(item.get("status"), str) or not item["status"]:
+                return {"valid": False, "error": f"record_{idx}_missing_status", "gates": []}
+            gates.append(item["gate"])
+        return {"valid": True, "error": None, "gates": gates}
+    if mode == "scratch_env":
+        blocking = sorted({k for k in payload["env_keys"] if k.startswith("GIT_") and k not in _ALLOWED_GIT_ENV})
+        return {"eligible": not blocking, "blocking_env_keys": blocking}
+    raise ValueError(f"unsupported fixture mode: {mode}")
+
+
+def _validate_fixture_policy(mode: str, payload: dict) -> dict:
+    return _exact_smoke_policy("smoke-checks-validate-fixture", {"mode": mode, **payload},
+                               _validate_fixture_policy_python(mode, payload))
+
+
+def _project_report_policy_python(mode: str, payload: dict) -> dict:
+    if mode == "plan":
+        return {"steps": list(_CANONICAL_STEPS),
+                "banner": ["=" * 50, "Starting E2E Hook Smoke Checks", "=" * 50]}
+    if mode == "verdict":
+        steps = payload["steps"]
+        passed = sum(1 for s in steps if s["passed"])
+        failed = len(steps) - passed
+        first_failure = next((s.get("error") or "unknown failure" for s in steps if not s["passed"]), None)
+        code = 0 if failed == 0 and steps else 1
+        closing = (["=" * 50, "✅ All E2E smoke checks passed successfully!", "=" * 50]
+                   if code == 0 else [f"❌ Smoke check failed: {first_failure or 'no smoke checks executed'}"])
+        return {"total": len(steps), "passed": passed, "failed": failed, "exit_code": code,
+                "first_failure": first_failure, "closing_lines": closing}
+    raise ValueError(f"unsupported report mode: {mode}")
+
+
+def _project_report_policy(mode: str, payload: dict) -> dict:
+    return _exact_smoke_policy("smoke-checks-project-report", {"mode": mode, **payload},
+                               _project_report_policy_python(mode, payload))
 
 
 def run_command(cmd: List[str], cwd: Union[Path, str] = ROOT) -> subprocess.CompletedProcess:
@@ -104,10 +234,9 @@ def test_gate_validation_failures(temp_dir: str) -> None:
         "invalid brief without shared understanding phrase",
     ]
     result = run_command(cmd)
-    if result.returncode == 0:
-        raise AssertionError("Gate should have failed validation due to missing required phrases!")
-    if result.returncode != 1 or not _alignment_rejection(result.stdout):
-        raise AssertionError("Expected gate exit 1 and the missing alignment brief fields on stdout.")
+    verdict = _eval_assertion_policy("alignment_rejection", {"returncode": result.returncode, "stdout": result.stdout})
+    if not verdict["passed"]:
+        raise AssertionError(verdict["error"])
     print("SUCCESS: Gate validation correctly rejected weak alignment brief.")
 
 
@@ -190,17 +319,11 @@ def test_workflow_query(temp_dir: str) -> None:
         "--format", "json",
     ]
     result = run_command(cmd)
-    if result.returncode:
-        raise AssertionError(f"Workflow query failed: {result.stderr}")
-    try:
-        reply = json.loads(result.stdout)
-    except ValueError:
-        reply = None
-    matches = reply.get("results") if isinstance(reply, dict) and reply.get("query") == "triage" else None
-    if not isinstance(matches, list) or not any(
-        isinstance(row, dict) and row.get("path") == "triage.md" for row in matches
-    ):
-        raise AssertionError("Expected search results not found!")
+    verdict = _eval_assertion_policy("workflow_query", {
+        "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
+    })
+    if not verdict["passed"]:
+        raise AssertionError(verdict["error"])
     print("SUCCESS: Search query returned results correctly.")
 
 
@@ -228,12 +351,12 @@ def main(argv: list[str] | None = None) -> int:
         if native is not None:
             return native if native >= 0 else 1
     elif argv:
-        usage = "usage: moru-hook smoke-checks"
-        if argv in (["-h"], ["--help"]):
-            print(usage)
-            return 0
-        print(usage, file=sys.stderr)
-        return 2
+        parsed = _parse_cli_args(argv)
+        if parsed["stdout"] is not None:
+            print(parsed["stdout"])
+        if parsed["stderr"] is not None:
+            print(parsed["stderr"], file=sys.stderr)
+        return parsed["exit_code"]
 
     print("==================================================")
     print("Starting E2E Hook Smoke Checks")

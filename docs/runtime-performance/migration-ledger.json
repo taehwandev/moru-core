@@ -759,9 +759,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "smoke-checks; direct Python compatibility CLI",
-      "remaining": "Rust checks the expected weak-alignment rejection and a real document hit in an isolated smoke project. The hook and search subprocesses still call Python. Port those calls, preserve unsupported environment behavior and verify portable and installed execution.",
+      "remaining": "Rust checks the expected weak-alignment rejection and a real document hit in an isolated smoke project. smoke_checks_policy.rs now also exposes completion-probe CLI validation (smoke-checks-cli-parse), 5-stage smoke assertion evaluation (smoke-checks-eval-assertion), gate-fixture and scratch-Git-env admission checks (smoke-checks-validate-fixture), and suite plan/verdict report projection (smoke-checks-project-report) with fail-closed Python fallback in scripts/run_smoke_checks.py. The hook and search subprocesses still call Python. Port those calls, compile and verify the new probes, preserve unsupported environment behavior, and verify portable and installed execution.",
       "verification": {
-        "local": "moru-hook smoke-checks starts the source-bound Rust engine directly for supported inputs. Rust owns disposable Git setup and cleanup and the built-in gate fixture. The ordered hook and search subprocesses still call Python; the direct Python CLI remains available."
+        "local": "moru-hook smoke-checks starts the source-bound Rust engine directly for supported inputs. Rust owns disposable Git setup and cleanup and the built-in gate fixture. The ordered hook and search subprocesses still call Python; the direct Python CLI remains available.",
+        "policy_probe": "Source-level Rust smoke_checks_policy.rs wired into run_smoke_checks.py with focused Python parity/negative-control fallback tests; native compilation, parity, and portable/installed execution remain pending."
       }
     },
     {
