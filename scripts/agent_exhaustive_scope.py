@@ -39,12 +39,43 @@ EXHAUSTIVE_KEYWORDS = (
 )
 
 
+def _same_json(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_exhaustive_policy(operation: str, payload: dict, expected: dict) -> dict:
+    try:
+        native = NativeProbe.request("--completion-probe", operation, payload)
+    except OSError:
+        return expected
+    return native if isinstance(native, dict) and _same_json(native, expected) else expected
+
+
+def _classify_request(text: str) -> dict:
+    lower = (text or "").lower()
+    normalized = " ".join(lower.split())
+    is_exhaustive = bool(normalized) and any(keyword in normalized for keyword in EXHAUSTIVE_KEYWORDS)
+    kind: str | None = None
+    if is_exhaustive:
+        if "워크트리" in lower or "worktree" in lower:
+            kind = "worktrees"
+        elif "브랜치" in lower or "branch" in lower:
+            kind = "merged_branches"
+        elif any(tok in lower for tok in ("페이지", "화면", "라우트", "page", "route", "screen")):
+            kind = "route_pages"
+    expected = {"is_exhaustive": is_exhaustive, "bootstrap_kind": kind}
+    return _exact_exhaustive_policy("exhaustive-request-classify", {"text": text or ""}, expected)
+
+
 def is_exhaustive_request(text: str) -> bool:
     """Return True when the user request explicitly asks for exhaustive/all-item completion."""
-    normalized = " ".join((text or "").lower().split())
-    if not normalized:
-        return False
-    return any(keyword in normalized for keyword in EXHAUSTIVE_KEYWORDS)
+    return bool(_classify_request(text)["is_exhaustive"])
 
 
 def _native_string_list(operation: str, payload: dict, key: str) -> list[str] | None:
@@ -368,15 +399,36 @@ def reconcile_manifest(
             unexamined += 1
             unexamined_ids.append(item_id)
 
+    summary_line = (
+        f"열거 {len(items)} / 완료 {verified_done} / 보존 {preserved} "
+        f"/ 차단 {blocked} / 미조사 {unexamined}"
+    )
+    expected = {
+        "total": len(items), "verified_done": verified_done, "preserved": preserved,
+        "blocked": blocked, "unexamined": unexamined, "new_candidates": list(new_candidates),
+        "unexamined_ids": unexamined_ids, "blocked_ids": blocked_ids, "summary_line": summary_line,
+    }
+    if len(items) <= _NATIVE_MAX_ENTRIES and (current_items is None or len(current_items) <= _NATIVE_MAX_ENTRIES):
+        entries = [
+            [item_id, entry.get("status") if isinstance(entry, dict) and isinstance(entry.get("status"), str) else None]
+            for item_id, entry in items.items()
+        ]
+        payload = {
+            "kind": str(data.get("kind") or ""),
+            "entries": entries,
+            "current_items": list(current_items) if current_items is not None else None,
+        }
+        expected = _exact_exhaustive_policy("exhaustive-reconcile-manifest", payload, expected)
+
     return ReconcileReport(
-        total=len(items),
-        verified_done=verified_done,
-        preserved=preserved,
-        blocked=blocked,
-        unexamined=unexamined,
-        new_candidates=new_candidates,
-        unexamined_ids=tuple(unexamined_ids),
-        blocked_ids=tuple(blocked_ids),
+        total=expected["total"],
+        verified_done=expected["verified_done"],
+        preserved=expected["preserved"],
+        blocked=expected["blocked"],
+        unexamined=expected["unexamined"],
+        new_candidates=tuple(expected["new_candidates"]),
+        unexamined_ids=tuple(expected["unexamined_ids"]),
+        blocked_ids=tuple(expected["blocked_ids"]),
     )
 
 
@@ -401,21 +453,27 @@ def exhaustive_completion_failures(project: Path, evidence: Path) -> list[str]:
     report = reconcile_manifest(evidence, current_items=fresh)
     if report is None:
         return []
+    command = _record_command(evidence)
     failures: list[str] = []
     if report.unexamined > 0:
         sample = ", ".join(report.unexamined_ids[:4])
         failures.append(
             f"exhaustive manifest has {report.unexamined} unexamined item(s) ({report.summary_line}); "
-            f"continue the next batch now: {sample}; record each result with {_record_command(evidence)}"
+            f"continue the next batch now: {sample}; record each result with {command}"
         )
     if report.blocked > 0:
         sample = ", ".join(report.blocked_ids[:4])
         failures.append(
             f"exhaustive manifest has {report.blocked} blocked item(s) ({report.summary_line}); "
             f"report partial progress with per-item blockers: {sample}; change a resolved item with "
-            f"{_record_command(evidence)}"
+            f"{command}"
         )
-    return failures
+    payload = {
+        "kind": "failures", "unexamined": report.unexamined, "blocked": report.blocked,
+        "summary_line": report.summary_line, "unexamined_ids": list(report.unexamined_ids),
+        "blocked_ids": list(report.blocked_ids), "command": command,
+    }
+    return _exact_exhaustive_policy("exhaustive-completion-report", payload, {"failures": failures})["failures"]
 
 
 def exhaustive_stop_continuation_note(evidence: Path) -> str | None:
@@ -426,24 +484,24 @@ def exhaustive_stop_continuation_note(evidence: Path) -> str | None:
     report = reconcile_manifest(evidence)
     if report is None or not report.has_actionable_remaining:
         return None
-    return (
+    note = (
         f"Exhaustive manifest remaining ({report.summary_line}). "
         f"Continue the next batch now (do not stop early): {', '.join(batch)}"
     )
+    payload = {
+        "kind": "stop_note", "has_actionable_remaining": report.has_actionable_remaining,
+        "summary_line": report.summary_line, "batch": list(batch),
+    }
+    return _exact_exhaustive_policy("exhaustive-completion-report", payload, {"note": note})["note"]
 
 
 def maybe_bootstrap_exhaustive_manifest(project: Path, evidence: Path, request_text: str) -> str | None:
     """Auto-create an exhaustive manifest at `start` when the request asks for all worktrees or branches."""
-    if not is_exhaustive_request(request_text) or manifest_path(evidence).exists():
+    if manifest_path(evidence).exists():
         return None
-    lower = request_text.lower()
-    if "워크트리" in lower or "worktree" in lower:
-        kind = "worktrees"
-    elif "브랜치" in lower or "branch" in lower:
-        kind = "merged_branches"
-    elif any(tok in lower for tok in ("페이지", "화면", "라우트", "page", "route", "screen")):
-        kind = "route_pages"
-    else:
+    classified = _classify_request(request_text)
+    kind = classified["bootstrap_kind"]
+    if not classified["is_exhaustive"] or not kind:
         return None
     items = enumerate_candidates(kind, project)
     if not items:

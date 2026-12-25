@@ -17,10 +17,65 @@ import json
 import sys
 from pathlib import Path
 
-from agent_exhaustive_scope import VALID_STATUSES, load_manifest, record_item_status, unexamined_batch
+from agent_exhaustive_scope import (
+    VALID_STATUSES,
+    _exact_exhaustive_policy,
+    load_manifest,
+    record_item_status,
+    unexamined_batch,
+)
 
 SCRIPT = Path(__file__).resolve()
 RESOLVED = tuple(status for status in VALID_STATUSES if status != "unexamined")
+
+
+def _validate_cli_options(items: list[str], status: str | None, *, use_probe: bool = True) -> dict:
+    missing = bool(items) and not status
+    expected = {"valid": not missing, "error": "--item needs --status" if missing else None}
+    if not use_probe:
+        return expected
+    return _exact_exhaustive_policy(
+        "exhaustive-record-policy",
+        {"kind": "validate_cli", "has_items": bool(items), "status": status},
+        expected,
+    )
+
+
+def _plan_record_updates(
+    explicit_items: list[str], remaining: str | None, status: str | None, unexamined: list[str],
+    *, use_probe: bool = True,
+) -> dict:
+    explicit = set(explicit_items)
+    updates = [[item, status] for item in explicit_items]
+    if remaining:
+        updates.extend([item, remaining] for item in unexamined if item not in explicit)
+    if not updates:
+        expected = {"valid": False, "error": "name items with --item, or pass --remaining", "updates": []}
+    else:
+        expected = {"valid": True, "error": None, "updates": updates}
+    if not use_probe:
+        return expected
+    payload = {
+        "kind": "plan_and_count", "explicit_items": list(explicit_items),
+        "remaining": remaining, "status": status, "unexamined": list(unexamined),
+    }
+    return _exact_exhaustive_policy("exhaustive-record-policy", payload, expected)
+
+
+def _count_manifest_statuses(items: dict, *, use_probe: bool = True) -> dict[str, int]:
+    statuses = [entry.get("status") if isinstance(entry, dict) and isinstance(entry.get("status"), str) else None
+                for entry in items.values()]
+    counts: dict[str, int] = {}
+    for state in statuses:
+        label = state if state is not None else "unexamined"
+        counts[label] = counts.get(label, 0) + 1
+    if not use_probe:
+        return counts
+    return _exact_exhaustive_policy(
+        "exhaustive-record-policy",
+        {"kind": "count_statuses", "statuses": statuses},
+        {"counts": counts},
+    )["counts"]
 
 
 def record_command(evidence: Path) -> str:
@@ -34,19 +89,15 @@ def record(evidence: Path, *, items: list[str], remaining: str | None, status: s
     data = load_manifest(evidence)
     if data is None:
         raise FileNotFoundError(f"no exhaustive manifest beside {evidence}")
-    targets = list(items)
-    explicit = set(items)
-    if remaining:
-        targets.extend(item for item in unexamined_batch(data["items"]) if item not in explicit)
-    if not targets:
-        raise ValueError("name items with --item, or pass --remaining")
-    for item in targets:
-        data = record_item_status(evidence, item, status if item in explicit else remaining, reason)
-    counts: dict[str, int] = {}
-    for entry in data["items"].values():
-        state = entry.get("status") if isinstance(entry, dict) else "unexamined"
-        counts[state] = counts.get(state, 0) + 1
-    return {"recorded": len(targets), "counts": counts}
+    pending = unexamined_batch(data["items"]) if remaining else []
+    large = len(data["items"]) > 16
+    planned = _plan_record_updates(items, remaining, status, pending, use_probe=large or (not items and not remaining))
+    if not planned["valid"]:
+        raise ValueError(planned["error"])
+    for item, target_status in planned["updates"]:
+        data = record_item_status(evidence, item, target_status, reason)
+    counts = _count_manifest_statuses(data["items"], use_probe=large)
+    return {"recorded": len(planned["updates"]), "counts": counts}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,7 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reason", default="", help="why; required for preserved and blocked")
     args = parser.parse_args(argv)
     if args.item and not args.status:
-        parser.error("--item needs --status")
+        checked = _validate_cli_options(args.item, args.status, use_probe=True)
+        parser.error(checked["error"] or "--item needs --status")
     try:
         result = record(Path(args.evidence), items=args.item, remaining=args.remaining, status=args.status,
                         reason=args.reason)

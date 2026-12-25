@@ -473,6 +473,8 @@ mod path_claim_write;
 
 #[path = "exhaustive_scope.rs"]
 mod exhaustive_scope;
+#[path = "exhaustive_record_policy.rs"]
+mod exhaustive_record_policy;
 #[path = "review_attestation_policy.rs"]
 mod review_attestation_policy;
 #[path = "review_findings_normalize.rs"]
@@ -739,6 +741,12 @@ impl CompletionProcess {
                 | "exhaustive-merged-branches"
                 | "exhaustive-manifest-batch"),
             ) => exhaustive_scope::decide(operation, &payload),
+            Some(
+                operation @ ("exhaustive-request-classify"
+                | "exhaustive-reconcile-manifest"
+                | "exhaustive-completion-report"
+                | "exhaustive-record-policy"),
+            ) => exhaustive_record_policy::ExhaustiveRecordPolicy::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some(
                 operation @ ("app-worker-validate-start"

@@ -1129,8 +1129,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust reads bounded NUL-delimited worktree and merged-branch inventories and selects remaining manifest entries in source order. Python runs Git, filters protected names, verifies the ordered prefix and owns status changes, reconciliation and writes. Verify native and installed CLI parity, including exact names and older Git fallback.",
-      "verification": {}
+      "remaining": "Rust reads bounded NUL-delimited worktree and merged-branch inventories and selects remaining manifest entries in source order. exhaustive_record_policy.rs now also owns exhaustive request/bootstrap classification (exhaustive-request-classify), manifest reconciliation against fresh enumeration (exhaustive-reconcile-manifest), finish-failure and stop-continuation report formatting (exhaustive-completion-report), and record CLI/transition/update-plan/status-count policy (exhaustive-record-policy) with fail-closed Python fallback. Remaining work: native compilation, native/installed CLI parity acceptance including exact names and older Git fallback, Git invocation, protected-branch filtering, and manifest persistence writes.",
+      "verification": {
+        "policy_probe": "Source-level Rust exhaustive_record_policy.rs wired into agent_exhaustive_scope.py and agent_exhaustive_record.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/agent_hq_archive.py",
