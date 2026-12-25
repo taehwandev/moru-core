@@ -511,6 +511,10 @@ mod mailbox_policy_probe;
 mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
 mod setup_hooks_policy;
+#[path = "stable_launcher_policy.rs"]
+mod stable_launcher_policy;
+#[path = "stable_launcher_alias_policy.rs"]
+mod stable_launcher_alias_policy;
 #[path = "status_trends.rs"]
 mod status_trends;
 #[path = "status_trend_windows.rs"]
@@ -998,6 +1002,16 @@ impl CompletionProcess {
                 | "mailbox-hook-output-policy"
                 | "mailbox-hook-task-policy"),
             ) => mailbox_hook_policy::MailboxHookPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("stable-launcher-root-guard"
+                | "stable-launcher-install-plan"),
+            ) => stable_launcher_policy::StableLauncherPolicy::probe(operation, &payload),
+            Some("stable-launcher-alias-policy") => {
+                stable_launcher_alias_policy::StableLauncherAliasPolicy::probe(
+                    "stable-launcher-alias-policy",
+                    &payload,
+                )
+            }
             Some(
                 operation @ ("watchdog-cycle-plan"
                 | "watchdog-cycle-summary"

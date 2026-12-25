@@ -144,8 +144,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "All entry aliases",
-      "remaining": "Replace Python dispatch as each owned engine becomes native; preserve stdio/PID/exit/soft-fail.",
-      "verification": {}
+      "remaining": "Replace Python dispatch as each owned engine becomes native; preserve stdio/PID/exit/soft-fail. Pure Rust policy probes in stable_launcher_policy.rs and stable_launcher_alias_policy.rs now also own disposable-worktree shared-root downgrade guards (stable-launcher-root-guard), install/dry-run/issue classification plans (stable-launcher-install-plan), and alias/direct-finish-guard/MORU_LAUNCHER_BACKEND/soft-fail exit policies (stable-launcher-alias-policy) with fail-closed Python fallback in support/stable_launcher.py. Native Rust compilation/cargo tests and installed-host launcher verification remain deferred per docs/runtime-performance/full-migration.md.",
+      "verification": {
+        "policy_probe": "PASS (Python reference, AST alias-table parity against launcher_python.py, fail-closed exact-reply parity, forged-reply rejection, and native-decline fallback in test_stable_launcher_policy_native.py + test_stable_launcher.py + test_stable_launcher_help.py; rustfmt --check passed on stable_launcher_policy.rs, stable_launcher_policy_tests.rs, stable_launcher_alias_policy.rs, and stable_launcher_alias_policy_tests.rs; cargo build/test and installed execution remain deferred per docs/runtime-performance/full-migration.md)."
+      }
     },
     {
       "id": "scripts/agent-entry.py",
