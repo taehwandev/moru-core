@@ -115,6 +115,8 @@ mod finish_check_steps;
 mod gate_record_template;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
+#[path = "hook_lifecycle_policy.rs"]
+mod hook_lifecycle_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
@@ -739,6 +741,12 @@ impl CompletionProcess {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
+            Some(
+                operation @ ("hook-failure-policy"
+                | "hook-worker-boundary"
+                | "hook-validate-args"
+                | "hook-compact-start-effects"),
+            ) => hook_lifecycle_policy::HookLifecyclePolicy::probe(operation, &payload),
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),

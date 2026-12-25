@@ -173,9 +173,9 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-hook, cancel, checkpoint, fingerprint, finish, gate, gate-batch, handoff, repair-verify, resume, review, skill-curate, skill-draft, skill-feedback, skill-maintenance, skill-review, start, verify",
-      "remaining": "Rust prepares ordinary gate batches, including hook-owned filtering, in one request. Python retains local validation, state changes, fallback and lifecycle command authority. Port remaining lifecycle commands and supporting authority/state logic. Verify native and installed parity.",
+      "remaining": "Rust prepares ordinary gate batches (including hook-owned filtering) and now also owns hook failure recovery policy (hook-failure-policy), lifecycle worker evidence boundary (hook-worker-boundary), pre-repair CLI argument/review-scope validation (hook-validate-args), and compact start effect-ceiling and target-summary normalization (hook-compact-start-effects) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, and porting remaining lifecycle command handlers and registry/state writes.",
       "verification": {
-        "doc_transcript": "Shared doc-delivery compaction/alignment file scans now run through a source-bound Rust owner; see native-doc-transcript.md for exact source/native, caller marker and transported proof. Lifecycle authority, evidence binding, marker writes and remaining owned code stay Python; unit5 is partial."
+        "doc_transcript": "Shared doc-delivery compaction/alignment file scans now run through a source-bound Rust owner; see native-doc-transcript.md for exact source/native, caller marker and transported proof. Source-level Rust slices for hook failure policy, worker boundary, pre-repair CLI validation, and compact start effect ceilings are wired with Python unit parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       },
       "supporting_sources": ["scripts/agent_required_doc_delivery.py", "scripts/support/native_doc_transcript.py"]
     },
