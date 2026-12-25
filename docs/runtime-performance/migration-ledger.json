@@ -983,8 +983,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
-      "remaining": "Rust reads bounded inboxes and chains, initial acceptance and explicit waits. A validated snapshot can avoid intermediate JSON reads during long multi-link waits. Python rechecks file identity, owns authoritative terminal and timeout reads, history fallback, commands, writes, checkout retirement and stopping. Verify native CLI and installed behavior.",
-      "verification": {}
+      "remaining": "Rust reads bounded inboxes and chains, initial acceptance and explicit waits. A validated snapshot can avoid intermediate JSON reads during long multi-link waits. sub_run_policy.rs and sub_run_intake_policy.rs now also own request effect/isolation and main-delivery authorization (sub-run-validate-effects), start parameter validation and read-only downgrade (sub-run-validate-start), followup eligibility and runtime selection policy (sub-run-followup-policy), and intake/discuss/keep-reason validation (sub-run-intake-discuss) with fail-closed Python fallback. Remaining work: native compilation, native/installed CLI parity acceptance, file identity checks, authoritative terminal/timeout reads, history fallback, writes, checkout retirement, and stopping.",
+      "verification": {
+        "policy_probe": "Source-level Rust sub_run_policy.rs and sub_run_intake_policy.rs wired into agent_sub_run.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/grok_hook_adapter.py",

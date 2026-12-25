@@ -196,6 +196,8 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "skill-history-curate", "skill-history-current", "skill-history-expired", "skill-history-first",
     "skill-history-newest", "skill-history-order", "skill-history-retained", "stage-timing-json",
     "status-trend-metadata", "status-trend-snapshot", "structure-declaration-batch",
+    "sub-run-followup-policy", "sub-run-intake-discuss", "sub-run-validate-effects",
+    "sub-run-validate-start",
     "triage-cli-policy", "triage-error-classify", "triage-item-gate", "triage-report-assemble",
     "unittest-discovery-validate",
     "unittest-named-validate", "unittest-selection-encode", "verification-hook-receipt-eval",

@@ -126,6 +126,8 @@ mod hook_lifecycle_policy;
 mod hq_archive_closure;
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
+#[path = "sub_run_policy.rs"]
+mod sub_run_policy;
 #[path = "checkout_retirement.rs"]
 mod checkout_retirement;
 #[path = "hq_decision_ingress.rs"]
@@ -941,6 +943,12 @@ impl CompletionProcess {
             ) => {
                 hq_sub_run_read::read(operation, &payload)
             }
+            Some(
+                operation @ ("sub-run-validate-effects"
+                | "sub-run-validate-start"
+                | "sub-run-followup-policy"
+                | "sub-run-intake-discuss"),
+            ) => sub_run_policy::SubRunPolicy::probe(operation, &payload),
             Some(operation @ ("checkout-common-dir" | "checkout-current-branch")) => {
                 Self::checkout_field(operation, &payload)
             }
