@@ -15,46 +15,159 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from typing import Any
 
-from support.native_source_inputs import source_inputs
+from support.native_source_inputs import _exact_build_policy, source_inputs
 
 PROJECT = Path(__file__).resolve().parents[1]
 PACKAGE = PROJECT / "native" / "checkout-identity"
 STATE = PROJECT / ".moru" / "native"
 NAME = "moru-checkout-identity"
 LAUNCHER_NAME = "moru-native-launcher"
+_HEX_LOWER = frozenset("0123456789abcdef")
+
+
+def _join_posix(base: str, child: str) -> str:
+    return f"/{child}" if base == "/" else f"{base.rstrip('/')}/{child}"
+
+
+def _is_sha256(value: Any) -> bool:
+    return type(value) is str and len(value) == 64 and all(ch in _HEX_LOWER for ch in value)
+
+
+def _preflight_plan_policy_python(payload: dict[str, Any]) -> dict[str, Any]:
+    if payload["os_name"] != "posix":
+        return {"admitted": False, "error": "this migration stage supports POSIX hosts only", "plan": None}
+    if not payload["has_cargo"] or not payload["has_rustc"]:
+        return {
+            "admitted": False,
+            "error": "build needs an installed Rust toolchain; no tools are installed automatically",
+            "plan": None,
+        }
+    target_dir = _join_posix(payload["state_dir"], "cargo-target")
+    release_dir = _join_posix(target_dir, "release")
+    bin_dir = _join_posix(payload["state_dir"], "bin")
+    checkout_src = _join_posix(release_dir, payload["name"])
+    launcher_src = _join_posix(release_dir, payload["launcher_name"])
+    return {
+        "admitted": True,
+        "error": None,
+        "plan": {
+            "target_dir": target_dir,
+            "build_log": _join_posix(payload["state_dir"], "build.log"),
+            "cargo_argv": [
+                "cargo", "build", "--release", "--locked", "--offline",
+                "--manifest-path", _join_posix(payload["package_dir"], "Cargo.toml"),
+            ],
+            "cargo_env_overrides": {"CARGO_TARGET_DIR": target_dir},
+            "probe_env_overrides": {
+                "CARGO_TARGET_DIR": target_dir,
+                "MORU_CHECKOUT_IDENTITY_BACKEND": "rust",
+                "MORU_HOOK_SOFT_FAIL": "0",
+            },
+            "checkout_source": checkout_src,
+            "launcher_source": launcher_src,
+            "checkout_dest": _join_posix(bin_dir, payload["name"]),
+            "launcher_dest": _join_posix(bin_dir, payload["launcher_name"]),
+            "checkout_probe_argv": [checkout_src],
+            "launcher_probe_argv": [
+                launcher_src, _join_posix(payload["project_root"], "scripts/checkout_identity.py"), "checkout-identity",
+            ],
+            "rustc_version_argv": ["rustc", "--version"],
+            "build_json": _join_posix(payload["state_dir"], "build.json"),
+        },
+    }
+
+
+def _preflight_plan_policy(payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
+    return _exact_build_policy(
+        "build-runtime-preflight-plan", payload, _preflight_plan_policy_python(payload), native=native,
+    )
+
+
+def _receipt_project_policy_python(payload: dict[str, Any]) -> dict[str, Any]:
+    for key, label in (("checkout_artifact", "checkout"), ("launcher_artifact", "launcher")):
+        art = payload[key]
+        if type(art) is not dict:
+            return {"valid": False, "error": f"{label} artifact must be an object", "receipt": None}
+        if type(art.get("binary")) is not str or not art["binary"] or "\0" in art["binary"]:
+            return {"valid": False, "error": f"{label} binary path must be non-empty", "receipt": None}
+        if type(art.get("bytes")) is not int or art["bytes"] < 0:
+            return {"valid": False, "error": f"{label} byte count must be a non-negative integer", "receipt": None}
+        if not _is_sha256(art.get("sha256")):
+            return {"valid": False, "error": f"{label} sha256 must be 64 lowercase hex characters", "receipt": None}
+    rustc = payload["rustc"].strip()
+    if not rustc:
+        return {"valid": False, "error": "rustc version output must not be empty", "receipt": None}
+    sources: dict[str, str] = {}
+    for rel, digest in payload["source_sha256"].items():
+        if not rel or rel.startswith("/") or "\0" in rel or ".." in rel.split("/"):
+            return {"valid": False, "error": f"invalid source path: {rel}", "receipt": None}
+        if not _is_sha256(digest):
+            return {"valid": False, "error": f"invalid source sha256 for {rel}", "receipt": None}
+        sources[rel] = digest
+    co, la = payload["checkout_artifact"], payload["launcher_artifact"]
+    return {
+        "valid": True,
+        "error": None,
+        "receipt": {
+            "binary": co["binary"], "bytes": co["bytes"], "sha256": co["sha256"],
+            "rustc": rustc,
+            "launcher": {"binary": la["binary"], "bytes": la["bytes"], "sha256": la["sha256"]},
+            "source_sha256": sources,
+        },
+    }
+
+
+def _receipt_project_policy(payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
+    return _exact_build_policy(
+        "build-runtime-receipt-project", payload, _receipt_project_policy_python(payload), native=native,
+    )
 
 
 def build() -> dict:
-    if os.name != "posix":
-        raise RuntimeError("this migration stage supports POSIX hosts only")
-    if not shutil.which("cargo") or not shutil.which("rustc"):
-        raise RuntimeError("build needs an installed Rust toolchain; no tools are installed automatically")
+    preflight = _preflight_plan_policy({
+        "os_name": os.name,
+        "has_cargo": bool(shutil.which("cargo")),
+        "has_rustc": bool(shutil.which("rustc")),
+        "project_root": str(PROJECT),
+        "package_dir": str(PACKAGE),
+        "state_dir": str(STATE),
+        "name": NAME,
+        "launcher_name": LAUNCHER_NAME,
+    }, native=False)
+    if not preflight["admitted"]:
+        raise RuntimeError(preflight["error"])
+    plan = preflight["plan"]
     state = STATE
     state.mkdir(parents=True, exist_ok=True)
-    target = state / "cargo-target"
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    argv = ["cargo", "build", "--release", "--locked", "--offline",
-            "--manifest-path", str(PACKAGE / "Cargo.toml")]
-    with (state / "build.log").open("wb") as log:
-        subprocess.run(argv, cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
+    env = dict(os.environ, **plan["cargo_env_overrides"])
+    with Path(plan["build_log"]).open("wb") as log:
+        subprocess.run(plan["cargo_argv"], cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
-    sources = {name: target / "release" / name for name in (NAME, LAUNCHER_NAME)}
-    probe_env = dict(env, MORU_CHECKOUT_IDENTITY_BACKEND="rust", MORU_HOOK_SOFT_FAIL="0")
-    subprocess.run([str(sources[NAME])], input=b"", capture_output=True,
+    probe_env = dict(os.environ, **plan["probe_env_overrides"])
+    subprocess.run(plan["checkout_probe_argv"], input=b"", capture_output=True,
                    env=probe_env, check=True, timeout=5)
-    subprocess.run([str(sources[LAUNCHER_NAME]), str(PROJECT / "scripts/checkout_identity.py"), "checkout-identity"],
+    subprocess.run(plan["launcher_probe_argv"],
                    input=b"", capture_output=True, env=probe_env, check=True, timeout=5)
-    for name, source in sources.items():
-        _publish(source, state / "bin" / name)
-    destination = state / "bin" / NAME
-    version = subprocess.check_output(["rustc", "--version"], text=True).strip()
+    for source_path, dest_path in (
+        (Path(plan["checkout_source"]), Path(plan["checkout_dest"])),
+        (Path(plan["launcher_source"]), Path(plan["launcher_dest"])),
+    ):
+        _publish(source_path, dest_path)
+    version = subprocess.check_output(plan["rustc_version_argv"], text=True).strip()
     inputs = source_inputs(PROJECT)
-    result = {**_artifact(destination), "rustc": version,
-              "launcher": _artifact(state / "bin" / LAUNCHER_NAME),
-              "source_sha256": {str(p.relative_to(PROJECT)): hashlib.sha256(p.read_bytes()).hexdigest()
-                                for p in inputs}}
-    (state / "build.json").write_text(json.dumps(result, indent=2) + "\n")
+    projected = _receipt_project_policy({
+        "checkout_artifact": _artifact(Path(plan["checkout_dest"])),
+        "launcher_artifact": _artifact(Path(plan["launcher_dest"])),
+        "rustc": version,
+        "source_sha256": {str(p.relative_to(PROJECT)): hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in inputs},
+    }, native=False)
+    if not projected["valid"]:
+        raise RuntimeError(projected["error"])
+    result = projected["receipt"]
+    Path(plan["build_json"]).write_text(json.dumps(result, indent=2) + "\n")
     return result
 
 

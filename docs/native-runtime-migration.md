@@ -216,7 +216,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 32 | `scripts/agent-structure-check.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
 | 33 | `scripts/agent_experience_eval.py` | `experience-eval` and direct CLI | Partial native | Default source-bound evaluation runs in Rust. Historical, exceptional, and installed-platform acceptance remain. |
 | 34 | `scripts/agent_unittest_result.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
-| 35 | `scripts/build_native_runtime.py` | Direct CLI | Planned native | Port owned build orchestration; Rust SDK remains developer-only |
+| 35 | `scripts/build_native_runtime.py` | Direct CLI | Partial native | Rust validates POSIX/toolchain preflight plans, offline/locked cargo/probe commands, runtime source-input filtering/ordering, and `build.json` artifact/source-SHA receipts behind `--completion-probe`; subprocess build execution, atomic binary publication, CLI, and native/installed acceptance remain open (Rust SDK remains developer-only) |
 | 36 | `scripts/check_android_external_skill_manifest.py` | check-android-skill-manifest | Partial native | Local snapshot comparison and bounded Git identity; exceptional inputs remain open |
 | 37 | `scripts/check_react_rn_external_skill_manifest.py` | check-react-rn-skill-manifest | Partial native | Local provenance and source hashes; remote and exceptional inputs remain open |
 | 38 | `scripts/device-mcp.py` | Direct CLI | Python retained | Owned protocol boundary; port with fake-device tests before any live effects |
