@@ -436,11 +436,12 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-pretool-gate",
-      "remaining": "Rust resolves the latest eligible Codex transcript call for bounded read queries, including Python line boundaries. Python retains unsupported input, broader command normalization, approval and pretool policy. Verify installed callback parity.",
+      "remaining": "Rust resolves the latest eligible Codex transcript call for bounded read queries (including Python line boundaries), and codex_pretool_policy.rs, codex_pretool_git_hazards.rs, and codex_pretool_scope_firewall.rs now also own Codex/shared PreToolUse verdict shaping and runtime action policy (codex-pretool-verdict-shape), shared-repository Git hazard classification (codex-pretool-git-hazard), and scope/secret-env firewall evaluation (codex-pretool-scope-firewall) with fail-closed Python fallback. Remaining work: native compilation, native/installed callback parity verification, and porting broader command normalization, full pretool policy, and approval state writes.",
       "verification": {
         "diff_queries": "Same shared classifier and34/4/199 checks as unit20; new ordinary diff forms preserve Codex transcript binding and exact Python replay. See native-pretool-diff.md. Full pretool and cross-host acceptance remain open.",
         "staged_diff_queries": "Same shared staged/reordered diff classifier as unit20, including Codex transcript and both-runtime shadow refusal checks. Unit24 stays partial; see native-pretool-diff.md.",
-        "workdir_scope": "Exact newest-call workdir now seeds the whole native query scope before filesystem and shadow checks; classic/code-mode workdir-only files avoid Python.43 Python tests,2 Rust tests and8 relocated callbacks include cross-project same-session read-only denial, duplicates/latest/cd/Unicode/control-character refusal and exact raw replay. Unsupported normalization and full policy remain open; unit24 stays partial. See native-pretool.md."
+        "workdir_scope": "Exact newest-call workdir now seeds the whole native query scope before filesystem and shadow checks; classic/code-mode workdir-only files avoid Python.43 Python tests,2 Rust tests and8 relocated callbacks include cross-project same-session read-only denial, duplicates/latest/cd/Unicode/control-character refusal and exact raw replay. Unsupported normalization and full policy remain open; unit24 stays partial. See native-pretool.md.",
+        "policy_probe": "Source-level Rust codex_pretool_policy.rs, codex_pretool_git_hazards.rs, and codex_pretool_scope_firewall.rs wired into claude_pretool_gate.py (Codex PreToolUse target), claude_pretool_git_hazards.py, and claude_pretool_scope_firewall.py with focused Python parity/security fallback tests; native compilation, callback parity, and installed acceptance remain pending."
       }
     },
     {

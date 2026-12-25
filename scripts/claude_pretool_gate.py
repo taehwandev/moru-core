@@ -53,8 +53,10 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 from types import ModuleType
 
+NativeProbe = None
 try:  # The gate must never fail to load; the import is only used for a message.
     from support.stable_launcher import stable_launcher_path
+    from support.native_probe_transport import NativeProbe
     from support.global_state import (
         global_state_dir,
         project_state_dir_target,
@@ -453,6 +455,24 @@ _PENDING_STAGE: list = []
 _EXCEPTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
+def _pretool_runtime_action(
+    action: str, *, code: str = "", has_unknown_reason: bool = False,
+    is_git_deletion: bool = False, noted_this_session: bool = False, expected: str,
+) -> str:
+    if NativeProbe is not None:
+        try:
+            reply = NativeProbe.request("--completion-probe", "codex-pretool-verdict-shape", {
+                "kind": "runtime_action", "runtime": runtime_name(), "action": action,
+                "code": code, "has_unknown_reason": has_unknown_reason,
+                "is_git_deletion": is_git_deletion, "noted_this_session": noted_this_session,
+            })
+        except Exception:  # noqa: BLE001 - verdict shaping must never crash fail-open paths
+            reply = None
+        if isinstance(reply, dict) and set(reply) == {"mode"} and reply["mode"] == expected:
+            return reply["mode"]
+    return expected
+
+
 def _emit(decision: "dict | None") -> int:
     """Print one hook answer: an optional decision plus any pending warning.
 
@@ -462,14 +482,16 @@ def _emit(decision: "dict | None") -> int:
     so there the warning goes to stderr and the verdict keeps its Codex shape.
     """
 
-    warning = " ".join(dict.fromkeys(_PENDING_WARNINGS))
+    warnings_raw = list(_PENDING_WARNINGS)
+    warning = " ".join(dict.fromkeys(warnings_raw))
     _PENDING_WARNINGS.clear()
-    codex = runtime_name() == "codex"
-    if warning and codex:
-        print(warning, file=sys.stderr, flush=True)
-    output: dict = {}
-    notes = " ".join(_PENDING_NOTES)
+    rt = runtime_name()
+    codex = rt == "codex"
+    notes_raw = list(_PENDING_NOTES)
+    notes = " ".join(notes_raw)
     _PENDING_NOTES.clear()
+    pending_build = _PENDING_BUILD.copy() if _PENDING_BUILD else None
+    orig_decision = decision.copy() if isinstance(decision, dict) else None
     if _PENDING_BUILD and (decision or {}).get("permissionDecision") != "deny":
         decision = _PENDING_BUILD.copy()
     _PENDING_BUILD.clear()
@@ -477,6 +499,9 @@ def _emit(decision: "dict | None") -> int:
         from claude_pretool_guard_layers import run_optional_advisory
         run_optional_advisory("stage_advice", lambda: _queue_stage_advice(*_PENDING_STAGE))
     _PENDING_STAGE.clear()
+    extra_ctx = list(_PENDING_CONTEXT)
+    _PENDING_CONTEXT.clear()
+    output: dict = {}
     if decision is not None:
         if notes and decision.get("permissionDecisionReason") and "\n" not in decision["permissionDecisionReason"]:
             decision = {**decision, "permissionDecisionReason":
@@ -486,16 +511,30 @@ def _emit(decision: "dict | None") -> int:
     context = [warning] if warning and not codex else []
     if notes:
         context.append(notes)
-    context.extend(_PENDING_CONTEXT)
-    _PENDING_CONTEXT.clear()
+    context.extend(extra_ctx)
     if context:
         output.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})[
             "additionalContext"
         ] = "\n\n".join(context)
     if warning and not codex:
         output["systemMessage"] = warning
-    if output:
-        print(json.dumps(output), flush=True)
+    exp_stderr = warning if codex else ""
+    exp_out = output or None
+    if NativeProbe is not None:
+        try:
+            reply = NativeProbe.request("--completion-probe", "codex-pretool-verdict-shape", {
+                "kind": "emit_shape", "runtime": rt, "decision": orig_decision,
+                "warnings": warnings_raw, "notes": notes_raw, "context": extra_ctx,
+                "pending_build": pending_build,
+            })
+        except Exception:  # noqa: BLE001 - internal error emission must never crash
+            reply = None
+        if isinstance(reply, dict) and set(reply) == {"stderr_warning", "output"} and (reply["stderr_warning"], reply["output"]) == (exp_stderr, exp_out):
+            exp_stderr, exp_out = reply["stderr_warning"], reply["output"]
+    if exp_stderr:
+        print(exp_stderr, file=sys.stderr, flush=True)
+    if exp_out:
+        print(json.dumps(exp_out), flush=True)
     return 0
 
 
@@ -536,7 +575,7 @@ def _approve(reason: str) -> int:
     review requests also defer without Claude-only output in Codex.
     """
 
-    if runtime_name() == "codex":
+    if _pretool_runtime_action("approve", expected="allow_defer" if runtime_name() == "codex" else "emit_allow") == "allow_defer":
         return allow()
     return _emit({"permissionDecision": "allow", "permissionDecisionReason": reason})
 
@@ -592,7 +631,7 @@ def deny(reason: str, code: str = "workflow_entry_missing") -> int:
 def _protected_remote_deletion_ask() -> int:
     """The one deletion this hook still asks about: a protected branch on the remote."""
 
-    if runtime_name() == "codex":
+    if _pretool_runtime_action("protected_remote_delete_ask", expected="allow_defer" if runtime_name() == "codex" else "emit_ask") == "allow_defer":
         return allow()
     return _emit({"permissionDecision": "ask", "permissionDecisionReason": (
         "This Git command deletes a protected branch on the remote, which other "
@@ -630,7 +669,8 @@ def ask(reason: str, tokens: list[str] | None = None) -> int:
 
     # Codex does not support PreToolUse `ask`. A silent success leaves native
     # sandbox/approval decisions with the runtime; it grants no permission.
-    if runtime_name() == "codex" or (tokens and _is_git_deletion(tokens)):
+    is_del = bool(tokens and _is_git_deletion(tokens))
+    if _pretool_runtime_action("ask", is_git_deletion=is_del, expected="allow_defer" if (runtime_name() == "codex" or is_del) else "emit_ask") == "allow_defer":
         return allow()
     from workflow_core_profile import compact_pretool_reason, is_compact_output
 
@@ -699,11 +739,18 @@ def deny_or_ask(reason: str, code: str, payload: dict | None = None,
     and still tells the agent the policy reason.
     """
 
-    if code not in OPERATOR_DECIDES:
+    noted = bool(code == "unreadable_command_effect" and runtime_name() != "codex" and _noted_this_session(payload, code))
+    exp = (
+        "deny" if code not in OPERATOR_DECIDES
+        else "codex_operator_review" if runtime_name() == "codex"
+        else "allow_defer" if noted else "emit_note"
+    )
+    mode = _pretool_runtime_action("operator_decide", code=code, noted_this_session=noted, expected=exp)
+    if mode == "deny":
         return deny(reason, code)
-    if runtime_name() != "codex":
-        if code == "unreadable_command_effect" and _noted_this_session(payload, code):
-            return _emit(None)
+    if mode == "allow_defer":
+        return _emit(None)
+    if mode == "emit_note":
         return _emit({"additionalContext": f"Moru policy note: {reason}"})
     try:
         from codex_operator_review import OperatorReview
@@ -717,7 +764,8 @@ def deny_or_ask(reason: str, code: str, payload: dict | None = None,
 
 
 def _read_only_verdict(reason: str, unknown_reason: str) -> int:
-    if unknown_reason and runtime_name() != "codex":
+    exp = "operator_decide" if (unknown_reason and runtime_name() != "codex") else "deny"
+    if _pretool_runtime_action("read_only_verdict", has_unknown_reason=bool(unknown_reason), expected=exp) == "operator_decide":
         return deny_or_ask(unknown_recovery(unknown_reason), "unreadable_command_effect")
     # Codex operator consent cannot widen a frozen read-only run. Asking first used
     # to consume an answer only to refuse the same call on its next attempt.

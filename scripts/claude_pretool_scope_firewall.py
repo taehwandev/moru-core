@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in worker scope and secret pretool firewall gate.
 
-owner: ScopeFirewall; allowed imports: Python stdlib only;
+owner: ScopeFirewall; allowed imports: Python stdlib and support.native_probe_transport;
 forbidden imports: workflow mutators, subprocess execution, network;
 callers/tests: PreToolUse hook (opt-in via MORU_SCOPE_FIREWALL=1), tests/test_claude_pretool_scope_firewall.py;
 verification: python3 -m unittest tests/test_claude_pretool_scope_firewall.py.
@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+
+from support.native_probe_transport import NativeProbe
 
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 READ_TOOLS = frozenset({"Read", "Grep", "Glob"})
@@ -62,6 +64,40 @@ class ScopeFirewall:
         return False
 
     @classmethod
+    def _evaluate_reference(
+        cls,
+        *,
+        tool_name: str,
+        target_path: str,
+        rel_posix: str | None,
+        rules_rel: str | None,
+        owned: list[str],
+        forbidden: list[str],
+    ) -> dict[str, Any]:
+        if tool_name == "Bash":
+            if BASH_SECRET_ENV_RE.search(target_path or ""):
+                return {
+                    "allowed": False,
+                    "code": "secret_env_blocked",
+                    "reason": "Bash command references a secret .env file",
+                }
+            return {"allowed": True, "code": "ok", "reason": "Bash command allowed"}
+        if not target_path or "\x00" in target_path:
+            return {"allowed": False, "code": "invalid_path", "reason": "Empty or invalid target path"}
+        if tool_name in READ_TOOLS and rules_rel is not None and not cls._is_secret_env(rules_rel):
+            return {"allowed": True, "code": "ok_rules_read", "reason": "Allowed Moru rules read", "relative_path": rules_rel}
+        if rel_posix is None:
+            return {"allowed": False, "code": "outside_repo", "reason": f"Path escapes bound project root: {target_path}"}
+        if cls._is_secret_env(rel_posix):
+            return {"allowed": False, "code": "secret_env_blocked", "reason": f"Access to secret env file is blocked by scope firewall: {rel_posix}"}
+        if tool_name in WRITE_TOOLS:
+            if forbidden and cls._matches_any(rel_posix, forbidden):
+                return {"allowed": False, "code": "forbidden_scope", "reason": f"Write targets forbidden_scope: {rel_posix}"}
+            if owned and not cls._matches_any(rel_posix, owned):
+                return {"allowed": False, "code": "outside_owned_scope", "reason": f"Write falls outside worker owned_scope: {rel_posix}"}
+        return {"allowed": True, "code": "ok", "reason": "Allowed within bound scope", "relative_path": rel_posix}
+
+    @classmethod
     def evaluate(
         cls,
         *,
@@ -72,64 +108,34 @@ class ScopeFirewall:
         forbidden_scope: list[str] | None = None,
         rules_root: Path | None = None,
     ) -> dict[str, Any]:
-        if tool_name == "Bash":
-            if BASH_SECRET_ENV_RE.search(target_path or ""):
-                return {
-                    "allowed": False,
-                    "code": "secret_env_blocked",
-                    "reason": "Bash command references a secret .env file",
-                }
-            return {"allowed": True, "code": "ok", "reason": "Bash command allowed"}
-
-        if not target_path or "\x00" in target_path:
-            return {"allowed": False, "code": "invalid_path", "reason": "Empty or invalid target path"}
-
-        root = project_root.resolve()
-        candidate = Path(target_path)
-        resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
-
-        # Allow read-only access to Moru Core rules docs when explicitly bound.
-        if tool_name in READ_TOOLS and rules_root is not None:
+        owned, forbidden = list(owned_scope or []), list(forbidden_scope or [])
+        rel_posix: str | None = None
+        rules_rel: str | None = None
+        if tool_name != "Bash" and target_path and "\x00" not in target_path:
+            root = project_root.resolve()
+            candidate = Path(target_path)
+            resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+            if tool_name in READ_TOOLS and rules_root is not None:
+                try:
+                    rules_rel = resolved.relative_to(rules_root.resolve()).as_posix()
+                except ValueError:
+                    rules_rel = None
             try:
-                rules_rel = resolved.relative_to(rules_root.resolve()).as_posix()
-                if not cls._is_secret_env(rules_rel):
-                    return {"allowed": True, "code": "ok_rules_read", "reason": "Allowed Moru rules read", "relative_path": rules_rel}
+                rel_posix = resolved.relative_to(root).as_posix()
             except ValueError:
-                pass
-
-        try:
-            rel_posix = resolved.relative_to(root).as_posix()
-        except ValueError:
-            return {
-                "allowed": False,
-                "code": "outside_repo",
-                "reason": f"Path escapes bound project root: {target_path}",
-            }
-
-        if cls._is_secret_env(rel_posix):
-            return {
-                "allowed": False,
-                "code": "secret_env_blocked",
-                "reason": f"Access to secret env file is blocked by scope firewall: {rel_posix}",
-            }
-
-        if tool_name in WRITE_TOOLS:
-            forbidden = list(forbidden_scope or [])
-            if forbidden and cls._matches_any(rel_posix, forbidden):
-                return {
-                    "allowed": False,
-                    "code": "forbidden_scope",
-                    "reason": f"Write targets forbidden_scope: {rel_posix}",
-                }
-            owned = list(owned_scope or [])
-            if owned and not cls._matches_any(rel_posix, owned):
-                return {
-                    "allowed": False,
-                    "code": "outside_owned_scope",
-                    "reason": f"Write falls outside worker owned_scope: {rel_posix}",
-                }
-
-        return {"allowed": True, "code": "ok", "reason": "Allowed within bound scope", "relative_path": rel_posix}
+                rel_posix = None
+        expected = cls._evaluate_reference(
+            tool_name=tool_name, target_path=target_path or "",
+            rel_posix=rel_posix, rules_rel=rules_rel, owned=owned, forbidden=forbidden,
+        )
+        reply = NativeProbe.request("--completion-probe", "codex-pretool-scope-firewall", {
+            "tool_name": tool_name, "target_path": target_path or "",
+            "rel_posix": rel_posix, "rules_rel_posix": rules_rel,
+            "owned_scope": owned, "forbidden_scope": forbidden,
+        })
+        if isinstance(reply, dict) and reply == expected:
+            return reply
+        return expected
 
 
 def _emit_deny(reason: str) -> None:
