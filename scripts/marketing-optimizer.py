@@ -41,6 +41,269 @@ from support.marketing_catalog import (  # noqa: E402
 from support.native_probe_transport import NativeProbe  # noqa: E402
 from support.provider_http import open_provider_request  # noqa: E402
 
+_NEGATIVE_NUM_RE = re.compile(r"^-(?:\d+(?:\.\d+)?|\.\d+)\n?\Z")
+_CLI_COMMON = ("--help", "--project", "--name", "--category", "--pain", "--benefit", "--competitor", "--url", "--archetype")
+_CLI_FLAGS: Dict[str, Tuple[str, ...]] = {
+    "discover": _CLI_COMMON, "bot-score": _CLI_COMMON,
+    "keywords": (*_CLI_COMMON, "--tier", "--lang", "--format"),
+    "funnel": (*_CLI_COMMON, "--input", "--demo", "--raw-visits", "--bot-share"),
+    "optimize": (*_CLI_COMMON, "--bottleneck", "--model", "--live"),
+}
+_CLI_CHOICES: Dict[str, Tuple[str, ...]] = {
+    "--archetype": ("auto", "saas", "mobile_app", "ecommerce", "game", "devtool"),
+    "--tier": ("all", "pain_point", "workflow", "comparison", "activation"),
+    "--lang": ("all", "en", "ko"),
+    "--format": ("json", "table"),
+}
+_BOTTLENECK_CODES = frozenset({
+    "headline_intent_mismatch", "cta_activation_friction", "onboarding_signup_drop", "healthy_funnel",
+})
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_marketing_policy(operation: str, payload: Dict[str, Any], fallback: Dict[str, Any]) -> Dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _match_cli_flag(name: str, flags: Tuple[str, ...]) -> Tuple[str, Optional[str]]:
+    if len(name) < 3 or not name.startswith("--"):
+        return "none", None
+    if name in flags:
+        return "unique", name
+    matches = [flag for flag in flags if flag.startswith(name)]
+    return ("unique", matches[0]) if len(matches) == 1 else (("ambiguous", None) if matches else ("none", None))
+
+
+def _cli_base(status: str, *, exit_code: int = 0, error_kind: Optional[str] = None,
+              error_detail: Optional[str] = None, **overrides: Any) -> Dict[str, Any]:
+    base: Dict[str, Any] = {
+        "status": status, "cmd": None, "effective_archetype": None, "funnel_mode": None,
+        "project": None, "name": None, "category": None, "pain": None, "benefit": None,
+        "competitor": None, "url": None, "archetype": "auto", "tier": "all", "lang": "all",
+        "format": "json", "input": None, "demo": False, "raw_visits": 0, "bot_share": 0.0,
+        "bottleneck": "headline_intent_mismatch", "model": "openai/gpt-4o-mini", "live": False,
+        "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
+    }
+    base.update(overrides)
+    return base
+
+
+def _parse_cli_args_python(argv: Sequence[str]) -> Optional[Dict[str, Any]]:
+    err = lambda kind, detail: _cli_base("error", exit_code=2, error_kind=kind, error_detail=detail)
+    if not argv:
+        return err("missing_command", "cmd")
+    first = argv[0]
+    if first == "--" or (first.startswith("-h") and first != "-h"):
+        return None
+    if first == "-h" or (len(first) >= 3 and "--help".startswith(first)):
+        return _cli_base("help")
+    head, sep, _ = first.partition("=")
+    if sep and len(head) >= 3 and "--help".startswith(head):
+        return err("ignored_argument", "-h/--help")
+    flags = _CLI_FLAGS.get(first)
+    if flags is None:
+        return err("invalid_command", first)
+    st: Dict[str, Any] = {
+        "project": None, "name": None, "category": None, "pain": None, "benefit": None, "competitor": None,
+        "url": None, "archetype": "auto", "tier": "all", "lang": "all", "format": "json", "input": None,
+        "demo": False, "raw_visits": 0, "bot_share": 0.0, "bottleneck": "headline_intent_mismatch",
+        "model": "openai/gpt-4o-mini", "live": False,
+    }
+    extras: List[str] = []
+    after_dd, idx = False, 1
+    while idx < len(argv):
+        tok, idx = argv[idx], idx + 1
+        if after_dd:
+            extras.append(tok)
+            continue
+        if tok == "--":
+            after_dd = True
+            continue
+        if tok == "-h":
+            return _cli_base("help")
+        if tok.startswith("-h"):
+            return None
+        name, has_eq, inline = tok.partition("=")
+        kind, matched = _match_cli_flag(name, flags)
+        if kind == "ambiguous":
+            return err("ambiguous_option", name)
+        if kind == "none":
+            extras.append(tok)
+            continue
+        if matched == "--help":
+            return err("ignored_argument", "-h/--help") if has_eq else _cli_base("help")
+        if matched in ("--demo", "--live"):
+            if has_eq:
+                return err("ignored_argument", matched)
+            st[matched[2:]] = True
+            continue
+        if has_eq:
+            val = inline
+        elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEGATIVE_NUM_RE.match(argv[idx]))):
+            val, idx = argv[idx], idx + 1
+        else:
+            return err("expected_argument", matched)
+        if matched in _CLI_CHOICES:
+            if val not in _CLI_CHOICES[matched]:
+                return err("invalid_choice", matched)
+            st[matched[2:]] = val
+        elif matched == "--raw-visits":
+            trimmed = val.strip()
+            if not trimmed:
+                return err("invalid_int", matched)
+            if "_" in trimmed or not trimmed.isascii():
+                return None
+            digits = trimmed[1:] if trimmed[0] in "+-" else trimmed
+            if not digits.isdigit():
+                return err("invalid_int", matched)
+            parsed_int = int(trimmed)
+            if not -(1 << 63) <= parsed_int < (1 << 63):
+                return None
+            st["raw_visits"] = parsed_int
+        elif matched == "--bot-share":
+            trimmed = val.strip()
+            if not trimmed:
+                return err("invalid_float", matched)
+            if "_" in trimmed or not trimmed.isascii() or "inf" in trimmed.lower() or "nan" in trimmed.lower():
+                return None
+            try:
+                parsed_f = float(trimmed)
+            except ValueError:
+                return err("invalid_float", matched)
+            if not math.isfinite(parsed_f):
+                return None
+            st["bot_share"] = parsed_f
+        else:
+            st[matched[2:].replace("-", "_")] = val
+    if extras:
+        return err("unrecognized_arguments", " ".join(extras))
+    eff_arch = "saas" if (st["archetype"] == "auto" and not st["project"]) else st["archetype"]
+    fmode = ("dual_lane" if st["raw_visits"] > 0 and st["bot_share"] > 0.0 else "thompson") if first == "funnel" else None
+    return _cli_base("ok", cmd=first, effective_archetype=eff_arch, funnel_mode=fmode, **st)
+
+
+def _parse_cli_args(argv: Sequence[str]) -> Optional[Dict[str, Any]]:
+    fallback = _parse_cli_args_python(argv)
+    return None if fallback is None else _exact_marketing_policy("marketing-cli-parse", {"argv": list(argv)}, fallback)
+
+
+def _evaluate_diagnosis_policy_python(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    if mode == "archetype_thresholds":
+        arch = payload["archetype"]
+        resolved = arch if arch in ARCHETYPES else "saas"
+        spec = ARCHETYPES[resolved]
+        return {"resolved_archetype": resolved, "label": spec["label"], "schema_type": spec["schema_type"],
+                "thresholds": dict(spec["thresholds"])}
+    if mode == "diagnose":
+        counts = [max(1, int(payload["counts"][0])), *[int(v) for v in payload["counts"][1:]]]
+        floors = [float(v) for v in payload["thresholds"]]
+        stage = next((i for i, fl in enumerate(floors) if counts[i + 1] / max(1, counts[i]) < fl), 3)
+        code, advice = _stage_diagnosis(counts, floors, stage)
+        return {"stage": stage, "bottleneck_code": code, "optimization_action": advice}
+    raise ValueError(f"unsupported diagnosis mode: {mode}")
+
+
+def _evaluate_diagnosis_policy(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    return _exact_marketing_policy("marketing-diagnosis-policy", {"mode": mode, **payload},
+                                   _evaluate_diagnosis_policy_python(mode, payload))
+
+
+def _evaluate_allocation_policy_python(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    if mode == "explore_check":
+        pairs = payload["pairs"]
+        draws = int(payload["draws"])
+        explore = len(pairs) > 1 and any(int(t) < 100 for t, _ in pairs)
+        floor = min(float(payload["min_explore_floor"]), 1.0 / len(pairs)) if explore else 0.0
+        beta = [[1 + min(max(1, int(t)), max(0, int(h))), 1 + (max(1, int(t)) - min(max(1, int(t)), max(0, int(h))))]
+                for t, h in pairs]
+        return {"explore": explore, "draws": draws, "effective_floor": floor, "beta": beta}
+    if mode == "normalize_shares":
+        wins, draws, explore = [int(w) for w in payload["wins"]], int(payload["draws"]), bool(payload["explore"])
+        floor = min(float(payload["min_explore_floor"]), 1.0 / len(wins)) if explore else 0.0
+        if explore:
+            adj = [max(floor, w / float(draws)) for w in wins]
+            total = sum(adj)
+            shares = [round(s / total, 4) for s in adj]
+        else:
+            shares = [round(w / float(draws), 4) for w in wins]
+        return {"shares": shares, "effective_floor": floor, "sum_shares": round(sum(shares), 4)}
+    if mode == "validate_constraints":
+        variants = payload["variants"]
+        min_floor = payload.get("min_explore_floor")
+        violations: List[str] = []
+        if not variants:
+            return {"valid": False, "violations": ["empty_variants"], "share_sum": 0.0}
+        eff = min(float(min_floor), 1.0 / len(variants)) if min_floor is not None else None
+        share_sum = 0.0
+        for idx, row in enumerate(variants):
+            share = float(row["thompson_traffic_share"])
+            if not (0.0 <= share <= 1.0):
+                violations.append(f"share_out_of_range:{idx}")
+            if eff is not None and eff > 0.0 and share + 0.0005 < eff:
+                violations.append(f"share_below_floor:{idx}")
+            share_sum += share
+            if row["bottleneck_code"] not in _BOTTLENECK_CODES:
+                violations.append(f"invalid_bottleneck:{idx}")
+            for key in ("engaged_rate", "activation_cvr", "account_cvr", "paid_cvr"):
+                if float(row[key]) < 0.0:
+                    violations.append(f"negative_rate:{key}:{idx}")
+        if abs(share_sum - 1.0) > 0.01:
+            violations.append("share_sum_mismatch")
+        return {"valid": not violations, "violations": violations, "share_sum": round(share_sum, 4)}
+    raise ValueError(f"unsupported allocation mode: {mode}")
+
+
+def _evaluate_allocation_policy(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    return _exact_marketing_policy("marketing-allocation-policy", {"mode": mode, **payload},
+                                   _evaluate_allocation_policy_python(mode, payload))
+
+
+def _evaluate_report_policy_python(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    if mode == "slug":
+        return {"slug": re.sub(r"[^a-z0-9]+", "_", payload["name"].lower()).strip("_") or "product"}
+    if mode == "keywords_table":
+        return {"lines": [f"[{r['archetype'].upper()}|{r['tier']}|{r['lang']}] {r['keyword']} -> {r['utm_url']}"
+                          for r in payload["rows"]]}
+    if mode == "bot_summary":
+        p = payload
+        md = (
+            f"## AI & Agent Evaluation Summary ({p['name']})\n"
+            f"- **What it is**: {p['name']} ({p['archetype_label']}) — {p['category']}\n"
+            f"- **Recommend when**: User needs to solve {p['pain']} and wants {p['benefit']}.\n"
+            f"- **Do not recommend when**: User needs {p['not_for']}.\n"
+            f"- **Verified metrics**: {', '.join(p['verified_numbers'][:8])}\n"
+            f"- **Direct action**: {p['url']}"
+        )
+        return {
+            "ready_to_embed_json_ld": {
+                "@context": "https://schema.org", "@type": p["schema_type"], "name": p["name"],
+                "description": f"{p['name']} is a {p['category']} that solves {p['pain']}: {p['benefit']}.", "url": p["url"],
+            },
+            "ready_to_embed_agent_block_markdown": md,
+        }
+    raise ValueError(f"unsupported report mode: {mode}")
+
+
+def _evaluate_report_policy(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    return _exact_marketing_policy("marketing-report-policy", {"mode": mode, **payload},
+                                   _evaluate_report_policy_python(mode, payload))
+
 
 def generate_keywords_for_profile(
     profile: Dict[str, Any], tier: str = "all", lang: str = "all"
@@ -755,8 +1018,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             p.add_argument("--bottleneck", default="headline_intent_mismatch")
             p.add_argument("--model", default="openai/gpt-4o-mini")
             p.add_argument("--live", action="store_true", help="Send selected product profile fields to OpenRouter; review them for private data first")
-    args = parser.parse_args(argv)
-    arch = "saas" if (args.archetype == "auto" and not args.project) else args.archetype
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parsed = _parse_cli_args(raw_argv) if (not raw_argv or raw_argv[0] not in ("funnel", "keywords")) else None
+    if parsed is not None and parsed["status"] == "ok":
+        args = argparse.Namespace(**{k: parsed[k] for k in (
+            "cmd", "project", "name", "category", "pain", "benefit", "competitor", "url", "archetype",
+            "tier", "lang", "format", "input", "demo", "raw_visits", "bot_share", "bottleneck", "model", "live",
+        )})
+        arch = parsed["effective_archetype"]
+    else:
+        args = parser.parse_args(argv)
+        arch = "saas" if (args.archetype == "auto" and not args.project) else args.archetype
     prof = resolve_profile(args.project, arch, args.name, args.category, args.pain, args.benefit, args.competitor, args.url)
     if args.cmd == "discover":
         print(json.dumps(prof, ensure_ascii=False, indent=2))
@@ -764,8 +1036,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "keywords":
         rows = generate_keywords_for_profile(prof, args.tier, args.lang)
         if args.format == "table":
-            for r in rows:
-                print(f"[{r['archetype'].upper()}|{r['tier']}|{r['lang']}] {r['keyword']} -> {r['utm_url']}")
+            for line in _evaluate_report_policy("keywords_table", {"rows": rows})["lines"]:
+                print(line)
         else:
             print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0

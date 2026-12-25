@@ -172,6 +172,8 @@ mod skill_curator_latest_gaps;
 mod skill_curator_recurrence;
 #[path = "marketing_decisions.rs"]
 mod marketing_decisions;
+#[path = "marketing_policy.rs"]
+mod marketing_policy;
 #[path = "skill_curator_probe.rs"]
 mod skill_curator_probe;
 #[path = "skill_history.rs"]
@@ -772,6 +774,12 @@ impl CompletionProcess {
                 | "marketing-profile-ledger"
                 | "marketing-keyword-templates"),
             ) => marketing_decisions::probe(operation, &payload),
+            Some(
+                operation @ ("marketing-cli-parse"
+                | "marketing-diagnosis-policy"
+                | "marketing-allocation-policy"
+                | "marketing-report-policy"),
+            ) => marketing_policy::MarketingPolicy::probe(operation, &payload),
             Some(
                 operation @ ("exhaustive-worktree-porcelain"
                 | "exhaustive-merged-branches"
