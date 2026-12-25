@@ -409,6 +409,8 @@ mod figma_validate_policy;
 mod android_manifest_policy;
 #[path = "react_rn_manifest_policy.rs"]
 mod react_rn_manifest_policy;
+#[path = "codex_statusline_policy.rs"]
+mod codex_statusline_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1331,6 +1333,11 @@ impl CompletionProcess {
                 | "react-rn-manifest-provenance-policy"
                 | "react-rn-manifest-report-policy"),
             ) => react_rn_manifest_policy::ReactRnManifestPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("codex-statusline-setup-plan"
+                | "codex-statusline-merge-policy"
+                | "codex-statusline-cli-report"),
+            ) => codex_statusline_policy::CodexStatuslinePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),

@@ -6,12 +6,129 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 
+_POLICY_JSON = json
 DEFAULT_STATUS_ITEMS = ("model-with-reasoning", "current-dir")
 QUOTA_STATUS_ITEMS = ("five-hour-limit", "weekly-limit")
 
 _TABLE_HEADER = re.compile(r"(?m)^[ \t]*\[([^\]\n]+)\][ \t]*(?:#.*)?$")
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_statusline_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any], *,
+                             native: bool = True) -> dict[str, Any]:
+    if not native:
+        return fallback
+    from support.native_probe_transport import NativeProbe
+    if not NativeProbe.available():
+        return fallback
+    try:
+        _POLICY_JSON.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _setup_plan_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "delegate_home":
+        home_str, target_str = payload["home"], payload["target"]
+        home = Path(home_str)
+        delegate = (
+            bool(home_str)
+            and "\0" not in home_str
+            and "\0" not in target_str
+            and home.is_absolute()
+            and Path(target_str) == home / ".codex" / "config.toml"
+        )
+        operation = ("codex-status-line-plan" if payload["dry_run"] else "codex-status-line-apply") if delegate else None
+        return {"delegate": delegate, "operation": operation}
+    if mode == "validate_setup_reply":
+        dry_run, reply = bool(payload["dry_run"]), payload["reply"]
+        changed = "would_update" if dry_run else "installed"
+        if (type(reply) is dict and set(reply) == {"status"}
+                and type(reply["status"]) is str and reply["status"] in ("ok", "missing", changed)):
+            return {"action": "return", "status": reply["status"], "error": None}
+        if not dry_run:
+            return {
+                "action": "raise_os_error",
+                "status": None,
+                "error": "native Codex statusline apply outcome could not be determined",
+            }
+        return {"action": "fallback", "status": None, "error": None}
+    raise ValueError(f"unsupported setup plan mode: {mode}")
+
+
+def _setup_plan_policy(mode: str, payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
+    return _exact_statusline_policy(
+        "codex-statusline-setup-plan", {"mode": mode, **payload},
+        _setup_plan_policy_python(mode, payload), native=native,
+    )
+
+
+def _merge_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "validate_merge_reply":
+        original, reply = payload["original_text"], payload["reply"]
+        valid = (
+            type(reply) is dict
+            and set(reply) == {"status", "text"}
+            and type(reply["status"]) is str
+            and type(reply["text"]) is str
+            and reply["status"] in {"ok", "missing", "changed"}
+            and (reply["status"] == "changed") == (reply["text"] != original)
+        )
+        return {"valid": valid, "status": reply["status"] if valid else None}
+    if mode == "write_transition":
+        status, dry_run = payload["merge_status"], bool(payload["dry_run"])
+        if status == "changed":
+            return {"should_write": not dry_run, "final_status": "would_update" if dry_run else "installed"}
+        if status in ("ok", "missing"):
+            return {"should_write": False, "final_status": status}
+        raise ValueError(f"unsupported merge status: {status}")
+    raise ValueError(f"unsupported merge policy mode: {mode}")
+
+
+def _merge_policy(mode: str, payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
+    return _exact_statusline_policy(
+        "codex-statusline-merge-policy", {"mode": mode, **payload},
+        _merge_policy_python(mode, payload), native=native,
+    )
+
+
+def _cli_report_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "cli_args":
+        args = list(payload["args"])
+        usage = "usage: moru-hook codex-statusline-setup\n"
+        if not args:
+            return {"action": "run", "exit_code": 0, "stdout": None, "stderr": None}
+        if len(args) == 1 and args[0] in ("--help", "-h"):
+            return {"action": "help", "exit_code": 0, "stdout": usage, "stderr": None}
+        return {"action": "usage_error", "exit_code": 2, "stdout": None, "stderr": usage}
+    if mode == "format_result":
+        status, target = payload["status"], payload["target"]
+        return {
+            "stdout_line": f"Codex quota status line: {status} ({target})",
+            "exit_code": 0 if status in {"installed", "ok"} else 1,
+        }
+    raise ValueError(f"unsupported cli report mode: {mode}")
+
+
+def _cli_report_policy(mode: str, payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
+    return _exact_statusline_policy(
+        "codex-statusline-cli-report", {"mode": mode, **payload},
+        _cli_report_policy_python(mode, payload), native=native,
+    )
 
 
 def merge_codex_status_line(target: Path, dry_run: bool) -> str:
@@ -29,30 +146,32 @@ def merge_codex_status_line(target: Path, dry_run: bool) -> str:
     original = target.read_text(encoding="utf-8") if target.exists() else ""
     result = _native_merge(original)
     status, updated = result if result is not None else _merge_text_reference(original)
-    if status != "changed":
-        return status
-    if dry_run:
-        return "would_update"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(updated, encoding="utf-8")
-    return "installed"
+    transition = _merge_policy(
+        "write_transition", {"merge_status": status, "dry_run": bool(dry_run)}, native=False
+    )
+    if transition["should_write"]:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(updated, encoding="utf-8")
+    return transition["final_status"]
 
 
 def setup_codex_status_line(target: Path, dry_run: bool) -> str:
     """Delegate file I/O only when the caller and native child share HOME."""
     from support.native_probe_transport import NativeProbe
 
-    home = Path(os.environ.get("HOME", ""))
-    if home.is_absolute() and target == home / ".codex" / "config.toml":
-        operation = "codex-status-line-plan" if dry_run else "codex-status-line-apply"
-        result = NativeProbe.request("--setup-probe", operation, {})
+    plan = _setup_plan_policy("delegate_home", {
+        "home": os.environ.get("HOME", ""), "target": str(target), "dry_run": bool(dry_run),
+    }, native=False)
+    if plan["delegate"]:
+        result = NativeProbe.request("--setup-probe", plan["operation"], {})
         if result is not None:
-            status = result.get("status")
-            changed = "would_update" if dry_run else "installed"
-            if set(result) == {"status"} and type(status) is str and status in ("ok", "missing", changed):
-                return status
-            if not dry_run:
-                raise OSError("native Codex statusline apply outcome could not be determined")
+            checked = _setup_plan_policy("validate_setup_reply", {
+                "dry_run": bool(dry_run), "reply": result,
+            }, native=False)
+            if checked["action"] == "return":
+                return checked["status"]
+            if checked["action"] == "raise_os_error":
+                raise OSError(checked["error"])
     return merge_codex_status_line(target, dry_run)
 
 
@@ -326,10 +445,7 @@ def _native_merge(text: str) -> tuple[str, str] | None:
         result = NativeProbe.request("--setup-probe", "codex-status-line", {"text": text})
     except (OSError, ValueError, RuntimeError):
         return None
-    if (type(result) is not dict or set(result) != {"status", "text"}
-            or type(result["status"]) is not str or type(result["text"]) is not str
-            or result["status"] not in {"ok", "missing", "changed"}
-            or (result["status"] == "changed") != (result["text"] != text)):
+    if not _merge_policy("validate_merge_reply", {"original_text": text, "reply": result}, native=False)["valid"]:
         return None
     return result["status"], result["text"]
 
@@ -337,8 +453,9 @@ def _native_merge(text: str) -> tuple[str, str] | None:
 def _main() -> int:
     target = Path.home() / ".codex" / "config.toml"
     status = merge_codex_status_line(target, dry_run=False)
-    print(f"Codex quota status line: {status} ({target})")
-    return 0 if status in {"installed", "ok"} else 1
+    rendered = _cli_report_policy("format_result", {"status": status, "target": str(target)}, native=False)
+    print(rendered["stdout_line"])
+    return rendered["exit_code"]
 
 
 if __name__ == "__main__":
