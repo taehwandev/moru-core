@@ -403,6 +403,8 @@ mod grok_hook_policy;
 mod continuation_hook_policy;
 #[path = "codex_pretool_policy.rs"]
 mod codex_pretool_policy;
+#[path = "claude_prompt_policy.rs"]
+mod claude_prompt_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
@@ -807,6 +809,11 @@ impl CompletionProcess {
             Some("claude-prompt-idle") => {
                 crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
             }
+            Some(
+                operation @ ("claude-prompt-request-policy"
+                | "claude-prompt-quota-decision"
+                | "claude-prompt-continuity-policy"),
+            ) => claude_prompt_policy::ClaudePromptPolicy::probe(operation, &payload),
             Some(
                 operation @ ("mailbox-packet-build"
                 | "mailbox-delivery-policy"

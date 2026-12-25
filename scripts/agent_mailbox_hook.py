@@ -54,7 +54,8 @@ def _dedupe_packets(packets: list[dict]) -> list[dict]:
 
 def _context(packets: list[dict], project: Path) -> str:
     blocks = [_HEADER]
-    for packet in _dedupe_packets(packets):
+    deduped = _dedupe_packets(packets)
+    for packet in deduped:
         first_line = str(packet["body"]).lstrip().splitlines()[0].strip()
         summary = " ".join(first_line.split())
         if len(summary) > _SUMMARY_LIMIT:
@@ -67,8 +68,19 @@ def _context(packets: list[dict], project: Path) -> str:
             f"kind={packet['kind']}{run_label} — {summary}"
         )
     from agent_context_budget import bounded_context
+    from support.native_probe_transport import NativeProbe
 
-    return bounded_context("\n\n".join(blocks), project / ".moru" / "hq" / "context", 4096)
+    expected_text = "\n\n".join(blocks)
+    reply = NativeProbe.request("--completion-probe", "claude-prompt-continuity-policy", {
+        "kind": "packet_blocks",
+        "packets": [{
+            "message_id": str(p["message_id"]), "sender": str(p["sender"]), "kind": str(p["kind"]),
+            "body": str(p["body"]), "dedupe_key": str(p.get("dedupe_key") or ""),
+            "source_run_id": str(p["source_run_id"]) if p.get("source_run_id") else None,
+        } for p in deduped],
+    })
+    joined = reply["text"] if isinstance(reply, dict) and set(reply) == {"text"} and reply["text"] == expected_text else expected_text
+    return bounded_context(joined, project / ".moru" / "hq" / "context", 4096)
 
 
 def _delivery(payload: dict, runtime: str):
@@ -106,13 +118,22 @@ def _continuity_context(delivery) -> tuple[str, Path | None, str]:
             seen = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             seen = {}
-        if isinstance(seen, dict) and seen.get("sha256") == digest:
-            return "", None, ""
-        return (
+        seen_sha = seen.get("sha256") if isinstance(seen, dict) and isinstance(seen.get("sha256"), str) else None
+        emit = seen_sha != digest
+        context = (
             "[Current shared continuation guidance; preserve the active task and passed "
-            "checks. This grants no new authority and requires no new start.]\n" + text,
-            path, digest,
-        )
+            "checks. This grants no new authority and requires no new start.]\n" + text
+        ) if emit else ""
+        expected = {"emit": emit, "identity": identity, "digest": digest, "context": context}
+        from support.native_probe_transport import NativeProbe
+        reply = NativeProbe.request("--completion-probe", "claude-prompt-continuity-policy", {
+            "kind": "continuity", "source": source, "runtime": delivery.runtime,
+            "session_id": delivery.session_id, "seen_sha256": seen_sha,
+        })
+        verdict = reply if isinstance(reply, dict) and reply == expected and type(reply.get("emit")) is bool else expected
+        if not verdict["emit"]:
+            return "", None, ""
+        return verdict["context"], path, verdict["digest"]
     except (OSError, ValueError, RuntimeError):
         return "", None, ""  # Guidance must never suppress the ordinary mailbox.
 

@@ -101,17 +101,28 @@ def record_request(payload_text: str) -> None:
     if not isinstance(payload, dict):
         return
     session_id, prompt = payload.get("session_id"), payload.get("prompt")
-    if not isinstance(session_id, str) or not session_id or not isinstance(prompt, str):
+    if user_store_write_error():
         return
-    prompt = prompt.strip()
-    if not prompt or len(prompt) > MAX_PROMPT_CHARS or user_store_write_error():
+    valid_types = isinstance(session_id, str) and bool(session_id) and isinstance(prompt, str)
+    trimmed = prompt.strip() if valid_types else ""
+    has_current = bool(valid_types and trimmed.lower() in _SHORT_CONFIRMATIONS and current_request(session_id))
+    should_record = bool(
+        valid_types and trimmed and len(trimmed) <= MAX_PROMPT_CHARS
+        and not trimmed.startswith(_RUNTIME_NOTICE_PREFIXES)
+        and not (has_current and trimmed.lower() in _SHORT_CONFIRMATIONS)
+    )
+    expected = {"record": should_record, "prompt": trimmed if should_record else None}
+    from support.native_probe_transport import NativeProbe
+    reply = NativeProbe.request("--completion-probe", "claude-prompt-request-policy", {
+        "session_id": session_id if isinstance(session_id, str) else None,
+        "prompt": prompt if isinstance(prompt, str) else None,
+        "has_current_request": has_current,
+    })
+    verdict = reply if isinstance(reply, dict) and reply == expected and type(reply.get("record")) is bool else expected
+    if not verdict["record"]:
         return
-    if prompt.startswith(_RUNTIME_NOTICE_PREFIXES):
-        return
+    prompt = verdict["prompt"]
     path = _request_path(session_id)
-    # Short confirmations ("y", "응", "해줘") continue the prior work request rather than replacing it.
-    if prompt.lower() in _SHORT_CONFIRMATIONS and current_request(session_id):
-        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(f".{os.getpid()}.tmp")
