@@ -411,6 +411,8 @@ mod muse_hook_policy;
 mod lab_worker_policy;
 #[path = "bg_worker_policy.rs"]
 mod bg_worker_policy;
+#[path = "shell_run_policy.rs"]
+mod shell_run_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
@@ -913,6 +915,12 @@ impl CompletionProcess {
                 | "bg-worker-child-env"
                 | "bg-worker-turn-summary"),
             ) => bg_worker_policy::BgWorkerPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("shell-run-label-validate"
+                | "shell-run-admission-plan"
+                | "shell-run-exit-classify"
+                | "shell-run-cli-validate"),
+            ) => shell_run_policy::ShellRunPolicy::probe(operation, &payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(

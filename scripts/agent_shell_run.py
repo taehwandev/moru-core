@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a local command with a private log and a project-visible heartbeat.
 
-Owner: shell command lifecycle; allowed imports: stdlib and local state helpers;
+Owner: shell command lifecycle; allowed imports: stdlib, local state helpers, and NativeProbe;
 forbidden imports: workflow admission, providers, HQ control;
 callers/tests: terminal users, tests/test_agent_shell_run.py;
 verification: real command exits, heartbeat, phases, timeout and notification.
@@ -9,6 +9,7 @@ verification: real command exits, heartbeat, phases, timeout and notification.
 
 import argparse
 import json
+import math
 import os
 import re
 import signal
@@ -25,6 +26,11 @@ from agent_build_queue import admission, lane
 from agent_build_guard import command_kind
 from agent_state_lock import state_lock
 from agent_sub_run import MAX_JSON_BYTES, _now, _read, _write_atomic
+
+if __package__:
+    from .support.native_probe_transport import NativeProbe
+else:
+    from support.native_probe_transport import NativeProbe
 
 HEARTBEAT_SECONDS = 15
 CONTROL_POLL_SECONDS = 0.25
@@ -61,9 +67,119 @@ def _terminate_group(child, pgid):
     child.wait()
 
 
+def _same_json(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_shell_policy(operation, payload, expected):
+    native = NativeProbe.request("--completion-probe", operation, payload)
+    return native if isinstance(native, dict) and _same_json(native, expected) else expected
+
+
+def _plan_admission(workload, detected_lane, heavy):
+    slot = None if workload == "single" else ("build" if workload in {"build", "suite"} else (detected_lane or None))
+    expected = {
+        "slot_kind": slot, "needs_memory_limit": bool(workload or slot or heavy),
+        "memory_test_mode": workload in {"single", "suite"},
+        "ticket_env": ("MORU_CHECK_TICKET" if slot == "check" else "MORU_BUILD_TICKET") if slot else None,
+    }
+    payload = {"kind": "plan", "workload": workload, "detected_lane": detected_lane, "heavy": bool(heavy)}
+    return _exact_shell_policy("shell-run-admission-plan", payload, expected)
+
+
+def _format_wait_phase(slot_kind, position, limit, reason, disk):
+    detail = {"queue": f"queue #{position - limit}", "memory_low": "low memory", "disk_low": "disk_low"}[reason]
+    disk_free = disk["freeBytes"] if reason == "disk_low" else None
+    disk_status = disk["status"] if disk else None
+    if reason == "disk_low":
+        detail += f", {disk_free} bytes free" + (", disk_emergency" if disk_status == "disk_emergency" else "")
+    expected = {"phase": f"Waiting for {slot_kind} slot ({detail})", "log_on_change": reason == "disk_low"}
+    payload = {
+        "kind": "wait_phase", "slot_kind": slot_kind, "position": position, "limit": limit,
+        "reason": reason, "disk_free_bytes": disk_free, "disk_status": disk_status,
+    }
+    return _exact_shell_policy("shell-run-admission-plan", payload, expected)
+
+
+def _classify_child_exit(code, quota_exit_code):
+    if code == quota_exit_code:
+        expected = {"state": "quota_limited", "exit_code": code}
+    else:
+        expected = {"state": "done" if code == 0 else "failed", "exit_code": 128 - code if code < 0 else code}
+    payload = {"kind": "child_exit", "code": code, "quota_exit_code": quota_exit_code}
+    decision = _exact_shell_policy("shell-run-exit-classify", payload, expected)
+    return decision["state"], decision["exit_code"]
+
+
+def _evaluate_memory_sample(sample, limit):
+    exceeded = sample["footprintBytes"] > limit
+    reason = "memory limit exceeded" if exceeded else "memory"
+    message = (f"{reason}: {sample['footprintBytes']} / {limit} bytes, "
+               f"largest PID {sample['largestPid']} ({sample['largestBytes']} bytes)")
+    expected = {"exceeded": exceeded, "message": message, "exit_code": 137 if exceeded else 0}
+    payload = {
+        "kind": "memory_sample", "footprint_bytes": sample["footprintBytes"], "limit_bytes": limit,
+        "largest_pid": sample["largestPid"], "largest_bytes": sample["largestBytes"],
+    }
+    return _exact_shell_policy("shell-run-exit-classify", payload, expected)
+
+
+def _validate_step_env(folder):
+    name_ok = bool(SHELL_RUN_ID_RE.fullmatch(folder.name))
+    tail = list(folder.parent.parts[-2:])
+    same = (folder.resolve() == folder) if (name_ok and tail == [".moru", "shell-runs"]) else False
+    valid = name_ok and tail == [".moru", "shell-runs"] and same
+    expected = {"valid": valid, "error": None if valid else "step must run inside a wrapped command"}
+    payload = {"kind": "step_env", "name": folder.name, "parent_parts_tail": tail, "is_resolved_same": same}
+    return _exact_shell_policy("shell-run-cli-validate", payload, expected)
+
+
+def _validate_stop_wait_args(action, value):
+    finite_val = value if math.isfinite(value) else None
+    kind = "finite" if finite_val is not None else ("nan" if math.isnan(value) else ("pos_inf" if value > 0 else "neg_inf"))
+    valid = (not (value < 0)) if action == "stop" else bool(0 <= value < float("inf"))
+    msg = "wait must be non-negative" if action == "stop" else "timeout must be finite and non-negative"
+    payload = {"kind": "stop_wait_args", "action": action, "value": finite_val, "classification": kind}
+    return _exact_shell_policy("shell-run-cli-validate", payload, {"valid": valid, "error": None if valid else msg})
+
+
+def _validate_run_args(args):
+    stripped = args.command[1:] if args.command[:1] == ["--"] else list(args.command)
+    error = None
+    if args.action == "start" and args.passthrough:
+        error = "--passthrough requires a foreground run"
+    elif not stripped or (args.timeout is not None and args.timeout < 1):
+        error = "provide a command and a positive timeout if used"
+    elif args.quota_exit_code is not None and not 1 <= args.quota_exit_code <= 255:
+        error = "quota exit code must be in 1..255"
+    detected_lane = lane(stripped, False) if error is None else None
+    workload = command_kind(stripped) if error is None else None
+    project_is_dir = args.project.is_dir() if error is None else False
+    has_hq = bool(os.environ.get("MORU_HQ_ATTEMPT_RUN_ID")) if error is None else False
+    can_exec = (error is None and not args.heavy and not args.passthrough and not detected_lane
+                and not workload and project_is_dir and (args.timeout or 0) <= 0xffffffff and not has_hq)
+    expected = {"valid": error is None, "error": error, "command": stripped, "can_exec_native": can_exec}
+    payload = {
+        "kind": "run_args", "action": args.action, "passthrough": bool(args.passthrough),
+        "heavy": bool(args.heavy), "command": list(args.command), "timeout": args.timeout,
+        "quota_exit_code": args.quota_exit_code, "detected_lane": detected_lane, "workload": workload,
+        "project_is_dir": project_is_dir, "has_hq_run_id": has_hq,
+    }
+    return _exact_shell_policy("shell-run-cli-validate", payload, expected)
+
+
 def label(value):
-    if not re.fullmatch(r"[\w-][\w .-]{0,47}", value):
-        raise argparse.ArgumentTypeError("use a short public label (letters, digits, spaces, dot, dash, underscore)")
+    valid = bool(re.fullmatch(r"[\w-][\w .-]{0,47}", value))
+    error = None if valid else "use a short public label (letters, digits, spaces, dot, dash, underscore)"
+    decision = _exact_shell_policy("shell-run-label-validate", {"value": value}, {"valid": valid, "error": error})
+    if not decision["valid"]:
+        raise argparse.ArgumentTypeError(decision["error"])
     return value
 
 
@@ -80,14 +196,10 @@ def execute(args, path, log):
     if _stop_requested(control_path):
         return "stopped", 130
     env = {**os.environ, "MORU_SHELL_RUN_DIR": str(path.parent)}
-    workload = command_kind(args.command)
-    kind = lane(args.command, getattr(args, "heavy", False))
-    if workload == "single":
-        kind = None
-    elif workload in {"build", "suite"}:
-        kind = "build"
-    args.memory_limit = memory.limit_bytes(test=workload in {"single", "suite"}) if (
-        workload or kind or getattr(args, "heavy", False)) else 0
+    heavy = bool(getattr(args, "heavy", False))
+    plan = _plan_admission(command_kind(args.command), lane(args.command, heavy), heavy)
+    kind = plan["slot_kind"]
+    args.memory_limit = memory.limit_bytes(test=plan["memory_test_mode"]) if plan["needs_memory_limit"] else 0
     if kind:
         heartbeat = 0
         last_reason = None
@@ -96,18 +208,10 @@ def execute(args, path, log):
             nonlocal heartbeat, last_reason
             state = (reason, disk["status"] if disk else None)
             if state != last_reason or time.monotonic() >= heartbeat:
-                detail = {
-                    "queue": f"queue #{position - limit}",
-                    "memory_low": "low memory",
-                    "disk_low": "disk_low",
-                }[reason]
-                if reason == "disk_low":
-                    detail += f", {disk['freeBytes']} bytes free"
-                    if disk["status"] == "disk_emergency":
-                        detail += ", disk_emergency"
-                phase = f"Waiting for {kind} slot ({detail})"
+                formatted = _format_wait_phase(kind, position, limit, reason, disk)
+                phase = formatted["phase"]
                 update(path, phase=phase, waitReason=reason, diskHeadroom=disk)
-                if reason == "disk_low" and state != last_reason:
+                if formatted["log_on_change"] and state != last_reason:
                     print(phase, file=log, flush=True)
                 print(phase, file=sys.stderr, flush=True)
                 heartbeat = time.monotonic() + HEARTBEAT_SECONDS
@@ -117,7 +221,7 @@ def execute(args, path, log):
         with admission(waiting, check=kind == "check") as token:
             if token is None or _stop_requested(control_path):
                 return "stopped", 130
-            env["MORU_CHECK_TICKET" if kind == "check" else "MORU_BUILD_TICKET"] = token
+            env[plan["ticket_env"]] = token
             update(path, phase="Running build or tests", waitReason=None, diskHeadroom=None)
             return _launch(args, path, log, env)
     return _launch(args, path, log, env)
@@ -151,9 +255,7 @@ def _launch(args, path, log, env):
                 wait = min(wait, max(0, deadline - time.monotonic()))
             try:
                 code = child.wait(timeout=wait)
-                if code == args.quota_exit_code:
-                    return "quota_limited", code
-                return ("done" if code == 0 else "failed"), (128 - code if code < 0 else code)
+                return _classify_child_exit(code, args.quota_exit_code)
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
                     return "timed_out", 124
@@ -161,16 +263,15 @@ def _launch(args, path, log, env):
                     sample = memory.sample_group(child.pid)
                     next_sample = time.monotonic() + memory.SAMPLE_SECONDS
                     if sample and child.poll() is None:
-                        exceeded = sample["footprintBytes"] > limit
-                        reason = "memory limit exceeded" if exceeded else "memory"
-                        message = (f"{reason}: {sample['footprintBytes']} / {limit} bytes, "
-                                   f"largest PID {sample['largestPid']} ({sample['largestBytes']} bytes)")
+                        evaluated = _evaluate_memory_sample(sample, limit)
+                        exceeded = evaluated["exceeded"]
+                        message = evaluated["message"]
                         print(f"[moru] {message}", file=log, flush=True)
                         update(path, memory={**sample, "limitBytes": limit},
                                **({"failureReason": message} if exceeded else {}))
                         if exceeded:
                             print(message, file=sys.stderr, flush=True)
-                            return "failed", 137
+                            return "failed", evaluated["exit_code"]
                 if time.monotonic() >= next_heartbeat:
                     update(path)
                     next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
@@ -461,36 +562,32 @@ def main():
     try:
         if args.action == "step":
             folder = Path(os.environ.get("MORU_SHELL_RUN_DIR", ""))
-            if (not SHELL_RUN_ID_RE.fullmatch(folder.name)
-                    or folder.parent.parts[-2:] != (".moru", "shell-runs") or folder.resolve() != folder):
-                parser.error("step must run inside a wrapped command")
+            checked = _validate_step_env(folder)
+            if not checked["valid"]:
+                parser.error(checked["error"])
             execute_native(["step", str(folder), args.name])
             update(folder / "status.json", phase=args.name)
             return 0
         if args.action == "stop":
-            if args.wait < 0:
-                parser.error("wait must be non-negative")
+            checked = _validate_stop_wait_args("stop", args.wait)
+            if not checked["valid"]:
+                parser.error(checked["error"])
             print(json.dumps(stop_run(args.project, args.shell_id, wait=args.wait), sort_keys=True))
             return 0
         if args.action == "wait":
-            if not 0 <= args.timeout < float("inf"):
-                parser.error("timeout must be finite and non-negative")
+            checked = _validate_stop_wait_args("wait", args.timeout)
+            if not checked["valid"]:
+                parser.error(checked["error"])
             summary, code = wait_run(args.project, args.shell_id, timeout=args.timeout)
             print(json.dumps(summary, ensure_ascii=False))
             return code
-        if args.action == "start" and args.passthrough:
-            parser.error("--passthrough requires a foreground run")
-        if args.command[:1] == ["--"]:
-            args.command = args.command[1:]
-        if not args.command or (args.timeout is not None and args.timeout < 1):
-            parser.error("provide a command and a positive timeout if used")
-        if args.quota_exit_code is not None and not 1 <= args.quota_exit_code <= 255:
-            parser.error("quota exit code must be in 1..255")
-        if (not args.heavy and not args.passthrough and not lane(args.command, False)
-                and not command_kind(args.command) and args.project.is_dir() and (args.timeout or 0) <= 0xffffffff):
-            if not os.environ.get("MORU_HQ_ATTEMPT_RUN_ID"):
-                execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
-                                str(args.quota_exit_code or 0), *args.command])
+        checked = _validate_run_args(args)
+        if not checked["valid"]:
+            parser.error(checked["error"])
+        args.command = checked["command"]
+        if checked["can_exec_native"]:
+            execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
+                            str(args.quota_exit_code or 0), *args.command])
         return start_detached() if args.action == "start" else run(args)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
