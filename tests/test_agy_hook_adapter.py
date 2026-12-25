@@ -819,6 +819,40 @@ class HooksFileMergeTests(unittest.TestCase):
 
 
 class BackgroundTaskStopSuppressionTests(unittest.TestCase):
+    def test_native_inflight_pairs_latest_results_and_replays_only_live_tasks(self):
+        from support.native_probe_transport import NativeProbe
+
+        start = "Tool is running as a background task with task id: private/task-"
+        steps = [
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "read_file"}, {"name": "run_command", "args": '{"IsDaemon":" TRUE "}'},
+                {"name": "run_command", "args": {"CommandLine": "private command"}}]},
+            {"step_index": 2, "status": "DONE"},
+            {"step_index": 3, "status": "RUNNING", "content": start + "a"},
+            {"step_index": 4, "status": "DONE"},
+            {"step_index": 5, "source": "USER_EXPLICIT", "content": start + "ignored"},
+            {"step_index": 4, "status": "ACTIVE", "content": start + "b"},
+        ]
+        events = [["plan", [False, True, False]], ["result", None], ["result", 0], ["result", 1]]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "steps"
+            self._write_transcript(path, steps)
+            payload = {"transcriptPath": str(path)}
+            valid = {"running": [1]}
+            for reply in (valid, None, {"running": []}, {"running": [0]},
+                          {"running": [True]}, {"running": [1], "extra": 1}, OSError("decline")):
+                with self.subTest(reply=reply), patch.object(NativeProbe, "request", side_effect=[reply]) as probe, \
+                        patch.object(agy_hook_state, "_running_tasks", wraps=agy_hook_state._running_tasks) as fallback:
+                    self.assertTrue(adapter.has_inflight_background_task(payload))
+                    probe.assert_called_once_with("--completion-probe", "agy-inflight", {"events": events})
+                    self.assertEqual(reply is valid, not fallback.called)
+            for content in ('Task id "private/task-b" finished with result: ok',
+                            '[Message] timestamp=now sender=private/task-b',
+                            '[Notice] All your subagents and background tasks have been stopped'):
+                self._write_transcript(path, steps + [{"step_index": 6, "type": "SYSTEM_MESSAGE", "content": content}])
+                with patch.object(NativeProbe, "request", return_value={"running": [1]}):
+                    self.assertFalse(adapter.has_inflight_background_task(payload))
+
     def _write_transcript(self, path: Path, steps: list[dict]) -> None:
         path.write_text("\n".join(json.dumps(step) for step in steps) + "\n", encoding="utf-8")
 
