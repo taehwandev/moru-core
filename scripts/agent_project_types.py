@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from support.native_probe_transport import NativeProbe
 from workflow_common import unique
 
 
@@ -80,6 +81,21 @@ class DiscoveryResult:
 
 
 def format_discovery_text(result: DiscoveryResult) -> str:
+    expected_code = 0 if result.status == "selected" else (2 if result.status == "ambiguous" else 3)
+    reply = NativeProbe.request("--completion-probe", "project-discover-format-output", {
+        "result": result.to_dict(), "format": "text",
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"output", "exit_code"}
+        and type(reply["output"]) is str and type(reply["exit_code"]) is int
+        and reply["exit_code"] == expected_code
+        and reply["output"].startswith(f"status: {result.status}")
+        and (
+            result.status != "selected" or not result.selected
+            or f"\nproject: {result.selected.path}" in reply["output"]
+        )
+    ):
+        return reply["output"]
     if result.status == "selected" and result.selected:
         lines = ["status: selected", f"project: {result.selected.path}"]
         if result.selected.instruction_files:

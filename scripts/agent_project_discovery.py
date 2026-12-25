@@ -110,15 +110,7 @@ def _discover_projects(
                 reason = "project name matched request under configured search root"
             build_and_add_candidate(candidates, root, score, reason, "search_root", facts=facts)
 
-    ranked = sorted(
-        (_rescore_for_request(candidate, request_lc) for candidate in candidates.values()),
-        key=lambda candidate: (-candidate.confidence, str(candidate.path)),
-    )
-    if not ranked:
-        return DiscoveryResult(status="not_found", candidates=[]), None
-    if len(ranked) == 1 or ranked[0].confidence - ranked[1].confidence >= 20:
-        return DiscoveryResult(status="selected", selected=ranked[0], candidates=ranked), None
-    return DiscoveryResult(status="ambiguous", candidates=ranked), None
+    return _rank_candidates(candidates, request_lc), None
 
 
 def build_entry_manifest(
@@ -279,6 +271,60 @@ def _scan_roots(
 ) -> list[Path]:
     defaults = default_search_roots() if include_default_search_roots else []
     return unique([*registry_search_roots(registry), *env_search_roots(), *search_roots, *defaults])
+
+
+def _rank_candidates(candidates: dict[Path, ProjectCandidate], request_lc: str) -> DiscoveryResult:
+    serialized = [candidate.to_dict() for candidate in candidates.values()]
+    reply = NativeProbe.request("--completion-probe", "project-discover-rank-candidates", {
+        "candidates": serialized, "request_lc": request_lc,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"status", "selected_project", "candidates"}
+        and reply["status"] in {"selected", "ambiguous", "not_found"}
+        and isinstance(reply["candidates"], list) and len(reply["candidates"]) == len(serialized)
+    ):
+        raw_ranked = reply["candidates"]
+        if (
+            all(
+                isinstance(item, dict)
+                and set(item) == {"path", "confidence", "reasons", "instruction_files", "markers", "sources", "aliases"}
+                and type(item["path"]) is str and type(item["confidence"]) is int
+                for item in raw_ranked
+            )
+            and {item["path"] for item in raw_ranked} == {item["path"] for item in serialized}
+            and raw_ranked == sorted(raw_ranked, key=lambda item: (-item["confidence"], item["path"]))
+        ):
+            expected_status = (
+                "not_found" if not raw_ranked
+                else "selected" if (len(raw_ranked) == 1 or raw_ranked[0]["confidence"] - raw_ranked[1]["confidence"] >= 20)
+                else "ambiguous"
+            )
+            if reply["status"] == expected_status and (
+                (expected_status == "selected" and reply["selected_project"] == raw_ranked[0])
+                or (expected_status != "selected" and reply["selected_project"] is None)
+            ):
+                ranked_objs = [
+                    ProjectCandidate(
+                        path=Path(item["path"]), confidence=item["confidence"],
+                        reasons=list(item["reasons"]), instruction_files=list(item["instruction_files"]),
+                        markers=list(item["markers"]), sources=list(item["sources"]), aliases=list(item["aliases"]),
+                    )
+                    for item in raw_ranked
+                ]
+                return DiscoveryResult(
+                    status=expected_status,
+                    selected=ranked_objs[0] if expected_status == "selected" else None,
+                    candidates=ranked_objs,
+                )
+    ranked = sorted(
+        (_rescore_for_request(candidate, request_lc) for candidate in candidates.values()),
+        key=lambda candidate: (-candidate.confidence, str(candidate.path)),
+    )
+    if not ranked:
+        return DiscoveryResult(status="not_found", candidates=[])
+    if len(ranked) == 1 or ranked[0].confidence - ranked[1].confidence >= 20:
+        return DiscoveryResult(status="selected", selected=ranked[0], candidates=ranked)
+    return DiscoveryResult(status="ambiguous", candidates=ranked)
 
 
 def _rescore_for_request(candidate: ProjectCandidate, request_lc: str) -> ProjectCandidate:

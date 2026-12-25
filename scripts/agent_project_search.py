@@ -16,6 +16,7 @@ from support.global_state import global_state_dir
 from support.project_directory_scan import child_directories
 from support.project_facts import ProjectFacts
 from support.literal_boundary import contains_literal
+from support.native_probe_transport import NativeProbe
 
 
 DEFAULT_SEARCH_ROOT_NAMES = ("Documents", "Developer", "GitHub", "git", "Projects", "Downloads")
@@ -59,6 +60,20 @@ def load_registry(registry_path: Path | None = None) -> dict[str, object]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"projects": [], "search_roots": [], "workspace_groups": []}
+    reply = NativeProbe.request("--completion-probe", "project-discover-normalize-registry", {"raw": raw})
+    if isinstance(reply, dict) and set(reply) == {"registry", "search_root_strings", "project_roots"}:
+        reg = reply["registry"]
+        if (
+            isinstance(reg, dict) and set(reg) == {"projects", "search_roots", "workspace_groups"}
+            and all(isinstance(reg[k], list) for k in ("projects", "search_roots", "workspace_groups"))
+            and (not isinstance(raw, list) or (reg["projects"] == raw and not reg["search_roots"] and not reg["workspace_groups"]))
+            and (not isinstance(raw, dict) or all(
+                reg[k] == (raw.get(k) if isinstance(raw.get(k), list) else [])
+                for k in ("projects", "search_roots", "workspace_groups")
+            ))
+            and (isinstance(raw, (list, dict)) or not any(reg.values()))
+        ):
+            return reg
     if isinstance(raw, list):
         return {"projects": raw, "search_roots": [], "workspace_groups": []}
     if isinstance(raw, dict):
@@ -121,18 +136,37 @@ def _merge_candidate(candidates: dict[Path, ProjectCandidate], key: Path,
 
 
 def explicit_request_paths(request: str, cwd: Path) -> list[Path]:
-    try:
-        tokens = set(shlex.split(request))
-    except ValueError:
-        tokens = set(request.split())
-    tokens.update(match.group(0) for match in re.finditer(r"(?:~|/|\.)[^\s,;:]+", request))
+    cleaned_tokens: list[str] | None = None
+    if len(request) <= 16384:
+        reply = NativeProbe.request("--completion-probe", "project-discover-match-name", {
+            "kind": "request_path_tokens", "request": request,
+        })
+        if (
+            isinstance(reply, dict) and set(reply) == {"tokens"}
+            and isinstance(reply["tokens"], list)
+            and all(
+                type(tok) is str and bool(tok) and tok not in {".", ".."}
+                and tok.startswith(("/", "~", "."))
+                for tok in reply["tokens"]
+            )
+        ):
+            cleaned_tokens = reply["tokens"]
+    if cleaned_tokens is None:
+        try:
+            tokens = set(shlex.split(request))
+        except ValueError:
+            tokens = set(request.split())
+        tokens.update(match.group(0) for match in re.finditer(r"(?:~|/|\.)[^\s,;:]+", request))
+        cleaned_tokens = []
+        for token in tokens:
+            cleaned = token.strip("\"'`.,;:)]}<>")
+            if not cleaned or cleaned in {".", ".."}:
+                continue
+            if not (cleaned.startswith("/") or cleaned.startswith("~") or cleaned.startswith(".")):
+                continue
+            cleaned_tokens.append(cleaned)
     paths: list[Path] = []
-    for token in tokens:
-        cleaned = token.strip("\"'`.,;:)]}<>")
-        if not cleaned or cleaned in {".", ".."}:
-            continue
-        if not (cleaned.startswith("/") or cleaned.startswith("~") or cleaned.startswith(".")):
-            continue
+    for cleaned in cleaned_tokens:
         path = Path(cleaned).expanduser()
         if not path.is_absolute():
             path = cwd / path
@@ -172,6 +206,12 @@ def env_search_roots() -> list[Path]:
 
 def request_has_explicit_project_slug(request_lc: str) -> bool:
     """Return true when the request names a slug-like project target."""
+    if len(request_lc) <= 16384:
+        reply = NativeProbe.request("--completion-probe", "project-discover-match-name", {
+            "kind": "has_slug", "request_lc": request_lc,
+        })
+        if isinstance(reply, dict) and set(reply) == {"has_slug"} and type(reply["has_slug"]) is bool:
+            return reply["has_slug"]
     return bool(PROJECT_SLUG_PATTERN.search(request_lc))
 
 
@@ -194,6 +234,24 @@ def request_name_matches(name: str, request_lc: str, *, allow_generic: bool = Fa
         return f" {normalized_name} " in f" {normalized_request} "
 
     return False
+
+
+def native_request_name_matches(name: str, request_lc: str, *, allow_generic: bool = False) -> bool:
+    """Probe Rust name-matching directly with fail-closed generic and fallback guards."""
+    name_lc = name.strip().lower()
+    if not name_lc:
+        return False
+    normalized_name = " ".join(_normalized_parts(name_lc))
+    if not allow_generic and normalized_name in GENERIC_PROJECT_NAMES:
+        return False
+    if len(request_lc) <= 16384:
+        reply = NativeProbe.request("--completion-probe", "project-discover-match-name", {
+            "kind": "name_match", "name": name, "request_lc": request_lc,
+            "allow_generic": bool(allow_generic),
+        })
+        if isinstance(reply, dict) and set(reply) == {"matched"} and type(reply["matched"]) is bool:
+            return reply["matched"]
+    return request_name_matches(name, request_lc, allow_generic=allow_generic)
 
 
 def default_search_roots() -> list[Path]:

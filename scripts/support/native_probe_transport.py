@@ -149,6 +149,8 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "page-verify-timeline-text", "page-verify-unverified-plan", "parallel-plan-validate",
     "preflight-read-only-mode", "preflight-route-command", "preflight-worker-env",
     "preflight-worker-evidence",
+    "project-discover-format-output", "project-discover-match-name",
+    "project-discover-normalize-registry", "project-discover-rank-candidates",
     "repair-command-eligibility", "repair-receipt-validate", "repair-target-owner",
     "repair-verification-plan", "review-acp-setup-validate", "review-acp-turn-verdict",
     "review-attestation-inputs", "review-attestation-shape", "review-boundary-policy",

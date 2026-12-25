@@ -47,6 +47,35 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _format_cli_output(result, fmt: str, format_text) -> tuple[str, int]:
+    from support.native_probe_transport import NativeProbe
+
+    expected_code = 0 if result.status == "selected" else (2 if result.status == "ambiguous" else 3)
+    payload = result.to_dict()
+    reply = NativeProbe.request("--completion-probe", "project-discover-format-output", {
+        "result": payload, "format": fmt,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"output", "exit_code"}
+        and type(reply["output"]) is str and type(reply["exit_code"]) is int
+        and reply["exit_code"] == expected_code
+    ):
+        if fmt == "json":
+            try:
+                if json.loads(reply["output"]) == payload:
+                    return reply["output"], reply["exit_code"]
+            except ValueError:
+                pass
+        elif reply["output"].startswith(f"status: {result.status}") and (
+            result.status != "selected" or not result.selected
+            or f"\nproject: {result.selected.path}" in reply["output"]
+        ):
+            return reply["output"], reply["exit_code"]
+    if fmt == "json":
+        return json.dumps(payload, indent=2, sort_keys=True), expected_code
+    return format_text(result), expected_code
+
+
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     native = _native_cli(argv)
@@ -62,15 +91,9 @@ def main(argv: list[str]) -> int:
         max_depth=args.max_depth,
         include_default_search_roots=args.include_default_search_roots and not args.no_default_search_roots,
     )
-    if args.format == "json":
-        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
-    else:
-        print(format_discovery_text(result))
-    if result.status == "selected":
-        return 0
-    if result.status == "ambiguous":
-        return 2
-    return 3
+    rendered, code = _format_cli_output(result, args.format, format_discovery_text)
+    print(rendered)
+    return code
 
 
 if __name__ == "__main__":

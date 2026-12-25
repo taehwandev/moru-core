@@ -357,6 +357,8 @@ mod loop_candidate_acceptance;
 mod loop_frozen_selection;
 #[path = "loop_lifecycle_policy.rs"]
 mod loop_lifecycle_policy;
+#[path = "discovery_policy_probe.rs"]
+mod discovery_policy_probe;
 #[path = "unittest_discovery_validation.rs"]
 mod unittest_discovery_validation;
 #[path = "unittest_named_validation.rs"]
@@ -865,6 +867,12 @@ impl CompletionProcess {
                 | "loop-state-transition"
                 | "loop-binding-admission"),
             ) => loop_lifecycle_policy::LoopLifecyclePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("project-discover-normalize-registry"
+                | "project-discover-match-name"
+                | "project-discover-rank-candidates"
+                | "project-discover-format-output"),
+            ) => discovery_policy_probe::DiscoveryPolicyProbe::probe(operation, &payload),
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
