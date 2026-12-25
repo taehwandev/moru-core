@@ -86,7 +86,9 @@ _WRITE_FAILURES = {
 
 _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "active-verify-batch", "agent-entry-manifest-assemble", "agent-entry-report",
-    "agent-entry-runtime-launch", "agent-entry-target-scope", "app-worker-available",
+    "agent-entry-runtime-launch", "agent-entry-target-scope",
+    "android-manifest-delegation-policy", "android-manifest-drift-report",
+    "android-manifest-filter-policy", "app-worker-available",
     "app-worker-parse-output", "app-worker-pick-id", "app-worker-plan-command",
     "app-worker-validate-start", "aux-worktree-cli-policy", "aux-worktree-cwd-policy",
     "aux-worktree-guard-policy", "aux-worktree-owner-policy",

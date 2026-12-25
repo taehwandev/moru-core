@@ -590,10 +590,11 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "check-android-skill-manifest; legacy direct Python CLI",
-      "remaining": "Native manifest/snapshot comparison and bounded Git identity reads are implemented; maintained guidance uses the installed alias. Native file probes distinguish ordinary absence, non-directory ancestors and link loops from indeterminate stat errors, which defer before output. The Rust snapshot scan skips irrelevant non-UTF-8 names and NUL-containing listed paths. Reportable non-UTF-8 names, other exceptional profiles, direct Python callers and full delivery remain open. No snapshot fetching is authorized.",
+      "remaining": "Native manifest/snapshot comparison and bounded Git identity reads are implemented; maintained guidance uses the installed alias. Native file probes distinguish ordinary absence, non-directory ancestors and link loops from indeterminate stat errors, which defer before output. The Rust snapshot scan skips irrelevant non-UTF-8 names and NUL-containing listed paths. Pure Rust policy probes in android_manifest_policy.rs also cover native-delegation/re-entry/missing-manifest admission (android-manifest-delegation-policy), relevance filtering and backtick doc-candidate extraction (android-manifest-filter-policy), and multi-source snapshot drift classification and report projection (android-manifest-drift-report) with fail-closed Python fallback in check_android_external_skill_manifest.py. Reportable non-UTF-8 names, other exceptional profiles, direct Python callers, deferred native Rust compilation/cargo tests for the new policy probes, and full delivery remain open. No snapshot fetching is authorized.",
       "verification": {
         "native_owner": "native/checkout-identity/src/android_manifest.rs",
         "local": "Eight focused Rust unit tests passed on macOS ARM64. The Python reference returned the same missing-path diagnostics for a non-directory ancestor and a symlink loop.",
+        "policy_probe": "PASS (Python reference, fail-closed exact-reply parity, forged-reply rejection, and native-decline fallback in test_android_external_skill_manifest_policy_native.py + test_path_inventory.py; rustfmt --check passed on android_manifest_policy.rs and android_manifest_policy_tests.rs; cargo build/test and installed execution remain deferred per docs/runtime-performance/full-migration.md).",
         "portable": "PENDING transported two-host acceptance.",
         "installed": "PENDING actual runtime acceptance."
       }

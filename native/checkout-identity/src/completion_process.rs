@@ -405,6 +405,8 @@ mod figma_handoff_policy;
 mod figma_live_smoke_policy;
 #[path = "figma_validate_policy.rs"]
 mod figma_validate_policy;
+#[path = "android_manifest_policy.rs"]
+mod android_manifest_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1317,6 +1319,11 @@ impl CompletionProcess {
                 | "figma-validate-classify-problems"
                 | "figma-validate-coverage-metrics"),
             ) => figma_validate_policy::FigmaValidatePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("android-manifest-delegation-policy"
+                | "android-manifest-filter-policy"
+                | "android-manifest-drift-report"),
+            ) => android_manifest_policy::AndroidManifestPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
