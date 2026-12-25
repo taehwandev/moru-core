@@ -373,6 +373,8 @@ mod lesson_compaction_policy;
 pub(crate) mod live_web_edit_log;
 #[path = "device_mcp_registration.rs"]
 mod device_mcp_registration;
+#[path = "device_mcp_policy.rs"]
+mod device_mcp_policy;
 #[path = "live_device_report.rs"]
 mod live_device_report;
 #[path = "live_web_edit_hook.rs"]
@@ -1194,6 +1196,12 @@ impl CompletionProcess {
             Some("structure-removal-inputs") => structure_removal_inputs::StructureRemovalInputs::probe(&payload),
             Some("structure-removal-analysis") => structure_removal_analysis::StructureRemovalAnalysis::probe(&payload),
             Some("device-mcp-registration") => device_mcp_registration::probe(&payload),
+            Some(
+                operation @ ("device-mcp-cli-parse"
+                | "device-mcp-status-policy"
+                | "device-mcp-spec-validate"
+                | "device-mcp-install-plan"),
+            ) => device_mcp_policy::DeviceMcpPolicy::probe(operation, &payload),
             Some("live-device-status-snapshot") => {
                 live_device_report::LiveDeviceReport::status(&payload)
             }
