@@ -239,6 +239,8 @@ mod verification_coverage;
 
 #[path = "pending_publication_settlement.rs"]
 pub(super) mod pending_publication_settlement;
+#[path = "pending_publication_policy.rs"]
+mod pending_publication_policy;
 #[path = "preflight_failures.rs"]
 mod preflight_failures;
 #[path = "structure_diff.rs"]
@@ -1297,6 +1299,12 @@ impl CompletionProcess {
             Some("pending-publication-local-settlement") => {
                 pending_publication_settlement::LocalSettlement::prepare(&payload)
             }
+            Some(
+                operation @ ("pending-publication-cli-validate"
+                | "pending-publication-admission-policy"
+                | "pending-publication-external-block"
+                | "pending-publication-closeout-policy"),
+            ) => pending_publication_policy::PendingPublicationPolicy::probe(operation, &payload),
             _ => None,
         };
         Self::respond(result)

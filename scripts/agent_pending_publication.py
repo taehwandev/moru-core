@@ -100,6 +100,57 @@ _FILE = "pending-publication.json"
 _GIT_TIMEOUT = 30
 
 
+def _same_json(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_pub_policy(operation: str, payload: dict, fallback: dict) -> dict:
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _validate_cli_policy(
+    action: str, run: str | None, project: Path | None, evidence: Path | None, keep_reason: str | None,
+) -> dict:
+    if keep_reason is not None and action != "closeout":
+        err = "--keep-reason requires closeout"
+    elif run is not None:
+        if action != "settle" or project or evidence or not re.fullmatch(r"[0-9a-f]{32}", run):
+            err = "--run requires settle in the original checkout"
+        else:
+            err = ""
+    elif project is None or evidence is None:
+        err = "--project and --evidence are required without --run"
+    else:
+        err = ""
+    fallback = {"valid": not err, "error": err}
+    return _exact_pub_policy("pending-publication-cli-validate", {
+        "action": action, "has_run": run is not None, "run": run if type(run) is str else None,
+        "has_project": project is not None, "has_evidence": evidence is not None,
+        "has_keep_reason": keep_reason is not None,
+    }, fallback)
+
+
+def _admission_policy(mode: str, payload: dict, fallback: dict) -> dict:
+    return _exact_pub_policy("pending-publication-admission-policy", {"mode": mode, **payload}, fallback)
+
+
+def _external_block_policy(mode: str, payload: dict, fallback: dict) -> dict:
+    return _exact_pub_policy("pending-publication-external-block", {"mode": mode, **payload}, fallback)
+
+
+def _closeout_policy(mode: str, payload: dict, fallback: dict) -> dict:
+    return _exact_pub_policy("pending-publication-closeout-policy", {"mode": mode, **payload}, fallback)
+
+
 def admitted_effect(preflight: dict) -> str:
     envelope = ((preflight.get("route") or {}).get("request_classification") or {}).get("intent_envelope") or {}
     if (envelope.get("authority") != "envelope" or not envelope.get("schema_valid")
@@ -342,15 +393,25 @@ def push_content_integrated(project: Path, evidence: Path, owed: list[str]) -> b
     if not owed or any(name not in (PUSH, f"{PUSH}/origin/main") for name in owed):
         return False
     record, _ = _load(evidence)
-    if record is None or not set(owed) <= {
-        item["checkpoint"] for item in record["items"] if item["state"] == "pending"
-    }:
+    if record is None:
         return False
+    pending_cps = [item["checkpoint"] for item in record["items"] if item["state"] == "pending"]
     delivery = record.get("local_delivery") or {}
     reviewed = delivery.get("reviewed_commit") if record["schema_version"] == 2 else record["base_head"]
-    if (not isinstance(reviewed, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", reviewed)
-            or _git(project, "symbolic-ref", "--short", "HEAD") != record.get("source_branch")
-            or _git(project, "rev-parse", "--verify", "HEAD") != reviewed):
+    source_branch = record.get("source_branch") if type(record.get("source_branch")) is str else None
+    cur_branch = _git(project, "symbolic-ref", "--short", "HEAD")
+    cur_head = _git(project, "rev-parse", "--verify", "HEAD")
+    eligible = (
+        set(owed) <= set(pending_cps)
+        and isinstance(reviewed, str) and bool(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", reviewed))
+        and cur_branch == source_branch and cur_head == reviewed
+    )
+    pre = _admission_policy("push_integrated_precheck", {
+        "owed": owed, "pending_checkpoints": pending_cps,
+        "reviewed_commit": reviewed if type(reviewed) is str else None,
+        "source_branch": source_branch, "current_branch": cur_branch, "current_head": cur_head,
+    }, {"eligible": eligible})
+    if not pre["eligible"]:
         return False
     from agent_checkout_judgment import is_ancestor
     return is_ancestor(project, reviewed, "refs/remotes/origin/main")
@@ -426,21 +487,33 @@ def record_external_block(project: Path, evidence: Path, identity: dict, reason:
     """Record an explicit external blocker without settling any delivery debt."""
     from agent_runtime_session import completed_session_evidence
 
-    reason = " ".join(reason.split())
-    if not reason or len(reason) > 300:
-        return "provide a concrete external failure reason (up to 300 characters)"
-    if identity.get("runtime") != "codex" or not any(
-            path.resolve() == evidence.resolve() for path in completed_session_evidence(project, identity)):
-        return "blocker requires this Codex session's completed run"
-    record, _ = _load(evidence)
-    owed = outstanding(project, evidence, declared_deferrable(project, evidence))
-    if (not record or not owed or any(kind(name) not in (PUSH, PULL_REQUEST) for name in owed)
-            or not set(owed) <= {i["checkpoint"] for i in record["items"] if i["state"] == "pending"}
-            or admitted_effect(json.loads(evidence.read_text(encoding="utf-8"))) != "external_write"):
-        return "only recorded, admitted external publication debt can be blocked"
+    normalized = " ".join(reason.split())
+    runtime = identity.get("runtime") if type(identity.get("runtime")) is str else None
+    in_session = (runtime == "codex" and any(
+        path.resolve() == evidence.resolve() for path in completed_session_evidence(project, identity)))
+    record, _ = _load(evidence) if (normalized and len(normalized) <= 300 and in_session) else (None, "")
+    owed = outstanding(project, evidence, declared_deferrable(project, evidence)) if record else []
+    pending_cps = [i["checkpoint"] for i in record["items"] if i["state"] == "pending"] if record else []
+    effect = admitted_effect(json.loads(evidence.read_text(encoding="utf-8"))) if (record and owed) else ""
+    if not normalized or len(normalized) > 300:
+        err = "provide a concrete external failure reason (up to 300 characters)"
+    elif runtime != "codex" or not in_session:
+        err = "blocker requires this Codex session's completed run"
+    elif (not record or not owed or any(kind(name) not in (PUSH, PULL_REQUEST) for name in owed)
+          or not set(owed) <= set(pending_cps) or effect != "external_write"):
+        err = "only recorded, admitted external publication debt can be blocked"
+    else:
+        err = ""
+    decision = _external_block_policy("record", {
+        "reason": reason, "runtime": runtime, "in_completed_session": in_session,
+        "record_present": record is not None, "pending_checkpoints": pending_cps,
+        "owed": owed, "admitted_effect": effect,
+    }, {"allowed": not err, "normalized_reason": normalized, "error": err})
+    if not decision["allowed"]:
+        return decision["error"]
     atomic_write_json(evidence.with_name("publication-blocked.json"), {
         "evidence_sha256": _sha(evidence), "receipt_sha256": _sha(_path(evidence)),
-        "checkpoints": owed, "reason": reason,
+        "checkpoints": owed, "reason": decision["normalized_reason"],
     })
     return ""
 
@@ -450,11 +523,16 @@ def _external_block_recorded(evidence: Path, owed: list[str]) -> bool:
         return False
     try:
         marker = json.loads(evidence.with_name("publication-blocked.json").read_text(encoding="utf-8"))
-        return (isinstance(marker, dict) and marker.get("evidence_sha256") == _sha(evidence)
-                and marker.get("receipt_sha256") == _sha(_path(evidence))
-                and marker.get("checkpoints") == owed
-                and isinstance(marker.get("reason"), str) and bool(marker["reason"].strip())
-                and len(marker["reason"]) <= 300)
+        ev_sha, rc_sha = _sha(evidence), _sha(_path(evidence))
+        valid = (isinstance(marker, dict) and marker.get("evidence_sha256") == ev_sha
+                 and marker.get("receipt_sha256") == rc_sha
+                 and marker.get("checkpoints") == owed
+                 and isinstance(marker.get("reason"), str) and bool(marker["reason"].strip())
+                 and len(marker["reason"]) <= 300)
+        return bool(_external_block_policy("check_marker", {
+            "owed": owed, "expected_evidence_sha": ev_sha,
+            "expected_receipt_sha": rc_sha, "marker": marker,
+        }, {"valid": valid})["valid"])
     except (OSError, ValueError):
         return False
 
@@ -508,14 +586,21 @@ def _retirement_notice(project: Path, evidence: Path) -> str:
     from agent_checkout_retirement import inspect_checkout
 
     marker = evidence.with_name("retirement-notified.json")
-    if marker.exists() or not (project / ".git").is_file():
+    marker_exists, git_is_file = marker.exists(), (project / ".git").is_file()
+    if marker_exists or not git_is_file:
         return ""
     record, _ = _load(evidence)
-    if not record or not all(item["state"] == "observed" for item in record["items"]):
-        return ""
-    branch = record.get("source_branch")
-    if not branch or not any(kind(i["checkpoint"]) == LocalDeliveryProof.INTEGRATION
-                             and i["checkpoint"].partition("/")[2] != branch for i in record["items"]):
+    branch = record.get("source_branch") if (record and type(record.get("source_branch")) is str) else None
+    items = [{"checkpoint": i["checkpoint"], "state": i["state"]} for i in record["items"]] if record else []
+    eligible = (
+        bool(record) and all(i["state"] == "observed" for i in items) and bool(branch)
+        and any(kind(i["checkpoint"]) == LocalDeliveryProof.INTEGRATION
+                and i["checkpoint"].partition("/")[2] != branch for i in items)
+    )
+    if not _closeout_policy("retirement_notice", {
+        "marker_exists": marker_exists, "git_is_file": git_is_file,
+        "record_present": record is not None, "source_branch": branch, "items": items,
+    }, {"eligible": eligible})["eligible"]:
         return ""
     if inspect_checkout(project, project, branch, _git) != "attached":
         return ""
@@ -815,23 +900,47 @@ def _closeout(project, evidence, keep_reason):
     from agent_published_checkout import retire_published_checkout
 
     record, problem = _load(evidence)
-    if not record or outstanding(project, evidence, declared_deferrable(project, evidence)):
-        return f"settle all publication items before closeout ({problem or 'pending'})"
-    proof = record.get("default_push_retirement")
-    if not proof or not retirement_debt(project, record):
+    has_owed = bool(outstanding(project, evidence, declared_deferrable(project, evidence))) if record else False
+    proof = record.get("default_push_retirement") if record else None
+    has_debt = bool(retirement_debt(project, record)) if (record and proof) else False
+    primary_root = str(primary_checkout(project)) if (record and proof and has_debt) else ""
+    proof_root = proof["root"] if isinstance(proof, dict) and type(proof.get("root")) is str else None
+    proof_remote = proof["remote"] if isinstance(proof, dict) and type(proof.get("remote")) is str else None
+    proof_ref = proof["ref"] if isinstance(proof, dict) and type(proof.get("ref")) is str else None
+    if not record or has_owed:
+        fb = {"action": "refuse", "message": f"settle all publication items before closeout ({problem or 'pending'})",
+              "normalized_reason": None, "tracking_ref": None}
+    elif not proof or not has_debt:
+        fb = {"action": "noop", "message": "", "normalized_reason": None, "tracking_ref": None}
+    elif primary_root != proof_root:
+        fb = {"action": "refuse", "message": "publication closeout requires the bound repository and checkout",
+              "normalized_reason": None, "tracking_ref": None}
+    elif keep_reason is not None:
+        cleaned = " ".join(keep_reason.split())
+        if not cleaned or len(cleaned) > 300:
+            fb = {"action": "refuse", "message": "specify a concrete preservation reason of up to 300 characters",
+                  "normalized_reason": None, "tracking_ref": None}
+        else:
+            fb = {"action": "record_keep_reason", "message": "", "normalized_reason": cleaned, "tracking_ref": None}
+    else:
+        tracking = f'refs/remotes/{proof_remote}/{proof_ref.removeprefix("refs/heads/")}'
+        fb = {"action": "retire", "message": "", "normalized_reason": None, "tracking_ref": tracking}
+    decision = _closeout_policy("closeout", {
+        "record_present": record is not None, "record_problem": problem, "has_outstanding": has_owed,
+        "has_proof": proof is not None, "has_retirement_debt": has_debt, "primary_root": primary_root,
+        "proof_root": proof_root, "keep_reason": keep_reason,
+        "proof_remote": proof_remote, "proof_ref": proof_ref,
+    }, fb)
+    if decision["action"] == "refuse":
+        return decision["message"]
+    if decision["action"] == "noop":
         return ""
-    if str(primary_checkout(project)) != proof["root"]:
-        return "publication closeout requires the bound repository and checkout"
-    if keep_reason is not None:
-        reason = " ".join(keep_reason.split())
-        if not reason or len(reason) > 300:
-            return "specify a concrete preservation reason of up to 300 characters"
-        proof["keep_reason"] = reason
+    if decision["action"] == "record_keep_reason":
+        proof["keep_reason"] = decision["normalized_reason"]
         return _store_observation(evidence, record)
     try:
-        tracking = f'refs/remotes/{proof["remote"]}/{proof["ref"].removeprefix("refs/heads/")}'
         retire_published_checkout(Path(proof["root"]), project, record["source_branch"],
-                                  proof, tracking, lambda: _bound_destination(project, proof))
+                                  proof, decision["tracking_ref"], lambda: _bound_destination(project, proof))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         return f'{record["source_branch"]} retained: {error}'
     return ""
@@ -849,14 +958,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--observation-file", type=Path)
     parser.add_argument("--keep-reason")
     args = parser.parse_args(argv)
-    if args.keep_reason is not None and args.action != "closeout":
-        parser.error("--keep-reason requires closeout")
+    cli_check = _validate_cli_policy(args.action, args.run, args.project, args.evidence, args.keep_reason)
+    if not cli_check["valid"]:
+        parser.error(cli_check["error"])
     if args.run is not None:
         from agent_runtime_session import completed_session_evidence, runtime_session
 
-        if (args.action != "settle" or args.project or args.evidence
-                or not re.fullmatch(r"[0-9a-f]{32}", args.run)):
-            parser.error("--run requires settle in the original checkout")
         args.project = Path.cwd().resolve()
         args.evidence = args.project / ".moru" / "runs" / args.run / "preflight.json"
         bound = completed_session_evidence(args.project, runtime_session())
@@ -865,13 +972,21 @@ def main(argv: list[str]) -> int:
         if args.observation_file and not args.observation_file.is_file():
             parser.error("provider observation must be a regular file")
         preflight = json.loads(args.evidence.read_text(encoding="utf-8"))
-        if not any(item.get("checkpoint") == args.checkpoint
-                   for item in declared_deferrable(args.project, args.evidence)):
-            parser.error("checkpoint was not deferred by this run")
-        if admitted_effect(preflight) != "external_write" or kind(args.checkpoint) not in ("publication.push", PULL_REQUEST):
-            parser.error("external publication observation requires admitted external_write")
-    elif args.project is None or args.evidence is None:
-        parser.error("--project and --evidence are required without --run")
+        declared = [item.get("checkpoint") for item in declared_deferrable(args.project, args.evidence)
+                    if isinstance(item, dict) and type(item.get("checkpoint")) is str]
+        effect = admitted_effect(preflight)
+        cp_kind = kind(args.checkpoint)
+        if args.checkpoint not in declared:
+            run_err = "checkpoint was not deferred by this run"
+        elif effect != "external_write" or cp_kind not in ("publication.push", PULL_REQUEST):
+            run_err = "external publication observation requires admitted external_write"
+        else:
+            run_err = ""
+        run_adm = _admission_policy("settle_run", {
+            "checkpoint": args.checkpoint, "declared_checkpoints": declared, "admitted_effect": effect,
+        }, {"allowed": not run_err, "error": run_err, "kind": cp_kind})
+        if not run_adm["allowed"]:
+            parser.error(run_adm["error"])
     if args.action == "status":
         print(pending_reason(args.project, args.evidence) or "no pending publication")
         return 0
@@ -886,22 +1001,30 @@ def main(argv: list[str]) -> int:
 
             effect = admitted_effect(json.loads(evidence.read_text(encoding="utf-8")))
             own = evidence in completed_session_evidence(project, runtime_session())
-            failure = (_closeout(project, evidence, args.keep_reason) if own and effect == "external_write"
-                       else "publication closeout requires this session's completed external_write run")
+            co_ok = own and effect == "external_write"
+            co_adm = _admission_policy("closeout_session", {
+                "own_session": own, "admitted_effect": effect,
+            }, {"allowed": co_ok,
+                "error": "" if co_ok else "publication closeout requires this session's completed external_write run"})
+            failure = _closeout(project, evidence, args.keep_reason) if co_adm["allowed"] else co_adm["error"]
         except (ValueError, OSError, KeyError, TypeError) as error:
             failure = f"invalid publication closeout evidence ({type(error).__name__})"
         print(f"FAIL publication closeout: {failure}" if failure else "publication closeout recorded")
         return 2 if failure else 0
     else:
-        allowed = PUBLICATION_CHECKPOINTS.get(kind(args.checkpoint))
+        cp_kind = kind(args.checkpoint)
+        allowed = PUBLICATION_CHECKPOINTS.get(cp_kind)
         try:
             effect = admitted_effect(json.loads(evidence.read_text(encoding="utf-8")))
         except (OSError, ValueError, AttributeError, TypeError):
             effect = ""
-        if not allowed or EFFECT_RANK.get(effect, -1) < EFFECT_RANK[allowed]:
-            failure = "publication checkpoint is outside the run's admitted effect"
-        else:
-            failure = settle(project, evidence, args.checkpoint, args.observation_file)
+        st_ok = bool(allowed) and EFFECT_RANK.get(effect, -1) >= EFFECT_RANK[allowed]
+        st_adm = _admission_policy("settle", {
+            "checkpoint": args.checkpoint, "admitted_effect": effect,
+        }, {"allowed": st_ok,
+            "error": "" if st_ok else "publication checkpoint is outside the run's admitted effect",
+            "kind": cp_kind})
+        failure = settle(project, evidence, args.checkpoint, args.observation_file) if st_adm["allowed"] else st_adm["error"]
     print(f"FAIL publication settle: {failure}" if failure else "publication observation recorded")
     return 2 if failure else 0
 
