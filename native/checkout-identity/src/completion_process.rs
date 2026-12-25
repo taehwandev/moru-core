@@ -387,6 +387,8 @@ mod live_device_policy;
 mod mutation_check_policy;
 #[path = "behavior_eval_policy.rs"]
 mod behavior_eval_policy;
+#[path = "behavior_trace_policy.rs"]
+mod behavior_trace_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1247,6 +1249,12 @@ impl CompletionProcess {
                 | "behavior-eval-grade-trace"
                 | "behavior-eval-project-report"),
             ) => behavior_eval_policy::BehaviorEvalPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("behavior-trace-cli-parse"
+                | "behavior-trace-validate-journal"
+                | "behavior-trace-normalize-export"
+                | "behavior-trace-privacy-guard"),
+            ) => behavior_trace_policy::BehaviorTracePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
