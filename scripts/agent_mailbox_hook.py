@@ -35,6 +35,89 @@ _HEADER = (
 )
 
 
+def _same_json(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_hook_policy(operation: str, payload: dict, fallback: dict, *, native: bool = True) -> dict:
+    if not native:
+        return fallback
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _cli_policy_python(mode: str, payload: dict) -> dict:
+    if mode == "task_cli":
+        cmd, runtime = payload["command"], payload["runtime"]
+        if cmd in {"deliver", "ack"}:
+            return {"action": "run_hook", "error": None}
+        if not payload["has_project"] or payload["identity_runtime"] != runtime:
+            return {"action": "error", "error": "task decisions require the bound runtime session and project"}
+        if cmd == "authorize-task" and (not payload["has_evidence"] or not payload["message_id"]):
+            return {"action": "error", "error": "authorize-task needs --evidence and --message-id"}
+        if cmd == "complete-task" and not payload["message_id"]:
+            return {"action": "error", "error": "complete-task needs --message-id"}
+        return {"action": "run_task", "error": None}
+    if mode == "delivery_gate":
+        action, runtime = payload["action"], payload["runtime"]
+        sid = (payload.get("session_id") or "").strip()
+        if runtime not in _RUNTIMES or not sid or not payload["has_project"]:
+            return {"proceed": False, "mode": "noop", "check_idle": False, "allow_codex_lead": False}
+        rejected, now = float(payload["rejected_until"]), float(payload["now"])
+        if action == "deliver":
+            if runtime == "claude" and rejected > now:
+                return {"proceed": False, "mode": "quota_blocked", "check_idle": False, "allow_codex_lead": False}
+            retry = runtime == "claude" and rejected > 0
+            idle = runtime == "claude" and not retry and payload.get("hook_event_name") == "UserPromptSubmit"
+            return {"proceed": True, "mode": "retry_rejected" if retry else "acknowledge",
+                    "check_idle": idle, "allow_codex_lead": runtime == "codex"}
+        if action == "ack":
+            retry = runtime == "claude" and rejected > 0
+            return {"proceed": True, "mode": "retry_rejected" if retry else "acknowledge",
+                    "check_idle": False, "allow_codex_lead": False}
+        if action == "stop_targeted":
+            if runtime == "claude" and rejected > 0:
+                return {"proceed": False, "mode": "quota_blocked", "check_idle": False, "allow_codex_lead": False}
+            return {"proceed": True, "mode": "claim_targeted", "check_idle": False, "allow_codex_lead": False}
+    raise ValueError(f"unsupported mailbox hook cli mode: {mode}")
+
+
+def _cli_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
+    return _exact_hook_policy(
+        "mailbox-hook-cli-policy", {"mode": mode, **payload}, _cli_policy_python(mode, payload), native=native,
+    )
+
+
+def _output_policy_python(mode: str, payload: dict) -> dict:
+    if mode == "assemble_output":
+        blocks = [b for b in (payload["guidance"], payload["lead_text"], payload["mailbox_context"]) if b]
+        if not blocks:
+            return {"emit": False, "output": None}
+        return {"emit": True, "output": {
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "\n\n".join(blocks)},
+        }}
+    if mode == "codex_prompt":
+        chosen = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("userPrompt") or "")
+        return {"prompt": chosen}
+    raise ValueError(f"unsupported mailbox hook output mode: {mode}")
+
+
+def _output_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
+    return _exact_hook_policy(
+        "mailbox-hook-output-policy", {"mode": mode, **payload}, _output_policy_python(mode, payload), native=native,
+    )
+
+
 def _project(cwd: str) -> Path | None:
     try:
         current = Path(cwd).expanduser().resolve()
@@ -211,28 +294,36 @@ def _deliver(payload: dict, runtime: str) -> int:
         TaskContinuation(delivery.project, {"runtime": runtime, "session_id": delivery.session_id}).new_prompt()
     except (ImportError, OSError, ValueError, RuntimeError):
         pass  # Optional continuation must not suppress ordinary prompt delivery.
-    rejected = 0
+    rejected, now = 0.0, 0.0
     if runtime == "claude":
         import time
         from agent_leader_quota import rejected_until
-        rejected = rejected_until(payload, runtime)
-        if rejected > time.time():
-            return 0
-        if not rejected and payload.get("hook_event_name") == "UserPromptSubmit" and _idle_claude_inboxes(delivery):
-            return 0
+        rejected, now = float(rejected_until(payload, runtime)), time.time()
+    gate = _cli_policy("delivery_gate", {
+        "action": "deliver", "runtime": runtime, "session_id": delivery.session_id,
+        "has_project": True, "rejected_until": rejected, "now": now,
+        "hook_event_name": payload.get("hook_event_name") if isinstance(payload.get("hook_event_name"), str) else None,
+    }, native=False)
+    if not gate["proceed"]:
+        return 0
+    if gate["check_idle"] and _idle_claude_inboxes(delivery):
+        return 0
     guidance, guidance_path, digest = _continuity_context(delivery)
     lead_text = ""
-    if runtime == "codex":
+    if gate["allow_codex_lead"]:
         try:
             from agent_lead_keyword import deliver_lead_guidance
 
-            prompt = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("userPrompt") or "")
+            prompt = _output_policy("codex_prompt", {
+                "prompt": payload.get("prompt"), "user_prompt": payload.get("user_prompt"),
+                "userPrompt": payload.get("userPrompt"),
+            }, native=False)["prompt"]
             lead_text = deliver_lead_guidance(delivery.project, delivery.session_id, prompt)
         except Exception:  # noqa: BLE001 - lead guidance must never suppress mailbox delivery
             lead_text = ""
     # Only accepted turns consumed the injected context.
     try:
-        if rejected:
+        if gate["mode"] == "retry_rejected":
             delivery.retry_rejected()
         else:
             delivery.acknowledge()
@@ -257,20 +348,13 @@ def _deliver(payload: dict, runtime: str) -> int:
     except Exception:  # noqa: BLE001 - sibling lookup must never suppress primary delivery
         pass
     packets = _dedupe_packets(packets)
-    blocks = (
-        ([guidance] if guidance else [])
-        + ([lead_text] if lead_text else [])
-        + ([_context(packets, delivery.project)] if packets else [])
-    )
-    if not blocks:
+    assembled = _output_policy("assemble_output", {
+        "guidance": guidance, "lead_text": lead_text,
+        "mailbox_context": _context(packets, delivery.project) if packets else "",
+    }, native=False)
+    if not assembled["emit"]:
         return 0
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": "\n\n".join(blocks),
-        }
-    }
-    sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(assembled["output"], ensure_ascii=False) + "\n")
     sys.stdout.flush()
     from agent_inprocess import prompt_receipt
 
@@ -403,17 +487,19 @@ def main() -> int:
         from agent_runtime_session import runtime_session
         identity = runtime_session()
         project = args.project.resolve() if args.project else _project(str(Path.cwd()))
-        if project is None or identity.get("runtime") != args.runtime:
-            parser.error("task decisions require the bound runtime session and project")
+        decision = _cli_policy("task_cli", {
+            "command": args.command, "runtime": args.runtime,
+            "identity_runtime": identity.get("runtime") if isinstance(identity.get("runtime"), str) else None,
+            "has_project": project is not None, "has_evidence": args.evidence is not None,
+            "message_id": args.message_id,
+        }, native=False)
+        if decision["action"] == "error":
+            parser.error(decision["error"])
         try:
             tasks = TaskContinuation(project, identity)
             if args.command == "authorize-task":
-                if args.evidence is None or not args.message_id:
-                    parser.error("authorize-task needs --evidence and --message-id")
                 tasks.authorize(args.evidence, args.message_id)
             elif args.command == "complete-task":
-                if not args.message_id:
-                    parser.error("complete-task needs --message-id")
                 tasks.complete(args.message_id)
             else:
                 tasks.pause()

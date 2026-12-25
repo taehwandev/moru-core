@@ -507,6 +507,8 @@ mod next_action_policy;
 mod review_packet_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
+#[path = "mailbox_hook_policy.rs"]
+mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
 mod setup_hooks_policy;
 #[path = "status_trends.rs"]
@@ -991,6 +993,11 @@ impl CompletionProcess {
                 | "mailbox-dedupe-packets"
                 | "mailbox-cli-format"),
             ) => mailbox_policy_probe::MailboxPolicyProbe::probe(operation, &payload),
+            Some(
+                operation @ ("mailbox-hook-cli-policy"
+                | "mailbox-hook-output-policy"
+                | "mailbox-hook-task-policy"),
+            ) => mailbox_hook_policy::MailboxHookPolicy::probe(operation, &payload),
             Some(
                 operation @ ("watchdog-cycle-plan"
                 | "watchdog-cycle-summary"
