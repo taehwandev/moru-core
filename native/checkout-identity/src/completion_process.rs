@@ -411,6 +411,8 @@ mod project_memory_policy;
 mod work_cards_policy;
 #[path = "next_action_policy.rs"]
 mod next_action_policy;
+#[path = "review_packet_policy.rs"]
+mod review_packet_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -859,6 +861,12 @@ impl CompletionProcess {
                 | "next-action-step-decision"
                 | "next-action-render-markdown"),
             ) => next_action_policy::NextActionPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("review-packet-validate-inputs"
+                | "review-packet-validate-checks"
+                | "review-packet-path-guard"
+                | "review-packet-cli-error"),
+            ) => review_packet_policy::ReviewPacketPolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
