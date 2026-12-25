@@ -59,6 +59,8 @@ mod dispatch_launch_policy;
 mod dispatch_guardian_policy;
 #[path = "dispatch_plan.rs"]
 mod dispatch_plan;
+#[path = "workflow_dispatch_policy.rs"]
+mod workflow_dispatch_policy;
 #[path = "dispatch_verification_probe.rs"]
 mod dispatch_verification_probe;
 #[path = "page_verify_answers.rs"]
@@ -797,6 +799,12 @@ impl CompletionProcess {
                 | "dispatch-cli-isolation"),
             ) => dispatch_launch_policy::DispatchLaunchPolicy::probe(operation, &payload),
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
+            Some(
+                operation @ ("dispatch-select-work-kind"
+                | "dispatch-capability-validate"
+                | "dispatch-parent-route-reuse"
+                | "dispatch-manifest-validate"),
+            ) => workflow_dispatch_policy::WorkflowDispatchPolicy::probe(operation, &payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some(operation @ ("dispatch-verification-plan" | "dispatch-verification-verdict")) => {

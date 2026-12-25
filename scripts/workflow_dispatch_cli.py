@@ -164,41 +164,50 @@ def parent_dispatch_route(
 ) -> dict[str, object] | None:
     """Reuse the parent start route without mutating its handoff capsule."""
 
-    if not preflight_identity_matches(evidence_path, project=project, rules=rules):
+    identity_ok = preflight_identity_matches(evidence_path, project=project, rules=rules)
+    if not identity_ok:
         return None
     try:
         payload = json.loads(evidence_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     route = payload.get("route") if isinstance(payload, dict) else None
+    intake = payload.get("request_intake") if isinstance(payload, dict) else None
+    reason: str | None = None
     if not isinstance(route, dict) or route.get("command") != command:
-        return None
-    if platform and route.get("platform") != platform:
-        return None
-    routed_concerns = {
-        str(item) for item in (route.get("concerns") or []) if str(item).strip()
-    }
-    if any(concern not in routed_concerns for concern in concerns):
-        return None
-    intake = payload.get("request_intake")
-    if not isinstance(intake, dict):
-        return None
-    if request_classified:
-        if not intake.get("request_classified"):
-            return None
-        if intake.get("classification_evidence") != classification_evidence:
-            return None
-        # A classification description is reusable policy evidence, not a
-        # request identity.  Reuse a classified parent route only when start
-        # also captured the exact current request; otherwise resolve a fresh
-        # route and keep the old capsule invalid for this dispatch.
-        if not intake.get("request") or intake.get("request") != request:
-            return None
-    elif intake.get("request") != request:
-        return None
-    if str(intake.get("continuation_scope") or "") != continuation_scope:
-        return None
-    return dict(route)
+        reason = "command_mismatch"
+    elif platform and route.get("platform") != platform:
+        reason = "platform_mismatch"
+    elif any(
+        concern not in {str(item) for item in (route.get("concerns") or []) if str(item).strip()}
+        for concern in concerns
+    ):
+        reason = "concerns_missing"
+    elif not isinstance(intake, dict):
+        reason = "intake_missing"
+    elif request_classified and not intake.get("request_classified"):
+        reason = "unclassified_intake"
+    elif request_classified and intake.get("classification_evidence") != classification_evidence:
+        reason = "classification_evidence_mismatch"
+    elif request_classified and (not intake.get("request") or intake.get("request") != request):
+        reason = "request_mismatch"
+    elif not request_classified and intake.get("request") != request:
+        reason = "request_mismatch"
+    elif str(intake.get("continuation_scope") or "") != continuation_scope:
+        reason = "continuation_scope_mismatch"
+    fallback = {"reusable": reason is None, "reason": reason}
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "dispatch-parent-route-reuse", {
+            "identity_matches": True, "route": route, "intake": intake,
+            "command": command, "request": request, "continuation_scope": continuation_scope,
+            "request_classified": bool(request_classified),
+            "classification_evidence": classification_evidence,
+            "platform": platform, "concerns": list(concerns),
+        })
+        if (isinstance(reply, dict) and set(reply) == {"reusable", "reason"}
+                and type(reply["reusable"]) is bool and reply == fallback):
+            fallback = reply
+    return dict(route) if fallback["reusable"] and isinstance(route, dict) else None
 
 
 def preflight_identity_matches(

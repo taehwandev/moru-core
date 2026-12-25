@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Focused tests for WorkflowDispatchPolicy native dispatch, parity, negative controls, and fallback."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+import agent_capability_policy as cap_policy
+import workflow_dispatch as wd
+import workflow_dispatch_cli as wd_cli
+import workflow_dispatch_profiles as wd_profiles
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
+
+
+class WorkflowDispatchPolicyNativeTests(unittest.TestCase):
+    def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
+        for op in (
+            "dispatch-select-work-kind",
+            "dispatch-capability-validate",
+            "dispatch-parent-route-reuse",
+            "dispatch-manifest-validate",
+        ):
+            self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_work_kind_selection_dispatches_and_rejects_forged_luna_authoring(self) -> None:
+        ok_reply = {
+            "ok": True,
+            "work_kind": "complex_implementation",
+            "selection_reason": "deep effort is explicit complexity evidence",
+            "profile": wd_profiles.profile_for_work_kind("complex_implementation"),
+            "error": None,
+        }
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value=ok_reply) as probe,
+        ):
+            kind, reason = wd_profiles.select_work_kind("refactor", {"effort": "deep"}, "auto")
+            self.assertEqual("complex_implementation", kind)
+            self.assertIn("deep effort", reason)
+            self.assertEqual("dispatch-select-work-kind", probe.call_args.args[1])
+
+            # Forged ok cannot let Luna write code or bypass complex_implementation evidence.
+            with self.assertRaisesRegex(ValueError, "Luna cannot write or modify code"):
+                wd_profiles.select_work_kind("feature", {"effort": "quick"}, "repetitive")
+            with self.assertRaisesRegex(ValueError, "Complex implementation requires"):
+                wd_profiles.select_work_kind("feature", {"effort": "standard"}, "complex_implementation")
+
+    def test_capability_profile_and_validation_reject_forged_downgrades(self) -> None:
+        iso_profile = {
+            "work_kind": "implementation", "authoring_policy": "code authoring allowed",
+            "sandbox_mode": "workspace-write", "isolation_mode": "isolated-write",
+            "working_dir_kind": "worktree", "enforcement": "filesystem-boundary",
+            "enforcement_scope": "worker-evidence-and-state", "filesystem": "isolated-write",
+            "network": "runtime-policy", "child_process": "explicit-isolation-only",
+        }
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"profile": iso_profile}) as probe,
+        ):
+            self.assertIs(iso_profile, cap_policy.capability_profile("implementation", isolation_required=True))
+            self.assertEqual("dispatch-capability-validate", probe.call_args.args[1])
+
+        forged_valid = {"valid": True, "failures": []}
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value=forged_valid),
+        ):
+            fails = cap_policy.validate_capability_profile({
+                "sandbox_mode": "read-only", "authoring_policy": "code authoring allowed",
+                "enforcement": "runtime-workspace-write", "enforcement_scope": "project-workspace",
+                "working_dir_kind": "worktree",
+            })
+            self.assertIn("read-only sandbox requires non-authoring policy", fails)
+            self.assertIn("worktree working_dir requires isolated-write isolation", fails)
+
+    def test_parent_route_reuse_and_manifest_validate_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            proj, rules = root / "proj", root / "rules"
+            (proj / ".moru/runs/r1").mkdir(parents=True)
+            rules.mkdir()
+            ev = proj / ".moru/runs/r1/preflight.json"
+            ev.write_text(json.dumps({
+                "project": str(proj), "rules": str(rules),
+                "route": {"command": "feature", "platform": "web", "concerns": ["testing"]},
+                "request_intake": {"request": "different", "request_classified": True,
+                                   "classification_evidence": "ok", "continuation_scope": ""},
+            }), encoding="utf-8")
+            # Forged reusable=True cannot reuse a parent route for a different request.
+            with (
+                patch.object(NativeProbe, "available", return_value=True),
+                patch.object(NativeProbe, "request", return_value={"reusable": True, "reason": None}) as probe,
+            ):
+                reused = wd_cli.parent_dispatch_route(
+                    ev, command="feature", request="current", continuation_scope="",
+                    request_classified=True, classification_evidence="ok",
+                    platform="web", concerns=["testing"], project=proj, rules=rules,
+                )
+                self.assertIsNone(reused)
+                self.assertEqual("dispatch-parent-route-reuse", probe.call_args.args[1])
+
+        downgraded = {
+            "schema_version": 1, "execution_mode": "inline",
+            "sandbox_mode": "workspace-write", "isolation_required": True,
+            "worktree_path": None, "heartbeat_interval_seconds": 0.0,
+            "max_retries": 1, "codex_exec_argv": ["codex"],
+        }
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"valid": True, "failures": []}) as probe,
+        ):
+            verdict = wd.validate_dispatch_manifest(downgraded)
+            self.assertFalse(verdict["valid"])
+            self.assertIn("isolated dispatch requires child execution_mode", verdict["failures"])
+            self.assertIn("isolated writable dispatch requires a worktree_path", verdict["failures"])
+            self.assertEqual("dispatch-manifest-validate", probe.call_args.args[1])
+
+        with (
+            patch.object(NativeProbe, "available", return_value=False),
+            patch.object(NativeProbe, "request", side_effect=AssertionError("should not invoke native")),
+        ):
+            self.assertEqual("worktree", cap_policy.capability_profile("implementation", isolation_required=True)["working_dir_kind"])
+            self.assertFalse(wd.validate_dispatch_manifest(downgraded)["valid"])
+
+
+if __name__ == "__main__":
+    unittest.main()

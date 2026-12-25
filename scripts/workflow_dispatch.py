@@ -215,7 +215,7 @@ def build_dispatch_manifest(
         sandbox_mode=sandbox_mode,
         parent_sandbox_mode=parent_sandbox_mode,
     )
-    return {
+    manifest = {
         "schema_version": 1,
         "project": str(project),
         "command": command,
@@ -245,6 +245,54 @@ def build_dispatch_manifest(
         "codex_exec_argv": argv,
         "execution_policy": _execution_policy(execution_mode),
     }
+    verdict = validate_dispatch_manifest(manifest)
+    if not verdict["valid"]:
+        raise ValueError("invalid dispatch manifest: " + "; ".join(verdict["failures"]))
+    return manifest
+
+
+def validate_dispatch_manifest(manifest: Mapping[str, object]) -> dict[str, object]:
+    """Fail-closed invariant validation for an assembled dispatch manifest."""
+    failures: list[str] = []
+    if type(manifest.get("schema_version")) is not int or manifest.get("schema_version") != 1:
+        failures.append("dispatch manifest has unsupported schema_version")
+    exec_mode = manifest.get("execution_mode")
+    if exec_mode not in ("inline", "native", "child"):
+        failures.append("dispatch manifest has invalid execution_mode")
+    sandbox = manifest.get("sandbox_mode")
+    if sandbox not in ("read-only", "workspace-write", "isolated-write"):
+        failures.append("dispatch manifest has invalid sandbox_mode")
+    isolated = manifest.get("isolation_required")
+    if type(isolated) is not bool:
+        failures.append("dispatch manifest isolation_required must be boolean")
+    elif isolated:
+        if exec_mode != "child":
+            failures.append("isolated dispatch requires child execution_mode")
+        wt = manifest.get("worktree_path")
+        if sandbox != "read-only" and (type(wt) is not str or not wt):
+            failures.append("isolated writable dispatch requires a worktree_path")
+    hb = manifest.get("heartbeat_interval_seconds")
+    if type(hb) not in (int, float) or hb < 0.0:
+        failures.append("dispatch manifest heartbeat_interval_seconds must be non-negative")
+    retries = manifest.get("max_retries")
+    if type(retries) is not int or retries < 0:
+        failures.append("dispatch manifest max_retries must be a non-negative integer")
+    argv = manifest.get("codex_exec_argv")
+    if type(argv) is not list or not argv or not all(type(item) is str for item in argv):
+        failures.append("dispatch manifest codex_exec_argv must be a non-empty string list")
+    fallback = {"valid": not failures, "failures": failures}
+    if NativeProbe.available():
+        projected = {
+            k: manifest.get(k) for k in (
+                "schema_version", "execution_mode", "sandbox_mode", "isolation_required",
+                "worktree_path", "heartbeat_interval_seconds", "max_retries", "codex_exec_argv",
+            )
+        }
+        reply = NativeProbe.request("--completion-probe", "dispatch-manifest-validate", {"manifest": projected})
+        if (isinstance(reply, dict) and set(reply) == {"valid", "failures"}
+                and type(reply["valid"]) is bool and reply == fallback):
+            return reply
+    return fallback
 
 
 def _raise_if_request_is_blocked(

@@ -499,8 +499,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "workflow-dispatch",
-      "remaining": "Rust selects bounded reasoning and mechanical dispatch contexts including explicit isolation. Python retains CLI, constraints, classification, worker admission and launch. Verify native dispatch and installed behavior.",
-      "verification": {}
+      "remaining": "Rust selects bounded reasoning and mechanical dispatch contexts including explicit isolation (dispatch_context.rs). workflow_dispatch_policy.rs and workflow_dispatch_guards.rs now also own work-kind/profile selection and Luna/complex-evidence guards (dispatch-select-work-kind), capability-profile construction and 12-rule validation (dispatch-capability-validate), anti-spoof parent-route reuse verification (dispatch-parent-route-reuse), and dispatch-manifest invariant validation (dispatch-manifest-validate) with fail-closed Python fallback. Python retains CLI argument handling, handoff prompt/evidence assembly, classification, worker admission, and launch. Native compilation, transported parity, and installed acceptance remain pending.",
+      "verification": {
+        "policy_probe": "Source-level Rust workflow_dispatch_policy.rs and workflow_dispatch_guards.rs wired into workflow_dispatch.py, workflow_dispatch_profiles.py, agent_capability_policy.py, and workflow_dispatch_cli.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/workflow_dispatch_launch.py",
