@@ -385,6 +385,8 @@ mod live_device_report;
 mod live_device_policy;
 #[path = "mutation_check_policy.rs"]
 mod mutation_check_policy;
+#[path = "behavior_eval_policy.rs"]
+mod behavior_eval_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1239,6 +1241,12 @@ impl CompletionProcess {
                 | "mutation-check-plan-apply"
                 | "mutation-check-classify-report"),
             ) => mutation_check_policy::MutationCheckPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("behavior-eval-cli-parse"
+                | "behavior-eval-validate-rubric"
+                | "behavior-eval-grade-trace"
+                | "behavior-eval-project-report"),
+            ) => behavior_eval_policy::BehaviorEvalPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
