@@ -29,6 +29,251 @@ RECORD_FIELDS = {"id", "body", "source", "scope", "status", "review_in_days",
                  "applies_when", "not_when", "replaces"}
 CASE_FIELDS = {"id", "category", "scope", "request", "target_summary", "target_paths",
                "expected_relevant", "applicability_expectation"}
+_SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _same_json(left, right) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_experience_policy(operation: str, payload: dict, fallback: dict, *, native: bool = True) -> dict:
+    if not native:
+        return fallback
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _ordinary_option_value(value: str) -> bool:
+    if not value.startswith("-") or value == "-":
+        return True
+    number = value[1:-1] if value.endswith("\n") else value[1:]
+    if "." in number:
+        whole, frac = number.split(".", 1)
+        return (not whole or whole.isdecimal()) and bool(frac) and frac.isdecimal()
+    return bool(number) and number.isdecimal()
+
+
+def _parse_cli_policy_python(argv: list[str], default_engine_root: str, default_fixture: str,
+                             prescan_ambiguity: bool = False) -> dict:
+    ambig = lambda tok: f"ambiguous option: {tok} could match --help, --engine-root, --fixture"
+    reply = lambda st, act, eng=None, fix=None, use=None, err=None: {
+        "status": st, "action": act, "engine_root": eng, "fixture": fix,
+        "use_default_engine": use, "error": err,
+    }
+    if prescan_ambiguity:
+        for tok in argv:
+            if tok == "--":
+                break
+            if tok.startswith("--="):
+                return reply("error", "ambiguous_option", err=ambig(tok))
+    engine, fixture, idx, after_sep = default_engine_root, default_fixture, 0, False
+    while idx < len(argv):
+        tok = argv[idx]
+        if after_sep:
+            return reply("error", "unrecognized_option", err=f"unrecognized arguments: {' '.join(argv[idx:])}")
+        if tok == "--":
+            after_sep, idx = True, idx + 1
+            continue
+        if tok.startswith("--="):
+            return reply("error", "ambiguous_option", err=ambig(tok))
+        if tok == "-h" or (len(tok) > 2 and "--help".startswith(tok)):
+            return reply("help", "help")
+        if not tok.startswith("--"):
+            return reply("error", "unrecognized_option", err=f"unrecognized arguments: {' '.join(argv[idx:])}")
+        flag, inline = tok.split("=", 1) if "=" in tok else (tok, None)
+        if len(flag) > 2 and "--engine-root".startswith(flag):
+            target = "--engine-root"
+        elif len(flag) > 2 and "--fixture".startswith(flag):
+            target = "--fixture"
+        else:
+            return reply("error", "unrecognized_option", err=f"unrecognized arguments: {' '.join(argv[idx:])}")
+        if inline is not None:
+            val, idx = inline, idx + 1
+        elif idx + 1 < len(argv) and _ordinary_option_value(argv[idx + 1]):
+            val, idx = argv[idx + 1], idx + 2
+        else:
+            return reply("error", "missing_value", err=f"argument {target}: expected one argument")
+        if target == "--engine-root":
+            engine = val
+        else:
+            fixture = val
+    return reply("ok", "run", engine, fixture, engine == default_engine_root)
+
+
+def _parse_cli_policy(argv: list[str], *, default_engine_root: str = str(SCRIPTS),
+                      default_fixture: str = str(DEFAULT_FIXTURE),
+                      prescan_ambiguity: bool = False, native: bool = True) -> dict:
+    payload = {"argv": list(argv), "default_engine_root": default_engine_root,
+               "default_fixture": default_fixture, "prescan_ambiguity": bool(prescan_ambiguity)}
+    return _exact_experience_policy(
+        "experience-eval-cli-parse", payload,
+        _parse_cli_policy_python(payload["argv"], default_engine_root, default_fixture, payload["prescan_ambiguity"]),
+        native=native,
+    )
+
+
+def _validate_observation_policy_python(record_ids: list[str], rendered_ids: list[str]) -> dict:
+    seen: set[str] = set()
+    dups = sorted({item for item in rendered_ids if item in seen or seen.add(item)})
+    if dups:
+        return {"valid": False, "error": "engine rendered duplicate ids", "duplicate_ids": dups, "unknown_ids": []}
+    known = set(record_ids)
+    unknown = sorted(seen - known)
+    if unknown:
+        return {"valid": False, "error": "engine rendered an unknown fixture id", "duplicate_ids": [], "unknown_ids": unknown}
+    return {"valid": True, "error": None, "duplicate_ids": [], "unknown_ids": []}
+
+
+def _validate_observation_policy(record_ids: list[str], rendered_ids: list[str], *, native: bool = True) -> dict:
+    payload = {"record_ids": list(record_ids), "rendered_ids": list(rendered_ids)}
+    return _exact_experience_policy(
+        "experience-eval-validate-observation", payload,
+        _validate_observation_policy_python(payload["record_ids"], payload["rendered_ids"]), native=native,
+    )
+
+
+def _valid_input_entry(entry: object, expected_path: str | None = None) -> bool:
+    if type(entry) is not dict or set(entry) != {"path", "sha256"}:
+        return False
+    path, sha = entry["path"], entry["sha256"]
+    if type(path) is not str or type(sha) is not str or not _SHA256_RE.fullmatch(sha):
+        return False
+    return path == expected_path if expected_path is not None else Path(path).is_absolute()
+
+
+def _validate_report_packet_policy_python(mode: str, payload: dict) -> dict:
+    res = payload.get("result")
+    if mode == "metrics_response":
+        count = payload["expected_count"]
+        if type(res) is not dict:
+            return {"valid": False, "reason": "not_an_object"}
+        fields = {"case_count", "retrieval_case_count", "total_payload_characters", "metrics", "cases"}
+        if set(res) != fields:
+            return {"valid": False, "reason": "unexpected_fields"}
+        if type(res["case_count"]) is not int or res["case_count"] != count:
+            return {"valid": False, "reason": "case_count_mismatch"}
+        if type(res["metrics"]) is not dict:
+            return {"valid": False, "reason": "invalid_metrics"}
+        if type(res["cases"]) is not list or len(res["cases"]) != count or any(type(r) is not dict for r in res["cases"]):
+            return {"valid": False, "reason": "invalid_cases"}
+        return {"valid": True, "reason": None}
+    if mode == "input_provenance":
+        if type(res) is not dict:
+            return {"valid": False, "reason": "not_an_object"}
+        if set(res) != {"engine", "fixture"}:
+            return {"valid": False, "reason": "unexpected_keys"}
+        if not all(_valid_input_entry(row) for row in res.values()):
+            return {"valid": False, "reason": "invalid_entry"}
+        return {"valid": True, "reason": None}
+    if mode == "report_packet":
+        if type(res) is not dict:
+            return {"valid": False, "reason": "not_an_object"}
+        custom = bool(payload["custom_fixture"])
+        required_ids = payload.get("expected_ids")
+        if custom:
+            ids = res.get("case_ids")
+            if (type(ids) is not list or not ids
+                    or any(type(k) is not str or not 1 <= len(k) <= 80 or not k.isprintable() for k in ids)
+                    or len(set(ids)) != len(ids)):
+                return {"valid": False, "reason": "invalid_case_ids"}
+            if set(res) != {"text", "case_count", "evaluation_date", "case_ids"}:
+                return {"valid": False, "reason": "unexpected_keys"}
+            required_ids = ids
+        elif set(res) != {"text", "case_count", "evaluation_date"}:
+            return {"valid": False, "reason": "unexpected_keys"}
+        today = payload["today"]
+        if res["evaluation_date"] != today or payload["observed_today"] != today:
+            return {"valid": False, "reason": "date_mismatch"}
+        if type(res["case_count"]) is not int or res["case_count"] <= 0:
+            return {"valid": False, "reason": "invalid_case_count"}
+        if type(res["text"]) is not str or res["text"].endswith("\n"):
+            return {"valid": False, "reason": "invalid_text"}
+        try:
+            report = json.loads(res["text"])
+        except (ValueError, RecursionError):
+            return {"valid": False, "reason": "invalid_json"}
+        if (type(report) is not dict or report.get("synthetic") is not True
+                or report.get("evaluation_date") != today
+                or type(report.get("case_count")) is not int or report["case_count"] != res["case_count"]):
+            return {"valid": False, "reason": "invalid_report"}
+        cases = report.get("cases")
+        if type(cases) is not list or len(cases) != res["case_count"] or any(
+                type(r) is not dict or type(r.get("id")) is not str for r in cases):
+            return {"valid": False, "reason": "invalid_cases"}
+        if required_ids is not None and [r["id"] for r in cases] != list(required_ids):
+            return {"valid": False, "reason": "case_order_mismatch"}
+        inputs = report.get("inputs")
+        if (type(inputs) is not dict or set(inputs) != {"engine", "fixture"}
+                or not _valid_input_entry(inputs["fixture"], payload["expected_fixture_path"])
+                or not _valid_input_entry(inputs["engine"], payload["expected_engine_path"])):
+            return {"valid": False, "reason": "invalid_inputs"}
+        return {"valid": True, "reason": None}
+    raise ValueError(f"unsupported report packet mode: {mode}")
+
+
+def _validate_report_packet_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
+    return _exact_experience_policy(
+        "experience-eval-validate-report-packet", {"mode": mode, **payload},
+        _validate_report_packet_policy_python(mode, payload), native=native,
+    )
+
+
+def _classify_report_policy_python(report: dict) -> dict:
+    cases, metrics = report["cases"], report["metrics"]
+    cat_counts: dict[str, int] = {}
+    verdict_counts: dict[str, int] = {}
+    limits: list[str] = []
+    verdicts: list[dict[str, Any]] = []
+    for row in cases:
+        cat, irr, miss = row["category"], row["irrelevant_selections"], row["misses"]
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+        if cat == "known_lexical_limit":
+            limits.append(row["id"])
+        verdict = (
+            "listing_excluded" if cat == "listing" else
+            "known_lexical_limit" if cat == "known_lexical_limit" else
+            "exact_match" if irr == 0 and miss == 0 else
+            "false_inclusion_only" if irr > 0 and miss == 0 else
+            "miss_only" if irr == 0 and miss > 0 else "mixed_error"
+        )
+        verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
+        verdicts.append({"id": row["id"], "category": cat, "verdict": verdict,
+                         "has_applicability_expectation": bool(isinstance(row.get("applicability_expectation"), str)
+                                                               and row["applicability_expectation"])})
+    rcount = report["retrieval_case_count"]
+    overall = (
+        "empty_retrieval" if rcount == 0 else
+        "unknown_denominators" if metrics["precision"] is None and metrics["recall"] is None else
+        "perfect" if metrics["irrelevant_selections"] == 0 and metrics["misses"] == 0 else "degraded"
+    )
+    return {
+        "overall_status": overall, "case_count": report["case_count"], "retrieval_case_count": rcount,
+        "category_counts": dict(sorted(cat_counts.items())),
+        "verdict_counts": dict(sorted(verdict_counts.items())),
+        "limitation_case_ids": limits, "case_verdicts": verdicts,
+    }
+
+
+def _classify_report_policy(report: dict, *, native: bool = True) -> dict:
+    payload = {"case_count": report["case_count"], "retrieval_case_count": report["retrieval_case_count"],
+               "metrics": report["metrics"], "cases": report["cases"]}
+    return _exact_experience_policy(
+        "experience-eval-classify-report", payload, _classify_report_policy_python(payload), native=native,
+    )
 
 
 def _line(value: Any, maximum: int, label: str) -> str:
@@ -170,7 +415,8 @@ def _evaluation_records(engine, items, today, *, native):
     return records if records is not None else _python_records(engine, items, today)
 
 
-def _observe(engine, cases, project, records):
+def _observe(engine, cases, project, records, *, native: bool = False):
+    record_ids = [record["id"] for record in records]
     for case in cases:
         context = {"records": records, "request": case.get("request", ""),
                    "target_summary": case.get("target_summary", ""),
@@ -180,10 +426,9 @@ def _observe(engine, cases, project, records):
         lines = engine.recall_lines(project, scope, **context)
         payloads = [line[2:] for line in lines if line.startswith("- ")]
         rendered = [json.loads(payload)["id"] for payload in payloads]
-        if len(rendered) != len(set(rendered)):
-            raise ValueError("engine rendered duplicate ids")
-        if not set(rendered).issubset({record["id"] for record in records}):
-            raise ValueError("engine rendered an unknown fixture id")
+        verdict = _validate_observation_policy(record_ids, rendered, native=native)
+        if not verdict["valid"]:
+            raise ValueError(verdict["error"])
         yield case, [record["id"] for record in ranked], rendered, payloads
 
 
@@ -229,13 +474,10 @@ def _native_metrics(observations):
 
 
 def _metrics_response(result, count):
-    fields = {"case_count", "retrieval_case_count", "total_payload_characters", "metrics", "cases"}
-    if (type(result) is dict and set(result) == fields
-            and type(result["case_count"]) is int and result["case_count"] == count
-            and type(result["metrics"]) is dict and type(result["cases"]) is list
-            and len(result["cases"]) == count and all(type(row) is dict for row in result["cases"])):
-        return result
-    return None
+    verdict = _validate_report_packet_policy(
+        "metrics_response", {"result": result, "expected_count": count}, native=False,
+    )
+    return result if verdict["valid"] else None
 
 
 def _recall_input(engine, cases, records, observed_on):
@@ -269,7 +511,7 @@ def evaluate(engine: ModuleType, fixture: dict[str, Any], project: Path, *, nati
         metrics = _native_recall_metrics(engine, cases, records) if native else None
         if metrics is None:
             compute = _native_metrics if native else _python_metrics
-            metrics = compute(_observe(engine, cases, project, records))
+            metrics = compute(_observe(engine, cases, project, records, native=native))
     return {"schema_version": 1, "synthetic": True, "evaluation_date": today.isoformat(),
             "measurement": "rendered retrieval only; listing cases and applicability judgments are excluded from retrieval metrics",
             **metrics}
@@ -281,12 +523,7 @@ def _input_provenance(engine: Path, fixture: Path) -> dict:
     inputs = {"engine": engine, "fixture": fixture}
     native = NativeProbe.request("--memory-probe", "experience-input-provenance",
                                  {name: str(path) for name, path in inputs.items()})
-    if type(native) is dict and native.keys() == inputs.keys() and all(
-        type(row) is dict and set(row) == {"path", "sha256"}
-        and type(row["path"]) is str and Path(row["path"]).is_absolute()
-        and type(row["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
-        for row in native.values()
-    ):
+    if _validate_report_packet_policy("input_provenance", {"result": native}, native=False)["valid"]:
         return native
     return {name: {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
             for name, path in inputs.items()}
@@ -324,41 +561,24 @@ def _default_report(path=DEFAULT_FIXTURE):
     })
     if path == DEFAULT_FIXTURE:
         return _checked_report(result, today, path)
-    ids = result.get("case_ids") if type(result) is dict else None
-    if (type(ids) is not list or not ids
-            or any(type(key) is not str or not 1 <= len(key) <= 80 or not key.isprintable() for key in ids)
-            or len(set(ids)) != len(ids)):
-        return None
-    packet = {key: value for key, value in result.items() if key != "case_ids"}
-    return _checked_report(packet, today, path, ids)
+    verdict = _validate_report_packet_policy("report_packet", {
+        "result": result, "today": today.isoformat(), "observed_today": date.today().isoformat(),
+        "expected_fixture_path": str(path.resolve()),
+        "expected_engine_path": str((SCRIPTS / "agent_project_memory.py").resolve()),
+        "expected_ids": None, "custom_fixture": True,
+    }, native=False)
+    return result["text"] if verdict["valid"] else None
 
 
 def _checked_report(result, today, path, expected_ids=None):
-    if (type(result) is not dict or set(result) != {"text", "case_count", "evaluation_date"}
-            or result["evaluation_date"] != today.isoformat() or date.today() != today
-            or type(result["case_count"]) is not int or result["case_count"] <= 0
-            or type(result["text"]) is not str or result["text"].endswith("\n")):
-        return None
-    try:
-        report = json.loads(result["text"])
-    except (ValueError, RecursionError):
-        return None
-    if (type(report) is not dict or report.get("synthetic") is not True
-            or report.get("evaluation_date") != today.isoformat()
-            or type(report.get("case_count")) is not int or report["case_count"] != result["case_count"]
-            or type(report.get("cases")) is not list or len(report["cases"]) != result["case_count"]
-            or any(type(row) is not dict or type(row.get("id")) is not str for row in report["cases"])
-            or type(report.get("inputs")) is not dict or set(report["inputs"]) != {"engine", "fixture"}):
-        return None
-    if expected_ids is not None and [row["id"] for row in report["cases"]] != list(expected_ids):
-        return None
-    for key, source in (("fixture", path), ("engine", SCRIPTS / "agent_project_memory.py")):
-        entry = report["inputs"][key]
-        if (type(entry) is not dict or set(entry) != {"path", "sha256"}
-                or entry["path"] != str(source.resolve()) or type(entry["sha256"]) is not str
-                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
-            return None
-    return result["text"]
+    verdict = _validate_report_packet_policy("report_packet", {
+        "result": result, "today": today.isoformat(), "observed_today": date.today().isoformat(),
+        "expected_fixture_path": str(path.resolve()),
+        "expected_engine_path": str((SCRIPTS / "agent_project_memory.py").resolve()),
+        "expected_ids": None if expected_ids is None else list(expected_ids),
+        "custom_fixture": False,
+    }, native=False)
+    return result["text"] if verdict["valid"] else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -366,6 +586,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--engine-root", type=Path, default=SCRIPTS)
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     args = parser.parse_args(argv)
+    if argv is not None and args.engine_root != SCRIPTS:
+        _parse_cli_policy(argv)
     try:
         if args.engine_root == SCRIPTS:
             text = _default_report(args.fixture)

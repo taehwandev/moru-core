@@ -391,6 +391,8 @@ mod behavior_eval_policy;
 mod behavior_trace_policy;
 #[path = "smoke_checks_policy.rs"]
 mod smoke_checks_policy;
+#[path = "experience_eval_policy.rs"]
+mod experience_eval_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1263,6 +1265,12 @@ impl CompletionProcess {
                 | "smoke-checks-validate-fixture"
                 | "smoke-checks-project-report"),
             ) => smoke_checks_policy::SmokeChecksPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("experience-eval-cli-parse"
+                | "experience-eval-validate-observation"
+                | "experience-eval-validate-report-packet"
+                | "experience-eval-classify-report"),
+            ) => experience_eval_policy::ExperienceEvalPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
