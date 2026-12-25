@@ -105,3 +105,34 @@ class StageAdviceTests(unittest.TestCase):
             with patch("claude_stage_advice.stage_advice", side_effect=RuntimeError):
                 self.assertEqual(normal, self.verdict(self.work))
             self.assertEqual("deny", self.verdict(self.repo).get("permissionDecision"))
+
+    def test_compound_and_options_preserve_gate_decisions(self):
+        (self.work / self.settings.relative_to(self.repo)).write_text("renderer")
+        for cmd in ("git commit -q -a -m level", "git commit -m msg -a", "git commit --amend -a",
+                    "git commit -sa", "git add Assets/level.cs && git add .", "git add Assets/*",
+                    "git add -Af", "git -CAssets add .", "git -c color.ui=false add ."):
+            payload = dict(tool_name="Bash", cwd=str(self.work), session_id="cross",
+                           tool_input={"command": cmd})
+            with self.subTest(cmd=cmd):
+                with patch("claude_stage_advice.stage_advice", return_value=None):
+                    before = _decide(payload)
+                after = _decide(payload)
+                def decision(pair):
+                    data = json.loads(pair[1] or "{}").get("hookSpecificOutput", {})
+                    return pair[0], data.get("permissionDecision")
+                self.assertEqual(decision(before), decision(after))
+                if decision(after)[1] not in {"ask", "deny"}:
+                    self.assertIn("Unity render settings", after[1])
+        self.settings.write_text("renderer")
+        self.assertIn("Unity render settings", self.advice("git -c color.ui=false add .")[1])
+        self.assertIsNone(self.advice("git commit -m '-a'"))
+
+    def test_new_shared_file_is_checked_only_when_eligible(self):
+        (self.repo / "AGENTS.md").write_text("new")
+        for cmd in ("git add .", "git add -A", "git add Assets/level.cs && git add ."):
+            self.assertIn("agent instructions", self.advice(cmd)[1])
+        for cmd in ("git add Assets", "git add -u", "git commit -am test", "git add AGENTS.md"):
+            self.assertIsNone(self.advice(cmd))
+        (self.repo / ".git/info/exclude").write_text("AGENTS.md\n")
+        self.assertIsNone(self.advice("git add ."))
+        self.assertIn("agent instructions", self.advice("git add -Af")[1])

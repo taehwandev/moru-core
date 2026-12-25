@@ -4,6 +4,7 @@ test_claude_stage_advice; verification: temporary Git repositories.
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import re
@@ -22,44 +23,69 @@ _SHARED = {
 }
 
 
+def _commit_all(options):
+    args = iter(options)
+    for opt in args:
+        if opt == "--":
+            break
+        if opt in ("-m", "--message", "-F", "--file", "-C", "-c", "--author", "--date", "-t"):
+            next(args, None)
+        elif opt == "--all" or re.match(r"^-[qvsen]*a", opt):
+            return True
+    return False
+
+
+def _bulk(root, cwd, args):
+    here = cwd
+    while args:
+        flag, args = args[0], args[1:]
+        if flag == "-c" and args:
+            args = args[1:]  # Never forward caller-supplied Git configuration.
+        elif flag.startswith("-C") and (len(flag) > 2 or args):
+            here = (here / (flag[2:] or args[0])).resolve()
+            if flag == "-C":
+                args = args[1:]
+        else:
+            break
+    if not here.is_relative_to(root):
+        return None
+    if flag == "commit" and _commit_all(args):
+        return "commit", [Path(".")]
+    if flag != "add":
+        return None
+    paths, flags, literal = [], "", False
+    for opt in args:
+        if not literal and opt == "--":
+            literal = True
+        elif not literal and opt.startswith("-"):
+            if not re.fullmatch(r"-[Aufvq]+|--(?:all|update|force|verbose)", opt):
+                return None
+            flags += {"--all": "A", "--update": "u", "--force": "f"}.get(opt, opt)
+        else:
+            paths.append(here / opt)
+    action = "update" if "u" in flags else "force" if "f" in flags else "add"
+    if not paths and ("A" in flags or "u" in flags):
+        return action, [Path(".")]
+    if any(not p.is_relative_to(root) or ".." in p.parts for p in paths):
+        return None
+    if any("*" in str(p) or "?" in str(p) or (p.is_dir() and not p.is_symlink()) for p in paths):
+        return action, [p.relative_to(root) for p in paths]
+    return None
+
+
 def _selection(root, cwd, tokens):
-    """Keep all literal pathspecs when at least one directory is being staged."""
     for segment in command_segments(tokens) or ():
         if segment[0] == "cd":
-            return None
-        if segment[0] != "git":
-            continue
-        args = segment[1:]
-        here = cwd
-        while args[:1] == ["-C"] and len(args) > 1:
-            here = (here / args[1]).resolve()
-            args = args[2:]
-        if not here.is_relative_to(root) or not args:
-            continue
-        if args[0] == "commit" and any(
-                opt == "--all" or re.fullmatch("-[qv]*a[qvm]*", opt)
-                for opt in args[1:2]):
-            return "commit", [Path(".")]
-        if args[0] != "add":
-            continue
-        paths, all_tracked = [], False
-        for opt in args[1:]:
-            if opt in ("-A", "-u", "--all", "--update"):
-                all_tracked = True
-            elif opt in ("--", "-f", "-v"):
-                continue
-            elif opt.startswith("-"):
-                return None
-            else:
-                paths.append(here / opt)
-        if not paths and all_tracked:
-            return "add", [Path(".")]
-        if any(not p.is_relative_to(root) or ".." in p.parts for p in paths):
-            return None
-        if any(p.is_dir() and not p.is_symlink() for p in paths):
-            return "add", [p.relative_to(root) for p in paths]
-        return None
+            break
+        if segment[0] == "git" and len(segment) > 1:
+            scope = _bulk(root, cwd, segment[1:])
+            if scope:
+                return scope
     return None
+
+
+def _covers(name, paths):
+    return any(Path(name).is_relative_to(path) or fnmatch.fnmatchcase(name, str(path)) for path in paths)
 
 
 def stage_advice(root: Path, cwd: Path, tokens: list[str]):
@@ -67,7 +93,7 @@ def stage_advice(root: Path, cwd: Path, tokens: list[str]):
     if not scope or not (root / ".git").exists():
         return None
     action, paths = scope
-    # One read, no index refresh, no untracked scan, no configurable fsmonitor.
+    # No index refresh or untracked tree walk. Probe only existing, named settings.
     result = subprocess.run(
         ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
          "--no-renames", "--untracked-files=no", "--ignore-submodules=all"], cwd=root,
@@ -76,11 +102,24 @@ def stage_advice(root: Path, cwd: Path, tokens: list[str]):
     if result.returncode:
         return None
     labels, affected = set(), []
-    for row in result.stdout.split(b"\0"):
+    rows = result.stdout
+    if action in ("add", "force"):
+        candidates = [name for name in _SHARED if Path(name) not in paths and _covers(name, paths)
+                      and (root / name).is_file()]
+        if candidates:
+            exclude = [] if action == "force" else ["--exclude-standard"]
+            fresh = subprocess.run(
+                ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "-z",
+                 "--others", *exclude, "--", *candidates], cwd=root,
+                env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                capture_output=True, timeout=0.3)
+            if not fresh.returncode:
+                rows += b"".join(b" ? " + item + b"\0" for item in fresh.stdout.split(b"\0") if item)
+    for row in rows.split(b"\0"):
         if not row:
             continue
         name = os.fsdecode(row[3:])
-        selected = any(Path(name).is_relative_to(path) for path in paths)
+        selected = _covers(name, paths)
         staged, dirty = row[:1] != b" ", row[1:2] != b" "
         if staged and (not selected or dirty):
             labels.add("existing staged changes outside the selection" if not selected else "partially staged files")
