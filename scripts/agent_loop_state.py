@@ -52,8 +52,9 @@ class LoopRun:
         positive_count(calls, 10000)
         with self.binding.transaction():
             state, now = self.binding.load()
-            if state["status"] != "ready" or state["baseline_result"] is None:
-                raise ValueError("loop must have a baseline and no pending attempt")
+            _admit_transition("begin", state, hypothesis=hypothesis, calls=calls,
+                              must_fail=state["status"] != "ready" or state["baseline_result"] is None,
+                              expected_next="attempting", fallback_error="loop must have a baseline and no pending attempt")
             inputs = _inputs(self.project, state)
             inputs.assert_current(state["accepted"], restored=True)
             if budget_allows(state, now, calls, new_attempt=True):
@@ -68,8 +69,8 @@ class LoopRun:
         positive_count(calls, 10000)
         with self.binding.transaction():
             state, now = self.binding.load()
-            if state["status"] != "attempting":
-                raise ValueError("calls require an active attempt")
+            _admit_transition("reserve", state, calls=calls, must_fail=state["status"] != "attempting",
+                              expected_next="attempting", fallback_error="calls require an active attempt")
             inputs = _inputs(self.project, state)
             inputs.assert_current(state["accepted"], restored=False)
             if budget_allows(state, now, calls):
@@ -86,23 +87,27 @@ class LoopRun:
     def pause(self) -> dict:
         with self.binding.transaction():
             state, _ = self.binding.load()
-            if state["status"] in {"succeeded", "exhausted", "cancelled"}:
-                raise ValueError("terminal loop cannot pause")
+            decision = _admit_transition("pause", state, must_fail=state["status"] in {"succeeded", "exhausted", "cancelled"},
+                                         expected_next="paused", expected_clear_inflight=True,
+                                         fallback_error="terminal loop cannot pause")
             _require_no_check(state)
-            state["status"], state["inflight"] = "paused", None
+            state["status"], state["inflight"] = decision["next_status"], None
             return self.binding.save(state)
 
     def resume(self) -> dict:
         with self.binding.transaction():
             state, now = self.binding.load()
-            if state["status"] not in {"paused", "checking"}:
-                raise ValueError("loop is not paused or interrupted")
+            has_attempt = bool(state["attempt"])
+            decision = _admit_transition("resume", state, has_attempt=has_attempt,
+                                         must_fail=state["status"] not in {"paused", "checking"},
+                                         expected_next="attempting" if has_attempt else "ready",
+                                         expected_clear_inflight=True, expected_clear_result=has_attempt,
+                                         fallback_error="loop is not paused or interrupted")
             _require_no_check(state)
             inputs = _inputs(self.project, state)
             inputs.assert_current(state["accepted"], restored=False)
-            state["inflight"] = None
-            state["status"] = "attempting" if state["attempt"] else "ready"
-            if state["attempt"]:
+            state["inflight"], state["status"] = None, decision["next_status"]
+            if decision["clear_attempt_result"]:
                 state["attempt"]["result"] = None
             budget_allows(state, now)
             return self.binding.save(state)
@@ -110,11 +115,60 @@ class LoopRun:
     def cancel(self) -> dict:
         with self.binding.transaction():
             state, _ = self.binding.load()
-            if state["status"] == "succeeded":
-                raise ValueError("a successful loop cannot be rewritten as cancelled")
+            decision = _admit_transition("cancel", state, must_fail=state["status"] == "succeeded",
+                                         expected_next="cancelled", expected_clear_inflight=True,
+                                         fallback_error="a successful loop cannot be rewritten as cancelled")
             _require_no_check(state)
-            state["status"], state["inflight"] = "cancelled", None
+            state["status"], state["inflight"] = decision["next_status"], None
             return self.binding.save(state)
+
+
+def _admit_transition(
+    action: str, state: dict, *, must_fail: bool, expected_next: str, fallback_error: str,
+    hypothesis: str | None = None, calls: int | None = None, has_attempt: bool | None = None,
+    expected_clear_inflight: bool = False, expected_clear_result: bool = False,
+) -> dict:
+    payload: dict = {"action": action, "status": state["status"]}
+    if action == "begin":
+        payload.update(
+            has_baseline_result=state["baseline_result"] is not None,
+            hypothesis=hypothesis, calls=calls,
+        )
+    elif action == "reserve":
+        payload["calls"] = calls
+    elif action == "resume":
+        payload["has_attempt"] = bool(has_attempt)
+    reply = NativeProbe.request("--completion-probe", "loop-state-transition", payload)
+    keys = {"ok", "error", "next_status", "clear_inflight", "clear_attempt_result"}
+    if (
+        isinstance(reply, dict) and set(reply) == keys
+        and type(reply["ok"]) is bool and type(reply["error"]) is str
+        and type(reply["next_status"]) is str
+        and type(reply["clear_inflight"]) is bool
+        and type(reply["clear_attempt_result"]) is bool
+        and reply["ok"] == (reply["error"] == "")
+        and (not must_fail or not reply["ok"])
+        and (
+            not reply["ok"]
+            or (
+                reply["next_status"] == expected_next
+                and reply["clear_inflight"] is expected_clear_inflight
+                and reply["clear_attempt_result"] is expected_clear_result
+            )
+        )
+    ):
+        if not reply["ok"]:
+            raise ValueError(reply["error"])
+        return reply
+    if must_fail:
+        raise ValueError(fallback_error)
+    return {
+        "ok": True,
+        "error": "",
+        "next_status": expected_next,
+        "clear_inflight": expected_clear_inflight,
+        "clear_attempt_result": expected_clear_result,
+    }
 
 
 def _inputs(project: Path, state: dict) -> LoopInputs:
