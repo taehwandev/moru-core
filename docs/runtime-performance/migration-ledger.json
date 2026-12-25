@@ -1048,9 +1048,9 @@
       "id": "scripts/agent_sub_run_preflight.py",
       "inventory_id": 76,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Port HQ sub-run preflight preparation while retaining exact session ownership and evidence checks.",
+      "remaining": "Rust resolves the requesting project, target, work directory and rules root, checks worktree containment and selects the route and effects. It also reads start evidence and confirms its session, project and runs directory. Python replays the containment, effect and ownership rules on each reply, words every refusal, checks the task branch, runs start, writes binding and grant records, handles approved discards, renders the worker prompt and keeps fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed sub-run acceptance remain pending.",
       "verification": {}
     },
     {

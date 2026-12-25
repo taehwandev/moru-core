@@ -1,7 +1,7 @@
 """Prepare a session-bound Moru Core run for an HQ sub run before the worker starts.
 
 Owner: pre-start session-bound Moru preflight helper for HQ sub runs.
-Allowed imports: Python standard library and read-only checkout policy.
+Allowed imports: Python standard library, read-only checkout policy and the isolated native probe.
 Forbidden imports: claude_pretool_*, finish/gate validators, provider runtimes.
 Callers/tests: scripts/agent_sub_run.py, Moru Control sub-run launcher;
 tests/test_agent_sub_run_preflight.py.
@@ -19,7 +19,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
 EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
@@ -51,6 +51,18 @@ _INHERITED_ENV_KEYS = (
 
 class StartTimeout(RuntimeError):
     """Temporary launcher failure, distinct from an admission refusal."""
+
+
+class _Plan(NamedTuple):
+    """Resolved directories, then the route and effects this sub run is bound to."""
+
+    requesting_project: Path
+    target: Path
+    work: Path
+    rules: Path
+    route: str
+    requested_effect: str
+    approved_effect: str
 
 
 def _safe_intent(req_id: str, explicit: str | None = None) -> str:
@@ -101,25 +113,94 @@ def _verify_target_and_workdir(
         raise ValueError(f"target_repo does not exist: {resolved_target}")
     if not resolved_work.is_dir():
         raise ValueError(f"work_dir does not exist: {resolved_work}")
+    _check_work_dir(resolved_target, resolved_work, isolation, req_id)
+    if isolation == "worktree":
+        _require_task_branch(resolved_target, resolved_work)
+    return resolved_target, resolved_work
+
+
+def _check_work_dir(resolved_target: Path, resolved_work: Path, isolation: str, req_id: str | None) -> None:
     if isolation == "worktree":
         worktrees_root = resolved_target / ".moru" / "worktrees"
         if req_id and resolved_work != worktrees_root / f"hq-{req_id}":
             raise ValueError(f"work_dir ({resolved_work}) disagrees with target worktree ({worktrees_root / f'hq-{req_id}'})")
         if not req_id and resolved_work.parent != worktrees_root:
             raise ValueError(f"work_dir ({resolved_work}) is not a worktree under target ({worktrees_root})")
-        branch = subprocess.run(
-            ["git", "-C", str(resolved_work), "symbolic-ref", "--quiet", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=10,
-        )
-        name = branch.stdout.strip()
-        from agent_checkout_judgment import default_integration_ref, protected_branch
-
-        if name.startswith("release/") or (name and protected_branch(
-                resolved_target, name, default_integration_ref(resolved_target))):
-            raise ValueError("HQ worktrees require a task branch outside reserved branch names")
     elif resolved_work != resolved_target:
         raise ValueError(f"work_dir ({resolved_work}) disagrees with target_repo ({resolved_target})")
-    return resolved_target, resolved_work
+
+
+def _require_task_branch(resolved_target: Path, resolved_work: Path) -> None:
+    branch = subprocess.run(
+        ["git", "-C", str(resolved_work), "symbolic-ref", "--quiet", "--short", "HEAD"],
+        capture_output=True, text=True, timeout=10,
+    )
+    name = branch.stdout.strip()
+    from agent_checkout_judgment import default_integration_ref, protected_branch
+
+    if name.startswith("release/") or (name and protected_branch(
+            resolved_target, name, default_integration_ref(resolved_target))):
+        raise ValueError("HQ worktrees require a task branch outside reserved branch names")
+
+
+def _native_reply(operation: str, payload: dict[str, Any], fields: tuple[str, ...]) -> dict[str, str] | None:
+    """Return a reply holding exactly these text fields; None selects the local checks."""
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", operation, payload)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    if type(reply) is not dict or set(reply) != set(fields) or any(type(text) is not str for text in reply.values()):
+        return None
+    return reply
+
+
+def _native_plan(
+    paths: tuple[Path, ...], isolation: str, req_id: str | None, effects: tuple[str | None, ...],
+) -> _Plan | None:
+    """Resolve the directories in Rust, then replay the containment and effect rules on the reply.
+
+    A reply may resolve a requested directory but never name another one.
+    """
+    names = _Plan._fields
+    try:
+        requested = [path.expanduser().absolute() for path in paths]
+        reply = _native_reply("sub-run-preflight-plan", {
+            **{name: str(path) for name, path in zip(names, requested)},
+            "isolation": isolation, "req_id": req_id,
+            "requested_effect": effects[0], "approved_effect": effects[1], "command": effects[2],
+        }, names)
+        if reply is None:
+            return None
+        plan = _Plan(*(Path(reply[name]) for name in names[:4]), *(reply[name] for name in names[4:]))
+        _check_work_dir(plan.target, plan.work, isolation, req_id)
+        if _resolve_effects(isolation, *effects) != plan[4:] or not all(
+                path.is_absolute() and ".." not in path.parts and os.path.samefile(asked, path)
+                for asked, path in zip(requested, plan[:4])):
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return plan
+
+
+def _plan_run(
+    paths: tuple[Path, ...], isolation: str, req_id: str | None, effects: tuple[str | None, ...],
+) -> _Plan:
+    """Bind (requesting project, target, work dir, rules) and (requested, approved, route command)."""
+    plan = _native_plan(paths, isolation, req_id, effects)
+    if plan is not None:
+        if isolation == "worktree":
+            _require_task_branch(plan.target, plan.work)
+        return plan
+    requesting_project, target_repo, work_dir, rules = paths
+    resolved_req_project = requesting_project.expanduser().resolve()
+    resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
+    resolved_rules = rules.expanduser().resolve()
+    if not (resolved_rules / "scripts" / "agent-hook.py").is_file():
+        raise ValueError(f"agent-hook.py not found under rules root: {resolved_rules}")
+    return _Plan(resolved_req_project, resolved_target, resolved_work, resolved_rules,
+                 *_resolve_effects(isolation, *effects))
 
 
 def _clean_start_env(
@@ -234,6 +315,36 @@ def _resolve_start_timeout(
     return float(DEFAULT_START_TIMEOUT_SECONDS)
 
 
+def _native_evidence(evidence_path: Path, resolved_work: Path, session_id: str) -> Path | None:
+    """Accept evidence only when Rust read this exact session and project from this exact file."""
+    try:
+        resolved = evidence_path.resolve()
+    except (OSError, RuntimeError):
+        return None
+    request = {"evidence": str(resolved), "work": str(resolved_work), "session_id": session_id}
+    owner = {"evidence": str(resolved), "session_id": session_id, "project": str(resolved_work)}
+    if resolved_work / ".moru" / "runs" not in resolved.parents:
+        return None
+    return resolved if _native_reply("sub-run-preflight-evidence", request, tuple(owner)) == owner else None
+
+
+def _bound_evidence(evidence_path: Path, resolved_work: Path, bound_session_id: str) -> Path:
+    """Resolve start evidence only when this session and work directory own it."""
+    native = _native_evidence(evidence_path, resolved_work, bound_session_id)
+    if native is not None:
+        return native
+    resolved_evidence = evidence_path.resolve()
+    if (resolved_work / ".moru" / "runs").resolve() not in resolved_evidence.parents:
+        raise RuntimeError(f"preflight evidence ({resolved_evidence}) is outside work_dir ({resolved_work})")
+    payload = json.loads(resolved_evidence.read_text(encoding="utf-8"))
+    stamped = payload.get("runtime_session") if isinstance(payload, dict) else None
+    if not isinstance(stamped, dict) or stamped.get("session_id") != bound_session_id:
+        raise RuntimeError("preflight evidence session binding does not match requested session_id")
+    if Path(str(payload.get("project") or "")).resolve() != resolved_work:
+        raise RuntimeError("preflight evidence project does not match work_dir")
+    return resolved_evidence
+
+
 def _start_bound_run(argv, resolved_work, moru_runtime, bound_session_id, hq_run_id, req_id,
                      base_env, start_timeout_seconds):
     start_timeout = _resolve_start_timeout(start_timeout_seconds, base_env)
@@ -254,17 +365,7 @@ def _start_bound_run(argv, resolved_work, moru_runtime, bound_session_id, hq_run
     core_run_id, evidence_path = _parse_start_output(done.stdout)
     if not core_run_id or evidence_path is None or not evidence_path.is_file():
         raise RuntimeError("Moru sub-run start did not emit a valid bound preflight evidence path")
-    resolved_evidence = evidence_path.resolve()
-    if (resolved_work / ".moru" / "runs").resolve() not in resolved_evidence.parents:
-        raise RuntimeError(f"preflight evidence ({resolved_evidence}) is outside work_dir ({resolved_work})")
-    payload = json.loads(resolved_evidence.read_text(encoding="utf-8"))
-    stamped = payload.get("runtime_session") if isinstance(payload, dict) else None
-    if not isinstance(stamped, dict) or stamped.get("session_id") != bound_session_id:
-        raise RuntimeError("preflight evidence session binding does not match requested session_id")
-    if Path(str(payload.get("project") or "")).resolve() != resolved_work:
-        raise RuntimeError("preflight evidence project does not match work_dir")
-
-    return core_run_id, resolved_evidence
+    return core_run_id, _bound_evidence(evidence_path, resolved_work, bound_session_id)
 
 
 def _requested_discard(requesting_project: Path, req_id: str | None) -> list[str]:
@@ -331,13 +432,10 @@ def prepare_sub_run_preflight(
         raise ValueError(f"unsupported runtime: {runtime}")
     if not prompt or prompt.isspace():
         raise ValueError("prompt must be non-empty")
-    resolved_req_project = requesting_project.expanduser().resolve()
-    resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
-    resolved_rules = rules.expanduser().resolve()
+    resolved_req_project, resolved_target, resolved_work, resolved_rules, route_cmd, req_eff, app_eff = _plan_run(
+        (requesting_project, target_repo, work_dir, rules), isolation, req_id,
+        (requested_effect, approved_effect, command))
     hook_script = resolved_rules / "scripts" / "agent-hook.py"
-    if not hook_script.is_file():
-        raise ValueError(f"agent-hook.py not found under rules root: {resolved_rules}")
-    route_cmd, req_eff, app_eff = _resolve_effects(isolation, requested_effect, approved_effect, command)
     from agent_cleanup_path import validate_path
     validate_path(approved_path, app_eff, route_cmd, isolation)
     if approved_discard:

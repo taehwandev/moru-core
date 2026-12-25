@@ -256,7 +256,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |
 | 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
-| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
+| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Partial native | Prepare session-bound Moru evidence before launching an HQ sub-run. Rust resolves directories, selects effects and reads start evidence; Python replays those rules, checks the branch, runs start and handles fallback. |
 | 77 | `scripts/support/bg_worker.py` | Direct tracked background worker CLI | Partial native | Manage worker process lifecycle and receipts; shared launcher selection has native support. |
 | 78 | `scripts/agent_aux_worktrees.py` | Direct Python CLI | Partial native | Create and reclaim detached worktrees with ownership, liveness and integration checks. |
 | 79 | `scripts/agent_context_budget.py` | context-budget; direct Python CLI | Partial native | Measure UTF-8 context bytes while preserving the source file. |
