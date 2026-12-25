@@ -415,9 +415,9 @@
       "id": "scripts/codex_operator_review.py",
       "inventory_id": 23,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "operator-review",
-      "remaining": "Port the operator review CLI and permission decisions. The supporting offline trace exporter already uses Rust for bounded journal reads, validation and normalization. Verify native error and output parity and retain Python fallback for ambiguous failures and custom executables.",
+      "remaining": "Rust owns bounded operator-review precondition checks, Bash/exec_command invocation normalization, policy/scope SHA-256 bindings, standing and request-record permission decisions, question formatting, and resolve transition validation behind --completion-probe. Python retains the direct CLI/launcher entry, policy file reads, state locking and atomic persistence, lookup recovery, and fail-closed fallback. The supporting offline trace exporter already uses Rust for bounded journal reads, validation and normalization. Native compilation, parity, portable and installed acceptance remain pending.",
       "verification": {},
       "supporting_entrypoints": ["scripts/agent_behavior_trace.py"]
     },

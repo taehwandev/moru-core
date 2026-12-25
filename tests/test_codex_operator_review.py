@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -13,8 +14,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import codex_operator_review as review_mod
 from codex_operator_review import OperatorReview
 from support.global_state import STATE_HOME_ENV
+from support.native_probe_transport import NativeProbe, _process_environment
 from support.stable_launcher import _launcher_script_text
 
 
@@ -301,6 +304,219 @@ class CodexOperatorReviewTests(unittest.TestCase):
         request_id = self.pending()
         OperatorReview._path(request_id).write_text('{"status":"approved"}')
         self.assertFalse(OperatorReview.request(self.payload, "reason", "unreadable_command_effect")[0])
+
+
+class CodexOperatorReviewNativeTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.environment = patch.dict(os.environ, {STATE_HOME_ENV: self.temporary.name})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        self.payload = {
+            "session_id": "codex-session",
+            "cwd": "/project",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status && git fetch", "yield_time_ms": 1000},
+            "turn_id": "private-turn",
+            "user_answer": "never-sent-to-probe",
+        }
+
+    def _rust_prepare_oracle(self, payload: dict, reason: str, code: str, entries: list[list[str]] | None) -> dict:
+        session = payload.get("session_id")
+        if code not in OperatorReview.CODES or not isinstance(session, str) or not session:
+            return {"eligible": False, "message": "Operator review needs a bound Codex session."}
+        if not payload.get("tool_name") or not payload.get("tool_input"):
+            return {"eligible": False, "message": "Operator review needs the exact pending tool input."}
+        policy = hashlib.sha256(json.dumps(entries, ensure_ascii=True).encode()).hexdigest()
+        inv = {k: payload.get(k) for k in ("cwd", "session_id", "tool_input", "tool_name")}
+        if inv["tool_name"] in {"Bash", "exec_command"} and isinstance(inv["tool_input"], dict):
+            inv["tool_input"] = {k: v for k, v in inv["tool_input"].items()
+                                 if k not in {"yield_time_ms", "max_output_tokens"}}
+        binding = {"code": code, "payload": inv, "policy": policy, "reason": reason}
+        req_id = hashlib.sha256(json.dumps(binding, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+        standing_inv = {k: v for k, v in inv.items() if k != "session_id"}
+        standing = {**binding, "payload": standing_inv}
+        app_id = hashlib.sha256(json.dumps(standing, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+        return {
+            "eligible": True,
+            "policy": policy,
+            "request_id": req_id,
+            "approval_id": app_id,
+            "lookup_recovery_eligible": code == "unreadable_command_effect" and "use one literal command" in reason,
+            "question": review_mod._question(req_id, reason, code),
+        }
+
+    def test_native_probe_environment_isolates_operator_review_operations(self):
+        for op in ("codex-operator-review-prepare", "codex-operator-review-evaluate", "codex-operator-review-resolve"):
+            with patch.dict(os.environ, {
+                "HOME": self.temporary.name, "OPENROUTER_API_KEY": "secret", "CODEX_THREAD_ID": "tid",
+            }, clear=True):
+                env = _process_environment("--completion-probe", op)
+            self.assertIsNotNone(env)
+            self.assertEqual({"HOME", "MORU_HOME"}, set(env))
+            with patch.dict(os.environ, {"HOME": self.temporary.name, "PYTHONPATH": "/evil"}, clear=True):
+                self.assertIsNone(_process_environment("--completion-probe", op))
+
+    def test_native_prepare_omits_extra_payload_fields_and_uses_verified_bindings(self):
+        native_req = "a" * 64
+        native_app = "b" * 64
+        native_policy = "c" * 64
+        reason = "Cause: use one literal command"
+        question = review_mod._question(native_req, reason, "unreadable_command_effect")
+
+        def responder(protocol, operation, body):
+            self.assertEqual("--completion-probe", protocol)
+            if operation == "codex-operator-review-prepare":
+                self.assertEqual({"payload", "reason", "code", "policy_entries"}, set(body))
+                self.assertEqual({"session_id", "cwd", "tool_name", "tool_input"}, set(body["payload"]))
+                self.assertNotIn("private-turn", repr(body))
+                self.assertNotIn("never-sent-to-probe", repr(body))
+                return {
+                    "eligible": True, "policy": native_policy, "request_id": native_req,
+                    "approval_id": native_app, "lookup_recovery_eligible": True, "question": question,
+                }
+            if operation == "codex-operator-review-evaluate":
+                self.assertEqual("request_record", body["kind"])
+                self.assertEqual((native_req, native_app), (body["request_id"], body["approval_id"]))
+                return {
+                    "decision": "pending", "approved": False, "message": question,
+                    "check_lookup_recovery": True,
+                    "write_record": {
+                        "session_id": "codex-session", "code": "unreadable_command_effect",
+                        "status": "pending", "approval_id": native_app, "expires_at": body["now"] + 900,
+                    },
+                }
+            raise AssertionError(f"unexpected operation: {operation}")
+
+        with patch.object(NativeProbe, "request", side_effect=responder) as probe:
+            approved, message = OperatorReview.request(self.payload, reason, "unreadable_command_effect")
+        self.assertFalse(approved)
+        self.assertEqual(question, message)
+        self.assertEqual(["codex-operator-review-prepare", "codex-operator-review-evaluate"],
+                         [call.args[1] for call in probe.call_args_list])
+        self.assertTrue(OperatorReview._path(native_req).is_file())
+
+    def test_prepare_oracle_matches_python_fallback_across_tools_unicode_and_numbers(self):
+        cases = [
+            ("Bash", {"command": "echo 한글 😀", "yield_time_ms": 500, "max_output_tokens": 99}, "Cause: use one literal command", "unreadable_command_effect"),
+            ("exec_command", {"cmd": "git status", "yield_time_ms": 1, "timeout": 1.5}, "paused", "paused_run_refused"),
+            ("mcp__example__call", {"max_output_tokens": 100, "nested": {"z": 1.0, "a": [True, None, -0.0]}}, "ticket", "ticketed_product_branch"),
+            ("Write", {"file_path": "/project/note.txt", "content": "café\x7f\nline2"}, "new project", "hq_new_project_confirmation"),
+        ]
+        for tool, tool_input, reason, code in cases:
+            payload = {"session_id": "s1", "cwd": "/project", "tool_name": tool, "tool_input": tool_input}
+            entries = review_mod._policy_entries(payload)
+            oracle = self._rust_prepare_oracle(payload, reason, code, entries)
+            with self.subTest(tool=tool, code=code), patch.object(NativeProbe, "request", return_value=None):
+                eligible, message, req_id, app_id = review_mod._prepare_request(payload, reason, code)
+            self.assertEqual((True, "", oracle["request_id"], oracle["approval_id"]), (eligible, message, req_id, app_id))
+            self.assertEqual(oracle["policy"], review_mod._policy_signature(payload))
+            self.assertEqual(oracle["question"], review_mod._question(req_id, reason, code))
+
+    def test_malformed_and_forged_prepare_replies_fall_back_safely(self):
+        reason = "reason"
+        code = "unreadable_command_effect"
+        with patch.object(NativeProbe, "request", return_value=None):
+            _, _, expected_req, expected_app = review_mod._prepare_request(self.payload, reason, code)
+        bad_replies = [
+            None,
+            {},
+            {"eligible": False, "message": "Operator review needs a bound Codex session."},
+            {"eligible": 1, "policy": "a" * 64, "request_id": "b" * 64, "approval_id": "c" * 64,
+             "lookup_recovery_eligible": False, "question": review_mod._question("b" * 64, reason, code)},
+            {"eligible": True, "policy": "a" * 64, "request_id": "b" * 64, "approval_id": "b" * 64,
+             "lookup_recovery_eligible": False, "question": review_mod._question("b" * 64, reason, code)},
+            {"eligible": True, "policy": "bad", "request_id": "b" * 64, "approval_id": "c" * 64,
+             "lookup_recovery_eligible": False, "question": review_mod._question("b" * 64, reason, code)},
+            {"eligible": True, "policy": "a" * 64, "request_id": "b" * 64, "approval_id": "c" * 64,
+             "lookup_recovery_eligible": True, "question": review_mod._question("b" * 64, reason, code)},
+            {"eligible": True, "policy": "a" * 64, "request_id": "b" * 64, "approval_id": "c" * 64,
+             "lookup_recovery_eligible": False, "question": "tampered prompt"},
+        ]
+        for reply in bad_replies:
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply):
+                self.assertEqual((True, "", expected_req, expected_app),
+                                 review_mod._prepare_request(self.payload, reason, code))
+
+        forged_allow = {
+            "eligible": True, "policy": "a" * 64, "request_id": "b" * 64, "approval_id": "c" * 64,
+            "lookup_recovery_eligible": False, "question": review_mod._question("b" * 64, reason, code),
+        }
+        for bad_payload, bad_code, expected_msg in (
+            ({**self.payload, "session_id": ""}, code, "Operator review needs a bound Codex session."),
+            (self.payload, "workflow_entry_missing", "Operator review needs a bound Codex session."),
+            ({**self.payload, "tool_input": {}}, code, "Operator review needs the exact pending tool input."),
+        ):
+            with self.subTest(expected_msg=expected_msg), patch.object(NativeProbe, "request", return_value=forged_allow):
+                self.assertEqual((False, expected_msg), OperatorReview.request(bad_payload, reason, bad_code))
+        self.assertEqual([], list(Path(self.temporary.name).rglob("*.json")))
+
+    def test_native_evaluate_cannot_forge_standing_or_record_approvals(self):
+        with patch.object(NativeProbe, "request", return_value=None):
+            _, _, req_id, app_id = review_mod._prepare_request(self.payload, "reason", "paused_run_refused")
+        standing_path = OperatorReview._standing_path(app_id)
+        standing_path.parent.mkdir(parents=True, exist_ok=True)
+        OperatorReview._write(standing_path, {"approval_id": app_id, "code": "ticketed_product_branch", "status": "always"})
+        forged_consume = {
+            "decision": "consume", "approved": True, "message": "",
+            "check_lookup_recovery": False, "write_record": {"status": "consumed"},
+        }
+        with patch.object(NativeProbe, "request", side_effect=[None, {"approved": True}, forged_consume]) as probe:
+            approved, message = OperatorReview.request(self.payload, "reason", "paused_run_refused")
+        self.assertFalse(approved)
+        self.assertIn(req_id, message)
+        self.assertEqual(["codex-operator-review-prepare", "codex-operator-review-evaluate",
+                          "codex-operator-review-evaluate"], [call.args[1] for call in probe.call_args_list])
+        self.assertEqual("pending", OperatorReview._read(OperatorReview._path(req_id))["status"])
+
+        OperatorReview.resolve(req_id, "reject", "codex-session")
+        downgrade_to_pending = {
+            "decision": "pending", "approved": False, "message": "retry",
+            "check_lookup_recovery": True, "write_record": None,
+        }
+        with patch.object(NativeProbe, "request", side_effect=[None, {"approved": False}, downgrade_to_pending]):
+            approved, message = OperatorReview.request(self.payload, "reason", "paused_run_refused")
+        self.assertFalse(approved)
+        self.assertIn("rejected", message)
+
+        OperatorReview._write(standing_path, {"approval_id": app_id, "code": "paused_run_refused", "status": "always"})
+        for reply in ({"approved": True}, {"approved": 1}, {"approved": False}, None):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", side_effect=[None, reply]):
+                self.assertEqual((True, ""), OperatorReview.request(self.payload, "reason", "paused_run_refused"))
+
+    def test_native_resolve_dispatch_fallback_and_forged_ok_rejection(self):
+        with patch.object(NativeProbe, "request", return_value=None):
+            _, msg = OperatorReview.request(self.payload, "reason", "paused_run_refused")
+        req_id = re.search(r"--request-id ([a-f0-9]{64})", msg).group(1)
+        record = OperatorReview._read(OperatorReview._path(req_id))
+
+        forged_ok = {
+            "ok": True, "action": "approve", "approval_id": None,
+            "standing_record": None, "request_record": {**record, "status": "approved"},
+        }
+        with patch.object(NativeProbe, "request", return_value=forged_ok) as probe:
+            with self.assertRaises(ValueError):
+                OperatorReview.resolve(req_id, "approve", "foreign-session")
+            probe.assert_called_once()
+            self.assertEqual("codex-operator-review-resolve", probe.call_args.args[1])
+        self.assertEqual("pending", OperatorReview._read(OperatorReview._path(req_id))["status"])
+
+        with patch.object(NativeProbe, "request", return_value={"ok": False, "error": "forged"}):
+            OperatorReview.resolve(req_id, "always", "codex-session")
+        self.assertEqual("always", OperatorReview._read(OperatorReview._path(req_id))["status"])
+
+        with patch.object(NativeProbe, "request", return_value=None) as probe:
+            OperatorReview.resolve(req_id, "revoke", "next-session")
+            probe.assert_called_once()
+            self.assertEqual("codex-operator-review-resolve", probe.call_args.args[1])
+        self.assertEqual("revoked", OperatorReview._read(OperatorReview._path(req_id))["status"])
+
+    def test_non_string_nested_keys_skip_native_prepare_and_keep_python_behavior(self):
+        payload = {**self.payload, "tool_name": "mcp__x", "tool_input": {1: "a", "b": "c"}}
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("unexpected probe")):
+            with self.assertRaises(TypeError):
+                OperatorReview.request(payload, "reason", "paused_run_refused")
 
 
 if __name__ == "__main__":

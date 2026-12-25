@@ -4,6 +4,8 @@
 //! Callers/tests: thin completion adapter; native completion and bundle tests.
 #[path = "agent_input_normalizer.rs"]
 mod agent_input_normalizer;
+#[path = "codex_operator_review.rs"]
+mod codex_operator_review;
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -487,6 +489,9 @@ impl CompletionProcess {
         if args[1] == "capsule-identities" {
             return Self::respond(RouteIdentity::probe(&bytes));
         }
+        if args[1] == "codex-operator-review-prepare" {
+            return Self::respond(codex_operator_review::CodexOperatorReview::prepare(&bytes));
+        }
         if args[1] == "loop-state-encode" {
             return Self::write_encoded(crate::loop_status::LoopStatus::encode_persisted(&bytes));
         }
@@ -744,6 +749,9 @@ impl CompletionProcess {
             Some("claude-prompt-idle") => {
                 crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
             }
+            Some(
+                operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
+            ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
