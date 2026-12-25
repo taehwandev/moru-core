@@ -405,6 +405,8 @@ mod codex_pretool_policy;
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
 mod research_triage_policy;
+#[path = "project_memory_policy.rs"]
+mod project_memory_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -836,6 +838,11 @@ impl CompletionProcess {
                 | "triage-error-classify"
                 | "triage-report-assemble"),
             ) => research_triage_policy::ResearchTriagePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("memory-retire-policy"
+                | "memory-cli-guard"
+                | "memory-summary-notice"),
+            ) => project_memory_policy::ProjectMemoryPolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),

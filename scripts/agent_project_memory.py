@@ -301,14 +301,40 @@ def _existing(project: Path, record_id: str) -> tuple[Path, dict[str, Any]]:
     return path, record
 
 
+def _exact_policy_reply(reply: object, expected: dict[str, Any]) -> dict[str, Any]:
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[k]) is type(expected[k]) for k in expected)
+    ):
+        return reply
+    return expected
+
+
 def _retire(project: Path, record_id: str, *, replaced_by: str = "") -> dict[str, Any]:
     path, record = _existing(project, record_id)
-    if record["status"] == "retired":
+    now_ts = _timestamp()
+    already = record["status"] == "retired"
+    expected = {
+        "already_retired": already,
+        "write_needed": not already,
+        "next_status": "retired",
+        "set_retired_at": None if already else now_ts,
+        "set_replaced_by": None if (already or not replaced_by) else replaced_by,
+    }
+    from support.native_probe_transport import NativeProbe
+
+    reply = NativeProbe.request("--completion-probe", "memory-retire-policy", {
+        "record_id": record["id"], "status": record["status"],
+        "replaced_by": replaced_by if isinstance(replaced_by, str) else "",
+        "retired_at": now_ts,
+    })
+    decision = _exact_policy_reply(reply, expected)
+    if not decision["write_needed"]:
         return record
-    record["status"] = "retired"
-    record["retired_at"] = _timestamp()
-    if replaced_by:
-        record["replaced_by"] = replaced_by
+    record["status"] = decision["next_status"]
+    record["retired_at"] = decision["set_retired_at"]
+    if decision["set_replaced_by"]:
+        record["replaced_by"] = decision["set_replaced_by"]
     _writable_store(project)
     atomic_write_json(path, record)
     return record
@@ -1157,6 +1183,17 @@ def _main(argv: list[str] | None = None) -> int:
                 raise ValueError("memory record is missing or invalid")
             result = _existing(project, args.id)[1]
         elif args.command == "retire":
+            from support.native_probe_transport import NativeProbe
+
+            valid_id = ID_RE.fullmatch(args.id) is not None
+            expected = {"valid": valid_id, "mode": "retire", "mutating": True,
+                        "error": None if valid_id else "invalid memory id"}
+            verdict = _exact_policy_reply(
+                NativeProbe.request("--completion-probe", "memory-cli-guard", {"command": "retire", "record_id": args.id}),
+                expected,
+            )
+            if not verdict["valid"]:
+                raise ValueError(verdict["error"])
             result = _retire(project, args.id)
         elif args.command == "history":
             from support.native_memory import store_items
@@ -1171,8 +1208,26 @@ def _main(argv: list[str] | None = None) -> int:
 
             result = _read_report(project, None, args.within_days, render=_default_context_encoder())
         elif args.analysis_question or args.analysis_context:
-            if args.request or args.target_summary or args.target_path:
-                raise ValueError("analysis lookup cannot be mixed with lexical recall options")
+            from support.native_probe_transport import NativeProbe
+
+            mixed = bool(args.request or args.target_summary or args.target_path)
+            expected = {
+                "valid": not mixed, "mode": "analysis", "mutating": False,
+                "error": "analysis lookup cannot be mixed with lexical recall options" if mixed else None,
+            }
+            verdict = _exact_policy_reply(
+                NativeProbe.request("--completion-probe", "memory-cli-guard", {
+                    "command": "recall",
+                    "has_analysis_question": bool(args.analysis_question),
+                    "has_analysis_context": bool(args.analysis_context),
+                    "has_request": bool(args.request),
+                    "has_target_summary": bool(args.target_summary),
+                    "has_target_paths": bool(args.target_path),
+                }),
+                expected,
+            )
+            if not verdict["valid"]:
+                raise ValueError(verdict["error"])
             result = _analysis_recall(project, args.scope, args.analysis_question, args.analysis_context)
         else:
             result = _cli_recall(project, args)
