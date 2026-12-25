@@ -4,10 +4,49 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from figma_cli_arguments import _exact_figma_policy
 from figma_manifest import _probe_manifest, build_manifest
 from figma_markdown import _render_sections
 from figma_util import write_json
 from figma_summary_validate import validate_summary
+
+
+def _bundle_output_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "portable_paths":
+        root = Path(payload["bundle_root"])
+        result: dict[str, str] = {}
+        for node_id, raw_path in payload["entries"]:
+            try:
+                result[node_id] = Path(raw_path).relative_to(root).as_posix()
+            except ValueError:
+                return {"valid": False, "paths": {},
+                        "error": f"Generated file escaped the bundle root for node {node_id}."}
+        return {"valid": True, "paths": result, "error": None}
+    if mode == "report_lines":
+        root = Path(payload["root"])
+        stderr = ([f"WARNING: design-summary.json failed {payload['problem_count']} schema check(s)."]
+                  if payload["problem_count"] else [])
+        summary_dir = root / "summary"
+        stdout = [
+            f"Created Figma handoff bundle: {root}",
+            f"- {summary_dir / 'design-handoff.md'}",
+            f"- {summary_dir / 'design-summary.json'}",
+        ]
+        if payload["image_count"]:
+            stdout.append(f"- {root / 'frames'} ({payload['image_count']} rendered frame files)")
+        if payload["asset_count"]:
+            stdout.append(f"- {root / 'assets'} ({payload['asset_count']} rendered asset files)")
+        if payload["warning_count"]:
+            stdout.append(f"Warnings: {payload['warning_count']}. See design-handoff.md.")
+        return {"stderr_lines": stderr, "stdout_lines": stdout}
+    raise ValueError(f"unsupported bundle output mode: {mode}")
+
+
+def _bundle_output_policy(mode: str, payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
+    return _exact_figma_policy(
+        "figma-bundle-output-policy", {"mode": mode, **payload},
+        _bundle_output_policy_python(mode, payload), native=native,
+    )
 
 
 class FigmaBundleOutput:
@@ -23,16 +62,12 @@ class FigmaBundleOutput:
         return directories
 
     def portable_paths(self, paths: dict[str, str]) -> dict[str, str]:
-        root = self.root.resolve()
-        result: dict[str, str] = {}
-        for node_id, raw_path in paths.items():
-            try:
-                result[node_id] = Path(raw_path).resolve().relative_to(root).as_posix()
-            except ValueError as error:
-                raise RuntimeError(
-                    f"Generated file escaped the bundle root for node {node_id}."
-                ) from error
-        return result
+        root = str(self.root.resolve())
+        entries = [[node_id, str(Path(raw_path).resolve())] for node_id, raw_path in paths.items()]
+        checked = _bundle_output_policy("portable_paths", {"bundle_root": root, "entries": entries}, native=False)
+        if not checked["valid"]:
+            raise RuntimeError(checked["error"])
+        return checked["paths"]
 
     def persist(
         self,
@@ -69,15 +104,11 @@ class FigmaBundleOutput:
         warnings: list[str],
         problems: list[str],
     ) -> None:
-        if problems:
-            print(f"WARNING: design-summary.json failed {len(problems)} schema check(s).", file=sys.stderr)
-        summary_dir = self.root / "summary"
-        print(f"Created Figma handoff bundle: {self.root}")
-        print(f"- {summary_dir / 'design-handoff.md'}")
-        print(f"- {summary_dir / 'design-summary.json'}")
-        if image_paths:
-            print(f"- {self.root / 'frames'} ({len(image_paths)} rendered frame files)")
-        if asset_paths:
-            print(f"- {self.root / 'assets'} ({len(asset_paths)} rendered asset files)")
-        if warnings:
-            print(f"Warnings: {len(warnings)}. See design-handoff.md.")
+        lines = _bundle_output_policy("report_lines", {
+            "root": str(self.root), "image_count": len(image_paths),
+            "asset_count": len(asset_paths), "warning_count": len(warnings), "problem_count": len(problems),
+        }, native=False)
+        for line in lines["stderr_lines"]:
+            print(line, file=sys.stderr)
+        for line in lines["stdout_lines"]:
+            print(line)

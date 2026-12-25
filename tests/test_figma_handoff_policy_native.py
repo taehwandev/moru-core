@@ -1,0 +1,115 @@
+"""Focused parity, security negative-control, and fallback tests for figma-handoff native policy probes."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+FIGMA = SCRIPTS / "figma-handoff"
+for folder in (str(SCRIPTS), str(FIGMA)):
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+import figma_api  # noqa: E402
+import figma_bundle_output  # noqa: E402
+import figma_cli_arguments  # noqa: E402
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
+
+
+class FigmaHandoffPolicyNativeTests(unittest.TestCase):
+    def test_isolated_completion_operations_register_figma_handoff_policy_ops(self) -> None:
+        expected = {
+            "figma-cli-validate-args",
+            "figma-api-url-guard",
+            "figma-api-download-guard",
+            "figma-bundle-output-policy",
+        }
+        self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_cli_validate_args_enforces_bounds_token_gate_and_rejects_forgeries(self) -> None:
+        base = {
+            "scale": 2.0, "timeout": 60, "max_flow_depth": 4, "max_assets": None,
+            "format": "png", "token_env": "FIGMA_TOKEN", "dry_run": True, "has_token": False,
+        }
+        cases = [
+            (base, True, None),
+            ({**base, "dry_run": False, "has_token": False}, False, "Set FIGMA_TOKEN before running this command."),
+            ({**base, "scale": 5.0}, False, "--scale must be between 0.01 and 4.0."),
+            ({**base, "timeout": 0}, False, "--timeout must be greater than zero."),
+            ({**base, "max_flow_depth": -1}, False, "--max-flow-depth must not be negative."),
+            ({**base, "max_assets": -2}, False, "--max-assets must not be negative."),
+            ({**base, "token_env": "BAD=NAME"}, False, "--token-env must name an environment variable."),
+        ]
+        for payload, valid, err in cases:
+            with self.subTest(err=err):
+                expected = figma_cli_arguments._validate_cli_args_policy_python(payload)
+                self.assertEqual((expected["valid"], expected["error"]), (valid, err))
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", return_value={"valid": not valid}) as req):
+                    self.assertEqual(figma_cli_arguments._validate_cli_args_policy(payload), expected)
+                req.assert_called_once_with("--completion-probe", "figma-cli-validate-args", payload)
+
+    def test_api_url_and_download_guards_enforce_ssrf_mime_limits_and_fallback(self) -> None:
+        url_cases = [
+            ("api_origin", "https://api.figma.com/v1/files/ABC", True, False),
+            ("api_origin", "https://attacker.example/v1/files/ABC", False, False),
+            ("public_asset", "https://cdn.example/a.svg", True, True),
+            ("public_asset", "http://cdn.example/a.svg", False, False),
+            ("public_asset", "https://localhost/a.svg", False, False),
+            ("public_asset", "https://169.254.169.254/a.svg", False, False),
+            ("public_asset", "https://[::ffff:127.0.0.1]/a.svg", False, False),
+        ]
+        for mode, url, allowed, dns in url_cases:
+            with self.subTest(mode=mode, url=url):
+                expected = figma_api._api_url_guard_policy_python(mode, url)
+                self.assertEqual((expected["allowed"], expected["needs_dns_check"]), (allowed, dns))
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", return_value={"allowed": not allowed}) as req):
+                    self.assertEqual(figma_api._api_url_guard_policy(mode, url), expected)
+                req.assert_called_once_with("--completion-probe", "figma-api-url-guard", {"mode": mode, "url": url})
+
+        dl_cases = [
+            ({"expected_format": "jpeg", "content_length": "100", "content_type": "image/jpeg; charset=binary",
+              "max_download_bytes": 1000}, True, "jpg"),
+            ({"expected_format": "bmp", "content_length": None, "content_type": None,
+              "max_download_bytes": 1000}, False, None),
+            ({"expected_format": "png", "content_length": "2000", "content_type": "image/png",
+              "max_download_bytes": 1000}, False, "png"),
+            ({"expected_format": "png", "content_length": "10", "content_type": "text/html",
+              "max_download_bytes": 1000}, False, "png"),
+        ]
+        for payload, valid, norm_fmt in dl_cases:
+            with self.subTest(fmt=payload["expected_format"], ct=payload["content_type"]):
+                expected = figma_api._download_guard_policy_python(payload)
+                self.assertEqual((expected["valid"], expected["normalized_format"]), (valid, norm_fmt))
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", return_value=None) as req):
+                    self.assertEqual(figma_api._download_guard_policy(payload), expected)
+                req.assert_called_once_with("--completion-probe", "figma-api-download-guard", payload)
+
+    def test_bundle_output_policy_blocks_escape_and_projects_report_lines(self) -> None:
+        ok_payload = {"bundle_root": "/tmp/bundle", "entries": [["1:2", "/tmp/bundle/frames/1-2.png"]]}
+        ok = figma_bundle_output._bundle_output_policy("portable_paths", ok_payload, native=False)
+        self.assertEqual(ok, {"valid": True, "paths": {"1:2": "frames/1-2.png"}, "error": None})
+
+        esc_payload = {"bundle_root": "/tmp/bundle", "entries": [["1:2", "/tmp/bundle2/evil.png"]]}
+        expected_esc = figma_bundle_output._bundle_output_policy_python("portable_paths", esc_payload)
+        self.assertFalse(expected_esc["valid"])
+        with (mock.patch.object(NativeProbe, "available", return_value=True),
+              mock.patch.object(NativeProbe, "request", return_value={"valid": True, "paths": {}}) as req):
+            self.assertEqual(figma_bundle_output._bundle_output_policy("portable_paths", esc_payload), expected_esc)
+        req.assert_called_once_with("--completion-probe", "figma-bundle-output-policy",
+                                    {"mode": "portable_paths", **esc_payload})
+
+        report_payload = {"root": "/tmp/bundle", "image_count": 2, "asset_count": 1,
+                          "warning_count": 3, "problem_count": 1}
+        report = figma_bundle_output._bundle_output_policy("report_lines", report_payload, native=False)
+        self.assertEqual(report["stderr_lines"], ["WARNING: design-summary.json failed 1 schema check(s)."])
+        self.assertEqual(len(report["stdout_lines"]), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

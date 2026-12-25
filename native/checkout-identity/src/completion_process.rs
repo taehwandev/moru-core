@@ -399,6 +399,8 @@ mod overhead_report_policy;
 mod page_verify_policy;
 #[path = "judge_service_policy.rs"]
 mod judge_service_policy;
+#[path = "figma_handoff_policy.rs"]
+mod figma_handoff_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1295,6 +1297,12 @@ impl CompletionProcess {
                 | "judge-service-state-policy"
                 | "judge-service-response-policy"),
             ) => judge_service_policy::JudgeServicePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("figma-cli-validate-args"
+                | "figma-api-url-guard"
+                | "figma-api-download-guard"
+                | "figma-bundle-output-policy"),
+            ) => figma_handoff_policy::FigmaHandoffPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
