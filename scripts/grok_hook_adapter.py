@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adapt Grok Build lifecycle hooks to Moru's shared Claude gates.
 
-Owner: Grok hook translation. Allowed imports: stdlib, adapter_gate_policy, grok_hook_state and, lazily, agy_hook_adapter's workspace-entry trim and agent_lead_keyword. Forbidden imports:
+Owner: Grok hook translation. Allowed imports: stdlib, adapter_gate_policy, grok_hook_state, support.native_probe_transport, and, lazily, agy_hook_adapter's workspace-entry trim and agent_lead_keyword. Forbidden imports:
 gate policy, registry and lifecycle writers -- every decision stays in the gate the
 adapter runs as a subprocess. Callers/tests: `moru-hook grok-hook <event>` from
 ~/.grok/hooks/moru-core.json; tests/test_grok_hook_adapter.py. Verification:
@@ -40,6 +40,7 @@ import adapter_gate_policy
 from grok_hook_state import (
     clear_rate_limit, entry_already_delivered, queue_guidance, record_process_session, record_rate_limit, take_guidance,
 )
+from support.native_probe_transport import NativeProbe
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = "grok"
@@ -126,20 +127,32 @@ def prompt_guidance(payload: dict) -> str:
         mailbox_text = deliver_mailbox_text(Path(cwd), RUNTIME, sid) if (cwd and sid) else ""
     except Exception:  # noqa: BLE001 - mailbox must never break route delivery
         mailbox_text = ""
-    if not route and not lead_text and not mailbox_text:
-        return ""
     unchanged = UNCHANGED_NOTE in route
-    if unchanged and not prompt.strip() and not lead_text and not mailbox_text:
+    skip = (not route and not lead_text and not mailbox_text) or (
+        unchanged and not prompt.strip() and not lead_text and not mailbox_text
+    )
+    need_entry = not skip and "read-only answer_first" not in route
+    base = "" if unchanged else route
+    reply = NativeProbe.request("--completion-probe", "grok-hook-event-classify", {
+        "kind": "prompt_assemble", "route": route, "prompt": prompt,
+        "lead_text": lead_text, "mailbox_text": mailbox_text,
+    })
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"skip", "unchanged", "need_entry", "base_route"}
+        and reply["skip"] is skip and reply["unchanged"] is unchanged
+        and reply["need_entry"] is need_entry and reply["base_route"] == base
+    ):
+        skip, need_entry, base = reply["skip"], reply["need_entry"], reply["base_route"]
+    if skip:
         return ""
-    answer_first = "read-only answer_first" in route
-    entry = "" if answer_first else run_script(
+    entry = run_script(
         "agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
-                           "--request", prompt], "", cwd).strip()
+                           "--request", prompt], "", cwd).strip() if need_entry else ""
     if entry:
         entry = _trim_entry(entry, str(payload.get("workspaceRoot") or cwd))
         if entry and sid and entry_already_delivered(sid, entry):
             entry = ""
-    base = "" if unchanged else route
     parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text, mailbox_text) if part]
     return "\n\n".join(parts).strip()
 
@@ -162,9 +175,7 @@ def _first(values: dict, keys: tuple[str, ...]) -> object:
     return None
 
 
-def claude_tool(name: str, tool_input: dict) -> tuple[str, dict] | None:
-    """Grok's tool call in Claude's shape, or None when the gate does not govern it."""
-
+def _claude_tool_reference(name: str, tool_input: dict) -> tuple[str, dict] | None:
     if name in SHELL_TOOLS:
         return "Bash", {"command": str(tool_input.get("command") or tool_input.get("cmd") or "")}
     if name not in WRITE_TOOLS and name not in EDIT_TOOLS:
@@ -187,6 +198,21 @@ def claude_tool(name: str, tool_input: dict) -> tuple[str, dict] | None:
     if isinstance(tool_input.get("edits"), list):
         claude["edits"] = tool_input["edits"]
     return "Edit", claude
+
+
+def claude_tool(name: str, tool_input: dict) -> tuple[str, dict] | None:
+    """Grok's tool call in Claude's shape, or None when the gate does not govern it."""
+
+    expected = _claude_tool_reference(name, tool_input)
+    reply = NativeProbe.request("--completion-probe", "grok-hook-tool-map", {
+        "name": name, "tool_input": tool_input,
+    })
+    if isinstance(reply, dict) and set(reply) == {"governed", "tool_name", "tool_input"}:
+        if expected is None and reply["governed"] is False and reply["tool_name"] is None and reply["tool_input"] is None:
+            return None
+        if expected is not None and reply["governed"] is True and (reply["tool_name"], reply["tool_input"]) == expected:
+            return reply["tool_name"], reply["tool_input"]
+    return expected
 
 
 def _with_context(verdict: dict, context: str) -> dict:
@@ -215,6 +241,11 @@ def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
     decision = str(specific.get("permissionDecision") or out.get("decision") or "allow")
     reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext")
                  or out.get("reason") or "")
+    reply = NativeProbe.request("--completion-probe", "grok-hook-event-classify", {
+        "kind": "gate_output", "event": "pre_tool", "output": out,
+    })
+    if isinstance(reply, dict) and set(reply) == {"decision", "reason"} and (reply["decision"], reply["reason"]) == (decision, reason):
+        return reply["decision"], reply["reason"]
     return decision, reason
 
 
@@ -256,11 +287,28 @@ def pre_tool(payload: dict) -> dict:
 
 def stop(payload: dict) -> dict:
     # Grok also fires an observe-only Stop at session end; only a genuine turn end is gated.
-    if str(payload.get("reason") or "end_turn") != "end_turn" or payload.get("subagentType"):
-        return {}
-    clear_rate_limit(older_than=time.time() - RATE_LIMIT_CLEAR_GRACE_SECONDS)
+    reason_raw = str(payload.get("reason") or "end_turn")
+    subagent = str(payload.get("subagentType") or "")
     tasks = payload.get("backgroundTasks")
-    if isinstance(tasks, list) and tasks:
+    has_bg = isinstance(tasks, list) and bool(tasks)
+    now = time.time()
+    expected_action = "noop" if (reason_raw != "end_turn" or subagent) else ("clear_only" if has_bg else "gate")
+    expected_cutoff = None if expected_action == "noop" else now - RATE_LIMIT_CLEAR_GRACE_SECONDS
+    reply = NativeProbe.request("--completion-probe", "grok-hook-event-classify", {
+        "kind": "stop_gate", "reason": reason_raw, "subagent_type": subagent or None,
+        "has_background_tasks": has_bg, "now": now, "grace_seconds": float(RATE_LIMIT_CLEAR_GRACE_SECONDS),
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"action", "clear_older_than"}
+        and reply["action"] == expected_action and reply["clear_older_than"] == expected_cutoff
+    ):
+        action, cutoff = reply["action"], reply["clear_older_than"]
+    else:
+        action, cutoff = expected_action, expected_cutoff
+    if action == "noop":
+        return {}
+    clear_rate_limit(older_than=cutoff)
+    if action == "clear_only":
         return {}
     cwd = workspace(payload)
     claude = {
@@ -270,15 +318,31 @@ def stop(payload: dict) -> dict:
                                       or ""),
     }
     out = parse_json(run_script("claude_stop_gate.py", [], claude, cwd, {"MORU_STOP_RUNTIME": RUNTIME}))
-    if out.get("decision") == "block":
-        return {"decision": "block", "reason": str(out.get("reason") or "")}
-    return {}
+    expected_stop = ("block", str(out.get("reason") or "")) if out.get("decision") == "block" else ("allow", "")
+    stop_reply = NativeProbe.request("--completion-probe", "grok-hook-event-classify", {
+        "kind": "gate_output", "event": "stop", "output": out,
+    })
+    if isinstance(stop_reply, dict) and set(stop_reply) == {"decision", "reason"} and (stop_reply["decision"], stop_reply["reason"]) == expected_stop:
+        decision, reason = stop_reply["decision"], stop_reply["reason"]
+    else:
+        decision, reason = expected_stop
+    return {"decision": "block", "reason": reason} if decision == "block" else {}
 
 
 def stop_failure(payload: dict) -> dict:
     # Observe-only in Grok: output is ignored, so this only records the marker.
     error = str(payload.get("error") or "")
-    if error == "rate_limit" and not payload.get("subagentType"):
+    subagent = str(payload.get("subagentType") or "")
+    expected_record = error == "rate_limit" and not subagent
+    reply = NativeProbe.request("--completion-probe", "grok-hook-event-classify", {
+        "kind": "stop_failure", "error": error or None, "subagent_type": subagent or None,
+    })
+    should_record = (
+        reply["record_rate_limit"]
+        if isinstance(reply, dict) and set(reply) == {"record_rate_limit"} and reply["record_rate_limit"] is expected_record
+        else expected_record
+    )
+    if should_record:
         record_rate_limit(session_id(payload), error, time.time())
     return {}
 
