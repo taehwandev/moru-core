@@ -131,8 +131,37 @@ def _names_task_worktree(args: list[str]) -> bool:
     return re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name) is not None
 
 
+def _names_archive_retirement(args: list[str]) -> bool:
+    """One absolute target plus bounded archive retirement options; the CLI proves leader identity and target safety."""
+    if not allowlisted_cli_args(args, flags=frozenset({"--discard-all", "--dry-run"}),
+                                valued=frozenset({"--target", "--minimum-age", "--discard"}), choices={}):
+        return False
+    targets: list[str] = []
+    ages: list[str] = []
+    discards: list[str] = []
+    for index, arg in enumerate(args):
+        option, equals, value = arg.partition("=")
+        if option in {"--target", "--minimum-age", "--discard"}:
+            val = value if equals else args[index + 1]
+            if option == "--target":
+                targets.append(val)
+            elif option == "--minimum-age":
+                ages.append(val)
+            else:
+                discards.append(val)
+    if len(targets) != 1 or len(ages) > 1:
+        return False
+    target = Path(targets[0])
+    if not target.is_absolute() or ".." in target.parts:
+        return False
+    if ages and re.fullmatch(r"\d+", ages[0]) is None:
+        return False
+    return all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name) is not None and name not in (".", "..")
+               for name in discards)
+
+
 def unproven_worktree_retirement(tokens: list[str]) -> str:
-    """Why a `retire-worktree` call that `hq_lead_effect` did not prove is refused; "" for every other command."""
+    """Why a `retire-worktree` or `retire-archives` call that `hq_lead_effect` did not prove is refused; "" otherwise."""
     for index, token in enumerate(tokens[1:]):
         if Path(token).name != "agent_sub_run.py" or not _is_hq_lead_cli(tokens[index:index + 2]):
             continue
@@ -143,6 +172,11 @@ def unproven_worktree_retirement(tokens: list[str]) -> str:
                     "`python3 <moru-core>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> retire-worktree "
                     "--target <TARGET_REPO> --worktree <NAME_OR_PATH> [--discard]`, naming one worktree directly "
                     "under `<TARGET_REPO>/.moru/worktrees/`. Any other session asks its leader.")
+        if rest[:1] == ["retire-archives"] and rest[1:] not in (["--help"], ["-h"]):
+            return ("`retire-archives` runs only as one literal command of the project's running HQ leader: "
+                    "`python3 <moru-core>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> retire-archives "
+                    "--target <TARGET_REPO> [--minimum-age <SEC>] [--discard <NAME> ...] [--discard-all] [--dry-run]`. "
+                    "Any other session asks its leader.")
     return ""
 
 
@@ -192,6 +226,8 @@ def _effect(action: str, args: list[str]) -> str | None:
         return None
     elif action == "retire-worktree":
         return HQ_LEAD_CONTROL if _names_task_worktree(args) else None
+    elif action == "retire-archives":
+        return HQ_LEAD_CONTROL if _names_archive_retirement(args) else None
     elif action == "inbox-done":
         # The legacy command can retire worktrees. Only an explicit
         # record-only invocation can be admitted as a receipt write.

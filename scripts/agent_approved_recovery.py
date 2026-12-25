@@ -34,10 +34,62 @@ GRANT_KEY = "approvedDiscardWorktrees"
 _INTEGRATION = ("main", "develop")
 _GIT_REDIRECTS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
 _LITERAL = re.compile(r"""[\w./@+: '"-]+""")
+_ARCHIVE_LITERAL = re.compile(r"""[\w./@+:= '"-]+""")
+_ARCHIVE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _BUSY = ("index.lock", "MERGE_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply",
          "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer")
 _ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, IndexError,
            subprocess.SubprocessError)
+
+
+def approved_archive_retirement(cwd, session, command, tokens, lookup, fresh) -> str:
+    """Admit a literal `agent_retire_archives.py` call for this session's own repo under destructive approval."""
+    try:
+        if (not session or len(tokens) < 3 or not _ARCHIVE_LITERAL.fullmatch(command)
+                or shlex.split(command) != tokens or _GIT_REDIRECTS & os.environ.keys()):
+            return ""
+        from claude_bash_readonly import _is_cleanup_script_invocation
+        if not _is_cleanup_script_invocation(tokens, cwd) or Path(tokens[1]).name != "agent_retire_archives.py":
+            return ""
+        positional: list[str] = []
+        min_age_seen = False
+        index = 2
+        while index < len(tokens):
+            token = tokens[index]
+            option, equals, value = token.partition("=")
+            if token == "--dry-run":
+                index += 1
+            elif option in {"--minimum-age", "--discard"}:
+                if not equals:
+                    index += 1
+                    if index >= len(tokens):
+                        return ""
+                    value = tokens[index]
+                if option == "--minimum-age":
+                    if min_age_seen or re.fullmatch(r"\d+", value) is None:
+                        return ""
+                    min_age_seen = True
+                elif _ARCHIVE_NAME.fullmatch(value) is None or value in (".", ".."):
+                    return ""
+                index += 1
+            elif token.startswith("-"):
+                return ""
+            else:
+                positional.append(token)
+                index += 1
+        if len(positional) != 1:
+            return ""
+        actor = _granted(cwd, session, lookup, fresh, ("destructive",))
+        if not actor:
+            return ""
+        primary = _primary(actor)
+        target = Path(positional[0])
+        if (not target.is_absolute() or ".." in target.parts
+                or target.resolve(strict=True) != target or target != primary):
+            return ""
+        return "Verified archive retirement in the session's approved repository."
+    except _ERRORS:
+        return ""
 
 
 def approved_recovery(cwd, session, command, tokens, lookup, fresh) -> str:
