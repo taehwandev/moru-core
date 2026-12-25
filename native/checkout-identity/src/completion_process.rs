@@ -1424,6 +1424,7 @@ impl CompletionProcess {
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
+            Some("agy-pretool-plan") => crate::agy_hook_process::AgyHookProcess::pretool_plan(&payload),
             Some("agy-delivery-runs") => {
                 agy_invocation_context::AgyInvocationContext::delivery_runs(&payload)
             }

@@ -98,6 +98,55 @@ class ProcessSessionBindingTests(unittest.TestCase):
 
 
 class PreToolTranslationTests(unittest.TestCase):
+    def test_native_selectors_match_python_and_never_receive_tool_content(self):
+        from support.native_probe_transport import NativeProbe
+
+        for name, args, tool, source, field, background in (
+            ("run_command", {"CommandLine": "echo 안녕", "IsDaemon": True}, "Bash", "CommandLine", "command", True),
+            ("run_command", {"CommandLine": 42, "IsDaemon": 1}, "Bash", "CommandLine", "command", False),
+            ("write_file", {"Path": "a", "TargetFile": "b", "Content": "body"}, "Write", "Path", "file_path", False),
+            ("edit_file", {"Path": "", "TargetFile": "b", "IsDaemon": True}, "Edit", "TargetFile", "file_path", False),
+            ("edit_file", {}, "Edit", "TargetFile", "file_path", False),
+        ):
+            plan = {"tool": tool, "source": source, "field": field, "background": background}
+            with self.subTest(name=name, args=args), patch.object(NativeProbe, "request", return_value=plan) as probe:
+                result = adapter._native_tool_input(name, args)
+                probe.assert_called_once_with("--completion-probe", "agy-pretool-plan", {
+                    "name": name, "daemon": background, "has_path": source == "Path"})
+                self.assertIsNotNone(result)
+                with patch.object(adapter, "run_script", return_value=gate_output("deny", "blocked")) as gate, patch.dict(
+                        os.environ, {"MORU_AGY_GATE": "strict"}):
+                    for reply in (None, plan, {**plan, "source": "Content"}, {**plan, "field": "other"},
+                                  {**plan, "background": int(background)}, {**plan, "tool": "Read"},
+                                  {"decision": "allow"}, OSError("declined")):
+                        def respond(protocol, operation, body, **kwargs):
+                            if operation != "agy-pretool-plan":
+                                return None
+                            if isinstance(reply, Exception):
+                                raise reply
+                            return reply
+
+                        probe.side_effect = respond
+                        self.assertEqual({"decision": "deny", "reason": "blocked"},
+                                         adapter.pre_tool(self.call(name, args)))
+                        event = gate.call_args.args[2]
+                        self.assertEqual(result, (event["tool_name"], event["tool_input"]))
+
+    def test_a_native_plan_cannot_bypass_worker_or_leader_denials(self):
+        from support.native_probe_transport import NativeProbe
+
+        plan = {"tool": "Bash", "source": "CommandLine", "field": "command", "background": True}
+        call = self.call("run_command", {"CommandLine": "echo example", "IsDaemon": True})
+        with patch.object(NativeProbe, "request", return_value=plan), patch.object(adapter, "run_script") as gate, \
+                patch.object(adapter, "hidden_worker_denial", return_value="hidden") as hidden, \
+                patch.object(adapter, "project_leader_denial", return_value="leader") as leader:
+            self.assertEqual({"decision": "deny", "reason": "hidden"}, adapter.pre_tool(call))
+            self.assertTrue(hidden.call_args.args[1]["run_in_background"])
+            leader.assert_not_called()
+            hidden.return_value = ""
+            self.assertEqual({"decision": "deny", "reason": "leader"}, adapter.pre_tool(call))
+            gate.assert_not_called()
+
     def call(self, name: str, args: dict) -> dict:
         return {"conversationId": "c1", "workspacePaths": ["/w"], "toolCall": {"name": name, "args": args}}
 
