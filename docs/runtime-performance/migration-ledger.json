@@ -1054,9 +1054,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "grok-statusline; direct Python status line",
-      "remaining": "Rust renders ordinary Grok status lines and reads bounded local session usage, cached plan windows and rate-limit markers. Python retains refresh, exceptional inputs and compatibility paths. Verify native fallback, cache expiry and installed behavior on both hosts.",
+      "remaining": "Rust renders ordinary Grok status lines and reads bounded local session usage, cached plan windows and rate-limit markers. Pure Rust policy probes in grok_statusline_policy.rs and grok_statusline_setup_policy.rs also bridge GrokStatusline::render/plan with limit composition (grok-statusline-render-policy), context/session/trigger-output formatting (grok-statusline-segment-policy), and Grok config.toml table-merge planning (grok-statusline-setup-plan) with fail-closed Python fallback in grok_statusline.py and support/grok_setup.py. Python retains refresh, exceptional inputs, compatibility paths, and deferred native Rust compilation/cargo tests for the new policy probes. Verify native fallback, cache expiry and installed behavior on both hosts.",
       "verification": {
-        "local": "Synthetic Grok statusline fixtures match the Python entrypoint with an empty PATH, including color and short-line output. Refresh, session-file lookup and local overlay fixtures confirm compatibility fallback."
+        "local": "Synthetic Grok statusline fixtures match the Python entrypoint with an empty PATH, including color and short-line output. Refresh, session-file lookup and local overlay fixtures confirm compatibility fallback.",
+        "policy_probe": "PASS (Python reference, fail-closed exact-reply parity, forged-reply rejection, and native-decline fallback in test_grok_statusline_policy_native.py + test_grok_statusline.py + test_grok_setup.py + test_grok_offline_decisions.py; rustfmt --check passed on grok_statusline_policy.rs, grok_statusline_policy_tests.rs, grok_statusline_setup_policy.rs, and grok_statusline_setup_policy_tests.rs; cargo build/test and installed execution remain deferred per docs/runtime-performance/full-migration.md)."
       }
     },
     {

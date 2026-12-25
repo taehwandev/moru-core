@@ -475,6 +475,10 @@ mod scheduler_recovery;
 mod watchdog_policy_probe;
 #[path = "grok_hook_policy.rs"]
 mod grok_hook_policy;
+#[path = "grok_statusline_policy.rs"]
+mod grok_statusline_policy;
+#[path = "grok_statusline_setup_policy.rs"]
+mod grok_statusline_setup_policy;
 #[path = "continuation_hook_policy.rs"]
 mod continuation_hook_policy;
 #[path = "codex_pretool_policy.rs"]
@@ -998,6 +1002,16 @@ impl CompletionProcess {
                 | "grok-hook-event-classify"
                 | "grok-hook-verdict-policy"),
             ) => grok_hook_policy::GrokHookPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("grok-statusline-render-policy"
+                | "grok-statusline-segment-policy"),
+            ) => grok_statusline_policy::GrokStatuslinePolicy::probe(operation, &payload),
+            Some("grok-statusline-setup-plan") => {
+                grok_statusline_setup_policy::GrokStatuslineSetupPolicy::probe(
+                    "grok-statusline-setup-plan",
+                    &payload,
+                )
+            }
             Some(
                 operation @ ("continuation-hook-event"
                 | "continuation-unresumed-context"
