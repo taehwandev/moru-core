@@ -465,7 +465,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust handles quiet and settled Stops. For an active Codex Stop it also reads the active claims, matches the exact session and finds an unanswered operator approval in one request. Python replays the claim, session and approval on each reply, and keeps mailbox acknowledgement and delivery, task continuation, work-packet and publication decisions, unreported-edit and legacy closeout, interruption writes, reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
+      "remaining": "Rust handles quiet and settled Stops. For an active Codex Stop it also reads the active claims, matches the exact session and finds an unanswered operator approval in one request. Rust also classifies admitted work packets and projects first and repeated Stop verdicts for pending publication and legacy closeout. Python verifies replies and retains mailbox acknowledgement and delivery, continuation admission, exhaustive scope and coverage, publication discovery, unreported edits, interruption writes, signal checks, base reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
       "verification": {}
     },
     {

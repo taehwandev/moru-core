@@ -1,4 +1,4 @@
-//! owner: classify admitted Claude Stop packets after exhaustive scope;
+//! owner: classify admitted Claude and Codex Stop packets after exhaustive scope;
 //! allowed imports: serde_json; forbidden imports: filesystem, permission checks and writes;
 //! callers/tests: completion_process, agent_stop_continuation, test_agent_stop_continuation;
 //! verification: active phases, placeholder objectives and coverage fallback.

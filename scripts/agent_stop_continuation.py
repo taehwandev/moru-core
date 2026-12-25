@@ -149,7 +149,7 @@ def _packet_action(runtime: str, preflight: dict, packet: dict) -> str:
     active = phase in {"scoped", "acting", "verifying", "reviewing"}
     work = packet.get("work") or {}
     remaining = active and bool(work.get("remaining_work"))
-    if runtime == "claude" and isinstance(work, dict):
+    if runtime in ("claude", "codex") and isinstance(work, dict):
         from support.native_probe_transport import NativeProbe
 
         command = preflight["route"].get("command")
@@ -157,7 +157,7 @@ def _packet_action(runtime: str, preflight: dict, packet: dict) -> str:
         if (type(phase) is str and type(command) is str
                 and (objective is None or type(objective) is str and len(objective) <= 4096)):
             try:
-                reply = NativeProbe.request("--completion-probe", "claude-stop-continuation", {
+                reply = NativeProbe.request("--completion-probe", f"{runtime}-stop-continuation", {
                     "phase": phase, "command": command, "objective": objective,
                     "remaining": bool(work.get("remaining_work")),
                     "criteria": bool(work.get("acceptance_criteria")),

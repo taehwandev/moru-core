@@ -78,6 +78,29 @@ def _stop_context(root: Path, identity: dict):
         return None
 
 
+def _unresolved_stop(source: str, active: bool, reason: str) -> int:
+    """A repeated Stop must not issue another block. Verify the wire before printing once."""
+    message = reason
+    if active:
+        prefix = "Moru Core closeout is still incomplete after one continuation. " if source == "legacy" else ""
+        message = prefix + "The turn was stopped without reporting completion. " + reason
+    if type(reason) is str and 0 < len(reason) <= 32768:
+        try:
+            from support.native_probe_transport import NativeProbe
+
+            reply = NativeProbe.request("--completion-probe", "codex-stop-verdict", {
+                "source": source, "active": active, "reason": reason})
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+            reply = None
+        if type(reply) is dict and set(reply) == {"output"}:
+            expected = ({"continue": False, "stopReason": message} if active
+                        else {"decision": "block", "reason": reason})
+            if reply["output"] == json.dumps(expected):
+                print(reply["output"])
+                return 0
+    return stop_incomplete(message) if active else continue_closeout(reason)
+
+
 def pending_publication_stop(root: Path, session_id: str, payload: dict, context=None) -> int:
     """A finished run's declared, unobserved publication outlives its Stop."""
     from agent_pending_publication import pending_session_reason
@@ -90,9 +113,7 @@ def pending_publication_stop(root: Path, session_id: str, payload: dict, context
     reason = pending_session_reason(root, identity)
     if not reason:
         return allow()
-    if payload.get("stop_hook_active"):
-        return stop_incomplete("The turn was stopped without reporting completion. " + reason)
-    return continue_closeout(reason)
+    return _unresolved_stop("publication", bool(payload.get("stop_hook_active")), reason)
 
 
 def closeout_reason(root: Path, evidence: Path) -> str:
@@ -174,13 +195,7 @@ def decide(payload: dict) -> int:
 
     if not stop_signal_ready({**payload, "stop_hook_active": False}, identity, context):
         return allow()
-    reason = closeout_reason(root, evidence)
-    if payload.get("stop_hook_active"):
-        return stop_incomplete(
-            "Moru Core closeout is still incomplete after one continuation. "
-            "The turn was stopped without reporting completion. " + reason
-        )
-    return continue_closeout(reason)
+    return _unresolved_stop("legacy", bool(payload.get("stop_hook_active")), closeout_reason(root, evidence))
 
 
 def main() -> int:

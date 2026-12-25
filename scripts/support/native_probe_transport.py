@@ -113,6 +113,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "codex-operator-review-prepare", "codex-operator-review-resolve", "codex-pretool-git-hazard",
     "codex-pretool-scope-firewall", "codex-pretool-verdict-shape", "codex-statusline-cli-report",
     "codex-statusline-merge-policy", "codex-statusline-setup-plan", "codex-stop-context",
+    "codex-stop-continuation", "codex-stop-verdict",
     "context-budget-measure", "context-budget-parse-usage",
     "context-budget-truncate-plan", "context-bundle-budget-policy", "context-bundle-cli-parse",
     "context-bundle-terms-policy", "context-bundle-validate-bundle", "continuation-hook-event",

@@ -23,7 +23,7 @@ from test_agent_run_interruption import Run
 
 
 class StopContinuationTests(unittest.TestCase):
-    def test_claude_packet_policy_replays_actions_and_declines(self):
+    def test_packet_policy_replays_actions_and_declines(self):
         from agent_stop_continuation import _packet_action
         from support.native_probe_transport import NativeProbe
 
@@ -39,13 +39,19 @@ class StopContinuationTests(unittest.TestCase):
             preflight = {"route": {"command": command, "request_classification": {"intent_envelope": envelope}}}
             packet = {"phase": phase, "work": {"remaining_work": [1] if remaining else [],
                       "acceptance_criteria": ["checked"] if criteria else [], "objective": objective}}
-            self.assertEqual(expected, _packet_action("codex", preflight, packet))
+            with patch.object(NativeProbe, "request", return_value=None):
+                self.assertEqual(expected, _packet_action("codex", preflight, packet))
             for reply in (None, {}, {"action": expected}, {"action": "stop"}, {"action": "continue"},
                           {"action": "reconcile"}, {"action": "coverage"}, {"action": [], "extra": 1}):
                 with self.subTest(phase=phase, reply=reply), patch.object(
                         NativeProbe, "request", return_value=reply) as probe:
                     self.assertEqual(expected, _packet_action("claude", preflight, packet))
                     probe.assert_called_once_with("--completion-probe", "claude-stop-continuation", {
+                        "phase": phase, "command": command, "remaining": remaining,
+                        "criteria": criteria, "objective": objective})
+                    probe.reset_mock()
+                    self.assertEqual(expected, _packet_action("codex", preflight, packet))
+                    probe.assert_called_once_with("--completion-probe", "codex-stop-continuation", {
                         "phase": phase, "command": command, "remaining": remaining,
                         "criteria": criteria, "objective": objective})
 

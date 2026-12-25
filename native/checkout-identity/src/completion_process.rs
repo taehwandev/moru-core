@@ -429,6 +429,8 @@ mod scope_firewall_verdicts;
 mod sub_run_preflight;
 #[path = "codex_stop_context.rs"]
 mod codex_stop_context;
+#[path = "codex_stop_verdict.rs"]
+mod codex_stop_verdict;
 #[path = "claude_stop_context.rs"]
 mod claude_stop_context;
 #[path = "claude_stop_continuation.rs"]
@@ -1427,7 +1429,10 @@ impl CompletionProcess {
             }
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
-            Some("claude-stop-continuation") => claude_stop_continuation::probe(&payload),
+            Some("claude-stop-continuation" | "codex-stop-continuation") => {
+                claude_stop_continuation::probe(&payload)
+            }
+            Some("codex-stop-verdict") => codex_stop_verdict::probe(&payload),
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
