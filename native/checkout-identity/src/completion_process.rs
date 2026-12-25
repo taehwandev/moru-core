@@ -413,6 +413,8 @@ mod react_rn_manifest_policy;
 mod codex_statusline_policy;
 #[path = "build_runtime_policy.rs"]
 mod build_runtime_policy;
+#[path = "agy_statusline_policy.rs"]
+mod agy_statusline_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1345,6 +1347,11 @@ impl CompletionProcess {
                 | "build-runtime-source-inputs"
                 | "build-runtime-receipt-project"),
             ) => build_runtime_policy::BuildRuntimePolicy::probe(operation, &payload),
+            Some(
+                operation @ ("agy-statusline-render-policy"
+                | "agy-statusline-merge-policy"
+                | "agy-statusline-cli-policy"),
+            ) => agy_statusline_policy::AgyStatuslinePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
