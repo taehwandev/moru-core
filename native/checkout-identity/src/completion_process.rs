@@ -397,6 +397,8 @@ mod experience_eval_policy;
 mod overhead_report_policy;
 #[path = "page_verify_policy.rs"]
 mod page_verify_policy;
+#[path = "judge_service_policy.rs"]
+mod judge_service_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1287,6 +1289,12 @@ impl CompletionProcess {
                 | "page-verify-backend-policy"
                 | "page-verify-effect-record"),
             ) => page_verify_policy::PageVerifyPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("judge-service-cli-parse"
+                | "judge-service-request-guard"
+                | "judge-service-state-policy"
+                | "judge-service-response-policy"),
+            ) => judge_service_policy::JudgeServicePolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
