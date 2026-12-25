@@ -55,6 +55,8 @@ use crate::worker_executable;
 mod dispatch_result_projection;
 #[path = "dispatch_launch_policy.rs"]
 mod dispatch_launch_policy;
+#[path = "dispatch_guardian_policy.rs"]
+mod dispatch_guardian_policy;
 #[path = "dispatch_plan.rs"]
 mod dispatch_plan;
 #[path = "dispatch_verification_probe.rs"]
@@ -770,6 +772,12 @@ impl CompletionProcess {
             Some("dispatch-preview-summary") => {
                 dispatch_result_projection::project("dispatch-preview-summary", &payload)
             }
+            Some(
+                operation @ ("dispatch-guardian-profile-validate"
+                | "dispatch-guardian-ownership-check"
+                | "dispatch-guardian-outcome-classify"
+                | "dispatch-guardian-replay-check"),
+            ) => dispatch_guardian_policy::DispatchGuardianPolicy::probe(operation, &payload),
             Some(
                 operation @ ("dispatch-launch-admit"
                 | "dispatch-worker-env"
