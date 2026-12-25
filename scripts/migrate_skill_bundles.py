@@ -16,7 +16,9 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
+from typing import Any
 
 from support.native_probe_transport import NativeProbe
 from workflow_skill_paths import canonical_doc_path, guidance_reference_path
@@ -25,10 +27,180 @@ from workflow_skill_paths import canonical_doc_path, guidance_reference_path
 ROOT = Path(__file__).resolve().parents[1]
 MARKDOWN_LINK_RE = re.compile(r"(\[[^\]]+\]\()([^)]+)(\))")
 STUB_MARKER = "moru_skill_bundle_stub: true"
+_CLI_FLAGS = ("--help", "--keep-stubs", "--dry-run")
 
 
-def main() -> int:
-    args = parse_args()
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_skill_bundle_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _cli_reply(status: str, *, keep_stubs: bool = False, dry_run: bool = False, exit_code: int = 0,
+               error_kind: str | None = None, error_detail: str | None = None) -> dict[str, Any]:
+    mode = None if status != "ok" else ("dry_run" if dry_run else ("keep_stubs" if keep_stubs else "remove_sources"))
+    return {"status": status, "keep_stubs": keep_stubs, "dry_run": dry_run, "mode": mode,
+            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail}
+
+
+def _parse_cli_args_python(argv: list[str]) -> dict[str, Any] | None:
+    keep_stubs = dry_run = after_dd = False
+    extras: list[str] = []
+    for tok in argv:
+        if after_dd:
+            extras.append(tok)
+            continue
+        if tok == "--":
+            after_dd = True
+            continue
+        if tok == "-h":
+            return _cli_reply("help")
+        if tok.startswith("-h"):
+            return None
+        name, has_eq, _ = tok.partition("=")
+        if len(name) >= 3 and name.startswith("--"):
+            matches = [name] if name in _CLI_FLAGS else [f for f in _CLI_FLAGS if f.startswith(name)]
+        else:
+            matches = []
+        if len(matches) > 1:
+            return _cli_reply("error", exit_code=2, error_kind="ambiguous_option", error_detail=name)
+        if not matches:
+            extras.append(tok)
+            continue
+        matched = matches[0]
+        if matched == "--help":
+            return _cli_reply("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help") if has_eq else _cli_reply("help")
+        if has_eq:
+            return _cli_reply("error", exit_code=2, error_kind="ignored_argument", error_detail=matched)
+        if matched == "--keep-stubs":
+            keep_stubs = True
+        else:
+            dry_run = True
+    if extras:
+        return _cli_reply("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
+    return _cli_reply("ok", keep_stubs=keep_stubs, dry_run=dry_run)
+
+
+def _parse_cli_args(argv: list[str]) -> dict[str, Any] | None:
+    fallback = _parse_cli_args_python(argv)
+    return None if fallback is None else _exact_skill_bundle_policy("skill-bundle-cli-parse", {"argv": list(argv)}, fallback)
+
+
+def _validate_plan_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "source_paths":
+        rejected: list[str] = []
+        for item in payload["sources"]:
+            if not isinstance(item, str):
+                rejected.append("<non-string>")
+                continue
+            ok = (item.endswith(".md") and not any(ord(c) < 32 or ord(c) == 127 for c in item)
+                  and all(part not in ("", ".", "..", "skills") for part in item.split("/"))
+                  and is_migrated_source(item) and Path(item).stem != "")
+            if not ok:
+                rejected.append(item)
+        return {"valid": not rejected, "rejected": rejected}
+    if mode == "plan":
+        plan = payload.get("plan")
+        identity, current, preserved, keep_stub = payload["identity"], payload["current"], payload.get("preserved"), payload["keep_stub"]
+        if type(plan) is not dict:
+            return {"valid": False, "reason": "not_a_dict"}
+        if plan.keys() != identity.keys() | {"skill_text", "stub_text", "reference_text"}:
+            return {"valid": False, "reason": "missing_or_extra_keys"}
+        if any(plan[k] != v for k, v in identity.items()):
+            return {"valid": False, "reason": "identity_mismatch"}
+        skill_t, stub_t, ref_t = plan["skill_text"], plan["stub_text"], plan["reference_text"]
+        if (type(skill_t) is not str or type(stub_t) is not (str if keep_stub else type(None))
+                or type(ref_t) is not (str if preserved is None else type(None))):
+            return {"valid": False, "reason": "invalid_text_types"}
+        original = current if preserved is None else preserved
+        heading = "# " + extract_title(original, Path(identity["source"]).stem) + "\n"
+        if heading not in skill_t:
+            return {"valid": False, "reason": "missing_skill_heading"}
+        if keep_stub:
+            if STUB_MARKER not in stub_t:
+                return {"valid": False, "reason": "missing_stub_marker"}
+            if heading not in stub_t:
+                return {"valid": False, "reason": "missing_stub_heading"}
+        if preserved is None and not _preserves_body(current, ref_t):
+            return {"valid": False, "reason": "body_not_preserved"}
+        return {"valid": True, "reason": None}
+    if mode == "frontmatter_check":
+        rel, is_stub, text = payload["relative_path"], bool(payload["is_stub"]), payload["text"]
+        expected_key = keyflow_id(rel, "compat" if is_stub else "skill")
+        lines = text.splitlines()
+        issues: list[str] = []
+        found_key: str | None = None
+        has_marker = False
+        if not lines or lines[0] != "---":
+            issues.append("missing_frontmatter_open")
+        elif "---" not in lines[1:]:
+            issues.append("missing_frontmatter_close")
+        else:
+            end = lines[1:].index("---") + 1
+            for line in lines[1:end]:
+                if line.startswith("keyflow_id:"):
+                    found_key = line.split(":", 1)[1].strip()
+                if line.strip() == STUB_MARKER:
+                    has_marker = True
+            if found_key != expected_key:
+                issues.append("keyflow_id_mismatch")
+            if is_stub and not has_marker:
+                issues.append("missing_stub_marker")
+            if not is_stub and has_marker:
+                issues.append("unexpected_stub_marker")
+        return {"valid": not issues, "expected_keyflow_id": expected_key, "found_keyflow_id": found_key,
+                "has_stub_marker": has_marker, "issues": issues}
+    raise ValueError(f"unsupported validate-plan mode: {mode}")
+
+
+def _validate_plan_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return _exact_skill_bundle_policy("skill-bundle-validate-plan", {"mode": mode, **payload},
+                                      _validate_plan_policy_python(mode, payload))
+
+
+def _evaluate_report_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if mode == "write_order":
+        ops = []
+        if payload["has_reference_text"]:
+            ops.append({"action": "write", "path": payload["reference"]})
+        ops.append({"action": "write", "path": payload["skill"]})
+        ops.append({"action": "write" if payload["keep_stub"] else "unlink", "path": payload["source"]})
+        return {"operations": ops}
+    if mode == "summary":
+        migrated, keep_stubs = int(payload["migrated"]), bool(payload["keep_stubs"])
+        mode_text = "kept temporary stubs" if keep_stubs else "removed flat sources"
+        return {"migrated": migrated, "keep_stubs": keep_stubs, "mode_text": mode_text,
+                "summary_line": f"migrated {migrated} flat guidance docs into skill bundles; {mode_text}"}
+    raise ValueError(f"unsupported report mode: {mode}")
+
+
+def _evaluate_report_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return _exact_skill_bundle_policy("skill-bundle-report-policy", {"mode": mode, **payload},
+                                      _evaluate_report_policy_python(mode, payload))
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parsed = _parse_cli_args(raw_argv) if not any(tok.startswith("--d") for tok in raw_argv) else None
+    if parsed is not None and parsed["status"] == "ok":
+        args = argparse.Namespace(keep_stubs=parsed["keep_stubs"], dry_run=parsed["dry_run"])
+    else:
+        args = parse_args(argv)
     if args.dry_run:
         result = NativeProbe.request("--completion-probe", "skill-bundle-render", {
             "mode": "dry-run", "root": str(ROOT), "keep_stub": args.keep_stubs,
@@ -45,12 +217,11 @@ def main() -> int:
     for source in source_docs():
         migrate_doc(source, keep_stub=args.keep_stubs)
         migrated += 1
-    mode = "kept temporary stubs" if args.keep_stubs else "removed flat sources"
-    print(f"migrated {migrated} flat guidance docs into skill bundles; {mode}")
+    print(_evaluate_report_policy("summary", {"migrated": migrated, "keep_stubs": args.keep_stubs})["summary_line"])
     return 0
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--keep-stubs",
@@ -58,7 +229,7 @@ def parse_args() -> argparse.Namespace:
         help="keep temporary flat compatibility stubs instead of deleting migrated source files",
     )
     parser.add_argument("--dry-run", action="store_true", help="print one JSON plan per source without writing files")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def source_docs() -> list[Path]:

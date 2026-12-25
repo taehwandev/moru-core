@@ -196,6 +196,8 @@ mod skill_bundle_target;
 mod skill_bundle_render;
 #[path = "skill_bundle_sources.rs"]
 mod skill_bundle_sources;
+#[path = "skill_bundle_policy.rs"]
+mod skill_bundle_policy;
 #[path = "admitted_gate_fold.rs"]
 mod admitted_gate_fold;
 #[path = "capsule_artifact.rs"]
@@ -1112,6 +1114,11 @@ impl CompletionProcess {
             Some("skill-bundle-links") => skill_bundle_links::payload(&payload),
             Some("skill-bundle-render") => skill_bundle_render::render(&payload),
             Some("skill-bundle-sources") => skill_bundle_sources::discover(&payload),
+            Some(
+                operation @ ("skill-bundle-cli-parse"
+                | "skill-bundle-validate-plan"
+                | "skill-bundle-report-policy"),
+            ) => skill_bundle_policy::SkillBundlePolicy::probe(operation, &payload),
             Some("hq-report-encode") => hq_report_encoding::encode(&payload),
             Some(
                 operation @ ("hq-report-cli-validate"
