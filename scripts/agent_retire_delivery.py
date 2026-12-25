@@ -22,6 +22,201 @@ from support.native_probe_transport import NativeProbe
 # remote deletion policy independent of additions to the local vocabulary.
 _REMOTE_UNITS = {"fix", "feat", "chore", "refactor", "test", "docs"}
 _LOCAL_UNITS = _REMOTE_UNITS | {"build", "ci", "perf", "security", "release", "spike"}
+_INTEGRATION_BASES = ("refs/heads/main", "refs/heads/master", "refs/heads/trunk")
+_GITHUB_URL_RE = re.compile(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?")
+
+
+def _same_json(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_delivery_policy(operation, payload, fallback):
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def validate_delivery_cli_args(argv):
+    """Fail-closed CLI argument classification mirroring argparse(allow_abbrev=False)."""
+    def _res(status, *, worktree=None, branch=None, tip=None, delete_remote=False,
+             local_only=False, integrate_local=False, exit_code=0, error_kind=None, error_detail=None):
+        return {
+            "status": status, "worktree": worktree, "branch": branch, "tip": tip,
+            "delete_remote": delete_remote, "local_only": local_only, "integrate_local": integrate_local,
+            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
+        }
+
+    def _ref():
+        delete_remote = local_only = integrate_local = False
+        positionals, extras, after_dd = [], [], False
+        for tok in argv:
+            if not after_dd and tok == "--":
+                after_dd = True
+                continue
+            if not after_dd:
+                if tok == "-h":
+                    return _res("help")
+                if tok.startswith("-h"):
+                    return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+                name, sep, _ = tok.partition("=")
+                if name == "--help":
+                    return (_res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+                            if sep else _res("help"))
+                if name in ("--delete-remote", "--local-only", "--integrate-local"):
+                    if sep:
+                        return _res("error", exit_code=2, error_kind="ignored_argument", error_detail=name)
+                    already = delete_remote or local_only or integrate_local
+                    if name == "--delete-remote":
+                        if already and not delete_remote:
+                            return _res("error", exit_code=2, error_kind="mutually_exclusive_modes", error_detail=name)
+                        delete_remote = True
+                    elif name == "--local-only":
+                        if already and not local_only:
+                            return _res("error", exit_code=2, error_kind="mutually_exclusive_modes", error_detail=name)
+                        local_only = True
+                    else:
+                        if already and not integrate_local:
+                            return _res("error", exit_code=2, error_kind="mutually_exclusive_modes", error_detail=name)
+                        integrate_local = True
+                    continue
+                if tok.startswith("-") and tok != "-":
+                    extras.append(tok)
+                    continue
+            positionals.append(tok)
+        if extras:
+            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
+        if len(positionals) == 0:
+            return _res("error", exit_code=2, error_kind="missing_required", error_detail="branch, tip")
+        if len(positionals) == 1:
+            return _res("error", exit_code=2, error_kind="missing_required", error_detail="tip")
+        if len(positionals) > 3:
+            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(positionals[3:]))
+        worktree, branch, tip = (None, positionals[0], positionals[1]) if len(positionals) == 2 else tuple(positionals)
+        return _res("ok", worktree=worktree, branch=branch, tip=tip, delete_remote=delete_remote,
+                    local_only=local_only, integrate_local=integrate_local)
+
+    fallback = _ref()
+    if not isinstance(argv, list) or not all(type(item) is str for item in argv):
+        return fallback
+    return _exact_delivery_policy("retire-delivery-cli-validate", {"argv": list(argv)}, fallback)
+
+
+def validate_delivery_target(
+    branch, tip, *, delete_remote=False, local_only=False, integrate=False,
+    base=None, primary_and_distinct_ok=None, cwd_inside_work=None,
+    primary_dirty=None, origin_url=None,
+):
+    """Fail-closed branch, tip, mode, base, dirty-checkout, and origin URL validation."""
+    error = None
+    match = re.fullmatch(r"[A-Za-z0-9-]+/([a-z]+)/[\w./-]+", branch) if type(branch) is str else None
+    if type(branch) is not str or branch.startswith("release/") or (delete_remote and (local_only or integrate)):
+        error = "protected branch or conflicting mode"
+    elif not match or match[1] not in (_REMOTE_UNITS if delete_remote else _LOCAL_UNITS):
+        error = "expected owner/type/task branch"
+    elif type(tip) is not str or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tip):
+        error = "full reviewed tip required"
+    elif base is not None and base not in _INTEGRATION_BASES:
+        error = "expected integration checkout"
+    elif primary_and_distinct_ok is False:
+        error = "expected primary checkout and distinct task path"
+    elif cwd_inside_work is True:
+        error = "run outside the task checkout"
+    elif primary_dirty is True and (not local_only or integrate or delete_remote):
+        error = "dirty integration checkout"
+    elif origin_url is not None and (not origin_url or "\n" in origin_url or origin_url.startswith("-")):
+        error = "ambiguous origin"
+    return _exact_delivery_policy("retire-delivery-validate-target", {
+        "branch": branch, "tip": tip, "delete_remote": bool(delete_remote),
+        "local_only": bool(local_only), "integrate": bool(integrate), "base": base,
+        "primary_and_distinct_ok": primary_and_distinct_ok, "cwd_inside_work": cwd_inside_work,
+        "primary_dirty": primary_dirty, "origin_url": origin_url,
+    }, {"allowed": error is None, "error": error})
+
+
+def classify_merge_failure(cmd0, cmd1, stderr_text, *, merging=False):
+    """Fail-closed diagnostic classification without leaking raw stderr."""
+    if merging:
+        lower = stderr_text.lower()
+        if re.search(r"unable to create '(?:[^\n]*/)?\.git/index\.lock'", lower):
+            msg = ("git merge could not acquire .git/index.lock. Check active Git operations "
+                   "and the integration branch tip before retrying. Leave the lock in place.")
+        elif "not possible to fast-forward" in lower:
+            msg = ("git merge cannot fast-forward. Check for concurrent changes on the "
+                   "integration branch and review the task against the new base.")
+        else:
+            msg = f"{cmd0} {cmd1} failed, inspect current state before retry"
+    else:
+        msg = f"{cmd0} {cmd1} failed, inspect current state before retry"
+    return _exact_delivery_policy("retire-delivery-forge-remote-policy", {
+        "mode": "merge_error", "cmd0": cmd0, "cmd1": cmd1, "merging": bool(merging), "stderr": stderr_text,
+    }, {"message": msg})["message"]
+
+
+def verify_forge_policy(url, branch, target, tip, *, gh_user=None, pulls=None):
+    """Fail-closed GitHub origin URL, owner login, and merged PR verification."""
+    match = _GITHUB_URL_RE.fullmatch(url) if type(url) is str else None
+    repo = match[1] if match else None
+    error = None
+    if not repo:
+        error = "cannot verify origin owner and pull requests"
+    elif gh_user is not None and gh_user != branch.split("/")[0]:
+        error = "branch owner mismatch"
+    elif pulls is not None:
+        if (type(pulls) is not list or len(pulls) >= 100 or any(
+                type(row) is not dict or type(row.get("merged_at")) is not str or not row["merged_at"]
+                or type(row.get("base")) is not dict or row["base"].get("ref") != target
+                or type(row.get("head")) is not dict or row["head"].get("sha") != tip
+                for row in pulls)):
+            error = "pull request does not prove integration"
+    return _exact_delivery_policy("retire-delivery-forge-remote-policy", {
+        "mode": "forge_verify", "url": url, "branch": branch, "target": target,
+        "tip": tip, "gh_user": gh_user, "pulls": pulls,
+    }, {"valid": error is None, "repo": repo, "error": error})
+
+
+def verify_remote_symref(lines, ref_name, base, *, tip=None):
+    """Fail-closed ls-remote --symref default-branch and moved-ref verification."""
+    if f"ref: {base}\tHEAD" not in lines:
+        fb = {"valid": False, "base_sha": None, "remote_ref_sha": None,
+              "error": "target is not the verified default branch"}
+    else:
+        parsed = {name: sha for sha, name in (line.split("\t") for line in lines)}
+        base_sha, remote_ref_sha = parsed.get(base), parsed.get(ref_name)
+        if tip is not None and remote_ref_sha is not None and remote_ref_sha != tip:
+            fb = {"valid": False, "base_sha": base_sha, "remote_ref_sha": remote_ref_sha,
+                  "error": "remote branch moved"}
+        else:
+            fb = {"valid": True, "base_sha": base_sha, "remote_ref_sha": remote_ref_sha, "error": None}
+    return _exact_delivery_policy("retire-delivery-forge-remote-policy", {
+        "mode": "remote_verify", "lines": list(lines), "ref_name": ref_name, "base": base, "tip": tip,
+    }, fb)
+
+
+def select_registered_checkout(blocks, root_str, branch, tip):
+    """Fail-closed unique registered linked-checkout selection from porcelain blocks."""
+    branch_entry, head_entry = f"branch refs/heads/{branch}", f"HEAD {tip}"
+    matches = [block for block in blocks if branch_entry in block]
+    if len(matches) != 1 or head_entry not in matches[0]:
+        fb = {"valid": False, "worktree": None,
+              "error": "expected one registered checkout at the reviewed branch tip"}
+    else:
+        first = matches[0][0] if matches[0] else ""
+        path = first.removeprefix("worktree ") if first.startswith("worktree ") else ""
+        if (not path.startswith("/") or "\0" in path or path == root_str
+                or ".." in path.split("/")):
+            fb = {"valid": False, "worktree": None, "error": "unsafe checkout registration"}
+        else:
+            fb = {"valid": True, "worktree": path, "error": None}
+    return _exact_delivery_policy("retire-delivery-registered-checkout", {
+        "blocks": blocks, "root": root_str, "branch": branch, "tip": tip,
+    }, fb)
 
 
 def _run(root, *cmd):
@@ -32,15 +227,8 @@ def _run(root, *cmd):
     result = subprocess.run(cmd, cwd=root, capture_output=True, timeout=60,
                             env=env)
     if result.returncode:
-        if merging:
-            error = result.stderr.lower()
-            if re.search(rb"unable to create '(?:[^\n]*/)?\.git/index\.lock'", error):
-                raise ValueError("git merge could not acquire .git/index.lock. Check active Git operations "
-                                 "and the integration branch tip before retrying. Leave the lock in place.")
-            if b"not possible to fast-forward" in error:
-                raise ValueError("git merge cannot fast-forward. Check for concurrent changes on the "
-                                 "integration branch and review the task against the new base.")
-        raise ValueError(f"{cmd[0]} {cmd[1]} failed, inspect current state before retry")
+        stderr_text = result.stderr.decode("utf-8", errors="replace")
+        raise ValueError(classify_merge_failure(cmd[0], cmd[1], stderr_text, merging=merging))
     return result.stdout
 
 
@@ -49,26 +237,26 @@ def _git(root, *args):
 
 
 def _forge(root, url, branch, target, tip):
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url)
-    if not match:
-        raise ValueError("cannot verify origin owner and pull requests")
-    repo = match[1]
-    owner = branch.split("/")[0]
+    pre = verify_forge_policy(url, branch, target, tip)
+    if not pre["valid"]:
+        raise ValueError(pre["error"])
+    repo = pre["repo"]
     user = _run(root, "gh", "api", "--hostname", "github.com", "user", "--jq", ".login").decode().strip()
-    if user != owner:
-        raise ValueError("branch owner mismatch")
+    user_check = verify_forge_policy(url, branch, target, tip, gh_user=user)
+    if not user_check["valid"]:
+        raise ValueError(user_check["error"])
     rows = json.loads(_run(root, "gh", "api", "--hostname", "github.com",
                            f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{branch}&per_page=100"))
-    if not isinstance(rows, list) or len(rows) >= 100 or any(
-            not row["merged_at"] or row["base"]["ref"] != target or row["head"]["sha"] != tip
-            for row in rows):
-        raise ValueError("pull request does not prove integration")
+    pr_check = verify_forge_policy(url, branch, target, tip, gh_user=user, pulls=rows)
+    if not pr_check["valid"]:
+        raise ValueError(pr_check["error"])
 
 
 def _remote(root, url, ref, base):
     lines = _git(root, "ls-remote", "--symref", url, "HEAD", ref, base).decode().splitlines()
-    if f"ref: {base}\tHEAD" not in lines:
-        raise ValueError("target is not the verified default branch")
+    verdict = verify_remote_symref(lines, ref, base)
+    if not verdict["valid"]:
+        raise ValueError(verdict["error"])
     return {name: sha for sha, name in (line.split("\t") for line in lines)}
 
 
@@ -131,31 +319,33 @@ def _check_local_base(root, work, base, tip, expected):
 
 
 def retire(root, work, branch, tip, delete_remote=False, local_only=False, integrate=False):
-    if branch.startswith("release/") or (delete_remote and (local_only or integrate)):
-        raise ValueError("protected branch or conflicting mode")
-    match = re.fullmatch(r"[A-Za-z0-9-]+/([a-z]+)/[\w./-]+", branch)
-    if not match or match[1] not in (_REMOTE_UNITS if delete_remote else _LOCAL_UNITS):
-        raise ValueError("expected owner/type/task branch")
-    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tip):
-        raise ValueError("full reviewed tip required")
+    pre = validate_delivery_target(branch, tip, delete_remote=delete_remote,
+                                   local_only=local_only, integrate=integrate)
+    if not pre["allowed"]:
+        raise ValueError(pre["error"])
     ref = "refs/heads/" + branch
     _git(root, "check-ref-format", ref)
     base = _git(root, "symbolic-ref", "HEAD").decode().strip()
-    if base not in ("refs/heads/main", "refs/heads/master", "refs/heads/trunk"):
-        raise ValueError("expected integration checkout")
-    if not (root / ".git").is_dir() or root == work or work in root.parents:
-        raise ValueError("expected primary checkout and distinct task path")
-    if Path.cwd().resolve().is_relative_to(work):
-        raise ValueError("run outside the task checkout")
+    primary_ok = (root / ".git").is_dir() and root != work and work not in root.parents
+    cwd_inside = Path.cwd().resolve().is_relative_to(work)
+    dirty = bool(_git(root, "status", "--porcelain"))
+    check = validate_delivery_target(
+        branch, tip, delete_remote=delete_remote, local_only=local_only, integrate=integrate,
+        base=base, primary_and_distinct_ok=primary_ok, cwd_inside_work=cwd_inside, primary_dirty=dirty,
+    )
+    if not check["allowed"]:
+        raise ValueError(check["error"])
     anchor = None
-    if _git(root, "status", "--porcelain"):
-        if not local_only or integrate or delete_remote:
-            raise ValueError("dirty integration checkout")
+    if dirty:
         anchor = _git(root, "rev-parse", "--verify", base).decode().strip()
         _check_local_base(root, work, base, tip, anchor)
     url = _git(root, "remote", "get-url", "--all", "origin").decode().strip()
-    if not url or "\n" in url or url.startswith("-"):
-        raise ValueError("ambiguous origin")
+    url_check = validate_delivery_target(
+        branch, tip, delete_remote=delete_remote, local_only=local_only, integrate=integrate,
+        base=base, origin_url=url,
+    )
+    if not url_check["allowed"]:
+        raise ValueError(url_check["error"])
     _forge(root, url, branch, base.split("/")[-1], tip)
     state = inspect_checkout(root, work, branch, _git)
     if state == "attached":
@@ -208,18 +398,31 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
 
 def registered_checkout(root, branch, tip):
     """Resolve the unique linked checkout from Git, never a guessed directory."""
-    blocks = _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
-    matches = [block.split(b"\0") for block in blocks
-               if os.fsencode("branch refs/heads/" + branch) in block.split(b"\0")]
-    if len(matches) != 1 or os.fsencode("HEAD " + tip) not in matches[0]:
-        raise ValueError("expected one registered checkout at the reviewed branch tip")
-    path = Path(os.fsdecode(matches[0][0].removeprefix(b"worktree ")))
+    raw_blocks = _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
+    try:
+        text_blocks = [[field.decode() for field in block.split(b"\0")] for block in raw_blocks if block]
+    except UnicodeDecodeError:
+        text_blocks = None
+    if text_blocks is not None:
+        selected = select_registered_checkout(text_blocks, str(root), branch, tip)
+        if not selected["valid"]:
+            raise ValueError(selected["error"])
+        path = Path(selected["worktree"])
+    else:
+        matches = [block.split(b"\0") for block in raw_blocks
+                   if os.fsencode("branch refs/heads/" + branch) in block.split(b"\0")]
+        if len(matches) != 1 or os.fsencode("HEAD " + tip) not in matches[0]:
+            raise ValueError("expected one registered checkout at the reviewed branch tip")
+        path = Path(os.fsdecode(matches[0][0].removeprefix(b"worktree ")))
     if not path.is_absolute() or path.resolve() != path or path == root:
         raise ValueError("unsafe checkout registration")
     return path
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    raw = sys.argv[1:] if argv is None else argv
+    if isinstance(raw, list) and all(type(arg) is str for arg in raw):
+        validate_delivery_cli_args(raw)
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     parser.add_argument("worktree", type=Path, nargs="?", help="former path for remote-only follow-up")
     parser.add_argument("branch")
@@ -229,7 +432,7 @@ if __name__ == "__main__":
     mode.add_argument("--local-only", action="store_true", help="explicit immediate cleanup after local integration")
     mode.add_argument("--integrate-local", action="store_true",
                       help="authorized fast-forward and immediate local cleanup of this finished task")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         root = Path.cwd().resolve()
         work = args.worktree.resolve() if args.worktree else registered_checkout(root, args.branch, args.tip)
@@ -237,3 +440,8 @@ if __name__ == "__main__":
                args.delete_remote, args.local_only, args.integrate_local)
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         sys.exit(f"cleanup incomplete: {error}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

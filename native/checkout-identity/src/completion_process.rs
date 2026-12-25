@@ -138,6 +138,8 @@ mod sub_run_policy;
 mod checkout_retirement;
 #[path = "retire_archives_policy.rs"]
 mod retire_archives_policy;
+#[path = "retire_delivery_policy.rs"]
+mod retire_delivery_policy;
 #[path = "aux_worktrees_policy.rs"]
 mod aux_worktrees_policy;
 #[path = "context_budget_policy.rs"]
@@ -875,6 +877,12 @@ impl CompletionProcess {
                 | "retire-archives-runtime-proof"
                 | "retire-archives-project-report"),
             ) => retire_archives_policy::RetireArchivesPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("retire-delivery-cli-validate"
+                | "retire-delivery-validate-target"
+                | "retire-delivery-forge-remote-policy"
+                | "retire-delivery-registered-checkout"),
+            ) => retire_delivery_policy::RetireDeliveryPolicy::probe(operation, &payload),
             Some(
                 operation @ ("aux-worktree-owner-policy"
                 | "aux-worktree-guard-policy"

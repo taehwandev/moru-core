@@ -166,6 +166,8 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "memory-cli-guard", "memory-retire-policy", "memory-summary-notice",
     "retire-archives-classify-item", "retire-archives-cli-validate",
     "retire-archives-project-report", "retire-archives-runtime-proof",
+    "retire-delivery-cli-validate", "retire-delivery-forge-remote-policy",
+    "retire-delivery-registered-checkout", "retire-delivery-validate-target",
     "muse-hook-pretool-plan", "muse-hook-pretool-verdict", "muse-hook-stop-verdict",
     "native-bundle-install-plan",
     "native-bundle-pack-plan", "native-bundle-validate-manifest",
