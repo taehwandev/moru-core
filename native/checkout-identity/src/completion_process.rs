@@ -407,6 +407,8 @@ mod os_status_policy;
 mod research_triage_policy;
 #[path = "project_memory_policy.rs"]
 mod project_memory_policy;
+#[path = "work_cards_policy.rs"]
+mod work_cards_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -843,6 +845,12 @@ impl CompletionProcess {
                 | "memory-cli-guard"
                 | "memory-summary-notice"),
             ) => project_memory_policy::ProjectMemoryPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("work-cards-validate-inputs"
+                | "work-cards-stale-state"
+                | "work-cards-context-lines"
+                | "work-cards-cli-close"),
+            ) => work_cards_policy::WorkCardsPolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),

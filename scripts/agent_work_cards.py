@@ -28,6 +28,7 @@ from agent_state_read import REGISTRY_FILENAME
 from support.global_state import global_state_dir, user_store_write_error
 from support.native_cards import NativeCards
 from support.native_card_write import NativeCardWrite
+from support.native_probe_transport import NativeProbe
 
 
 # Version 3 retains the runtime session after a task worktree is removed.
@@ -67,11 +68,31 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _exact_card_reply(reply: object, expected: dict[str, Any]) -> dict[str, Any]:
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[k]) is type(expected[k]) for k in expected)
+    ):
+        return reply
+    return expected
+
+
 def _check_version(connection: sqlite3.Connection) -> int:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2, SCHEMA_VERSION):
+    ok = version in (0, 1, 2, SCHEMA_VERSION)
+    expected = {"valid": True, "version": version} if ok else {
+        "valid": False, "error": f"unsupported work-card schema version {version}",
+    }
+    if type(version) is int:
+        reply = NativeProbe.request("--completion-probe", "work-cards-validate-inputs", {
+            "kind": "schema_version", "version": version,
+        })
+        verdict = _exact_card_reply(reply, expected)
+    else:
+        verdict = expected
+    if not verdict["valid"]:
         connection.close()
-        raise ValueError(f"unsupported work-card schema version {version}")
+        raise ValueError(verdict["error"])
     return version
 
 
@@ -151,10 +172,21 @@ def open_card(
 ) -> None:
     """Create the work's card, or reactivate it when a continued run starts."""
     now = _now()
+    raw_run_id = str(run_id or "")
     run_id = _work_id(run_id) if run_id else work_id
     with closing(_connect()) as connection, connection:
-        values = (repository_key(project), _work_id(work_id), _summary(summary), command,
-                  str(project.resolve()), now.isoformat(), now.isoformat(), run_id, runtime, session_id)
+        checked_wid = _work_id(work_id)
+        checked_summary = _summary(summary)
+        expected = {"valid": True, "work_id": checked_wid, "run_id": run_id, "summary": checked_summary}
+        verdict = _exact_card_reply(
+            NativeProbe.request("--completion-probe", "work-cards-validate-inputs", {
+                "kind": "open", "work_id": str(work_id or ""),
+                "run_id": raw_run_id, "summary": str(summary or ""),
+            }),
+            expected,
+        )
+        values = (repository_key(project), verdict["work_id"], verdict["summary"], command,
+                  str(project.resolve()), now.isoformat(), now.isoformat(), verdict["run_id"], runtime, session_id)
         if NativeCardWrite.open(connection, values, now, IDLE_RETENTION) is not None:
             return
         connection.execute(
@@ -175,9 +207,24 @@ def open_card(
 def settle_card(project: Path, work_id: str, state: str) -> bool:
     """Move an active card to a settled state; True when a card changed."""
     if state not in STATES[1:]:
-        raise ValueError(f"cards settle only to {STATES[1:]}")
+        expected = {"valid": False, "error": f"cards settle only to {STATES[1:]}"}
+        verdict = _exact_card_reply(
+            NativeProbe.request("--completion-probe", "work-cards-validate-inputs", {
+                "kind": "settle", "work_id": str(work_id or ""), "state": str(state or ""),
+            }),
+            expected,
+        )
+        raise ValueError(verdict["error"])
     with closing(_connect()) as connection, connection:
-        values = (state, _now().isoformat(), repository_key(project), _work_id(work_id))
+        checked_wid = _work_id(work_id)
+        expected = {"valid": True, "work_id": checked_wid, "state": state}
+        verdict = _exact_card_reply(
+            NativeProbe.request("--completion-probe", "work-cards-validate-inputs", {
+                "kind": "settle", "work_id": checked_wid, "state": state,
+            }),
+            expected,
+        )
+        values = (verdict["state"], _now().isoformat(), repository_key(project), verdict["work_id"])
         native = NativeCardWrite.settle(connection, values)
         if native is not None:
             return native
@@ -242,14 +289,21 @@ def _stale_state(card: dict[str, Any], cache: dict[Path, dict[str, str]]) -> str
     from agent_run_registry import SETTLED_RUN_STATES
 
     project = Path(card["project"])
-    if not project.is_dir():
-        return "cancelled"
-    state = _registry_runs(project, cache).get(card.get("run_id") or card["work_id"], "")
-    if not state:
-        return "cancelled"
-    if state in SETTLED_RUN_STATES:
-        return "done" if state == "completed" else "cancelled"
-    return ""
+    exists = project.is_dir()
+    state = _registry_runs(project, cache).get(card.get("run_id") or card["work_id"], "") if exists else ""
+    if not exists or not state:
+        settled = "cancelled"
+    elif state in SETTLED_RUN_STATES:
+        settled = "done" if state == "completed" else "cancelled"
+    else:
+        settled = ""
+    verdict = _exact_card_reply(
+        NativeProbe.request("--completion-probe", "work-cards-stale-state", {
+            "project_exists": exists, "registry_state": state,
+        }),
+        {"settled_state": settled, "is_stale": bool(settled)},
+    )
+    return verdict["settled_state"]
 
 
 def _settle_card_pairs(project: Path, pairs) -> None:
@@ -281,19 +335,34 @@ def open_card_lines(project: Path, current_work_id: str, *, settle_stale: bool =
     _settle_card_pairs(project, ((card["work_id"], state) for card, state in stale) if settle_stale else ())
     unchecked = max(0, len(others) - MAX_LIVENESS_CHECKS)
     if not live and not unchecked:
-        return []
-    lines = [
-        f"- {card['work_id']} [{card['command']}, {card['updated_at'][:10]}] {card['summary']}"
-        for card, _settled in live[:MAX_RECALL_ITEMS]
-    ]
-    hidden = len(live) - len(lines) + unchecked
-    if hidden:
-        lines.append(f"- {hidden} more: `work-cards list`")
-    return [
-        "Open work cards in this repository (reference only; close finished ones with "
-        "`work-cards close <work id>`):",
-        *lines,
-    ]
+        expected_lines: list[str] = []
+        hidden = 0
+    else:
+        lines = [
+            f"- {card['work_id']} [{card['command']}, {card['updated_at'][:10]}] {card['summary']}"
+            for card, _settled in live[:MAX_RECALL_ITEMS]
+        ]
+        hidden = len(live) - len(lines) + unchecked
+        if hidden:
+            lines.append(f"- {hidden} more: `work-cards list`")
+        expected_lines = [
+            "Open work cards in this repository (reference only; close finished ones with "
+            "`work-cards close <work id>`):",
+            *lines,
+        ]
+    verdict = _exact_card_reply(
+        NativeProbe.request("--completion-probe", "work-cards-context-lines", {
+            "live": [
+                {"work_id": str(c["work_id"]), "command": str(c["command"]),
+                 "updated_at": str(c["updated_at"]), "summary": str(c["summary"])}
+                for c, _ in live
+            ],
+            "unchecked": unchecked,
+            "max_items": MAX_RECALL_ITEMS,
+        }),
+        {"lines": expected_lines, "hidden": hidden},
+    )
+    return verdict["lines"]
 
 
 def _evidence_work_id(evidence: Path) -> str:
@@ -352,11 +421,31 @@ def _main(argv: list[str] | None = None) -> int:
             from agent_work_card_resume import resume_task
             return resume_task(project)
         if args.command == "list":
+            _exact_card_reply(
+                NativeProbe.request("--completion-probe", "work-cards-cli-close", {
+                    "command": "list", "include_settled": bool(args.all),
+                }),
+                {"valid": True, "mutating": False, "include_settled": bool(args.all)},
+            )
             result: Any = list_cards(project, include_settled=args.all)
-        elif not settle_card(project, args.work_id, args.state):
-            parser.exit(2, "work cards: no active card with that work id in this repository\n")
         else:
-            result = {"work_id": args.work_id, "state": args.state}
+            changed = settle_card(project, args.work_id, args.state)
+            expected_cli = (
+                {"valid": True, "found": True, "output": {"work_id": args.work_id, "state": args.state}}
+                if changed else {
+                    "valid": True, "found": False,
+                    "error": "work cards: no active card with that work id in this repository",
+                }
+            )
+            verdict = _exact_card_reply(
+                NativeProbe.request("--completion-probe", "work-cards-cli-close", {
+                    "command": "close", "work_id": args.work_id, "state": args.state, "changed": changed,
+                }),
+                expected_cli,
+            )
+            if not verdict["found"]:
+                parser.exit(2, f"{verdict['error']}\n")
+            result = verdict["output"]
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(2, f"work cards: {error}\n")
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
