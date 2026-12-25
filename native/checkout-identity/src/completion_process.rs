@@ -431,6 +431,8 @@ mod sub_run_preflight;
 mod codex_stop_context;
 #[path = "claude_stop_context.rs"]
 mod claude_stop_context;
+#[path = "claude_stop_continuation.rs"]
+mod claude_stop_continuation;
 #[path = "agy_invocation_context.rs"]
 mod agy_invocation_context;
 #[path = "loop_budget.rs"]
@@ -1425,6 +1427,7 @@ impl CompletionProcess {
             }
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
+            Some("claude-stop-continuation") => claude_stop_continuation::probe(&payload),
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
