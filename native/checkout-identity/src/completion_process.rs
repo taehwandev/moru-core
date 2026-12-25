@@ -130,6 +130,8 @@ mod hq_sub_run_read;
 mod sub_run_policy;
 #[path = "checkout_retirement.rs"]
 mod checkout_retirement;
+#[path = "aux_worktrees_policy.rs"]
+mod aux_worktrees_policy;
 #[path = "hq_decision_ingress.rs"]
 pub(crate) mod hq_decision_ingress;
 #[path = "hq_decision_cli.rs"]
@@ -824,6 +826,12 @@ impl CompletionProcess {
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("checkout-retirement") => checkout_retirement::inspect(&payload),
+            Some(
+                operation @ ("aux-worktree-owner-policy"
+                | "aux-worktree-guard-policy"
+                | "aux-worktree-cwd-policy"
+                | "aux-worktree-cli-policy"),
+            ) => aux_worktrees_policy::AuxWorktreesPolicy::probe(operation, &payload),
             Some("claude-prompt-idle") => {
                 crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
             }
