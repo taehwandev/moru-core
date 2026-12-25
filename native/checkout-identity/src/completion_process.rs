@@ -51,6 +51,8 @@ mod managed_worker_raw_cli;
 use crate::worker_executable;
 #[path = "dispatch_result_projection.rs"]
 mod dispatch_result_projection;
+#[path = "dispatch_launch_policy.rs"]
+mod dispatch_launch_policy;
 #[path = "dispatch_plan.rs"]
 mod dispatch_plan;
 #[path = "dispatch_verification_probe.rs"]
@@ -702,6 +704,12 @@ impl CompletionProcess {
             Some("dispatch-preview-summary") => {
                 dispatch_result_projection::project("dispatch-preview-summary", &payload)
             }
+            Some(
+                operation @ ("dispatch-launch-admit"
+                | "dispatch-worker-env"
+                | "dispatch-retry-decision"
+                | "dispatch-cli-isolation"),
+            ) => dispatch_launch_policy::DispatchLaunchPolicy::probe(operation, &payload),
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),

@@ -24,6 +24,7 @@ from agent_delegation_plan import (
     worker_declares_worktree_isolation,
 )
 from agent_execution_capsule_bindings import preflight_identity_failures
+from support.native_probe_transport import NativeProbe
 
 
 def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool:
@@ -61,26 +62,38 @@ def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool
 
     worker_id = str(getattr(args, "worker_id", "") or "").strip()
     plan = _resolve_delegation_plan(args, project)
+    require_iso = bool(args.require_isolation)
+    failures: list[str] = []
+    isolation: list[bool] = []
+    if plan:
+        failures = validate_delegation_plan_structure(
+            plan, worker_id=worker_id if not require_iso else "", isolation_result=isolation,
+        )
+    worker_iso = isolation[0] if isolation else None
+    must_fail = bool(plan) and (bool(failures) or not worker_id)
+    reply = NativeProbe.request("--completion-probe", "dispatch-cli-isolation", {
+        "has_plan": bool(plan), "require_isolation": require_iso, "worker_id": worker_id,
+        "plan_failures": list(failures), "worker_isolated": worker_iso,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"ok", "error", "isolated", "needs_worker_lookup"}
+        and type(reply["ok"]) is bool and type(reply["error"]) is str
+        and type(reply["isolated"]) is bool and type(reply["needs_worker_lookup"]) is bool
+        and reply["ok"] == (reply["error"] == "")
+        and (not must_fail or not reply["ok"])
+        and (not reply["ok"] or not (require_iso and not reply["needs_worker_lookup"]) or reply["isolated"])
+    ):
+        if not reply["ok"]:
+            raise ValueError(reply["error"])
+        if reply["needs_worker_lookup"]:
+            return require_iso or worker_declares_worktree_isolation(plan, worker_id)
+        if not plan or worker_iso is None or reply["isolated"] == (require_iso or worker_iso):
+            return reply["isolated"]
 
     if not plan:
-        # State 1: no plan file present. A worker id with no plan still has to
-        # fail closed rather than silently ignore the missing plan, so defer to
-        # the resolver, which raises for that case.
         if worker_id:
-            return bool(args.require_isolation) or worker_declares_worktree_isolation(
-                plan, worker_id
-            )
-        return bool(args.require_isolation)
-
-    # State 3: a plan file exists, whatever its shape. Its existence is the
-    # delegation intent, so it drives dispatch and must be structurally sound
-    # first -- broken JSON, empty/missing workers, overlapping scopes, and every
-    # other schema failure are rejected before isolation is resolved from
-    # unchecked file contents.
-    isolation: list[bool] = []
-    failures = validate_delegation_plan_structure(
-        plan, worker_id=worker_id if not args.require_isolation else "", isolation_result=isolation,
-    )
+            return require_iso or worker_declares_worktree_isolation(plan, worker_id)
+        return require_iso
     if failures:
         raise ValueError(
             "an active delegation plan is structurally invalid and must not drive "
@@ -93,7 +106,7 @@ def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool
         )
     if isolation:
         return isolation[0]
-    return bool(args.require_isolation) or worker_declares_worktree_isolation(plan, worker_id)
+    return require_iso or worker_declares_worktree_isolation(plan, worker_id)
 
 
 def _resolve_delegation_plan(args: argparse.Namespace, project: Path) -> dict[str, object]:
