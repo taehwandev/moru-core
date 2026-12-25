@@ -8,9 +8,220 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import Any
 
 _MAX_REPORT_EVENTS = 4096
 _MAX_REPORT_BYTES = 256 * 1024
+_SELECTOR_PREFIX = "@selectors:"
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _completion_probe(operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
+        return None
+    try:
+        entry = Path.home() / ".moru/bin/moru-hook"
+        binary = entry.with_name("moru-hook-native")
+        if not binary.is_file():
+            return None
+        python_env = {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONUTF8"}
+        if any(k.startswith(("PYTHON", "_PYTHON")) and k not in python_env for k in os.environ):
+            return None
+        allowed = python_env | {"HOME", "MORU_HOME", "MORU_STATE_HOME", "CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR"}
+        env = {k: v for k, v in os.environ.items() if k in allowed}
+        env["MORU_HOME"] = str(Path(__file__).resolve().parents[1])
+        raw = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("utf-8")
+        if len(raw) > 1024 * 1024:
+            return None
+        done = subprocess.run(
+            [str(binary), str(entry), "--completion-probe", operation],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, env=env,
+        )
+        if done.returncode == 0 and not done.stderr and len(done.stdout) <= 1024 * 1024:
+            envelope = json.loads(done.stdout)
+            if (isinstance(envelope, dict) and set(envelope) == {"schema_version", "result"}
+                    and envelope["schema_version"] == 1 and isinstance(envelope["result"], dict)):
+                return envelope["result"]
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return None
+    return None
+
+
+def _exact_unittest_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    reply = _completion_probe(operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _validate_cli_policy(argv: list[str], admission_env: str | None = None) -> dict[str, Any]:
+    def _invalid(mode: str, error: str) -> dict[str, Any]:
+        return {
+            "mode": mode, "valid": False, "exec_program": None, "project": None, "directory": None,
+            "pattern": None, "receipt": None, "selection_mode": None, "selected_names": [], "error": error,
+        }
+
+    if admission_env == "1":
+        fallback = (
+            _invalid("admission", "missing_exec_command")
+            if not argv or not argv[0] else
+            {"mode": "admission", "valid": True, "exec_program": argv[0], "project": None, "directory": None,
+             "pattern": None, "receipt": None, "selection_mode": None, "selected_names": [], "error": None}
+        )
+    elif len(argv) < 4:
+        fallback = _invalid("runner", "missing_runner_arguments")
+    elif any(not item for item in argv[:4]):
+        fallback = _invalid("runner", "empty_runner_argument")
+    else:
+        project, directory, pattern, receipt = argv[:4]
+        if pattern.startswith(_SELECTOR_PREFIX):
+            try:
+                parsed = json.loads(pattern[len(_SELECTOR_PREFIX):])
+            except ValueError:
+                parsed = None
+            if not isinstance(parsed, list):
+                fallback = _invalid("runner", "invalid_selectors_json")
+            elif not 1 <= len(parsed) <= 64:
+                fallback = _invalid("runner", "invalid_selector_count")
+            elif any(type(name) is not str or not name or len(name) > 240 for name in parsed):
+                fallback = _invalid("runner", "invalid_selector_entry")
+            else:
+                fallback = {
+                    "mode": "runner", "valid": True, "exec_program": None, "project": project,
+                    "directory": directory, "pattern": pattern, "receipt": receipt,
+                    "selection_mode": "selectors", "selected_names": parsed, "error": None,
+                }
+        else:
+            fallback = {
+                "mode": "runner", "valid": True, "exec_program": None, "project": project,
+                "directory": directory, "pattern": pattern, "receipt": receipt,
+                "selection_mode": "discover", "selected_names": [], "error": None,
+            }
+    if not all(type(item) is str for item in argv) or (admission_env is not None and type(admission_env) is not str):
+        return fallback
+    return _exact_unittest_policy("unittest-result-cli-validate", {"argv": list(argv), "admission_env": admission_env}, fallback)
+
+
+def _build_isolated_sys_path(project: str, directory: str, entries: list[str]) -> list[str]:
+    scripts = Path(__file__).resolve().parent
+    own_dirs = [str(scripts), str(scripts / "support")]
+    own_set = set(own_dirs)
+    resolved_dir, resolved_proj = str(Path(directory).resolve()), str(Path(project).resolve())
+    rows = [{"raw": entry, "resolved": str(Path(entry or ".").resolve())} for entry in entries]
+    filtered = [row["raw"] for row in rows if row["resolved"] not in own_set]
+    fallback = {"sys_path": [resolved_dir, resolved_proj, *filtered], "dropped_count": len(rows) - len(filtered)}
+    return _exact_unittest_policy(
+        "unittest-result-sys-path-filter",
+        {"mode": "sys_path", "directory": resolved_dir, "project": resolved_proj, "entries": rows, "own_dirs": own_dirs},
+        fallback,
+    )["sys_path"]
+
+
+def _plan_report_request_policy(event_count: int, selectors: list[str], raw_wire_bytes: int) -> dict[str, Any]:
+    if event_count > _MAX_REPORT_EVENTS:
+        fallback = {"decision": "decline", "reason": "excess_events"}
+    elif len(selectors) > 64:
+        fallback = {"decision": "decline", "reason": "excess_selectors"}
+    elif any(type(name) is not str for name in selectors):
+        fallback = {"decision": "decline", "reason": "invalid_selector"}
+    elif any(len(name) > 240 for name in selectors):
+        fallback = {"decision": "decline", "reason": "selector_too_long"}
+    elif raw_wire_bytes <= _MAX_REPORT_BYTES:
+        fallback = {"decision": "direct", "reason": None}
+    else:
+        fallback = {"decision": "prefix_compress", "reason": "wire_exceeds_max_bytes"}
+    return _exact_unittest_policy("unittest-result-sys-path-filter", {
+        "mode": "request_plan", "event_count": event_count, "selectors": list(selectors),
+        "raw_wire_bytes": raw_wire_bytes, "max_events": _MAX_REPORT_EVENTS, "max_bytes": _MAX_REPORT_BYTES,
+    }, fallback)
+
+
+def _project_events_python(events: list[tuple[bool, str]], selected_names: list[str]) -> tuple[list[str], list[str], list[str], list[str], bool]:
+    selected = set(selected_names)
+    ids: tuple[list[str], list[str]] = ([], [])
+    labels: tuple[set[str], set[str]] = (set(), set())
+    size, complete = 0, True
+    for passed, value in events:
+        idx = 0 if passed else 1
+        if selected:
+            if value in selected:
+                labels[idx].add(value)
+            labels[idx].update(value[:i] for i, ch in enumerate(value) if ch == "." and value[:i] in selected)
+        length = len(value.encode("utf-8"))
+        if length > 512 or size + length > 65536 or len(ids[idx]) >= 1024:
+            complete = False
+        else:
+            ids[idx].append(value)
+            size += length
+    return ids[0], ids[1], sorted(labels[0]), sorted(labels[1]), complete
+
+
+def _evaluate_verdict_policy(
+    tests_run: int, was_successful: bool, skipped_methods: int, skip_events: int,
+    expected_failures: int, passed_count: int, selected_names: list[str], events: list[tuple[bool, str]],
+) -> dict[str, Any]:
+    executed = tests_run - skipped_methods - expected_failures
+    passed_ids, failed_ids, passed_sel, failed_sel, complete = _project_events_python(events, selected_names)
+    fallback = {
+        "executed": executed,
+        "exit_code": 0 if was_successful else 1,
+        "receipt": {
+            "tests_run": tests_run, "successful": was_successful and executed > 0,
+            "passed_ids": passed_ids, "failed_ids": failed_ids,
+            "passed_selectors": passed_sel, "failed_selectors": failed_sel,
+            "ids_complete": complete, "passed_count": passed_count, "skip_events": skip_events,
+        },
+    }
+    return _exact_unittest_policy("unittest-result-verdict", {
+        "tests_run": tests_run, "was_successful": was_successful, "skipped_methods": skipped_methods,
+        "skip_events": skip_events, "expected_failures": expected_failures, "passed_count": passed_count,
+        "selected_names": list(selected_names), "events": [[bool(p), v] for p, v in events],
+    }, fallback)
+
+
+def _evaluate_bound_report_policy(
+    report: Any, tests_run: int, was_successful: bool, skipped_methods: int, skip_events: int,
+    expected_failures: int, passed_count: int, selected_names: list[str], events: list[tuple[bool, str]],
+) -> dict[str, Any]:
+    keys = {"successful", "passed_ids", "failed_ids", "passed_selectors",
+            "failed_selectors", "ids_complete", "passed_count", "skip_events"}
+    executed = tests_run - skipped_methods - expected_failures
+    p_ids, f_ids, p_sel, f_sel, complete = _project_events_python(events, selected_names)
+    reason: str | None = None
+    if type(report) is not dict:
+        reason = "report_not_object"
+    elif set(report) != keys:
+        reason = "invalid_report_keys"
+    elif report["successful"] is not (was_successful and executed > 0):
+        reason = "successful_mismatch"
+    elif type(report["passed_count"]) is not int or report["passed_count"] != passed_count:
+        reason = "passed_count_mismatch"
+    elif type(report["skip_events"]) is not int or report["skip_events"] != skip_events:
+        reason = "skip_events_mismatch"
+    elif report["ids_complete"] is not complete:
+        reason = "ids_complete_mismatch"
+    elif report["passed_ids"] != p_ids:
+        reason = "passed_ids_mismatch"
+    elif report["failed_ids"] != f_ids:
+        reason = "failed_ids_mismatch"
+    elif report["passed_selectors"] != p_sel:
+        reason = "passed_selectors_mismatch"
+    elif report["failed_selectors"] != f_sel:
+        reason = "failed_selectors_mismatch"
+    fallback = {"bound": reason is None, "mismatch_reason": reason}
+    return _exact_unittest_policy("unittest-result-bound-report", {
+        "report": report, "tests_run": tests_run, "was_successful": was_successful,
+        "skipped_methods": skipped_methods, "skip_events": skip_events,
+        "expected_failures": expected_failures, "passed_count": passed_count,
+        "selected_names": list(selected_names), "events": [[bool(p), v] for p, v in events],
+    }, fallback)
 
 
 def _report_command():
@@ -221,8 +432,9 @@ def main() -> int:
         # project-controlled interpreter or startup hooks before this point.
         os.execv(sys.argv[1], sys.argv[1:])
     from agent_unittest_selection import UnittestSelection
+    _validate_cli_policy(sys.argv[1:])
     project, directory, pattern, receipt = sys.argv[1:5]
-    sys.path[:] = [str(Path(directory).resolve()), str(Path(project).resolve()), *_without_moru_scripts(sys.path)]
+    sys.path[:] = _build_isolated_sys_path(project, directory, list(sys.path))
     suite = (UnittestSelection.load(Path(directory), pattern) if pattern.startswith(UnittestSelection.PREFIX)
              else unittest.defaultTestLoader.discover(start_dir=directory, pattern=pattern))
     selected = json.loads(pattern[len(UnittestSelection.PREFIX):]) if pattern.startswith(UnittestSelection.PREFIX) else []

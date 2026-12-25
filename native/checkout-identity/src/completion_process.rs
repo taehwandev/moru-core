@@ -537,6 +537,8 @@ mod review_structure_advisory;
 mod review_subject_policy;
 #[path = "unittest_selection_encode.rs"]
 mod unittest_selection_encode;
+#[path = "unittest_result_policy.rs"]
+mod unittest_result_policy;
 #[path = "verification_target_resolve.rs"]
 mod verification_target_resolve;
 #[path = "verification_target_change.rs"]
@@ -1126,6 +1128,12 @@ impl CompletionProcess {
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
+            Some(
+                operation @ ("unittest-result-cli-validate"
+                | "unittest-result-sys-path-filter"
+                | "unittest-result-verdict"
+                | "unittest-result-bound-report"),
+            ) => unittest_result_policy::UnittestResultPolicy::probe(operation, &payload),
             Some("verification-target-resolve") => verification_target_resolve::resolve(&payload),
             Some("verification-target-changed") => verification_target_change::target_changed(&payload),
             Some("verification-hook-receipt-eval") => verification_hook_receipt::evaluate(&payload),
