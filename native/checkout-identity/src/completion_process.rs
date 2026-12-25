@@ -409,6 +409,8 @@ mod research_triage_policy;
 mod project_memory_policy;
 #[path = "work_cards_policy.rs"]
 mod work_cards_policy;
+#[path = "next_action_policy.rs"]
+mod next_action_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -851,6 +853,12 @@ impl CompletionProcess {
                 | "work-cards-context-lines"
                 | "work-cards-cli-close"),
             ) => work_cards_policy::WorkCardsPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("next-action-porcelain-paths"
+                | "next-action-no-active"
+                | "next-action-step-decision"
+                | "next-action-render-markdown"),
+            ) => next_action_policy::NextActionPolicy::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),

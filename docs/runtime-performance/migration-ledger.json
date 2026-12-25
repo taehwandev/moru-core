@@ -290,8 +290,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "next",
-      "remaining": "Native next includes CLI widths, home/user path expansion, case-preserving evidence/session resolution with shared runtime detection and exact live owner tokens, builder stem profiles, changed-path verification and bounded Git reads. Unreplayable stdin (TTY/live or nonempty pipes), unproven locales, exceptional passwd/filesystem/parser/color cases, capture uncertainty and supporting Python callers remain open; portable acceptance is tracked per delivered batch, not full unit closure.",
-      "verification": {}
+      "remaining": "Native next includes CLI widths, home/user path expansion, case-preserving evidence/session resolution with shared runtime detection and exact live owner tokens, builder stem profiles, changed-path verification and bounded Git reads; next_action_policy.rs now also owns supporting-caller porcelain path parsing (next-action-porcelain-paths), no-active-run advice assembly (next-action-no-active), next-step classification/command selection (next-action-step-decision), and markdown rendering (next-action-render-markdown) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable acceptance, unreplayable stdin (TTY/live or nonempty pipes), unproven locales, exceptional passwd/filesystem/parser/color cases, capture uncertainty and remaining supporting Python callers.",
+      "verification": {
+        "policy_probe": "Source-level Rust next_action_policy.rs wired into agent_next_action.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/agent_project_memory.py",

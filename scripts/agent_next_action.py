@@ -25,14 +25,30 @@ from agent_next_verification import (
 )
 from agent_runtime_session import resolve_runtime_evidence, runtime_session
 from support.bounded_git import run_git
+from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _exact_next_reply(reply: object, expected: dict[str, Any]) -> dict[str, Any]:
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[k]) is type(expected[k]) for k in expected)
+    ):
+        return reply
+    return expected
+
+
 def discover_changed_paths(project: Path) -> list[str]:
     """Return repository-relative changed or untracked paths from git status."""
-    return _status_paths(_read_status(project))
+    output = _read_status(project)
+    paths = _status_paths(output)
+    verdict = _exact_next_reply(
+        NativeProbe.request("--completion-probe", "next-action-porcelain-paths", {"output": output}),
+        {"paths": paths},
+    )
+    return verdict["paths"]
 
 
 def _read_status(project: Path) -> str:
@@ -121,15 +137,21 @@ def _build_gate_batch_command(
 
 
 def _no_active_advice(launcher, resolved, verification):
-    return {
+    expected = {
         "status": "no_active_run", "project": str(resolved), "next_step": "start",
         "copyable_command": (
             f"{shell_quote(launcher)} start --project {shell_quote(str(resolved))} "
             f"--rules {shell_quote(str(ROOT))} --command <route> "
             '--request "<USER_REQUEST>" --intent <safe_slug> '
             '--target-summary "<bounded target>"'),
-        "verification": verification,
     }
+    verdict = _exact_next_reply(
+        NativeProbe.request("--completion-probe", "next-action-no-active", {
+            "launcher": launcher, "project": str(resolved), "rules_root": str(ROOT),
+        }),
+        expected,
+    )
+    return {**verdict, "verification": verification}
 
 
 def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[str, Any]:
@@ -181,9 +203,11 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
                 verification, launcher=launcher, project=resolved, rules=rules_root, evidence_path=preflight_path,
             )
 
+    review_flags = required_review_evidence_flags(gates) if "review hook" in gates else []
+    target_gates: list[str] = []
     if not remaining:
         next_step = "finish"
-        copyable = (
+        copyable: str | None = (
             f"{shell_quote(launcher)} finish --project {shell_quote(str(resolved))} "
             f"--evidence {shell_quote(str(preflight_path))}"
         )
@@ -192,15 +216,12 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
         pre_review = [g for g in remaining[:idx] if g not in ("review hook", "commit readiness")]
         other_pre = [g for g in pre_review if not (verify_cmd and g == "tests")]
         if verify_cmd and "tests" in pre_review and not other_pre:
-            next_step = "verify"
-            copyable = verify_cmd
+            next_step, copyable = "verify", verify_cmd
         elif other_pre:
-            next_step = "record_pre_review_gates"
-            copyable = _build_gate_batch_command(launcher, resolved, preflight_path, other_pre, loaded_skills)
+            next_step, target_gates, copyable = "record_pre_review_gates", other_pre, None
         else:
             next_step = "review"
-            flags = required_review_evidence_flags(gates)
-            flag_str = " ".join(f'{flag} "<observed evidence>"' for flag in flags)
+            flag_str = " ".join(f'{flag} "<observed evidence>"' for flag in review_flags)
             copyable = (
                 f"{shell_quote(launcher)} review --project {shell_quote(str(resolved))} "
                 f"--evidence {shell_quote(str(preflight_path))} "
@@ -209,17 +230,28 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
     else:
         manual_remaining = [g for g in remaining if g not in ("review hook", "commit readiness")]
         if verify_cmd and "tests" in manual_remaining:
-            next_step = "verify"
-            copyable = verify_cmd
+            next_step, copyable = "verify", verify_cmd
         elif manual_remaining:
-            next_step = "record_closeout_gates"
-            copyable = _build_gate_batch_command(launcher, resolved, preflight_path, manual_remaining, loaded_skills)
+            next_step, target_gates, copyable = "record_closeout_gates", manual_remaining, None
         else:
             next_step = "finish"
             copyable = (
                 f"{shell_quote(launcher)} finish --project {shell_quote(str(resolved))} "
                 f"--evidence {shell_quote(str(preflight_path))}"
             )
+    step_verdict = _exact_next_reply(
+        NativeProbe.request("--completion-probe", "next-action-step-decision", {
+            "remaining": remaining, "verify_cmd": verify_cmd, "launcher": launcher,
+            "project": str(resolved), "evidence": str(preflight_path), "review_flags": review_flags,
+        }),
+        {"next_step": next_step, "target_gates": target_gates, "copyable_command": copyable},
+    )
+    next_step = step_verdict["next_step"]
+    copyable = (
+        step_verdict["copyable_command"]
+        if step_verdict["copyable_command"] is not None
+        else _build_gate_batch_command(launcher, resolved, preflight_path, step_verdict["target_gates"], loaded_skills)
+    )
 
     template_lines = remaining_gate_template_lines(remaining, loaded_skills)
     if verification.get("batch_status"):
@@ -279,7 +311,28 @@ def render_next_markdown(info: dict[str, Any]) -> str:
             lines.append(f"  * [{item.get('kind')}] {target}: {item.get('reason')}")
     if ver.get("coverage_note"):
         lines.append(f"- verification scope note: {ver['coverage_note']}")
-    return "\n".join(lines)
+    rendered = "\n".join(lines)
+    omissions_payload = [
+        {"kind": str(item.get("kind") or ""), "target": str(item.get("path") or f"{item.get('count', '')} items"),
+         "reason": str(item.get("reason") or "")}
+        for item in (ver.get("omissions") or []) if isinstance(item, dict)
+    ]
+    verdict = _exact_next_reply(
+        NativeProbe.request("--completion-probe", "next-action-render-markdown", {
+            "status": str(info.get("status") or ""), "project": str(info.get("project") or ""),
+            "run_id": str(info.get("run_id") or ""), "command": str(info.get("command") or ""),
+            "evidence": str(info.get("evidence") or ""),
+            "remaining_gates": [str(g) for g in (info.get("remaining_gates") or [])],
+            "next_step": str(info.get("next_step", "start")),
+            "copyable_command": str(info.get("copyable_command", "")),
+            "extra_template_lines": [str(x) for x in (info.get("template_lines") or [])[1:]],
+            "suggested_commands": [str(c) for c in (ver.get("suggested_commands") or [])],
+            "remaining_test_selectors": [str(s) for s in (ver.get("remaining_test_selectors") or [])],
+            "omissions": omissions_payload, "coverage_note": str(ver.get("coverage_note") or ""),
+        }),
+        {"text": rendered},
+    )
+    return verdict["text"]
 
 
 def main(argv: list[str] | None = None) -> int:
