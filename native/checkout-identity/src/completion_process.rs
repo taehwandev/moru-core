@@ -407,6 +407,8 @@ mod codex_pretool_policy;
 mod claude_prompt_policy;
 #[path = "muse_hook_policy.rs"]
 mod muse_hook_policy;
+#[path = "lab_worker_policy.rs"]
+mod lab_worker_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
@@ -897,6 +899,12 @@ impl CompletionProcess {
                 | "agent-entry-manifest-assemble"),
             ) => agent_entry_assembly::AgentEntryAssembly::probe(operation, &payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
+            Some(
+                operation @ ("lab-worker-context-policy"
+                | "lab-worker-reuse-rank"
+                | "lab-worker-turn-policy"
+                | "lab-worker-open-report"),
+            ) => lab_worker_policy::LabWorkerPolicy::probe(operation, &payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(

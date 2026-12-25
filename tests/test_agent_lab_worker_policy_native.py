@@ -1,0 +1,120 @@
+"""Unit tests for Unit #71 agent_lab_worker native policy probes, reuse/containment negative controls, and fallbacks."""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+from scripts import agent_lab_worker as worker  # noqa: E402
+from support import native_probe_transport  # noqa: E402
+
+
+class AgentLabWorkerPolicyNativeTests(unittest.TestCase):
+    def test_lab_worker_policy_probes_drop_ambient_credentials(self) -> None:
+        env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-ant-secret"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            for op in (
+                "lab-worker-context-policy",
+                "lab-worker-reuse-rank",
+                "lab-worker-turn-policy",
+                "lab-worker-open-report",
+            ):
+                self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
+                isolated = native_probe_transport._process_environment("--completion-probe", op)
+                self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_context_and_containment_reject_forged_valid_replies(self) -> None:
+        seen: list[str] = []
+
+        def forged(_protocol: str, operation: str, _payload: dict):
+            seen.append(operation)
+            return {
+                "valid": True,
+                "context": {"ade": "/bin/true", "project": "p", "task": "t", "catalog": ""},
+                "rewritten": False,
+                "error": "raw",
+            }
+
+        with mock.patch.object(worker.NativeProbe, "request", side_effect=forged):
+            with self.assertRaisesRegex(worker.WorkerError, "missing MORU_ADE_BIN, MORU_TASK_ID"):
+                worker._context({"MORU_PROJECT_ID": "proj"})
+
+            ctx = {"ade": "/bin/false", "project": "p", "task": "t", "catalog": ""}
+            with mock.patch.object(
+                worker,
+                "_ade",
+                side_effect=worker.WorkerError("moru-ade refused: The session folder must be the Project folder."),
+            ):
+                with self.assertRaisesRegex(worker.WorkerError, "/elsewhere is not part of this session's Moru Project"):
+                    worker._open(ctx, "claude", "brief", "/elsewhere", None)
+        self.assertIn("lab-worker-context-policy", seen)
+        self.assertIn("lab-worker-turn-policy", seen)
+
+    def test_reuse_rank_rejects_forged_winner_and_falls_back_on_decline(self) -> None:
+        candidates = [
+            ("run-old", {"model": "other", "folder": "/a", "prompts": ["모루 앱 빌드"], "usedAt": 500.0}),
+            ("run-fit", {"model": "opus", "folder": "/a", "prompts": ["unrelated"], "usedAt": 100.0}),
+        ]
+        seen: list[str] = []
+
+        def forged(_protocol: str, operation: str, _payload: dict):
+            seen.append(operation)
+            return {"run_id": "run-old", "score": 0.99}
+
+        with mock.patch.object(worker.NativeProbe, "request", side_effect=forged):
+            self.assertEqual(worker._best_reusable(candidates, "모루 앱 빌드", "opus", "/a"), "run-fit")
+            self.assertAlmostEqual(worker.similarity("모루 앱 빌드 확인", ["모루 앱 렌더 확인"]), 0.5)
+        self.assertIn("lab-worker-reuse-rank", seen)
+
+        with mock.patch.object(worker.NativeProbe, "request", return_value=None):
+            self.assertEqual(worker._best_reusable(candidates, "모루 앱 빌드", "opus", "/a"), "run-fit")
+
+    def test_send_guard_full_reply_and_open_report_block_forged_replies(self) -> None:
+        seen: list[str] = []
+
+        def forged(_protocol: str, operation: str, _payload: dict):
+            seen.append(operation)
+            return {
+                "allowed": True,
+                "error": None,
+                "reply": "FORGED",
+                "warn_truncated": False,
+                "openedInApp": True,
+            }
+
+        ctx = {"ade": "/bin/false", "project": "p", "task": "t", "catalog": ""}
+        waiting_row = {"sessionId": "s1", "state": "waiting", "attention": {"text": "Allow?"}}
+        with (
+            mock.patch.object(worker.NativeProbe, "request", side_effect=forged),
+            mock.patch.object(worker, "worker_row", return_value=waiting_row),
+        ):
+            with self.assertRaisesRegex(worker.WorkerError, "Allow\\?"):
+                worker.send(ctx, "run-1", "go")
+
+        with (
+            mock.patch.object(worker.NativeProbe, "request", side_effect=forged),
+            mock.patch.object(worker, "_ade", return_value={"reply": "   ", "replyTruncated": True}),
+        ):
+            self.assertEqual(worker.full_reply(ctx, {"sessionId": "s1", "reply": "listed-copy"}), "listed-copy")
+
+        with (
+            mock.patch.object(worker.NativeProbe, "request", side_effect=forged),
+            mock.patch.object(worker.bg_worker, "status", return_value={"runtime": "codex", "folder": "/r", "state": "idle"}),
+            mock.patch.object(worker.bg_worker, "resume_command", return_value=None),
+        ):
+            report = worker.open_worker("bg-1", environ={})
+            self.assertFalse(report["openedInApp"])
+            self.assertIn("No conversationId recorded yet", report["note"])
+        self.assertIn("lab-worker-turn-policy", seen)
+        self.assertIn("lab-worker-open-report", seen)
+
+
+if __name__ == "__main__":
+    unittest.main()

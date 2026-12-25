@@ -51,14 +51,42 @@ class WorkerError(Exception):
     pass
 
 
+def _exact_policy_reply(operation: str, payload: dict, expected: dict) -> dict:
+    try:
+        reply = NativeProbe.request("--completion-probe", operation, payload)
+    except (TypeError, ValueError):
+        return expected
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[key]) is type(expected[key]) for key in expected)
+    ):
+        return reply
+    return expected
+
+
 def _context(environ: dict[str, str]) -> dict[str, str]:
     needed = {"ade": "MORU_ADE_BIN", "project": "MORU_PROJECT_ID", "task": "MORU_TASK_ID"}
     found = {key: environ.get(name, "").strip() for key, name in needed.items()}
     missing = [needed[key] for key, value in found.items() if not value]
-    if missing:
-        raise WorkerError("Not a Moru app session (missing " + ", ".join(missing) + "); run the work directly.")
     found["catalog"] = environ.get("MORU_ADE_CATALOG_PATH", "").strip()
-    return found
+    expected = (
+        {"valid": False, "error": "Not a Moru app session (missing " + ", ".join(missing) + "); run the work directly."}
+        if missing
+        else {"valid": True, "context": found}
+    )
+    verdict = _exact_policy_reply(
+        "lab-worker-context-policy",
+        {
+            "ade": environ.get("MORU_ADE_BIN", ""),
+            "project": environ.get("MORU_PROJECT_ID", ""),
+            "task": environ.get("MORU_TASK_ID", ""),
+            "catalog": environ.get("MORU_ADE_CATALOG_PATH", ""),
+        },
+        expected,
+    )
+    if not verdict["valid"]:
+        raise WorkerError(verdict["error"])
+    return dict(verdict["context"])
 
 
 def _ade(context: dict[str, str], args: list[str], stdin: str | None = None) -> object:
@@ -193,7 +221,15 @@ def similarity(prompt: str, earlier: list[str]) -> float:
     """Word overlap (Jaccard) between a new prompt and what a worker was asked before."""
 
     new, old = _words(prompt), _words(" ".join(earlier))
-    return len(new & old) / len(new | old) if new and old else 0.0
+    score = len(new & old) / len(new | old) if new and old else 0.0
+    reply = NativeProbe.request("--completion-probe", "lab-worker-reuse-rank", {
+        "mode": "similarity", "prompt": prompt, "earlier": list(earlier),
+    })
+    if (isinstance(reply, dict) and set(reply) == {"score"}
+            and type(reply["score"]) in (int, float) and not isinstance(reply["score"], bool)
+            and abs(float(reply["score"]) - score) <= 1e-12):
+        return float(reply["score"])
+    return score
 
 
 def _registry_path(context: dict[str, str], environ: dict[str, str] | None = None) -> Path:
@@ -333,7 +369,28 @@ def _best_reusable(candidates: list[tuple[str, dict]], prompt: str, model: str |
           float(lab.get("usedAt", 0)), run_id) for run_id, lab in candidates),
         reverse=True,
     )
-    return scored[0][3]
+    winner = scored[0][3]
+    verdict = _exact_policy_reply(
+        "lab-worker-reuse-rank",
+        {
+            "mode": "best_reusable",
+            "prompt": prompt,
+            "model": model,
+            "folder": folder,
+            "candidates": [
+                {
+                    "run_id": run_id,
+                    "model": lab.get("model"),
+                    "folder": lab.get("folder"),
+                    "prompts": [str(p) for p in lab.get("prompts", [])],
+                    "used_at": float(lab.get("usedAt", 0)),
+                }
+                for run_id, lab in candidates
+            ],
+        },
+        {"run_id": winner},
+    )
+    return verdict["run_id"]
 
 
 def caller_folder(cwd: str | None = None) -> str:
@@ -401,11 +458,19 @@ def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None
     try:
         result = _ade(context, args, stdin=prompt)
     except WorkerError as error:
-        if folder and _OUTSIDE_PROJECT in str(error):
-            raise WorkerError(
-                f"{folder} is not part of this session's Moru Project, so a visible worker cannot open there. "
-                "Run it in the background (drop --visible), or start it from a session of that folder's Project."
-            ) from error
+        err_text = str(error)
+        rewritten = bool(folder and _OUTSIDE_PROJECT in err_text)
+        expected_err = (
+            f"{folder} is not part of this session's Moru Project, so a visible worker cannot open there. "
+            "Run it in the background (drop --visible), or start it from a session of that folder's Project."
+        ) if rewritten else err_text
+        verdict = _exact_policy_reply(
+            "lab-worker-turn-policy",
+            {"kind": "open_error", "folder": folder, "error_text": err_text},
+            {"rewritten": rewritten, "error": expected_err},
+        )
+        if verdict["rewritten"]:
+            raise WorkerError(verdict["error"]) from error
         raise
     run_id = ((result or {}).get("resolved") or {}).get("runId") if isinstance(result, dict) else None
     if not run_id:
@@ -432,17 +497,27 @@ def send(context: dict[str, str], run_id: str, prompt: str, timeout: float = 30.
     once it shows the new turn (working, or a different answer), so a following `wait` never takes the previous
     answer. `lab` is the registry entry when the caller already holds the registry lock."""
 
-    if not prompt.strip():
-        raise WorkerError("The prompt is empty.")
-    row = worker_row(context, run_id, lab)
+    row = worker_row(context, run_id, lab) if prompt.strip() else None
     session = (row or {}).get("sessionId")
-    if not session:
-        raise WorkerError("That worker is not open in this Project; start a new one.")
-    pending = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
-    if row.get("state") == "waiting" or pending:
-        raise WorkerError("The worker waits for an answer" + (f" ({pending})" if pending else "")
-                          + "; answer it in its terminal or the CEO Room first, so the follow-up is not typed into "
-                          "that question.")
+    pending = str((row.get("attention") or {}).get("text") or "") if (row or {}).get("state") == "waiting" else ""
+    state = str((row or {}).get("state") or "")
+    guard_error = None
+    if not prompt.strip():
+        guard_error = "The prompt is empty."
+    elif not session:
+        guard_error = "That worker is not open in this Project; start a new one."
+    elif state == "waiting" or pending:
+        guard_error = (
+            "The worker waits for an answer" + (f" ({pending})" if pending else "")
+            + "; answer it in its terminal or the CEO Room first, so the follow-up is not typed into that question."
+        )
+    verdict = _exact_policy_reply(
+        "lab-worker-turn-policy",
+        {"kind": "send_guard", "prompt": prompt, "has_session": bool(session), "state": state, "attention_text": pending},
+        {"allowed": guard_error is None, "error": guard_error},
+    )
+    if not verdict["allowed"]:
+        raise WorkerError(verdict["error"])
     before = (row or {}).get("reply")
     _ade(context, ["session", "send", "--project", context["project"], "--session", str(session),
                    "--prompt-file", "-", "--submit", "--wait-seconds", "30"], stdin=prompt)
@@ -468,12 +543,17 @@ def full_reply(context: dict[str, str], row: dict) -> str:
     except (WorkerError, OSError, subprocess.SubprocessError):
         return listed
     whole = read.get("reply") if isinstance(read, dict) else None
-    if not isinstance(whole, str) or not whole.strip():
-        return listed
-    if read.get("replyTruncated"):
+    valid_whole = isinstance(whole, str) and bool(whole.strip())
+    truncated = bool(read.get("replyTruncated")) if isinstance(read, dict) else False
+    verdict = _exact_policy_reply(
+        "lab-worker-turn-policy",
+        {"kind": "full_reply", "listed": listed, "whole": whole if isinstance(whole, str) else None, "reply_truncated": truncated},
+        {"reply": whole if valid_whole else listed, "warn_truncated": valid_whole and truncated},
+    )
+    if verdict["warn_truncated"]:
         print("The worker's answer is longer than the app returns; its end is cut (read the rest in its terminal).",
               file=sys.stderr)
-    return whole
+    return verdict["reply"]
 
 
 def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
@@ -537,7 +617,7 @@ def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
     runtime = str(doc.get("runtime") or "")
     env = os.environ if environ is None else environ
     resume_cmd = bg_worker.resume_command(runtime, cid, moru_launcher(env))
-    return {
+    expected = {
         "runId": run_id,
         "runtime": runtime,
         "conversationId": cid,
@@ -551,6 +631,18 @@ def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
             if resume_cmd else "No conversationId recorded yet; wait for the worker to initialize."
         ),
     }
+    return _exact_policy_reply(
+        "lab-worker-open-report",
+        {
+            "run_id": run_id,
+            "runtime": runtime,
+            "conversation_id": cid,
+            "folder": doc.get("folder"),
+            "state": doc.get("state"),
+            "resume_command": resume_cmd,
+        },
+        expected,
+    )
 
 
 def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -> int:
