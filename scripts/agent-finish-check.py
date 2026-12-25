@@ -219,6 +219,31 @@ def print_result(output_path: Path, required_gates: list[str], overall: str, res
         )
 
 
+def _retrospective_decision_local(
+    missed_gates: list[str], gate_policy_failures: list[str], failures: list[str],
+) -> tuple[bool, bool, list[str]]:
+    repair_required = [f for f in failures if not _is_intrinsic_analysis_workspace_drift(f)]
+    retro = requires_retrospective(missed_gates, gate_policy_failures, repair_required)
+    stale_review_only = bool(
+        failures
+        and all(
+            f in {
+                "review hook attestation project worktree binding is stale",
+                "review hook attestation rules worktree binding is stale",
+                "missing required gate evidence: review hook",
+            }
+            for f in failures
+        )
+        and any("binding is stale" in f for f in failures)
+    )
+    if stale_review_only and not gate_policy_failures and set(missed_gates) <= {"review hook"}:
+        retro = False
+    drifted = sorted({
+        f.split(": ", 1)[1] for f in failures if f.startswith(_DRIFT_PREFIXES) and ": " in f
+    })
+    return retro, stale_review_only, drifted
+
+
 def process_failure_learning(
     *,
     preflight: dict[str, Any],
@@ -229,26 +254,27 @@ def process_failure_learning(
     rules: Path | None = None,
     evidence_path: Path | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    repair_required_failures = [
-        failure
-        for failure in failures
-        if not _is_intrinsic_analysis_workspace_drift(failure)
-    ]
-    retrospective_required = requires_retrospective(
-        missed_gates,
-        gate_policy_failures,
-        repair_required_failures,
+    expected_retro, expected_stale, expected_drifted = _retrospective_decision_local(
+        missed_gates, gate_policy_failures, failures,
     )
-    stale_review_only = failures and all(
-        failure in {"review hook attestation project worktree binding is stale",
-                    "review hook attestation rules worktree binding is stale",
-                    "missing required gate evidence: review hook"}
-        for failure in failures
-    ) and any("binding is stale" in failure for failure in failures)
-    if stale_review_only and not gate_policy_failures and set(missed_gates) <= {"review hook"}:
-        retrospective_required = False
-    if any(f.startswith(("execution capsule required doc size changed: ",
-                         "execution capsule required doc hash changed: ")) for f in failures):
+    reply = NativeProbe.request("--completion-probe", "finish-retrospective-decision", {
+        "missed_gates": list(missed_gates),
+        "gate_policy_failures": list(gate_policy_failures),
+        "failures": list(failures),
+    })
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"retrospective_required", "stale_review_only", "drifted_required_docs"}
+        and reply["retrospective_required"] is expected_retro
+        and reply["stale_review_only"] is expected_stale
+        and reply["drifted_required_docs"] == expected_drifted
+    ):
+        retrospective_required = reply["retrospective_required"]
+        drifted_docs = reply["drifted_required_docs"]
+    else:
+        retrospective_required = expected_retro
+        drifted_docs = expected_drifted
+    if drifted_docs:
         failures.append(_required_doc_drift_recovery(
             rules or Path("."), failures, evidence_path=evidence_path, preflight=preflight))
     lesson = write_retrospective_candidate(
@@ -393,10 +419,20 @@ def effective_read_only(
     preflight: dict[str, Any],
     route: dict[str, Any],
 ) -> bool:
-    return bool(
-        (preflight.get("execution_mode") or {}).get("read_only")
-        or route_minimum_effect(str(route.get("command") or "")) == "read"
-    )
+    command = str(route.get("command") or "")
+    declared = bool((preflight.get("execution_mode") or {}).get("read_only"))
+    expected_floor = route_minimum_effect(command)
+    expected = declared or expected_floor == "read"
+    reply = NativeProbe.request("--completion-probe", "finish-read-only-mode", {
+        "command": command, "declared_read_only": declared,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"route_minimum_effect", "read_only"}
+        and reply["route_minimum_effect"] == expected_floor
+        and reply["read_only"] is expected
+    ):
+        return reply["read_only"]
+    return expected
 
 
 _DRIFT_PREFIXES = (
@@ -532,15 +568,36 @@ def _validated_gate_evidence(
 
 
 def _no_change_test_exemption(route, project, evidence_path, gate_evidence, ledger) -> bool:
-    if ("tests" not in (route.get("gates") or []) or "tests" in gate_evidence
-            or ledger.get("has_observed_test_attempt")
-            or any("tests" in (ledger.get(field) or {})
-                   for field in ("failed_gates", "invalid_statuses", "missing_fields"))
-            or REVIEW_HOOK_GATE not in gate_evidence
-            or (ledger.get("review_attestation") or {}).get("valid") is not True):
-        return False
+    route_has_tests = "tests" in (route.get("gates") or [])
+    tests_in_evidence = "tests" in gate_evidence
+    has_observed = bool(ledger.get("has_observed_test_attempt"))
+    tests_has_errors = any(
+        "tests" in (ledger.get(field) or {})
+        for field in ("failed_gates", "invalid_statuses", "missing_fields")
+    )
+    review_in_evidence = REVIEW_HOOK_GATE in gate_evidence
+    review_valid = (ledger.get("review_attestation") or {}).get("valid") is True
     fields = (ledger.get("entry_fields") or {}).get(REVIEW_HOOK_GATE) or {}
-    if fields.get("review_scope") != "no-change":
+    review_scope = str(fields.get("review_scope") or "")
+    expected_eligible = (
+        route_has_tests and not tests_in_evidence and not has_observed and not tests_has_errors
+        and review_in_evidence and review_valid and review_scope == "no-change"
+    )
+    reply = NativeProbe.request("--completion-probe", "finish-no-change-exemption", {
+        "route_has_tests": route_has_tests,
+        "tests_in_evidence": tests_in_evidence,
+        "has_observed_test_attempt": has_observed,
+        "tests_has_ledger_errors": tests_has_errors,
+        "review_hook_in_evidence": review_in_evidence,
+        "review_attestation_valid": review_valid,
+        "review_scope": review_scope,
+    })
+    eligible = (
+        reply["eligible"]
+        if isinstance(reply, dict) and set(reply) == {"eligible"} and reply["eligible"] is expected_eligible
+        else expected_eligible
+    )
+    if not eligible:
         return False
     from agent_hook_runtime import git_status
     from agent_review_hook import _verified_no_change_scope
@@ -771,12 +828,35 @@ def _evaluate_route_gates(
 
 
 def _apply_worker_evidence_boundary(args: argparse.Namespace) -> str:
-    if os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "") == "1":
-        return "reusable worker capsule cannot run a finish check against parent evidence"
+    parent_readonly = os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "")
     expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
-    if not expected:
+    expected_path = Path(expected).expanduser().resolve() if expected else None
+    actual_str = str(args.evidence.resolve()) if args.evidence else None
+    expected_str = str(expected_path) if expected_path is not None else ""
+    must_fail = parent_readonly == "1" or (
+        bool(expected_str) and actual_str is not None and actual_str != expected_str
+    )
+    reply = NativeProbe.request("--completion-probe", "finish-worker-boundary", {
+        "parent_readonly": parent_readonly,
+        "expected_evidence": expected_str,
+        "actual_evidence": actual_str,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"ok", "error", "evidence"}
+        and type(reply["ok"]) is bool and type(reply["error"]) is str
+        and reply["ok"] == (reply["error"] == "")
+        and (not must_fail or not reply["ok"])
+        and (not reply["ok"] or not expected_str or reply["evidence"] == expected_str)
+    ):
+        if not reply["ok"]:
+            return reply["error"]
+        if expected_path is not None:
+            args.evidence = expected_path
         return ""
-    expected_path = Path(expected).expanduser().resolve()
+    if parent_readonly == "1":
+        return "reusable worker capsule cannot run a finish check against parent evidence"
+    if expected_path is None:
+        return ""
     if args.evidence and args.evidence.resolve() != expected_path:
         return "worker finish check must use the launcher-issued isolated evidence path"
     args.evidence = expected_path

@@ -107,6 +107,8 @@ mod finish_documentation;
 mod finish_context_nudge;
 #[path = "finish_final_checks.rs"]
 mod finish_final_checks;
+#[path = "finish_admission_policy.rs"]
+mod finish_admission_policy;
 #[path = "finish_check_steps.rs"]
 mod finish_check_steps;
 #[path = "gate_record_template.rs"]
@@ -824,6 +826,12 @@ impl CompletionProcess {
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
+            Some(
+                operation @ ("finish-worker-boundary"
+                | "finish-retrospective-decision"
+                | "finish-read-only-mode"
+                | "finish-no-change-exemption"),
+            ) => finish_admission_policy::FinishAdmissionPolicy::probe(operation, &payload),
             Some(
                 operation @ ("finish-console-report"
                 | "finish-friction-report"
