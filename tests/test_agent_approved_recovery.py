@@ -78,6 +78,10 @@ class DiscardTests(_Repository):
         self.clean = f"git -C {self.other} clean -fd -- ."
 
     def test_discards_duplicates_then_removes_the_clean_worktree(self):
+        account = patch("agent_linked_checkout.authenticated_owner", return_value="owner")
+        account.start()
+        self.addCleanup(account.stop)
+        self.git("branch", "-m", "owner/fix/other", cwd=self.other)
         self.git("add", "a", cwd=self.other)
         for command in (self.restore, self.clean, f"git -C {self.repo} worktree remove {self.other}"):
             self.assertEqual("allow", self.decision(command), command)

@@ -113,7 +113,7 @@ def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
 
 
 def _names_task_worktree(args: list[str]) -> bool:
-    """Exactly one task worktree directly under one absolute target; the CLI proves merge state, idleness and links."""
+    """One registered task worktree of an absolute target; the CLI proves merge state, idleness and links."""
     if not allowlisted_cli_args(args, flags=frozenset({"--discard"}), valued=frozenset({"--target", "--worktree"}),
                                 choices={}):
         return False
@@ -128,7 +128,18 @@ def _names_task_worktree(args: list[str]) -> bool:
     if not Path(target).is_absolute() or ".." in Path(target).parts:
         return False
     name = worktree.removeprefix(f"{target.rstrip('/')}/.moru/worktrees/")
-    return re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name) is not None
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name):
+        return True
+    if "--discard" in args or not Path(worktree).is_absolute():
+        return False
+    from agent_linked_checkout import registered_task, require_owned
+    import subprocess
+    try:
+        branch, _ = registered_task(Path(target), Path(worktree))
+        require_owned(Path(target), branch)
+        return True
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return False
 
 
 def _names_archive_retirement(args: list[str]) -> bool:
@@ -170,8 +181,8 @@ def unproven_worktree_retirement(tokens: list[str]) -> str:
         if rest[:1] == ["retire-worktree"] and rest[1:] not in (["--help"], ["-h"]):
             return ("`retire-worktree` runs only as one literal command of the project's running HQ leader: "
                     "`python3 <moru-core>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> retire-worktree "
-                    "--target <TARGET_REPO> --worktree <NAME_OR_PATH> [--discard]`, naming one worktree directly "
-                    "under `<TARGET_REPO>/.moru/worktrees/`. Any other session asks its leader.")
+                    "--target <TARGET_REPO> --worktree <NAME_OR_PATH> [--discard]`, naming a registered worktree of "
+                    "`<TARGET_REPO>`. Any other session asks its leader.")
         if rest[:1] == ["retire-archives"] and rest[1:] not in (["--help"], ["-h"]):
             return ("`retire-archives` runs only as one literal command of the project's running HQ leader: "
                     "`python3 <moru-core>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> retire-archives "

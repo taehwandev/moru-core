@@ -51,6 +51,9 @@ class _Leader(unittest.TestCase):
         return path
 
     def setUp(self):
+        account = patch("agent_linked_checkout.authenticated_owner", return_value="dev")
+        account.start()
+        self.addCleanup(account.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
@@ -166,7 +169,7 @@ class RetireTests(_Leader):
         result = self.run_cli(self.work, "--discard")
         self.assertTrue(result["worktreeRemoved"])
         self.assertFalse(result["branchRemoved"])
-        self.assertIn("main and develop", result["branchKept"])
+        self.assertIn("outside the integration history", result["branchKept"])
         self.assertEqual(result["head"], self.git("rev-parse", result["branch"]).strip())
 
     def test_registered_member_repository_only(self):
@@ -250,7 +253,7 @@ class RetireArchivesTests(_Leader):
 class RefusalTests(_Leader):
     def test_primary_escaping_linked_and_locked_paths(self):
         outside = self.base / "outside"
-        self.git("worktree", "add", "-b", "dev/feat/outside", str(outside))
+        self.git("worktree", "add", "-b", "other/feat/outside", str(outside))
         root = self.work.parent
         (root / "link").symlink_to(self.work)
         (root / "plain").mkdir()
@@ -267,7 +270,7 @@ class RefusalTests(_Leader):
             with self.subTest(target=target), self.assertRaises(ValueError):
                 lead.retire_worktree(self.project, str(target), "hq-subreq-1", discard=True)
         self.git("worktree", "lock", str(self.work))
-        self.kept("not locked", "--discard")
+        self.kept("unlocked", "--discard")
         self.git("worktree", "unlock", str(self.work))
         self.assertTrue(self.run_cli(), "control")
 

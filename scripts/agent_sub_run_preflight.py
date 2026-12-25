@@ -102,16 +102,17 @@ def _verify_target_and_workdir(
     if not resolved_work.is_dir():
         raise ValueError(f"work_dir does not exist: {resolved_work}")
     if isolation == "worktree":
-        worktrees_root = resolved_target / ".moru" / "worktrees"
-        if req_id and resolved_work != worktrees_root / f"hq-{req_id}":
-            raise ValueError(f"work_dir ({resolved_work}) disagrees with target worktree ({worktrees_root / f'hq-{req_id}'})")
-        if not req_id and resolved_work.parent != worktrees_root:
-            raise ValueError(f"work_dir ({resolved_work}) is not a worktree under target ({worktrees_root})")
-        branch = subprocess.run(
-            ["git", "-C", str(resolved_work), "symbolic-ref", "--quiet", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=10,
-        )
-        name = branch.stdout.strip()
+        from agent_linked_checkout import registered_task, require_owned
+        try:
+            if target_repo.expanduser() != resolved_target or work_dir.expanduser() != resolved_work:
+                raise ValueError("noncanonical path")
+            name, _ = registered_task(resolved_target, resolved_work)
+            if req_id and resolved_work.name != f"hq-{req_id}":
+                raise ValueError("request mismatch")
+            if resolved_work.parent != resolved_target / ".moru/worktrees":
+                require_owned(resolved_target, name)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"work_dir ({resolved_work}) disagrees with target worktree ({resolved_target})") from error
         from agent_checkout_judgment import default_integration_ref, protected_branch
 
         if name.startswith("release/") or (name and protected_branch(
@@ -199,7 +200,7 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
                       "Keep branches and stashes. Finish checks the archive and worktree listing."])
     elif handoff.get("route") == "cleanup" and handoff["approvedEffect"] == "destructive":
         lines.extend([
-            "For each authorized, clean, settled and integrated .moru/worktrees entry, "
+            "For each authorized, clean, settled and integrated Git-registered linked checkout, "
             "issue separate literal commands from this worker. Never use a shell loop, chain or substitution.",
             'git -C "<target repo>" worktree remove "<absolute registered path>"',
             'git -C "<target repo>" branch -d "<verified branch>"',

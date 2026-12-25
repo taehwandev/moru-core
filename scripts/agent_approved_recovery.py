@@ -103,7 +103,7 @@ def approved_recovery(cwd, session, command, tokens, lookup, fresh) -> str:
         elif tokens[:2] == ["git", "-C"] and _discard_command(tokens[3:]):
             actor = _granted(cwd, session, lookup, fresh, ("destructive",), route="cleanup")
             work = Path(tokens[2])
-            if actor and _idle_sibling(actor, work):
+            if actor and work.parent == _primary(actor) / ".moru/worktrees" and _idle_sibling(actor, work):
                 if _granted_worktree(actor, session, lookup, tokens[2]):
                     return "Verified discard in the exact worktree the owner approved."
                 if _held_by_integration(_primary(actor), work):
@@ -328,7 +328,12 @@ def _sibling(root, work) -> list[str]:
 
 
 def _idle_sibling(actor, work) -> bool:
-    if work == actor or not _sibling(_primary(actor), work):
+    from agent_linked_checkout import registered_task
+    try:
+        registered_task(_primary(actor), work)
+    except _ERRORS:
+        return False
+    if work == actor:
         return False
     gitdir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
     if any(os.path.lexists(gitdir / name) for name in _BUSY):

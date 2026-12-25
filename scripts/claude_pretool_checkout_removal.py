@@ -160,7 +160,17 @@ def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | Non
     if set(options) - {"-f", "--force"} or len(operands) != 1:
         return False
     target = _absolute(operands[0], here)
-    common = _git_output(here, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    # Permit leading parent steps to a sibling, never aliases inside the target path.
+    path = Path(operands[0])
+    parent = here
+    while path.parts[:1] == ("..",):
+        parent = parent.parent
+        path = Path(*path.parts[1:])
+    common_args = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    common = _git_output(here, common_args)
+    actor = _git_output(run_cwd or cwd, common_args)
+    if ".." in path.parts or parent / path != target or (actor and actor != common):
+        return False
     top = _git_output(here, ["rev-parse", "--show-toplevel"])
     if common is None or top is None or Path(common).parent != Path(top):
         return False
@@ -205,6 +215,15 @@ def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) ->
     if status is None:
         return False
     if status == "" and not checkout_removal_hazard(checkout):
+        if branch and not branch.startswith("release/"):
+            from agent_linked_checkout import registered_task, require_owned, require_quiet
+            try:
+                if registered_task(main, checkout) != (branch, head):
+                    return False
+                require_owned(main, branch)
+                require_quiet(checkout)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return False
         return retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd)
     return verified_named_checkout(main, checkout, head, base, branch, session, run_cwd)
 

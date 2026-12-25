@@ -10,18 +10,18 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 from pathlib import Path
 
 from agent_checkout_retirement import inspect_checkout
 from agent_checkout_archive import archive_checkout_evidence, checkout_leftovers
-from agent_checkout_judgment import integration_evidence, retirement_allowed
+from agent_checkout_judgment import default_integration_ref, integration_evidence, protected_branch
+from agent_linked_checkout import registered_task, require_quiet
 from agent_repository_checkouts import checkout_removal_hazard
 from support.native_probe_transport import NativeProbe
 
-# Local delivery follows the branch-strategy work units. Keep the narrower
-# remote deletion policy independent of additions to the local vocabulary.
+# Remote deletion remains a separate, explicitly approved operation.
 _REMOTE_UNITS = {"fix", "feat", "chore", "refactor", "test", "docs"}
-_LOCAL_UNITS = _REMOTE_UNITS | {"build", "ci", "perf", "security", "release", "spike"}
 
 
 def _run(root, *cmd):
@@ -53,12 +53,13 @@ def _forge(root, url, branch, target, tip):
     if not match:
         raise ValueError("cannot verify origin owner and pull requests")
     repo = match[1]
+    branch_query = quote(branch, safe="/")
     owner = branch.split("/")[0]
     user = _run(root, "gh", "api", "--hostname", "github.com", "user", "--jq", ".login").decode().strip()
     if user != owner:
         raise ValueError("branch owner mismatch")
     rows = json.loads(_run(root, "gh", "api", "--hostname", "github.com",
-                           f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{branch}&per_page=100"))
+                           f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{branch_query}&per_page=100"))
     if not isinstance(rows, list) or len(rows) >= 100 or any(
             not row["merged_at"] or row["base"]["ref"] != target or row["head"]["sha"] != tip
             for row in rows):
@@ -85,12 +86,16 @@ def _marker_offsets(entries, groups):
 
 
 def _clean(root, work, branch, tip):
-    if inspect_checkout(root, work, branch, _git) != "attached":
+    from agent_approved_recovery import _idle_sibling
+    if registered_task(root, work) != (branch, tip) or inspect_checkout(root, work, branch, _git) != "attached":
         raise ValueError("checkout locked or mismatched")
     if _git(work, "rev-parse", "HEAD").decode().strip() != tip:
         raise ValueError("checkout moved")
     if reason := checkout_removal_hazard(work):
         raise ValueError(reason)
+    require_quiet(work)
+    if not _idle_sibling(root, work):
+        raise ValueError("checkout in use")
     if _git(work, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("dirty checkout")
     if checkout_leftovers(work, _git, marker_probe=_marker_offsets):
@@ -134,16 +139,21 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
     if branch.startswith("release/") or (delete_remote and (local_only or integrate)):
         raise ValueError("protected branch or conflicting mode")
     match = re.fullmatch(r"[A-Za-z0-9-]+/([a-z]+)/[\w./-]+", branch)
-    if not match or match[1] not in (_REMOTE_UNITS if delete_remote else _LOCAL_UNITS):
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[^/].*", branch)
+            or (delete_remote and (not match or match[1] not in _REMOTE_UNITS))):
         raise ValueError("expected owner/type/task branch")
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tip):
         raise ValueError("full reviewed tip required")
     ref = "refs/heads/" + branch
     _git(root, "check-ref-format", ref)
     base = _git(root, "symbolic-ref", "HEAD").decode().strip()
-    if base not in ("refs/heads/main", "refs/heads/master", "refs/heads/trunk"):
+    default = default_integration_ref(root)
+    expected = default.replace("refs/remotes/origin/", "refs/heads/", 1) if default else None
+    if (protected_branch(root, branch, default)
+            or (base != expected if expected else base not in {"refs/heads/main", "refs/heads/master", "refs/heads/trunk", "refs/heads/develop"})):
         raise ValueError("expected integration checkout")
-    if not (root / ".git").is_dir() or root == work or work in root.parents:
+    if (not (root / ".git").is_dir() or root == work or work in root.parents
+            or not work.is_absolute() or work.resolve() != work or (root / ".git").is_symlink()):
         raise ValueError("expected primary checkout and distinct task path")
     if Path.cwd().resolve().is_relative_to(work):
         raise ValueError("run outside the task checkout")
@@ -156,19 +166,19 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
     url = _git(root, "remote", "get-url", "--all", "origin").decode().strip()
     if not url or "\n" in url or url.startswith("-"):
         raise ValueError("ambiguous origin")
-    _forge(root, url, branch, base.split("/")[-1], tip)
     state = inspect_checkout(root, work, branch, _git)
     if state == "attached":
         _clean(root, work, branch, tip)
     elif state != "absent" or not delete_remote:
         raise ValueError("checkout locked, mismatched or partially removed")
+    _forge(root, url, branch, base.removeprefix("refs/heads/"), tip)
     if integrate:
         _git(root, "merge", "--ff-only", tip)
         if _git(root, "rev-parse", "HEAD").decode().strip() != tip or _git(root, "status", "--porcelain"):
             raise ValueError("integration did not finish cleanly at the reviewed tip")
     explicit_local = local_only or integrate
-    if explicit_local and not retirement_allowed(root, tip, base, branch=branch):
-        raise ValueError("branch is not integrated or explicitly approved for discard")
+    if explicit_local and not integration_evidence(root, tip, base):
+        raise ValueError("branch is not integrated")
     if not explicit_local:
         remote = _remote(root, url, ref, base)
         if not integration_evidence(root, tip, remote[base]):
@@ -187,20 +197,22 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _clean(root, work, branch, tip)
         if anchor:
             _check_local_base(root, work, base, tip, anchor)
+        if explicit_local and not integration_evidence(root, tip, base):
+            raise ValueError("integration changed before removal")
         from agent_checkout_retirement import record_removal_attempt
         record_removal_attempt(root, work, "verified delivery retirement", _git)
         _git(root, "worktree", "remove", str(work))
         if _git(root, "rev-parse", "--verify", ref).decode().strip() != tip:
             raise ValueError("branch moved")
         if explicit_local:
-            merged = retirement_allowed(root, tip, base, branch=branch)
+            merged = integration_evidence(root, tip, base)
         else:
             merged = integration_evidence(root, tip, _remote(root, url, ref, base)[base])
         if not merged:
             raise ValueError("retirement judgment changed")
         if anchor:
             _check_local_base(root, work, base, tip, anchor)
-        _git(root, "update-ref", "-d", ref, tip)
+        _git(root, "update-ref", "--no-deref", "-d", ref, tip)
     if inspect_checkout(root, work, branch, _git) != "absent":
         raise ValueError("local checkout or reference remains")
     print("verified local removal" + (" and remote removal" if delete_remote else ""))
@@ -232,8 +244,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         root = Path.cwd().resolve()
-        work = args.worktree.resolve() if args.worktree else registered_checkout(root, args.branch, args.tip)
+        work = args.worktree if args.worktree else registered_checkout(root, args.branch, args.tip)
         retire(root, work, args.branch, args.tip,
                args.delete_remote, args.local_only, args.integrate_local)
-    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(f"cleanup incomplete: {error}")

@@ -57,7 +57,9 @@ def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list
         args = tokens[1:]
         here = cwd
         if args[:1] == ["-C"]:
-            here = (cwd / args[1]).resolve(strict=True)
+            here = cwd / args[1]
+            if here.resolve(strict=True) != here:
+                return "deny"
             args = args[2:]
         if here not in (main, Path(top)) or _read_git(
                 here, "rev-parse", "--path-format=absolute", "--git-common-dir") != common:
@@ -68,24 +70,28 @@ def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list
             if not args[-1] or args[-1].startswith("-"):
                 return "deny"
             target = here / args[-1]
-            if (target.resolve(strict=True) != target or target.parent != main / ".moru/worktrees"
-                    or target == Path(top) or not (target / ".git").is_file()
-                    or _read_git(target, "rev-parse", "--path-format=absolute", "--git-common-dir") != common):
+            from agent_linked_checkout import registered_task, require_owned, require_quiet
+            from agent_approved_recovery import _idle_sibling
+            from agent_repository_checkouts import checkout_removal_hazard
+            branch, head = registered_task(main, target)
+            require_owned(main, branch)
+            require_quiet(target)
+            if (target == Path(top) or not _idle_sibling(Path(top), target)
+                    or checkout_removal_hazard(target)
+                    or not integration_evidence(main, head, default_integration_ref(main))
+                    or registered_task(main, target) != (branch, head)):
                 return "deny"
-            listing = _read_git(main, "worktree", "list", "--porcelain", "-z")
-            if listing and f"worktree {target}" in listing.split("\0"):
-                return "allow"
-            return "deny"
+            return "allow"
         if len(args) == 3 and args[0] == "branch" and args[1] in ("-d", "-D"):
             branch = args[2]
             base = default_integration_ref(main)
             tip = _read_git(main, "show-ref", "--verify", "--hash", "refs/heads/" + branch)
-            if (not branch.startswith("-") and tip and base and not protected_branch(main, branch, base)
-                    and (args[1] == "-d" or retirement_allowed(
-                        main, tip, base, branch=branch, session=session, run_cwd=cwd,
-                        branch_delete=True, excluded=frozenset({branch})))):
+            from agent_linked_checkout import require_owned
+            require_owned(main, branch)
+            if (tip and integration_evidence(main, tip, base)
+                    and tip == _read_git(main, "show-ref", "--verify", "--hash", "refs/heads/" + branch)):
                 return "allow"
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError, subprocess.SubprocessError):
         return "deny"
     return "deny"
 
@@ -102,14 +108,22 @@ def default_integration_ref(root: Path) -> str | None:
     if 'origin' in remotes.splitlines() or refs:
         default = _read_git(root, 'symbolic-ref', '--quiet', published + 'HEAD')
         candidates = [default] if default and default.startswith(published) else [
-            published + name for name in ('main', 'master', 'trunk')
+            published + name for name in ('main', 'master', 'trunk', 'develop')
         ]
     elif remotes:
         return None
     else:
-        configured = _read_git(root, 'config', '--get', 'init.defaultBranch')
+        from claude_worktree_gate import worktree_policy
+        common = _read_git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        if not common:
+            return None
+        primary = Path(common).parent
+        configured = _read_git(primary, 'config', '--get', 'init.defaultBranch')
+        current = _read_git(primary, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+        if current in (worktree_policy(primary) or {}).get("protected_branches", []) or current == 'develop':
+            configured = current
         candidates = ['refs/heads/' + name for name in
-                      (configured, 'main', 'master', 'trunk') if name]
+                      (configured, 'main', 'master', 'trunk', 'develop') if name]
     return next((ref for ref in candidates if _read_git(root, 'rev-parse', '--verify',
                                                         ref + '^{commit}')), None)
 
@@ -213,7 +227,7 @@ def protected_branch(root: Path, branch: str, base: str | None) -> bool:
     from claude_worktree_gate import worktree_policy
 
     protected = set((worktree_policy(root) or {}).get("protected_branches", []))
-    return (branch in protected | {"main", "master", "trunk"} or
+    return (branch in protected | {"main", "master", "trunk", "develop"} or
             base in {f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"})
 
 
