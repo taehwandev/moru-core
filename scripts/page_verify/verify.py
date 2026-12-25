@@ -33,6 +33,7 @@ from support.native_probe_transport import NativeProbe  # noqa: E402
 
 # The names below are re-exported: the stop-time hook, the judge service and the tests reach them through `verify`.
 from verify_backend import (  # noqa: E402,F401
+    _backend_policy, _cli_parse_policy, _effect_record_policy, _remote_url_policy,
     api_key, backend, can_judge, chat, codex_available, judge_configured, judge_settings, paid_calls_allowed,
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
@@ -53,12 +54,11 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
 def remote_call(path: str, payload: dict) -> dict:
     """Ask a judge service instead of calling a model here, so the key never enters this process."""
 
-    base = os.environ["MORU_VERIFY_JUDGE_URL"].rstrip("/")
-    parts = urllib.parse.urlsplit(base)
-    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
-        raise RuntimeError("MORU_VERIFY_JUDGE_URL must be https, or http on a loopback or container-host name")
+    guard = _remote_url_policy(os.environ["MORU_VERIFY_JUDGE_URL"], path)
+    if not guard["allowed"]:
+        raise RuntimeError(guard["error"])
     request = urllib.request.Request(
-        base + path, data=json.dumps(payload).encode(), method="POST",
+        guard["endpoint"], data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json",
                  "Authorization": "Bearer " + os.environ.get("MORU_VERIFY_JUDGE_TOKEN", "")})
     with urllib.request.urlopen(request, timeout=600) as response:  # noqa: S310 - operator-configured URL
@@ -725,9 +725,11 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
         failing = [r["id"] for r in results if r["verdict"] == "fail"]
     else:
         counts, failing = summary
-    line = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "judged": judged, "backend": settings["backend"] if judged else "none",
-            "model": settings["model"], "seconds": round(seconds), "counts": counts,
-            "failing": failing}
+    line = _effect_record_policy({
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "judged": bool(judged),
+        "backend": settings["backend"], "model": settings["model"], "seconds": round(seconds),
+        "counts": counts, "failing": failing, "has_observer_error": False,
+    }, native=False)["entry"]
     path = Path(os.environ.get("MORU_VERIFY_EFFECT_LOG") or Path.home() / ".moru" / "verify-effect.jsonl")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -862,6 +864,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--seconds", type=int, default=75)
     parser.add_argument("--checklist", type=Path, help="Reuse a saved checklist instead of deriving one.")
     args = parser.parse_args(argv)
+    _cli_parse_policy(argv, native=False)
     args.out.mkdir(parents=True, exist_ok=True)
     items = (json.loads(args.checklist.read_text(encoding="utf-8")) if args.checklist
              else derive_any(args.request))

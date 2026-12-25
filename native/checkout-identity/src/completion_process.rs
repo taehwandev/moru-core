@@ -395,6 +395,8 @@ mod smoke_checks_policy;
 mod experience_eval_policy;
 #[path = "overhead_report_policy.rs"]
 mod overhead_report_policy;
+#[path = "page_verify_policy.rs"]
+mod page_verify_policy;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1279,6 +1281,12 @@ impl CompletionProcess {
                 | "overhead-report-budget-classify"
                 | "overhead-report-project-summary"),
             ) => overhead_report_policy::OverheadReportPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("page-verify-cli-parse"
+                | "page-verify-remote-url-guard"
+                | "page-verify-backend-policy"
+                | "page-verify-effect-record"),
+            ) => page_verify_policy::PageVerifyPolicy::probe(operation, &payload),
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),

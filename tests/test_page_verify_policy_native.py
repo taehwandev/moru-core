@@ -1,0 +1,114 @@
+"""Focused parity, negative-control, and fallback tests for page_verify native policy probes."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+PAGE_VERIFY = SCRIPTS / "page_verify"
+for folder in (str(SCRIPTS), str(PAGE_VERIFY)):
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+import verify  # noqa: E402
+import verify_backend  # noqa: E402
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
+
+
+class PageVerifyPolicyNativeTests(unittest.TestCase):
+    def test_isolated_completion_operations_register_page_verify_policy_ops(self) -> None:
+        expected = {
+            "page-verify-cli-parse",
+            "page-verify-remote-url-guard",
+            "page-verify-backend-policy",
+            "page-verify-effect-record",
+        }
+        self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_cli_parse_validates_required_viewport_seconds_help_and_forgeries(self) -> None:
+        cases = [
+            (["--url", "http://127.0.0.1/", "--request=nav", "--out", "/tmp/o",
+              "--viewport", "mobile", "--seconds", "45"], "run", None),
+            (["-h"], "help", None),
+            (["--url", "http://127.0.0.1/"], "missing_required",
+             "the following arguments are required: --request, --out"),
+            (["--url", "u", "--request", "r", "--out", "o", "--viewport", "tablet"], "invalid_viewport", None),
+            (["--url", "u", "--request", "r", "--out", "o", "--seconds", "abc"], "invalid_seconds", None),
+            (["--unknown"], "unrecognized_option", None),
+        ]
+        for argv, action, exact_err in cases:
+            with self.subTest(argv=argv):
+                expected = verify_backend._cli_parse_policy_python(argv)
+                self.assertEqual(expected["action"], action)
+                if exact_err is not None:
+                    self.assertEqual(expected["error"], exact_err)
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", return_value={"status": "forged"}) as req):
+                    self.assertEqual(verify._cli_parse_policy(argv), expected)
+                req.assert_called_once_with("--completion-probe", "page-verify-cli-parse", {"argv": argv})
+
+    def test_remote_url_guard_enforces_https_loopback_and_rejects_forgeries(self) -> None:
+        for url, allowed in (
+            ("https://judge.example.com/", True),
+            ("http://127.0.0.1:8765/", True),
+            ("http://[::1]:8765", True),
+            ("http://host.docker.internal:1", True),
+            ("http://judge.example.com:8765", False),
+            ("ftp://127.0.0.1/x", False),
+        ):
+            with self.subTest(url=url):
+                expected = verify_backend._remote_url_policy_python(url, "/derive")
+                self.assertEqual(expected["allowed"], allowed)
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", return_value={"allowed": not allowed}) as req):
+                    self.assertEqual(verify._remote_url_policy(url, "/derive"), expected)
+                req.assert_called_once_with("--completion-probe", "page-verify-remote-url-guard",
+                                            {"base_url": url, "path": "/derive"})
+
+    def test_backend_policy_enforces_paid_gate_unknown_clamping_and_fallback(self) -> None:
+        unpaid = {
+            "env_backend": "openrouter", "env_model": "", "env_effort": "",
+            "saved_backend": "", "saved_model": "m1", "saved_effort": "low",
+            "judge_url": "", "allow_paid": "0", "codex_available": False, "has_api_key": True,
+        }
+        expected = verify_backend._backend_policy_python(unpaid)
+        self.assertEqual(expected["backend"], "openrouter")
+        self.assertFalse(expected["can_judge"])
+        self.assertIn("MORU_VERIFY_ALLOW_PAID=1", expected["require_error"])
+        with (mock.patch.object(NativeProbe, "available", return_value=True),
+              mock.patch.object(NativeProbe, "request", return_value={"can_judge": True}) as req):
+            self.assertEqual(verify._backend_policy(unpaid), expected)
+        req.assert_called_once_with("--completion-probe", "page-verify-backend-policy", unpaid)
+
+        clamped = verify._backend_policy({**unpaid, "env_backend": "unknown"}, native=False)
+        self.assertEqual(clamped["backend"], "none")
+        self.assertFalse(clamped["judge_configured"])
+
+    def test_effect_record_classifies_stages_and_exit_status(self) -> None:
+        cases = [
+            ({"pass": 2, "contradicted": 0, "unverified": 0, "unchecked": 0}, [], False, "clean_pass", 0),
+            ({"pass": 1, "contradicted": 0, "unverified": 1, "unchecked": 0}, ["u1"], False, "unverified_only", 0),
+            ({"pass": 0, "contradicted": 0, "unverified": 2, "unchecked": 0}, ["u1", "u2"], False, "all_unverified", 1),
+            ({"pass": 1, "contradicted": 0, "unverified": 1, "unchecked": 0}, ["u1"], True, "observer_failed", 1),
+            ({"pass": 1, "contradicted": 1, "unverified": 0, "unchecked": 1}, ["c1", "s1"], False, "blocked_contradicted", 1),
+        ]
+        for counts, failing, has_obs, stage, exit_code in cases:
+            payload = {
+                "at": "2026-12-26T06:45:00", "judged": False, "backend": "codex", "model": "m",
+                "seconds": 12, "counts": counts, "failing": failing, "has_observer_error": has_obs,
+            }
+            with self.subTest(stage=stage):
+                expected = verify_backend._effect_record_policy_python(payload)
+                self.assertEqual((expected["outcome_stage"], expected["exit_status"]), (stage, exit_code))
+                self.assertEqual(expected["entry"]["backend"], "none")
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", return_value=None) as req):
+                    self.assertEqual(verify._effect_record_policy(payload), expected)
+                req.assert_called_once_with("--completion-probe", "page-verify-effect-record", payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,13 +9,158 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+from support.native_probe_transport import NativeProbe  # noqa: E402
 from support.provider_http import open_provider_request  # noqa: E402
+
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "localhost", "::1", "host.docker.internal"))
+_URL_ERROR = "MORU_VERIFY_JUDGE_URL must be https, or http on a loopback or container-host name"
+
+
+def _same_json(left, right) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_page_verify_policy(operation: str, payload: dict, fallback: dict, *, native: bool = True) -> dict:
+    if not native or not NativeProbe.available():
+        return fallback
+    try:
+        json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError):
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _cli_parse_policy_python(argv: list[str]) -> dict:
+    err = lambda act, msg: {
+        "status": "error", "action": act, "url": None, "request": None, "out": None,
+        "viewport": None, "seconds": None, "checklist": None, "error": msg,
+    }
+    url = req = out = checklist = None
+    viewport, seconds, idx = "desktop", 75, 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok in ("-h", "--help"):
+            return {"status": "help", "action": "help", "url": None, "request": None, "out": None,
+                    "viewport": None, "seconds": None, "checklist": None, "error": None}
+        flag, inline = tok.split("=", 1) if "=" in tok else (tok, None)
+        if flag not in ("--url", "--request", "--out", "--viewport", "--seconds", "--checklist"):
+            return err("unrecognized_option", f"unrecognized arguments: {' '.join(argv[idx:])}")
+        if inline is not None:
+            val, idx = inline, idx + 1
+        elif idx + 1 < len(argv):
+            val, idx = argv[idx + 1], idx + 2
+        else:
+            return err("missing_value", f"argument {flag}: expected one argument")
+        if flag == "--url":
+            url = val
+        elif flag == "--request":
+            req = val
+        elif flag == "--out":
+            out = val
+        elif flag == "--checklist":
+            checklist = val
+        elif flag == "--viewport":
+            if val not in ("desktop", "mobile"):
+                return err("invalid_viewport", f"argument --viewport: invalid choice: '{val}' (choose from 'desktop', 'mobile')")
+            viewport = val
+        elif flag == "--seconds":
+            try:
+                seconds = int(val.strip())
+            except ValueError:
+                return err("invalid_seconds", f"argument --seconds: invalid int value: '{val}'")
+    missing = [n for n, v in (("--url", url), ("--request", req), ("--out", out)) if v is None]
+    if missing:
+        return err("missing_required", f"the following arguments are required: {', '.join(missing)}")
+    return {"status": "ok", "action": "run", "url": url, "request": req, "out": out,
+            "viewport": viewport, "seconds": seconds, "checklist": checklist, "error": None}
+
+
+def _cli_parse_policy(argv: list[str], *, native: bool = True) -> dict:
+    payload = {"argv": list(argv)}
+    return _exact_page_verify_policy("page-verify-cli-parse", payload, _cli_parse_policy_python(payload["argv"]), native=native)
+
+
+def _remote_url_policy_python(base_url: str, path: str) -> dict:
+    trimmed = base_url.rstrip("/")
+    bad = lambda s: any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in s)
+    if not trimmed or not path.startswith("/") or bad(trimmed) or bad(path) or "://" not in trimmed:
+        return {"allowed": False, "endpoint": None, "scheme": None, "hostname": None, "error": _URL_ERROR}
+    parts = urllib.parse.urlsplit(trimmed)
+    scheme, host = parts.scheme.lower(), parts.hostname.lower() if parts.hostname else None
+    allowed = host is not None and (scheme == "https" or (scheme == "http" and host in _LOOPBACK_HOSTS))
+    if not allowed:
+        return {"allowed": False, "endpoint": None, "scheme": scheme, "hostname": host, "error": _URL_ERROR}
+    return {"allowed": True, "endpoint": trimmed + path, "scheme": scheme, "hostname": host, "error": None}
+
+
+def _remote_url_policy(base_url: str, path: str, *, native: bool = True) -> dict:
+    return _exact_page_verify_policy(
+        "page-verify-remote-url-guard", {"base_url": base_url, "path": path},
+        _remote_url_policy_python(base_url, path), native=native,
+    )
+
+
+def _backend_policy_python(payload: dict) -> dict:
+    pick = lambda ek, sk, d: payload[ek].strip() or payload[sk] or d
+    raw = pick("env_backend", "saved_backend", "none")
+    chosen = raw if raw in BACKENDS else "none"
+    model, effort = pick("env_model", "saved_model", ""), pick("env_effort", "saved_effort", "medium")
+    judge_url, allow_paid = payload["judge_url"], payload["allow_paid"].strip() == "1"
+    codex_ok, has_key = bool(payload["codex_available"]), bool(payload["has_api_key"])
+    configured = bool(judge_url) or chosen != "none"
+    can = (True if judge_url else codex_ok if chosen == "codex"
+           else (allow_paid and has_key) if chosen == "openrouter" else False)
+    req_err = (
+        "no judge is configured: set MORU_VERIFY_BACKEND or ~/.moru/verify.json" if chosen == "none" else
+        f"paid model calls are off; set {ALLOW_PAID_ENV}=1 to allow them for this run"
+        if chosen == "openrouter" and not allow_paid else
+        "OPENROUTER_API_KEY is not set and ~/.moru/research.env has none"
+        if chosen == "openrouter" and not has_key else
+        "the local codex CLI is not installed or not on PATH" if chosen == "codex" and not codex_ok else None
+    )
+    return {"backend": chosen, "model": model, "effort": effort, "paid_calls_allowed": allow_paid,
+            "judge_configured": configured, "can_judge": can, "require_error": req_err}
+
+
+def _backend_policy(payload: dict, *, native: bool = True) -> dict:
+    return _exact_page_verify_policy("page-verify-backend-policy", payload, _backend_policy_python(payload), native=native)
+
+
+def _effect_record_policy_python(payload: dict) -> dict:
+    c = payload["counts"]
+    p, ct, u, uc = int(c["pass"]), int(c["contradicted"]), int(c["unverified"]), int(c["unchecked"])
+    total = p + ct + u + uc
+    all_unv = total > 0 and u == total
+    has_obs = bool(payload["has_observer_error"])
+    exit_status = int(ct > 0 or has_obs or all_unv)
+    stage = (
+        "blocked_contradicted" if ct > 0 else "observer_failed" if has_obs else "all_unverified" if all_unv else
+        "unverified_only" if u > 0 else "unchecked_only" if uc > 0 else "clean_pass"
+    )
+    entry = {"at": payload["at"], "judged": bool(payload["judged"]),
+             "backend": payload["backend"] if payload["judged"] else "none", "model": payload["model"],
+             "seconds": int(payload["seconds"]),
+             "counts": {"pass": p, "contradicted": ct, "unverified": u, "unchecked": uc},
+             "failing": list(payload["failing"])}
+    return {"entry": entry, "outcome_stage": stage, "exit_status": exit_status}
+
+
+def _effect_record_policy(payload: dict, *, native: bool = True) -> dict:
+    return _exact_page_verify_policy("page-verify-effect-record", payload, _effect_record_policy_python(payload), native=native)
 
 
 ALLOW_PAID_ENV = "MORU_VERIFY_ALLOW_PAID"
@@ -55,6 +200,34 @@ CODEX_ANSWER_RULE = ("\n\nAnswer from this prompt and the attached images only. 
 BACKENDS = ("none", "codex", "openrouter")
 
 
+def _backend_inputs(*, check_codex: bool = False, check_key: bool = False) -> dict:
+    path = Path(os.environ.get("MORU_VERIFY_CONFIG") or Path.home() / ".moru" / "verify.json")
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    saved = saved if isinstance(saved, dict) else {}
+    has_key = False
+    if check_key:
+        try:
+            api_key()
+            has_key = True
+        except RuntimeError:
+            has_key = False
+    return {
+        "env_backend": os.environ.get("MORU_VERIFY_BACKEND", ""),
+        "env_model": os.environ.get("MORU_VERIFY_MODEL", ""),
+        "env_effort": os.environ.get("MORU_VERIFY_EFFORT", ""),
+        "saved_backend": str(saved.get("backend") or ""),
+        "saved_model": str(saved.get("model") or ""),
+        "saved_effort": str(saved.get("effort") or ""),
+        "judge_url": os.environ.get("MORU_VERIFY_JUDGE_URL", ""),
+        "allow_paid": os.environ.get(ALLOW_PAID_ENV, ""),
+        "codex_available": codex_available() if check_codex else False,
+        "has_api_key": has_key,
+    }
+
+
 def judge_settings() -> dict:
     """Which judge to use, chosen by the person running the check and never by a key or a CLI merely being present.
 
@@ -63,19 +236,8 @@ def judge_settings() -> dict:
     need no model run, and the builder is asked to look at its own page.
     """
 
-    path = Path(os.environ.get("MORU_VERIFY_CONFIG") or Path.home() / ".moru" / "verify.json")
-    try:
-        saved = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    saved = saved if isinstance(saved, dict) else {}
-
-    def pick(env: str, key: str, default: str = "") -> str:
-        return os.environ.get(env, "").strip() or str(saved.get(key) or default)
-
-    name = pick("MORU_VERIFY_BACKEND", "backend", "none")
-    return {"backend": name if name in BACKENDS else "none", "model": pick("MORU_VERIFY_MODEL", "model"),
-            "effort": pick("MORU_VERIFY_EFFORT", "effort", "medium")}
+    res = _backend_policy(_backend_inputs(), native=False)
+    return {"backend": res["backend"], "model": res["model"], "effort": res["effort"]}
 
 
 def backend() -> str:
@@ -85,7 +247,7 @@ def backend() -> str:
 def judge_configured() -> bool:
     """Whether a model will judge the acceptance items: a judge service, or a backend chosen by the person."""
 
-    return bool(os.environ.get("MORU_VERIFY_JUDGE_URL")) or backend() != "none"
+    return _backend_policy(_backend_inputs(), native=False)["judge_configured"]
 
 
 def codex_available() -> bool:

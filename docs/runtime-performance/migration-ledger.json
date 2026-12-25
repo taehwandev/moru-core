@@ -842,8 +842,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Rust handles bounded verification stages and CLI report templates. Python binds local text, checks the result, handles unsupported responses and owns observation and judge calls. Verify installed CLI parity.",
-      "verification": {}
+      "remaining": "Rust handles bounded verification stages and CLI report templates. page_verify_policy.rs now also exposes pure Rust completion probes for CLI argument parsing (page-verify-cli-parse), remote judge URL/loopback security validation (page-verify-remote-url-guard), judge backend and paid-call gate resolution (page-verify-backend-policy), and effect-log entry projection / outcome-stage classification (page-verify-effect-record) with fail-closed Python fallback in scripts/page_verify/verify.py and scripts/page_verify/verify_backend.py. Python binds local text, checks the result, handles unsupported responses and owns observation and judge calls. Compile and verify the new policy probes and verify installed CLI parity.",
+      "verification": {
+        "policy_probe": "Source-level Rust page_verify_policy.rs wired into scripts/page_verify/verify.py and scripts/page_verify/verify_backend.py with focused Python parity, negative-control forgery, and fallback tests; native compilation, live probe parity, and installed CLI execution remain pending."
+      }
     },
     {
       "id": "scripts/agent_behavior_eval.py",
