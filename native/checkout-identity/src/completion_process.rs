@@ -495,6 +495,12 @@ mod grok_statusline_setup_policy;
 mod continuation_hook_policy;
 #[path = "codex_pretool_policy.rs"]
 mod codex_pretool_policy;
+#[path = "pretool_worktree_policy.rs"]
+mod pretool_worktree_policy;
+#[path = "pretool_publication_policy.rs"]
+mod pretool_publication_policy;
+#[path = "pretool_finish_readiness_policy.rs"]
+mod pretool_finish_readiness_policy;
 #[path = "claude_prompt_policy.rs"]
 mod claude_prompt_policy;
 #[path = "muse_hook_policy.rs"]
@@ -1055,6 +1061,22 @@ impl CompletionProcess {
                 | "codex-pretool-git-hazard"
                 | "codex-pretool-scope-firewall"),
             ) => codex_pretool_policy::CodexPretoolPolicy::probe(operation, &payload),
+            Some(
+                operation @ ("pretool-worktree-policy-validate"
+                | "pretool-worktree-policy-eval"),
+            ) => pretool_worktree_policy::PretoolWorktreePolicy::probe(operation, &payload),
+            Some("pretool-publication-policy") => {
+                pretool_publication_policy::PretoolPublicationPolicy::probe(
+                    "pretool-publication-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-finish-readiness-policy") => {
+                pretool_finish_readiness_policy::PretoolFinishReadinessPolicy::probe(
+                    "pretool-finish-readiness-policy",
+                    &payload,
+                )
+            }
             Some(
                 operation @ ("os-status-snapshot-validate"
                 | "os-status-goal-schema"
