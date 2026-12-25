@@ -222,8 +222,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-os-watchdog",
-      "remaining": "Watchdog retention uses Rust to select records from bounded field projections and signal unchanged histories. Python retains scheduling, recovery, locking, writes and fallback. Verify native retention and installed parity.",
-      "verification": {}
+      "remaining": "Watchdog retention uses Rust to select records from bounded field projections and signal unchanged histories, and watchdog_policy_probe.rs plus watchdog_scheduler_policy.rs now also own bounded CLI cycle planning (watchdog-cycle-plan), pass/cycle health summary assembly (watchdog-cycle-summary), scheduler capacity/claim/transition admission policy (watchdog-scheduler-policy), and privacy-filtered maintenance root selection (watchdog-maintenance-roots) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, and porting cycle sleep orchestration, locked recovery/retry writes, and fallback.",
+      "verification": {
+        "policy_probe": "Source-level Rust watchdog_policy_probe.rs and watchdog_scheduler_policy.rs wired into agent-os-watchdog.py, agent_os_maintenance.py, and agent_scheduler.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/agent-preflight.py",

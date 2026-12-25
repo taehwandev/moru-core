@@ -393,6 +393,8 @@ mod maintenance_owner;
 mod maintenance_retention;
 #[path = "scheduler_recovery.rs"]
 mod scheduler_recovery;
+#[path = "watchdog_policy_probe.rs"]
+mod watchdog_policy_probe;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
 #[path = "setup_hooks_policy.rs"]
@@ -791,6 +793,12 @@ impl CompletionProcess {
                 | "mailbox-dedupe-packets"
                 | "mailbox-cli-format"),
             ) => mailbox_policy_probe::MailboxPolicyProbe::probe(operation, &payload),
+            Some(
+                operation @ ("watchdog-cycle-plan"
+                | "watchdog-cycle-summary"
+                | "watchdog-scheduler-policy"
+                | "watchdog-maintenance-roots"),
+            ) => watchdog_policy_probe::WatchdogPolicyProbe::probe(operation, &payload),
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),

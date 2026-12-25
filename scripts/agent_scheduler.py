@@ -24,9 +24,112 @@ MAX_TASKS = 200
 def choose_capacity(independent_slices: int, requested_workers: int = 1) -> int:
     """Choose a bounded worker capacity; small or dependent work stays serial."""
 
-    if independent_slices < 2:
-        return 1
-    return max(2, min(3, requested_workers))
+    expected = 1 if independent_slices < 2 else max(2, min(3, requested_workers))
+    if type(independent_slices) is int and type(requested_workers) is int:
+        reply = NativeProbe.request("--completion-probe", "watchdog-scheduler-policy", {
+            "kind": "capacity",
+            "independent_slices": independent_slices,
+            "requested_workers": requested_workers,
+        })
+        if isinstance(reply, dict) and set(reply) == {"capacity"} and reply["capacity"] == expected and type(reply["capacity"]) is int:
+            return reply["capacity"]
+    return expected
+
+
+def _select_claim_next_index(tasks: list[dict[str, Any]], capacity: int) -> int | None:
+    running = sum(1 for task in tasks if task.get("state") == "running")
+    if running >= capacity:
+        expected_idx: int | None = None
+    else:
+        queued = [(i, task) for i, task in enumerate(tasks) if task.get("state") == "queued"]
+        expected_idx = (
+            max(queued, key=lambda pair: (int(pair[1].get("priority", 0)), pair[1].get("queued_at", "")))[0]
+            if queued else None
+        )
+    if (
+        tasks
+        and len(tasks) <= 512
+        and type(capacity) is int
+        and all(
+            isinstance(t, dict) and type(t.get("state")) is str
+            and type(t.get("priority", 0)) is int and type(t.get("queued_at", "")) is str
+            for t in tasks
+        )
+    ):
+        reply = NativeProbe.request("--completion-probe", "watchdog-scheduler-policy", {
+            "kind": "claim_next",
+            "capacity": capacity,
+            "tasks": [
+                {"state": t["state"], "priority": t.get("priority", 0), "queued_at": t.get("queued_at", "")}
+                for t in tasks
+            ],
+        })
+        if (
+            isinstance(reply, dict)
+            and set(reply) == {"ok", "error", "selected_index"}
+            and reply["ok"] is True
+            and reply["error"] == ""
+            and reply["selected_index"] == expected_idx
+            and (reply["selected_index"] is None or type(reply["selected_index"]) is int)
+        ):
+            return reply["selected_index"]
+    return expected_idx
+
+
+def _guard_task_action(
+    *,
+    action: str,
+    task: dict[str, Any],
+    capacity: int | None = None,
+    running_count: int = 0,
+    target_state: str | None = None,
+    expected_state: str | None = None,
+    expected_attempt: int | None = None,
+) -> bool:
+    task_state = task.get("state")
+    attempt_raw = task.get("attempt", 1)
+    attempt = int(attempt_raw)
+    attempt_ok = expected_attempt is None or attempt == expected_attempt
+    if action == "claim":
+        admit = capacity is not None and running_count < capacity and task_state == "queued" and attempt_ok
+        next_state: str | None = "running"
+    elif action == "transition":
+        admit = (expected_state is None or task_state == expected_state) and attempt_ok
+        next_state = target_state
+    elif action == "heartbeat":
+        admit = task_state == "running" and attempt_ok
+        next_state = "running"
+    else:
+        admit = task_state in {"queued", "running"}
+        next_state = "cancelled"
+    if (
+        type(task_state) is str
+        and type(attempt_raw) is int
+        and (capacity is None or type(capacity) is int)
+        and (expected_attempt is None or type(expected_attempt) is int)
+    ):
+        reply = NativeProbe.request("--completion-probe", "watchdog-scheduler-policy", {
+            "kind": "guard_transition",
+            "action": action,
+            "task_state": task_state,
+            "attempt": attempt_raw,
+            "capacity": capacity,
+            "running_count": running_count,
+            "target_state": target_state,
+            "expected_state": expected_state,
+            "expected_attempt": expected_attempt,
+        })
+        expected_next = next_state if admit else None
+        if (
+            isinstance(reply, dict)
+            and set(reply) == {"ok", "error", "admit", "next_state"}
+            and reply["ok"] is True
+            and reply["error"] == ""
+            and reply["admit"] is admit
+            and reply["next_state"] == expected_next
+        ):
+            return reply["admit"]
+    return admit
 
 
 def enqueue_task(
@@ -75,13 +178,10 @@ def claim_next(project: Path, *, capacity: int = 1) -> dict[str, Any] | None:
     path = scheduler_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_scheduler(path)
-        running = [task for task in payload["tasks"] if task.get("state") == "running"]
-        if len(running) >= capacity:
+        selected = _select_claim_next_index(payload["tasks"], capacity)
+        if selected is None:
             return None
-        queued = [task for task in payload["tasks"] if task.get("state") == "queued"]
-        if not queued:
-            return None
-        target = max(queued, key=lambda task: (int(task.get("priority", 0)), task.get("queued_at", "")))
+        target = payload["tasks"][selected]
         target["state"] = "running"
         target["updated_at"] = datetime.now(timezone.utc).isoformat()
         _write_scheduler(path, payload)
@@ -103,7 +203,10 @@ def claim_task(project: Path, task_id: str, *, capacity: int = 1, expected_attem
         for task in payload["tasks"]:
             if task.get("task_id") != task_id or task.get("state") != "queued":
                 continue
-            if expected_attempt is not None and int(task.get("attempt", 1)) != expected_attempt:
+            if not _guard_task_action(
+                action="claim", task=task, capacity=capacity,
+                running_count=len(running), expected_attempt=expected_attempt,
+            ):
                 return None
             task["state"] = "running"
             task["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -133,9 +236,10 @@ def transition_task(
         for task in payload["tasks"]:
             if task.get("task_id") != task_id:
                 continue
-            if expected_state is not None and task.get("state") != expected_state:
-                return None
-            if expected_attempt is not None and int(task.get("attempt", 1)) != expected_attempt:
+            if not _guard_task_action(
+                action="transition", task=task, target_state=state,
+                expected_state=expected_state, expected_attempt=expected_attempt,
+            ):
                 return None
             task["state"] = state
             task["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -156,7 +260,7 @@ def heartbeat_task(project: Path, task_id: str, *, expected_attempt: int | None 
         for task in payload["tasks"]:
             if task.get("task_id") != task_id or task.get("state") != "running":
                 continue
-            if expected_attempt is not None and int(task.get("attempt", 1)) != expected_attempt:
+            if not _guard_task_action(action="heartbeat", task=task, expected_attempt=expected_attempt):
                 return None
             task["updated_at"] = datetime.now(timezone.utc).isoformat()
             _write_scheduler(path, payload)
@@ -196,7 +300,7 @@ def cancel_task(project: Path, task_id: str) -> dict[str, Any] | None:
     with project_state_lock(project), state_lock(path):
         payload = _read_scheduler(path)
         for task in payload["tasks"]:
-            if task.get("task_id") != task_id or task.get("state") not in {"queued", "running"}:
+            if task.get("task_id") != task_id or not _guard_task_action(action="cancel", task=task):
                 continue
             task["state"] = "cancelled"
             task["updated_at"] = datetime.now(timezone.utc).isoformat()

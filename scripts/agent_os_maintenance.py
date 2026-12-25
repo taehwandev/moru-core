@@ -47,6 +47,58 @@ PRIVACY_PROTECTED_HOME_FOLDERS = frozenset({"Desktop", "Documents", "Downloads"}
 SKIPPED_SCAN_NAMES = frozenset({"node_modules", "build", "dist", "target"})
 
 
+def _build_pass_summary(
+    *,
+    dry_run: bool,
+    recovered_runs: int,
+    recovered_tasks: int,
+    requeued_tasks: int,
+    settled_runs: int,
+    include_skill_curation: bool,
+    skill_curation: dict[str, Any] | None,
+    pruned: dict[str, Any],
+    pruned_run_evidence: dict[str, Any],
+) -> dict[str, Any]:
+    if dry_run:
+        expected: dict[str, Any] = {
+            "dry_run": True,
+            "settled_runs": settled_runs,
+            "pruned": pruned,
+            "pruned_run_evidence": pruned_run_evidence,
+        }
+    else:
+        expected = {
+            "recovered_runs": recovered_runs,
+            "recovered_tasks": recovered_tasks,
+            "requeued_tasks": requeued_tasks,
+        }
+        if include_skill_curation:
+            expected["skill_curation"] = skill_curation
+        expected["settled_runs"] = settled_runs
+        expected["pruned"] = pruned
+        expected["pruned_run_evidence"] = pruned_run_evidence
+    reply = NativeProbe.request("--completion-probe", "watchdog-cycle-summary", {
+        "kind": "pass_summary",
+        "dry_run": dry_run,
+        "recovered_runs": recovered_runs,
+        "recovered_tasks": recovered_tasks,
+        "requeued_tasks": requeued_tasks,
+        "settled_runs": settled_runs,
+        "include_skill_curation": include_skill_curation,
+        "skill_curation": skill_curation if include_skill_curation else None,
+        "pruned": pruned,
+        "pruned_run_evidence": pruned_run_evidence,
+    })
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"summary", "health"}
+        and reply["health"] in {"healthy", "recovered", "degraded"}
+        and reply["summary"] == expected
+    ):
+        return reply["summary"]
+    return expected
+
+
 def run_maintenance(
     project: Path,
     *,
@@ -64,10 +116,15 @@ def run_maintenance(
             project, retention_seconds=retention_seconds, apply=False
         )
         protected = retention_protected_run_ids(project)
-        return {
-            "dry_run": True,
-            "settled_runs": len(settled),
-            "pruned": prune_runtime_state(
+        return _build_pass_summary(
+            dry_run=True,
+            recovered_runs=0,
+            recovered_tasks=0,
+            requeued_tasks=0,
+            settled_runs=len(settled),
+            include_skill_curation=False,
+            skill_curation=None,
+            pruned=prune_runtime_state(
                 project,
                 retention_seconds=retention_seconds,
                 max_records=max_records,
@@ -75,35 +132,31 @@ def run_maintenance(
                 assume_settled=settled,
                 protected_runs=protected,
             ),
-            "pruned_run_evidence": prune_run_evidence(
+            pruned_run_evidence=prune_run_evidence(
                 project,
                 abandoned_after_seconds=retention_seconds,
                 orphan_after_seconds=orphan_after_seconds,
                 protected=protected,
                 apply=False,
             ),
-        }
+        )
 
     recovered_runs = recover_stale_runs(project, stale_after_seconds=stale_after_seconds)
     recovered_tasks = recover_stale_tasks(project, stale_after_seconds=stale_after_seconds)
     requeued = [retry_task(project, str(task["task_id"])) for task in recovered_tasks]
-    summary: dict[str, Any] = {
-        "recovered_runs": len(recovered_runs),
-        "recovered_tasks": len(recovered_tasks),
-        "requeued_tasks": sum(task is not None for task in requeued),
-    }
+    skill_curation = None
     if curate_skills:
-        summary["skill_curation"], _details = record_skill_curation()
+        skill_curation, _details = record_skill_curation()
     # Settled before the registry is pruned, so a run abandoned for the window
     # leaves the registry in this pass rather than lingering as `failed`, which
     # resume would keep listing as work to take up.
-    summary["settled_runs"] = len(
+    settled_runs = len(
         settle_expired_runs(project, retention_seconds=retention_seconds)
     )
     # Decided once, before anything is pruned: a record pruned below would
     # otherwise take the evidence that its owner is still live with it.
     protected = retention_protected_run_ids(project)
-    summary["pruned"] = prune_runtime_state(
+    pruned = prune_runtime_state(
         project,
         retention_seconds=retention_seconds,
         max_records=max_records,
@@ -111,13 +164,65 @@ def run_maintenance(
     )
     # Pruned after the registry, on the same window, so the directory of a
     # record removed above is recognised as an orphan rather than a live run.
-    summary["pruned_run_evidence"] = prune_run_evidence(
+    pruned_run_evidence = prune_run_evidence(
         project,
         abandoned_after_seconds=retention_seconds,
         orphan_after_seconds=orphan_after_seconds,
         protected=protected,
     )
-    return summary
+    return _build_pass_summary(
+        dry_run=False,
+        recovered_runs=len(recovered_runs),
+        recovered_tasks=len(recovered_tasks),
+        requeued_tasks=sum(task is not None for task in requeued),
+        settled_runs=settled_runs,
+        include_skill_curation=curate_skills,
+        skill_curation=skill_curation,
+        pruned=pruned,
+        pruned_run_evidence=pruned_run_evidence,
+    )
+
+
+def _select_managed_roots(
+    moru_root: Path,
+    registry: dict[str, Any],
+    search_roots: Iterable[Path] | None,
+) -> tuple[list[Path], list[Path]]:
+    registry_projects: list[Path] = []
+    for item in registry.get("projects") or []:
+        root = item.get("root") if isinstance(item, dict) else item
+        if isinstance(root, str) and root:
+            registry_projects.append(Path(root).expanduser())
+    expected_candidates: list[Path] = [moru_root, *registry_projects]
+    explicit_list = list(search_roots) if search_roots is not None else None
+    reg_roots = [] if explicit_list is not None else list(registry_search_roots(registry))
+    env_roots = [] if explicit_list is not None else list(env_search_roots())
+    default_roots = [] if explicit_list is not None else list(default_search_roots())
+    expected_roots = (
+        explicit_list
+        if explicit_list is not None
+        else [
+            *reg_roots,
+            *env_roots,
+            *(root for root in default_roots if root.name not in PRIVACY_PROTECTED_HOME_FOLDERS),
+        ]
+    )
+    reply = NativeProbe.request("--completion-probe", "watchdog-maintenance-roots", {
+        "moru_root": str(moru_root),
+        "registry_projects": [str(path) for path in registry_projects],
+        "explicit_search_roots": [str(path) for path in explicit_list] if explicit_list is not None else None,
+        "registry_search_roots": [str(path) for path in reg_roots],
+        "env_search_roots": [str(path) for path in env_roots],
+        "default_search_roots": [{"path": str(path), "name": path.name} for path in default_roots],
+    })
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"candidates", "search_roots"}
+        and reply["candidates"] == [str(path) for path in expected_candidates]
+        and reply["search_roots"] == [str(path) for path in expected_roots]
+    ):
+        return [Path(p) for p in reply["candidates"]], [Path(p) for p in reply["search_roots"]]
+    return expected_candidates, expected_roots
 
 
 def managed_projects(
@@ -135,24 +240,7 @@ def managed_projects(
     """
 
     registry = load_registry(projects_registry)
-    candidates: list[Path] = [moru_root]
-    for item in registry.get("projects") or []:
-        root = item.get("root") if isinstance(item, dict) else item
-        if isinstance(root, str) and root:
-            candidates.append(Path(root).expanduser())
-    roots = (
-        list(search_roots)
-        if search_roots is not None
-        else [
-            *registry_search_roots(registry),
-            *env_search_roots(),
-            *(
-                root
-                for root in default_search_roots()
-                if root.name not in PRIVACY_PROTECTED_HOME_FOLDERS
-            ),
-        ]
-    )
+    candidates, roots = _select_managed_roots(moru_root, registry, search_roots)
     if NativeProbe.available():
         native = NativeProbe.request("--completion-probe", "maintenance-projects", {
             "candidates": [str(path) for path in candidates],
