@@ -19,11 +19,12 @@ from typing import NamedTuple
 from agent_execution_capsule import capsule_path_for_evidence, read_execution_capsule, validate_execution_capsule
 from agent_execution_capsule_state import read_json_object
 from agent_mailbox_store import _expired, _validate_packet, _require_local_path
-from agent_registry_read import active_session_fields, claimed_evidence_path
+from agent_registry_read import active_session_fields
 from agent_route_state import request_fingerprint
 from agent_run_registry import ACTIVE_RUN_STATES, registered_run
 from agent_runtime_session import (
-    WORKER_EVIDENCE_ENV, is_run_local_continuation_evidence, resolve_runtime_evidence, same_runtime_session,
+    is_run_local_continuation_evidence, launcher_binding_decides_run, proven_claim, resolve_runtime_evidence,
+    same_runtime_session,
 )
 from agent_state_read import registry_path
 from support.global_state import global_state_dir, project_state_dir_target
@@ -115,19 +116,7 @@ def _awaits_review(record: dict, session_id: str) -> bool:
 
 
 def _native_stop_facts_allowed() -> bool:
-    """Worker and sub-run evidence can move a claim, so ``resolve_runtime_evidence`` keeps those."""
-    return NativeProbe.available() and not any(
-        os.environ.get(name) for name in (WORKER_EVIDENCE_ENV, "MORU_SUB_RUN_EVIDENCE"))
-
-
-def _claimed_run(project: Path, claim: object, identity: dict) -> tuple[bool, Path | None]:
-    """Whether a native claim is proven, and the run it names if any."""
-    if claim is None:
-        return True, None
-    evidence = claimed_evidence_path(project, claim)
-    if evidence is None or not same_runtime_session(read_json_object(evidence).get("runtime_session"), identity):
-        return False, None
-    return True, evidence
+    return NativeProbe.available() and not launcher_binding_decides_run()
 
 
 def _approval_waits(reply: dict, reviews: Path, session_id: str) -> bool | None:
@@ -154,7 +143,7 @@ def stop_context(project: Path, identity: dict) -> StopContext | None:
     })
     if type(reply) is not dict or set(reply) != {"claim", "pending", "reviewed"}:
         return None
-    proven, evidence = _claimed_run(project, reply["claim"], identity)
+    proven, evidence = proven_claim(project, reply["claim"], identity)
     waits = _approval_waits(reply, reviews, session_id)
     return StopContext(evidence, waits) if proven and waits is not None else None
 
@@ -189,7 +178,7 @@ def stop_contexts(
     for (project, root), row in zip(asked.items(), rows):
         if type(row) is not dict or set(row) != {"claim", "edits"} or type(row["edits"]) is not str:
             continue
-        proven, evidence = _claimed_run(project, row["claim"], identity)
+        proven, evidence = proven_claim(project, row["claim"], identity)
         if proven:
             found[root] = StopContext(evidence, waits), row["edits"]
     return found

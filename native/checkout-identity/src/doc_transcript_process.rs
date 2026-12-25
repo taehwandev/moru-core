@@ -14,7 +14,7 @@ use std::{
 #[path = "agy_doc_redelivery.rs"]
 mod agy_doc_redelivery;
 #[path = "agy_doc_request.rs"]
-mod agy_doc_request;
+pub(crate) mod agy_doc_request;
 #[path = "agy_doc_response.rs"]
 mod agy_doc_response;
 #[path = "doc_delivery_marker.rs"]

@@ -2,11 +2,12 @@
 """agy PreInvocation hook: hand the model its run's unread required docs.
 
 Owner: delivery of required docs on Antigravity (agy), which has no file-edit
-gate to carry them. Allowed imports: the standard library, agent_required_doc_delivery
-and agent_runtime_session. Forbidden: blocking the turn, writing outside the run's
-delivery marker. Callers/tests: `agy_hook_adapter.pre_invocation` (via the durable
-`moru` hook in `~/.gemini/config/hooks.json`, installed by `support.agy_setup`);
-`tests/test_agy_required_docs_hook.py`.
+gate to carry them. Allowed imports: the standard library, agent_required_doc_delivery,
+agent_runtime_session, run states and native transcript facts. Forbidden: blocking the
+turn, writing outside the run's delivery marker. Callers/tests:
+`agy_hook_adapter.pre_invocation` (via the durable `moru` hook in
+`~/.gemini/config/hooks.json`, installed by `support.agy_setup`);
+`tests/test_agy_required_docs_hook.py`, `tests/test_agy_invocation_context.py`.
 Verification: that test module; contract captured from agy 1.x on 2026-11-05
 (stdin `conversationId`, `workspacePaths`, `transcriptPath`; stdout
 `injectSteps[].systemMessage.systemMessage`, unknown fields make agy reject the hook).
@@ -26,10 +27,13 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support.native_doc_transcript import NativeDocTranscript, agy_delivery_request, agy_delivery_stdout
+from support.native_doc_transcript import (
+    NativeDocTranscript, agy_delivery_request, agy_delivery_stdout, agy_invocation,
+)
 
 READ_TOOLS = {"read_file", "view_file"}
 
@@ -99,21 +103,67 @@ def _changed_since(path: Path, stamp: object) -> bool:
         return False
 
 
-def respond(payload: dict, evidence_for=None) -> dict:
+class InvocationContext(NamedTuple):
+    """What one native request proved for this model step; anything left out is read on its own."""
+
+    compactions: int | None
+    request: tuple[str, list[str], str] | None
+    runs: dict[str, Path | None]
+
+
+def invocation_context(payload: dict) -> InvocationContext:
+    """Read a model step's compaction count, request and the active run of each workspace together."""
+
+    try:
+        from agent_run_states import ACTIVE_RUN_STATES
+        from agent_runtime_session import launcher_binding_decides_run
+
+        found = agy_invocation(payload, None if launcher_binding_decides_run() else sorted(ACTIVE_RUN_STATES))
+        if found is not None:
+            request, compactions, rows = found
+            identity = {"runtime": "antigravity", "session_id": request[0]}
+            replayed = {place: _proven_run(Path(place), row, identity) for place, row in zip(request[1], rows)}
+            return InvocationContext(compactions, request, {
+                place: evidence for place, (proven, evidence) in replayed.items() if proven})
+    except Exception:  # noqa: BLE001 - every fact can still be read on its own
+        pass
+    return InvocationContext(None, None, {})
+
+
+def _proven_run(workspace: Path, row: object, identity: dict) -> tuple[bool, Path | None]:
+    """Replay a native run row: the same nearest project, and a claim this conversation holds."""
+
+    if type(row) is not dict or set(row) != {"project", "claim"} or not workspace.is_absolute():
+        return False, None
+    from agent_required_doc_delivery import _nearest_registry_project_python
+    from agent_runtime_session import proven_claim
+
+    named, nearest = row["project"], _nearest_registry_project_python(workspace)
+    if not nearest:
+        return named is None and row["claim"] is None, None
+    if type(named) is not str or Path(named) != nearest[0]:
+        return False, None
+    return proven_claim(nearest[0].resolve(), row["claim"], identity)
+
+
+def respond(payload: dict, evidence_for=None, context: InvocationContext | None = None) -> dict:
     """The hook's stdout object for one PreInvocation payload."""
 
-    return _respond(payload, evidence_for, agy_delivery_request(payload=payload))
+    request = (context and context.request) or agy_delivery_request(payload=payload)
+    return _respond(payload, evidence_for, request, context.runs if context else None)
 
 
-def _respond(payload: dict, evidence_for, request: tuple[str, list[str], str] | None) -> dict:
-    return _injection(_delivered_text(payload, evidence_for, request))
+def _respond(payload: dict, evidence_for, request: tuple[str, list[str], str] | None,
+             runs: dict[str, Path | None] | None = None) -> dict:
+    return _injection(_delivered_text(payload, evidence_for, request, runs))
 
 
 def _injection(text: str) -> dict:
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {}
 
 
-def _delivered_text(payload: dict, evidence_for, request: tuple[str, list[str], str] | None) -> str:
+def _delivered_text(payload: dict, evidence_for, request: tuple[str, list[str], str] | None,
+                    runs: dict[str, Path | None] | None = None) -> str:
     try:
         from agent_required_doc_delivery import delivery_text
 
@@ -129,14 +179,16 @@ def _delivered_text(payload: dict, evidence_for, request: tuple[str, list[str], 
 
             identity = {"runtime": "antigravity", "session_id": conversation}
             evidence_for = lambda project: agent_runtime_session.resolve_runtime_evidence(project, identity)  # noqa: E731
-        text = ""
+        text, runs = "", runs or {}
         for workspace in workspaces:
+            if workspace in runs and runs[workspace] is None:
+                continue  # Proven to hold no active run, so nothing is owed here.
             if request is None:
                 transcript = str(payload.get("transcriptPath") or "")
             edit = {"tool_name": "Edit", "cwd": workspace,
                     "transcript_path": transcript,
                     "tool_input": {"file_path": workspace}}
-            text = delivery_text(edit, evidence_for, read_in_context, agy=True)
+            text = delivery_text(edit, evidence_for, read_in_context, agy=True, evidence=runs.get(workspace))
             if text:
                 break
     except Exception:  # noqa: BLE001 - delivery is advisory and must never block a turn

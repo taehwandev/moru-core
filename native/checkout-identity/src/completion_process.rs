@@ -339,6 +339,8 @@ mod sub_run_preflight;
 mod codex_stop_context;
 #[path = "claude_stop_context.rs"]
 mod claude_stop_context;
+#[path = "agy_invocation_context.rs"]
+mod agy_invocation_context;
 #[path = "loop_budget.rs"]
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
@@ -883,6 +885,7 @@ impl CompletionProcess {
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
+            Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),

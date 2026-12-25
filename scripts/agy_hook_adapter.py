@@ -116,10 +116,12 @@ _AUTOLOADED_OR_FOREIGN_INSTRUCTIONS = frozenset({"AGENTS.md", "GEMINI.md", "CLAU
 _OPEN_INSTRUCTIONS_STEP = "- Open the selected project's runtime instruction files before project work."
 
 
-def _compaction_count(payload: dict) -> int:
+def _compaction_count(payload: dict, known: int | None = None) -> int:
     transcript = Path(str(payload.get("transcriptPath") or ""))
     if not transcript.is_file():
         return 0
+    if known is not None:
+        return known
     try:
         from support.native_doc_transcript import NativeDocTranscript
 
@@ -174,16 +176,18 @@ def _trim_autoloaded_workspace_entry(entry: str, payload: dict) -> str:
     return "\n".join(kept)
 
 
-def _prompt_guidance_steps(payload: dict) -> list[dict]:
+def _prompt_guidance_steps(payload: dict, context: agy_required_docs_hook.InvocationContext) -> list[dict]:
     sid = session_id(payload)
     cwd = workspace(payload)
     prompt = str(payload.get("lastUserInput") or "")
-    input_key = f"{cwd}\0{_compaction_count(payload)}\0{prompt}"
+    input_key = f"{cwd}\0{_compaction_count(payload, context.compactions)}\0{prompt}"
     # Antigravity fires PreInvocation before every model step in a turn, not only
     # once on UserPromptSubmit. Short-circuit before spawning subprocesses once
     # this exact (workspace, compaction-epoch, user-input) was already processed.
     if sid and prompt.strip() and has_delivered(sid, input_key, "input"):
         return []
+    # The scripts below may open, settle or rebind a run, so the runs read before them no longer count.
+    context.runs.clear()
     claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
     route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd,
                        {"SPILL_AI_TOOL": RUNTIME, "MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
@@ -226,9 +230,9 @@ def _prompt_guidance_steps(payload: dict) -> list[dict]:
     return [{"systemMessage": {"systemMessage": text}}]
 
 
-def _required_docs_steps(payload: dict) -> list[dict]:
+def _required_docs_steps(payload: dict, context: agy_required_docs_hook.InvocationContext) -> list[dict]:
     try:
-        answer = agy_required_docs_hook.respond(payload)
+        answer = agy_required_docs_hook.respond(payload, context=context)
     except Exception:  # noqa: BLE001 - required-doc delivery must never break route delivery
         return []
     steps = answer.get("injectSteps") if isinstance(answer, dict) else None
@@ -237,11 +241,12 @@ def _required_docs_steps(payload: dict) -> list[dict]:
 
 def pre_invocation(payload: dict) -> dict:
     record_process_session(payload)
+    context = agy_required_docs_hook.invocation_context(payload)
     try:
-        guidance = _prompt_guidance_steps(payload)
+        guidance = _prompt_guidance_steps(payload, context)
     except Exception:  # noqa: BLE001 - fail open so required-doc delivery still runs
         guidance = []
-    steps = [*guidance, *_required_docs_steps(payload)]
+    steps = [*guidance, *_required_docs_steps(payload, context)]
     return {"injectSteps": steps} if steps else {}
 
 
