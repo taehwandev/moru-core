@@ -423,6 +423,8 @@ mod maintenance_projects;
 mod maintenance_owner;
 #[path = "maintenance_retention.rs"]
 mod maintenance_retention;
+#[path = "runs_prune_policy.rs"]
+mod runs_prune_policy;
 #[path = "maintenance_policy.rs"]
 mod maintenance_policy;
 #[path = "scheduler_recovery.rs"]
@@ -1148,6 +1150,12 @@ impl CompletionProcess {
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),
             Some("maintenance-protected-runs") => maintenance_retention::MaintenanceRetention::protected_runs(&payload),
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),
+            Some(
+                operation @ ("runs-prune-cli-parse"
+                | "runs-prune-report-format"
+                | "runs-prune-classify"
+                | "runs-prune-apply-guard"),
+            ) => runs_prune_policy::RunsPrunePolicy::probe(operation, &payload),
             Some(
                 operation @ ("maintenance-cli-validate"
                 | "maintenance-retention-options"
