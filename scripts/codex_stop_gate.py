@@ -65,14 +65,27 @@ def find_project_root(cwd: Path) -> Path | None:
     return prefer_git_root(candidates)
 
 
-def pending_publication_stop(root: Path, session_id: str, payload: dict) -> int:
+def _stop_context(root: Path, identity: dict):
+    """Prepare this Stop's run and approval facts together, or None to read them separately."""
+    try:
+        from agent_mailbox_task_binding import stop_context
+        from agent_runtime_session import _REAL_RESOLVE_RUNTIME_EVIDENCE
+
+        if resolve_runtime_evidence is not _REAL_RESOLVE_RUNTIME_EVIDENCE:
+            return None
+        return stop_context(root, identity)
+    except (ImportError, OSError, ValueError, RuntimeError, TypeError):
+        return None
+
+
+def pending_publication_stop(root: Path, session_id: str, payload: dict, context=None) -> int:
     """A finished run's declared, unobserved publication outlives its Stop."""
     from agent_pending_publication import pending_session_reason
     from agent_mailbox_task_binding import stop_signal_ready
 
     identity = {"runtime": "codex", "session_id": session_id}
     # A user stop or approval wait outranks a resumed turn; stop_hook_active alone does not.
-    if not stop_signal_ready({**payload, "stop_hook_active": False}, identity):
+    if not stop_signal_ready({**payload, "stop_hook_active": False}, identity, context):
         return allow()
     reason = pending_session_reason(root, identity)
     if not reason:
@@ -132,11 +145,11 @@ def decide(payload: dict) -> int:
         return allow()
     if root is None:
         return allow()
-    evidence = resolve_runtime_evidence(
-        root, {"runtime": "codex", "session_id": session_id}
-    )
+    identity = {"runtime": "codex", "session_id": session_id}
+    context = _stop_context(root, identity)
+    evidence = resolve_runtime_evidence(root, identity) if context is None else context.evidence
     if evidence is None:
-        return pending_publication_stop(root, session_id, payload)
+        return pending_publication_stop(root, session_id, payload, context)
 
     from agent_mailbox_task import continuation_reason
     reason = continuation_reason(payload, "codex")
@@ -144,13 +157,13 @@ def decide(payload: dict) -> int:
         return continue_closeout(reason)
     from agent_stop_continuation import continuation_reason as work_continuation
 
-    if reason := work_continuation(payload, "codex", root, evidence):
+    if reason := work_continuation(payload, "codex", root, evidence, context):
         return continue_closeout(reason)
     from agent_mailbox_task_binding import stop_signal_ready
     from claude_stop_gate import has_unreported_edits, record_block, session_closed
     if (
         not payload.get("stop_hook_active")
-        and stop_signal_ready(payload, {"runtime": "codex", "session_id": session_id})
+        and stop_signal_ready(payload, identity, context)
         and not session_closed(root, session_id)
         and has_unreported_edits(root, session_id)
     ):
@@ -159,8 +172,7 @@ def decide(payload: dict) -> int:
     if record_turn_boundary is not None and record_turn_boundary(root, "codex", session_id, evidence):
         return allow()
 
-    if not stop_signal_ready({**payload, "stop_hook_active": False},
-                             {"runtime": "codex", "session_id": session_id}):
+    if not stop_signal_ready({**payload, "stop_hook_active": False}, identity, context):
         return allow()
     reason = closeout_reason(root, evidence)
     if payload.get("stop_hook_active"):

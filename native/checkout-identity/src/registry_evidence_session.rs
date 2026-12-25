@@ -1,7 +1,7 @@
 //! owner: session and resume-generation validation for canonical run evidence;
 //! allowed imports: canonical candidates, bounded state reads, Python whitespace and JSON;
 //! forbidden imports: owner selection, registry mutation and worker admission;
-//! callers/tests: private registry probe and native registry/session parity;
+//! callers/tests: private registry probe, Codex Stop snapshot and native registry/session parity;
 //! verification: exact session, aliases, generation defaults and compatibility replay.
 use super::RegistryRead;
 use crate::{callback_state::LocalState, python_text::PythonText};
@@ -10,12 +10,19 @@ use std::path::Path;
 
 impl RegistryRead {
     pub(super) fn completed_session_evidence(payload: &Value) -> Option<Value> {
+        if payload.as_object()?.len() != 5 {
+            return None;
+        }
+        Self::session_evidence(payload, &json!(["completed"]))
+    }
+
+    /// Match one exact session against every claim whose latest state is in `states`.
+    pub(crate) fn session_evidence(payload: &Value, states: &Value) -> Option<Value> {
         let project = payload.get("project")?.as_str()?;
         let state = payload.get("state_dir")?.as_str()?;
         let runtime = payload.get("runtime")?.as_str()?;
         let session = payload.get("session")?.as_str()?;
-        if payload.as_object()?.len() != 5
-            || Path::new(project).join(".moru") != Path::new(state)
+        if Path::new(project).join(".moru") != Path::new(state)
             || runtime.is_empty()
             || session.is_empty()
         {
@@ -26,7 +33,7 @@ impl RegistryRead {
             "bindings",
             &json!({
                 "state_dir": state, "legacy_key": payload.get("legacy_key")?.as_str()?,
-                "states": ["completed"],
+                "states": states,
             }),
         )?;
         let rows = snapshot.as_array()?;

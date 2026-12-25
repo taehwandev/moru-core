@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 from agent_execution_capsule_state import read_json_object
-from agent_mailbox_task_binding import stop_ready
+from agent_mailbox_task_binding import StopContext, stop_ready
 from agent_run_registry import ACTIVE_RUN_STATES, registered_run
 from agent_runtime_session import resolve_runtime_evidence, same_runtime_session
 from agent_work_completion import bound_work_packet, scope_unreconciled
@@ -143,7 +143,8 @@ def _surface_graph_note(project: Path, preflight: dict, work: dict) -> str:
         return ""
 
 
-def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Path | None = None) -> str | None:
+def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Path | None = None,
+                        context: StopContext | None = None) -> str | None:
     """Recorded work is the signal; absence of recorded activity proves nothing."""
     try:
         leader = leader_project(os.environ, project)
@@ -168,7 +169,7 @@ def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Pa
                 {"local_write", "git_write", "external_write", "destructive"}):
             return None
         packet = bound_work_packet(project, evidence)
-        if not stop_ready(payload, identity, project, independent_work=True):
+        if not stop_ready(payload, identity, project, independent_work=True, context=context):
             return None
         from agent_exhaustive_scope import exhaustive_stop_continuation_note
         if (not packet or packet.get("phase") != "blocked") and (

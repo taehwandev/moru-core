@@ -192,7 +192,7 @@ and compatibility remain Python; these helpers add no inventory unit.
 | 22 | `scripts/claude_stop_gate.py` | claude-stop-gate | Partial native quiet/settled Stop | Preserve active continuation, interruption, legacy edits, indexed projects and mailbox ack |
 | 23 | `scripts/codex_operator_review.py` | operator-review | Python candidate | Permission and negative-authority regressions before latency |
 | 24 | `scripts/codex_pretool_gate.py` | codex-pretool-gate | Partial native plain-query callback | Codex metadata boundary and no-Python query execution; other branches retain Python |
-| 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop | Exact active evidence/authority handling and mailbox ack through Python |
+| 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop and active-run snapshot | Rust finds the session's exact active run and any unanswered approval in one request; Python replays both, then keeps continuation, publication and closeout decisions, mailbox ack and fallback |
 | 26 | `scripts/project-discover.py` | project-discover | Partial native traversal/facts/root lookup; Python compatibility retained | Same formats/ranking/bounds/symlinks; native-only supported CLI |
 | 27 | `scripts/setup-agent-hooks.py` | setup-agent-hooks | Partial native | Owned operator work; preserve effect boundaries during native conversion |
 | 28 | `scripts/workflow.py` | workflow | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |

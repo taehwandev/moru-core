@@ -70,6 +70,35 @@ inputs/arguments preserve Python behavior. The selected project must have an
 ordinary local `.moru` directory, distinct from global state, proving it is the
 same opted-in nearest Git root selected by the Python adapters.
 
+## Active Codex Stop snapshot
+
+A Codex Stop that reaches Python needs two facts before any decision: the
+session's exact active run, and whether an operator approval is still unanswered.
+Python used to start three native processes for the run alone: one for the active
+claims and two for the same session match. `codex-stop-context` answers both facts
+in one process. `codex_stop_context.rs` owns that snapshot and reuses the
+registry session matching that completed runs already use.
+
+Rust states facts and never a verdict. It declines on more than one matching run,
+an uncertain path, a missing or busy lock, more than 128 approval records, or a
+record it cannot read. Python accepts a named run only when its registry key and
+recorded session match, and a named approval only after reading that record again.
+The number of approval records must also match. Any other reply returns to the
+separate reads.
+
+Python does not ask when worker or sub-run evidence is set, when the project has no
+registry, or when no native launcher is installed. Mailbox task continuation still
+resolves its own run, and the work continuation still checks the registry row, its
+state and generation just before it decides. Claude Stop is unchanged.
+
+The approval answer is taken once at the start of the Stop. An approval that
+changes during the same callback is seen by the next Stop.
+
+The Python tests compare every Stop case with the separate reads, using a Python
+model of the Rust rules. The Rust source has only been checked with `rustfmt`; it
+has not been compiled or run. When the native side declines, a Stop pays for one
+extra process. No timing has been measured for this path.
+
 ## Verification
 
 The affected run passed **151 Python tests and 10 Rust tests**. Eleven new

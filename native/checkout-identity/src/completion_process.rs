@@ -335,6 +335,8 @@ mod bounded_glob;
 mod scope_firewall_verdicts;
 #[path = "sub_run_preflight.rs"]
 mod sub_run_preflight;
+#[path = "codex_stop_context.rs"]
+mod codex_stop_context;
 #[path = "loop_budget.rs"]
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
@@ -879,6 +881,7 @@ impl CompletionProcess {
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
+            Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
