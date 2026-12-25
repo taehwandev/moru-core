@@ -378,7 +378,8 @@ def verified_named_checkout(root: Path, checkout: Path, tip: str, base: str, bra
     try:
         ignored = _read_git(checkout, 'ls-files', '--others', '--ignored', '--exclude-standard',
                             '--directory', '-z')
-        if ignored is None or any(not _generated_checkout_path(path) for path in ignored.split('\0') if path):
+        if ignored is None or any(not _generated_checkout_path(checkout, path)
+                                  for path in ignored.split('\0') if path):
             return False
         if any(path.is_relative_to(checkout) for path in _cwd_paths()):
             return False
@@ -395,9 +396,27 @@ def verified_named_checkout(root: Path, checkout: Path, tip: str, base: str, bra
         return False
 
 
-def _generated_checkout_path(path: str) -> bool:
-    return (path == '.moru/' or path.startswith('.moru/') or path in {
-        '.vibeguard/', '.pytest_cache/', 'target/', 'macos/.build/', 'macos/Generated/',
+def _generated_checkout_path(checkout: Path, path: str) -> bool:
+    if path == '.moru/' or path.startswith('.moru/') or path in {
+        '.vibeguard/', '.pytest_cache/', '__pycache__/', '.ruff_cache/', '.mypy_cache/',
+        'target/', 'macos/.build/', 'macos/Generated/',
         'mobile-kmp/.gradle/', 'mobile-kmp/.kotlin/', 'mobile-kmp/build/',
         'mobile-kmp/androidApp/build/', 'mobile-kmp/shared/build/',
-    })
+    }:
+        return True
+    if not path.endswith('/'):
+        return False
+    from agent_checkout_archive import _BUILD_DIRS, _BUILD_MARKERS, _TOOL_CACHES, _regular_marker
+
+    entry = Path(path.rstrip('/'))
+    if entry.name in _TOOL_CACHES or entry.as_posix() in _BUILD_DIRS:
+        return True
+    markers = _BUILD_MARKERS.get(entry.name)
+    if not markers:
+        return False
+    candidates = [str(entry.parent / name) for name in markers]
+    staged = _read_git(checkout, '--literal-pathspecs', 'ls-files', '--stage', '-z', '--', *candidates)
+    if not staged:
+        return False
+    expected = {os.fsencode(name) for name in candidates}
+    return any(_regular_marker(os.fsencode(row)) in expected for row in staged.split('\0') if row)

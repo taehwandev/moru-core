@@ -2049,6 +2049,16 @@ def _add_retire_parsers(sub) -> None:
     direct.add_argument("--worktree", required=True, help="its name or path directly under <target>/.moru/worktrees")
     direct.add_argument("--discard", action="store_true",
                         help="the owner approved discarding this worktree's uncommitted files (unmerged commits stay)")
+    archives = sub.add_parser("retire-archives",
+                              help="leader only: retire cleanup-archives and recovery-* items in a target checkout")
+    archives.add_argument("--target", required=True, help="absolute primary checkout whose archives to retire")
+    archives.add_argument("--minimum-age", type=int, default=86400,
+                          help="minimum archive age in seconds when not discarding (default: 86400)")
+    archives.add_argument("--discard", action="append", default=[], metavar="NAME",
+                          help="direct archive name the owner approved discarding")
+    archives.add_argument("--discard-all", action="store_true",
+                          help="the owner approved discarding every direct item under cleanup-archives and recovery-*")
+    archives.add_argument("--dry-run", action="store_true", help="classify archives without removing anything")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -2210,6 +2220,21 @@ def _emit_run_result(project: Path, result: dict[str, Any], *, request_snapshot:
     return 0
 
 
+def _retire_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if args.action == "retire":
+        result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
+        if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):
+            result.update(kept=kept, keepReason=kept)
+        return result
+    from agent_lead_worktree import retire_archives_direct, retire_worktree
+    if args.action == "retire-worktree":
+        return retire_worktree(project, args.target, args.worktree, discard=args.discard)
+    return retire_archives_direct(
+        project, args.target, minimum_age=args.minimum_age,
+        discard=args.discard, discard_all=args.discard_all, dry_run=args.dry_run,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
@@ -2288,13 +2313,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout, poll_metrics=args.poll_metrics)
         elif args.action == "land":
             result = _land_action(project, args)
-        elif args.action == "retire":
-            result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
-            if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):
-                result.update(kept=kept, keepReason=kept)
-        elif args.action == "retire-worktree":
-            from agent_lead_worktree import retire_worktree
-            result = retire_worktree(project, args.target, args.worktree, discard=args.discard)
+        elif args.action in ("retire", "retire-worktree", "retire-archives"):
+            result = _retire_action(project, args)
         elif args.action == "stop":
             result = (stop_shell_run(project, args.run_id, args.shell_run) if args.shell_run is not None
                       else stop_run(project, args.run_id))
