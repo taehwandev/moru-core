@@ -972,8 +972,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct available/start/stop CLI",
-      "remaining": "Rust checks bounded app helper availability. Python retains fallback discovery, CLI, visible session start and stop, and errors. Verify with a synthetic app helper and complete platform and installed acceptance.",
-      "verification": {}
+      "remaining": "Rust checks bounded app helper availability. app_worker_policy.rs now also owns start/project/runtime/brief validation (app-worker-validate-start), moru-ade command argument planning and ID validation (app-worker-plan-command), moru-ade stdout/stderr output and error normalization (app-worker-parse-output), and resolved/top-level identifier extraction and result projection (app-worker-pick-id) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity with a synthetic app helper and platform acceptance, fallback executable discovery, and subprocess invocation.",
+      "verification": {
+        "policy_probe": "Source-level Rust app_worker_policy.rs wired into agent_app_worker.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
+      }
     },
     {
       "id": "scripts/agent_sub_run.py",

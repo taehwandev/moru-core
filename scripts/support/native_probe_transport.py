@@ -87,6 +87,8 @@ _WRITE_FAILURES = {
 _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "active-verify-batch", "agent-entry-manifest-assemble", "agent-entry-report",
     "agent-entry-runtime-launch", "agent-entry-target-scope", "app-worker-available",
+    "app-worker-parse-output", "app-worker-pick-id", "app-worker-plan-command",
+    "app-worker-validate-start",
     "bg-worker-child-env", "bg-worker-parse-stream", "bg-worker-resume-command",
     "bg-worker-turn-summary",
     "capsule-snapshot",

@@ -43,6 +43,8 @@ mod pending_publication_packet;
 mod review_doc_metadata;
 #[path = "app_worker_availability.rs"]
 mod app_worker_availability;
+#[path = "app_worker_policy.rs"]
+mod app_worker_policy;
 #[path = "managed_worker_launch.rs"]
 mod managed_worker_launch;
 pub(crate) use managed_worker_launch::launcher as managed_worker_launcher;
@@ -732,6 +734,12 @@ impl CompletionProcess {
                 | "exhaustive-manifest-batch"),
             ) => exhaustive_scope::decide(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
+            Some(
+                operation @ ("app-worker-validate-start"
+                | "app-worker-plan-command"
+                | "app-worker-parse-output"
+                | "app-worker-pick-id"),
+            ) => app_worker_policy::AppWorkerPolicy::probe(operation, &payload),
             Some("managed-worker-launcher") => managed_worker_launch::launcher(&payload),
             Some("managed-worker-raw-cli") => managed_worker_raw_cli::raw_cli(&payload),
             Some(operation @ ("dispatch-packet-status" | "dispatch-recovery-message")) => {

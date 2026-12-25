@@ -44,56 +44,140 @@ def resolve_binary(environ: dict[str, str] | None = None) -> Path | None:
     return None
 
 
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_app_worker_policy(operation: str, payload: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
+    native = NativeProbe.request("--completion-probe", operation, payload)
+    return native if isinstance(native, dict) and _same_json(native, expected) else expected
+
+
+def _validate_start(runtime: str, prompt: str | None, project_is_dir: bool | None = None) -> None:
+    error: str | None = None
+    if project_is_dir is False:
+        error = "--project must be an existing directory"
+    elif runtime not in RUNTIMES:
+        error = f"runtime must be one of {', '.join(RUNTIMES)}"
+    elif prompt is not None and not prompt.strip():
+        error = "worker brief is empty"
+    payload = {"runtime": runtime, "prompt": prompt, "project_is_dir": project_is_dir}
+    decision = _exact_app_worker_policy("app-worker-validate-start", payload, {"valid": error is None, "error": error})
+    if not decision["valid"]:
+        raise ValueError(decision["error"])
+
+
+def _plan_command(step: str, **fields: str) -> list[str]:
+    error: str | None = None
+    argv: list[str] = []
+    if step == "open":
+        if not fields["project"]:
+            error = "--project must be an existing directory"
+        else:
+            argv = ["open", fields["project"]]
+    elif step == "task_create":
+        if not _ID_RE.fullmatch(fields["project_id"]):
+            error = "moru-ade open returned no project id"
+        else:
+            argv = ["task", "create", "--project", fields["project_id"]]
+    elif step == "task_run":
+        if not _ID_RE.fullmatch(fields["project_id"]):
+            error = "moru-ade open returned no project id"
+        elif not _ID_RE.fullmatch(fields["task_id"]):
+            error = "moru-ade task create returned no task id"
+        elif fields["runtime"] not in RUNTIMES:
+            error = f"runtime must be one of {', '.join(RUNTIMES)}"
+        else:
+            argv = ["task", "run", "--project", fields["project_id"], "--task", fields["task_id"],
+                    "--runtime", fields["runtime"], "--prompt-file", "-", "--submit"]
+    elif step == "stop_run":
+        if not all(_ID_RE.fullmatch(fields[k]) for k in ("project_id", "task_id", "run_id")):
+            error = "project, task and run ids must be the ids start printed"
+        else:
+            argv = ["task", "stop-run", "--project", fields["project_id"],
+                    "--task", fields["task_id"], "--run", fields["run_id"]]
+    expected = {"valid": error is None, "error": error, "argv": argv}
+    decision = _exact_app_worker_policy("app-worker-plan-command", {"step": step, **fields}, expected)
+    if not decision["valid"]:
+        raise (ValueError if step == "stop_run" else RuntimeError)(decision["error"])
+    return decision["argv"]
+
+
 def _call(binary: Path, args: list[str], stdin: str | None = None) -> dict[str, Any]:
     result = subprocess.run([str(binary), *args], input=stdin, capture_output=True, text=True,
                             timeout=TIMEOUT_SECONDS, check=False)
+    stdout = result.stdout or ""
+    stderr = result.stderr or ""
     if result.returncode != 0:
-        detail = " ".join((result.stderr or result.stdout or "").split())[:300]
-        raise RuntimeError(f"moru-ade {' '.join(args[:2])} failed (exit {result.returncode}): {detail}")
-    text = (result.stdout or "").strip()
-    try:
-        parsed = json.loads(text) if text else {}
-    except json.JSONDecodeError:
-        parsed = {"raw": text}
-    return parsed if isinstance(parsed, dict) else {"raw": parsed}
+        detail = " ".join((stderr or stdout).split())[:300]
+        expected: dict[str, Any] = {
+            "ok": False,
+            "error": f"moru-ade {' '.join(args[:2])} failed (exit {result.returncode}): {detail}",
+            "parsed": None,
+        }
+    else:
+        text = stdout.strip()
+        try:
+            parsed = json.loads(text) if text else {}
+        except json.JSONDecodeError:
+            parsed = {"raw": text}
+        expected = {"ok": True, "error": None, "parsed": parsed if isinstance(parsed, dict) else {"raw": parsed}}
+    payload = {"args": args, "returncode": result.returncode, "stdout": stdout, "stderr": stderr}
+    decision = _exact_app_worker_policy("app-worker-parse-output", payload, expected)
+    if not decision["ok"]:
+        raise RuntimeError(decision["error"])
+    return decision["parsed"]
 
 
 def _pick(parsed: dict[str, Any], *keys: str) -> str:
     resolved = parsed.get("resolved") if isinstance(parsed.get("resolved"), dict) else {}
+    matched = ""
     for key in keys:
         value = resolved.get(key) or parsed.get(key)
         if isinstance(value, str) and _ID_RE.fullmatch(value.strip()):
-            return value.strip()
-    return ""
+            matched = value.strip()
+            break
+    decision = _exact_app_worker_policy(
+        "app-worker-pick-id",
+        {"kind": "pick", "parsed": parsed, "keys": list(keys)},
+        {"id": matched},
+    )
+    return decision["id"]
 
 
 def start_worker(binary: Path, project: Path, runtime: str, prompt: str) -> dict[str, str]:
     """Open the project, create a task and start one visible session with the brief."""
-    if runtime not in RUNTIMES:
-        raise ValueError(f"runtime must be one of {', '.join(RUNTIMES)}")
-    if not prompt.strip():
-        raise ValueError("worker brief is empty")
-    project_id = _pick(_call(binary, ["open", str(project)]), "projectId")
+    _validate_start(runtime, prompt)
+    project_id = _pick(_call(binary, _plan_command("open", project=str(project))), "projectId")
     if not project_id:
         raise RuntimeError("moru-ade open returned no project id")
-    task_id = _pick(_call(binary, ["task", "create", "--project", project_id]), "taskId")
+    task_id = _pick(_call(binary, _plan_command("task_create", project_id=project_id)), "taskId")
     if not task_id:
         raise RuntimeError("moru-ade task create returned no task id")
-    run = _call(binary, ["task", "run", "--project", project_id, "--task", task_id,
-                         "--runtime", runtime, "--prompt-file", "-", "--submit"], stdin=prompt)
+    run_argv = _plan_command("task_run", project_id=project_id, task_id=task_id, runtime=runtime)
+    run = _call(binary, run_argv, stdin=prompt)
     run_id = _pick(run, "runId", "moruRunId", "run_id", "id")
     if not run_id:
         raise RuntimeError("moru-ade task run returned no run id")
-    return {"projectId": project_id, "taskId": task_id, "runId": run_id, "runtime": runtime}
+    expected = {
+        "valid": True, "error": None,
+        "result": {"projectId": project_id, "taskId": task_id, "runId": run_id, "runtime": runtime},
+    }
+    payload = {"kind": "start_result", "project_id": project_id, "task_id": task_id, "run_id": run_id, "runtime": runtime}
+    return _exact_app_worker_policy("app-worker-pick-id", payload, expected)["result"]
 
 
 def stop_worker(binary: Path, project_id: str, task_id: str, run_id: str) -> dict[str, Any]:
     """Stop only the session that run started."""
-    for value in (project_id, task_id, run_id):
-        if not _ID_RE.fullmatch(value):
-            raise ValueError("project, task and run ids must be the ids start printed")
-    _call(binary, ["task", "stop-run", "--project", project_id, "--task", task_id, "--run", run_id])
-    return {"stopped": run_id}
+    _call(binary, _plan_command("stop_run", project_id=project_id, task_id=task_id, run_id=run_id))
+    expected = {"valid": True, "error": None, "result": {"stopped": run_id}}
+    return _exact_app_worker_policy("app-worker-pick-id", {"kind": "stop_result", "run_id": run_id}, expected)["result"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,8 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action == "start":
             project = args.project.resolve()
-            if not project.is_dir():
-                raise ValueError("--project must be an existing directory")
+            _validate_start(args.runtime, None, project_is_dir=project.is_dir())
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = start_worker(binary, project, args.runtime, brief)
         else:
