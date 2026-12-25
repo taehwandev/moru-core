@@ -128,6 +128,8 @@ mod hook_lifecycle_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
+#[path = "hq_archive_policy.rs"]
+mod hq_archive_policy;
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
 #[path = "sub_run_policy.rs"]
@@ -841,6 +843,12 @@ impl CompletionProcess {
                 | "hook-compact-start-effects"),
             ) => hook_lifecycle_policy::HookLifecyclePolicy::probe(operation, &payload),
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
+            Some(
+                operation @ ("hq-archive-cli-validate"
+                | "hq-archive-classify-eligibility"
+                | "hq-archive-index-plan"
+                | "hq-archive-project-report"),
+            ) => hq_archive_policy::HqArchivePolicy::probe(operation, &payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
