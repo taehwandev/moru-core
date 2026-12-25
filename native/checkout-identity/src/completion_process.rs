@@ -329,6 +329,10 @@ mod live_device_report;
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
 pub(crate) mod project_relative_path;
+#[path = "bounded_glob.rs"]
+mod bounded_glob;
+#[path = "scope_firewall_verdicts.rs"]
+mod scope_firewall_verdicts;
 #[path = "loop_budget.rs"]
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
@@ -872,6 +876,7 @@ impl CompletionProcess {
             Some("lesson-compaction-apply-report") => lesson_compaction_preview::LessonCompactionPreview::apply_report(&payload),
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
+            Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some("structure-move-matching") => structure_move_matching::StructureMoveMatching::compare(&payload),

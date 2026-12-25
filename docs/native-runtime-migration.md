@@ -251,7 +251,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Partial native | Compile the read-only context bundle with optional worker slicing. |
 | 70 | `scripts/agent_finish_status.py` | agent-finish-status; direct Python CLI | Partial native | Read and render project finish evidence for the selected run. |
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Partial native | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
-| 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
+| 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Partial native | Enforce the existing write scope, path restrictions and verdict contract. Rust resolves and judges paths; Python replays the name rules, checks Bash text, reads hook input and handles fallback. |
 
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |

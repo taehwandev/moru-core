@@ -150,7 +150,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "review-purpose-owner-findings", "review-purpose-package-roles", "review-structure-path-batch",
     "review-structure-policy-resolve", "review-structure-preview-advisory", "review-subject-check",
     "route-policy-batch", "runtime-adapter-catalog-validate", "runtime-adapter-validate",
-    "skill-backlog-summary", "skill-catalog-canonical", "skill-catalog-doc-paths",
+    "scope-firewall-verdicts", "skill-backlog-summary", "skill-catalog-canonical", "skill-catalog-doc-paths",
     "skill-curator-latest-gaps", "skill-curator-recurrence", "skill-history-count",
     "skill-history-curate", "skill-history-current", "skill-history-expired", "skill-history-first",
     "skill-history-newest", "skill-history-order", "skill-history-retained", "stage-timing-json",

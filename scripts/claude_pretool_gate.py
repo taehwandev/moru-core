@@ -3112,15 +3112,13 @@ def _scope_firewall_denial(payload: dict) -> tuple[str, str] | None:
         if target:
             checks.append((tool_name, target))
 
-    for check_tool, target_path in checks:
-        verdict = ScopeFirewall.evaluate(
-            tool_name=check_tool,
-            target_path=target_path,
-            project_root=project_root,
-            owned_scope=owned,
-            forbidden_scope=forbidden,
-            rules_root=rules_root,
-        )
+    for verdict in ScopeFirewall.evaluate_batch(
+        checks,
+        project_root=project_root,
+        owned_scope=owned,
+        forbidden_scope=forbidden,
+        rules_root=rules_root,
+    ):
         if not verdict.get("allowed"):
             code = str(verdict.get("code") or "denied")
             reason = str(verdict.get("reason") or "Blocked by scope firewall")

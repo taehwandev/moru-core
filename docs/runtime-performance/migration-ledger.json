@@ -1012,9 +1012,9 @@
       "id": "scripts/claude_pretool_scope_firewall.py",
       "inventory_id": 72,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Opt-in Claude PreToolUse hook",
-      "remaining": "Port existing opt-in write scope and path checks, preserving verdicts and failures.",
+      "remaining": "Rust resolves write and read targets through symlinks, checks project and rules containment, and selects secret-file, forbidden and owned scope codes for one call or patch batch. Python replays the name and glob rules on each returned path, renders reasons, checks Bash text, reads hook input and settings, writes denials and handles unsupported globs and fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed hook acceptance remain pending.",
       "verification": {}
     },
     {
