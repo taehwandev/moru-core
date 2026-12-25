@@ -31,6 +31,7 @@ OPTIONAL_PRETOOL_LAYERS = (
     "hidden_worker",
     "project_leader",
     "unread_required_docs",
+    "stage_advice",
     "scope_firewall",
     "file_sprawl_budget",
     "auto_start",

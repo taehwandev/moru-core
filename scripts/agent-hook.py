@@ -794,6 +794,7 @@ def _same_run_commit_lines(
         return loop_lines
     return [
         "Same-run local commit: stage before final review with remote/visibility/safety readiness. "
+        "Name files. Check staged diff. "
         "After finish verify same session, target, HEAD and staged bytes; then commit "
         "(no second commit start/review/finish). Changed scope/readiness needs commit route; "
         "push/PR need matching authority.",

@@ -449,6 +449,7 @@ _PENDING_CONTEXT: list[str] = []
 # reason (or sent as context when there is none) so the change is not silent.
 _PENDING_NOTES: list[str] = []
 _PENDING_BUILD: dict = {}
+_PENDING_STAGE: list = []
 _EXCEPTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
@@ -472,6 +473,10 @@ def _emit(decision: "dict | None") -> int:
     if _PENDING_BUILD and (decision or {}).get("permissionDecision") != "deny":
         decision = _PENDING_BUILD.copy()
     _PENDING_BUILD.clear()
+    if _PENDING_STAGE and (decision or {}).get("permissionDecision") not in {"deny", "ask"}:
+        from claude_pretool_guard_layers import run_optional_advisory
+        run_optional_advisory("stage_advice", lambda: _queue_stage_advice(*_PENDING_STAGE))
+    _PENDING_STAGE.clear()
     if decision is not None:
         if notes and decision.get("permissionDecisionReason") and "\n" not in decision["permissionDecisionReason"]:
             decision = {**decision, "permissionDecisionReason":
@@ -649,6 +654,13 @@ OPERATOR_DECIDES = frozenset(
         "hq_new_project_confirmation",
     }
 )
+
+
+def _queue_stage_advice(payload, root, cwd, tokens):
+    from claude_stage_advice import stage_advice
+    note = stage_advice(root, cwd, tokens)
+    if note and not _noted_this_session(payload, "stage-" + note[0]):
+        _PENDING_CONTEXT.append(note[1])
 
 
 def _noted_this_session(payload: dict | None, code: str) -> bool:
@@ -3154,6 +3166,7 @@ def decide(payload: dict) -> int:
     _PENDING_BUILD.clear()
     _PENDING_WARNINGS.clear()
     _PENDING_CONTEXT.clear()
+    _PENDING_STAGE.clear()
     _PENDING_NOTES.clear()
     if _AUTO_START["note"]:
         _PENDING_NOTES.append(_AUTO_START["note"])
@@ -3516,6 +3529,8 @@ def _decide(payload: dict) -> int:
             return verdict
     if tool in EDIT_TOOLS and _staged_skill_maintenance_edit_allowed(payload, tool, cwd, roots):
         return allow()
+    if tool in BASH_TOOLS and "git" in tokens and ("add" in tokens or "commit" in tokens):
+        _PENDING_STAGE[:] = [payload, root, effective_cwd, tokens]
     if worktree_policy_satisfied(root) and not policy_requires_workflow_entry(root):
         return _isolated_no_workflow_verdict(tool, root, tokens, syntax_is_simple)
     # Deletion deferral must still reach required workflow validation below.
