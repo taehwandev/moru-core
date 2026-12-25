@@ -259,6 +259,8 @@ mod pending_publication_policy;
 mod preflight_failures;
 #[path = "structure_diff.rs"]
 mod structure_diff;
+#[path = "structure_check_policy.rs"]
+mod structure_check_policy;
 #[path = "structure_block_findings.rs"]
 mod structure_block_findings;
 #[path = "structure_block_spans.rs"]
@@ -1243,6 +1245,12 @@ impl CompletionProcess {
             }
             Some("review-hook-verdict-details") => review_hook_details::evaluate(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
+            Some(
+                operation @ ("structure-check-cli-parse"
+                | "structure-config-guard"
+                | "structure-limits-validate"
+                | "structure-glob-policy"),
+            ) => structure_check_policy::StructureCheckPolicy::probe(operation, &payload),
             Some("review-structure-policy-resolve") => review_structure_policy::resolve_policy(&payload),
             Some("review-structure-path-batch") => review_structure_path_policy::classify_paths(&payload),
             Some("review-structure-preview-advisory") => review_structure_advisory::render(&payload),
