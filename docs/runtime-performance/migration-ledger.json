@@ -257,9 +257,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "execution-capsule",
-      "remaining": "Rust can read ordered document hashes and the route and request fingerprints together for serial preflight snapshots. Python validates the complete result and retains local fallback, orchestration, evidence and authority. Port the remaining CLI, Git and receipt paths and verify supported platforms.",
+      "remaining": "Rust reads ordered document hashes and route/request fingerprints together for serial preflight snapshots, validates full/source-docs/preflight shapes and bindings, and checks/refreshes standard capsules. capsule_policy.rs and capsule_receipt_policy.rs now also own subcommand CLI parsing/abbreviations (capsule-policy-cli-parse), required-doc update receipt admission and off-route repair gating (capsule-doc-receipt-policy), standalone preflight/file/git binding checks (capsule-binding-checks), and refresh phase/doc-record selection (capsule-refresh-policy) with fail-closed Python fallback. Python validates complete results and retains local fallback, orchestration, Git state capture, evidence writes, and authority. Native compilation, transported parity for the new policy ops, and portable/installed acceptance remain pending.",
       "verification": {
-        "local": "Source-bound parity for native check and refresh on Git and non-Git roots, including mixed roots, equals-style options, explicit standard capsule paths, and preflight refresh for absent or structurally invalid ledgers and unavailable documents. Unsupported observations still follow Python."
+        "local": "Source-bound parity for native check and refresh on Git and non-Git roots, including mixed roots, equals-style options, explicit standard capsule paths, and preflight refresh for absent or structurally invalid ledgers and unavailable documents. Unsupported observations still follow Python.",
+        "policy_probe": "Source-level Rust capsule_policy.rs and capsule_receipt_policy.rs wired into agent_execution_capsule.py, agent_execution_capsule_docs.py, agent_execution_capsule_bindings.py, and agent_execution_capsule_state.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
     },
     {

@@ -9,6 +9,7 @@ from agent_execution_capsule_state import (
     capsule_path_for_evidence,
     contained_doc_path,
     doc_hash_record,
+    exact_capsule_policy,
     execution_capsule_binding_fingerprint,
     is_sha256,
     native_capsule_probe,
@@ -200,26 +201,90 @@ def _validate_off_route_required_doc_repair(
         )
 
 
+def evaluate_required_doc_receipt_policy(
+    *, gate: str, status: str, decision: str, target: str, preflight_valid: bool,
+    route_required_docs: list[str], route_gates: list[str],
+    maintenance_candidate_id: str = "", maintenance_proof_valid: bool = False,
+    resume_checkpoint: str = "", repair_evidence: str = "",
+    checkpoint_has_failure: bool = False, has_project_and_rules: bool = True,
+    repair_failures: list[str] | None = None, baseline_sha256: str | None = None,
+    rules_non_empty: bool = True,
+) -> dict[str, Any]:
+    """Fail-closed required-doc receipt admission and off-route repair gating."""
+    norm_dec = decision.strip().lower()
+    norm_target = target.strip()
+    repairs = list(repair_failures or [])
+    if gate != "documentation" or status != "SUCCESS" or norm_dec not in {"updated", "unchanged"}:
+        fb = {"action": "passthrough", "requires_off_route_proof": False, "error": None}
+    elif not preflight_valid:
+        fb = {"action": "reject", "requires_off_route_proof": False,
+              "error": "required-doc update receipt requires valid preflight evidence"}
+    elif norm_target not in set(route_required_docs):
+        fb = {"action": "passthrough", "requires_off_route_proof": False, "error": None}
+    else:
+        off_route = norm_dec == "updated" and "documentation" not in set(route_gates)
+        error: str | None = None
+        if off_route:
+            if maintenance_candidate_id.strip():
+                if not maintenance_proof_valid:
+                    error = "off-route required-doc skill maintenance proof is invalid"
+            elif not resume_checkpoint.strip() or not repair_evidence.strip():
+                error = ("off-route required-doc update receipt requires resume_checkpoint "
+                         "and repair_evidence from repair-verify")
+            elif not checkpoint_has_failure:
+                error = "off-route required-doc update receipt requires an actual failed checkpoint"
+            elif not has_project_and_rules:
+                error = "off-route required-doc update receipt requires project and rules roots"
+            elif repairs:
+                error = "off-route required-doc update receipt repair evidence is invalid: " + "; ".join(repairs)
+        if error is None and not is_sha256(baseline_sha256):
+            error = f"required-doc update receipt has no trusted pre-edit baseline: {norm_target}"
+        if error is None and not rules_non_empty:
+            error = "required-doc update receipt requires a rules root"
+        fb = {"action": "bind" if error is None else "reject",
+              "requires_off_route_proof": off_route, "error": error}
+    return exact_capsule_policy("capsule-doc-receipt-policy", {
+        "mode": "admit_bind", "gate": gate, "status": status, "decision": decision, "target": target,
+        "preflight_valid": bool(preflight_valid), "route_required_docs": list(route_required_docs),
+        "route_gates": list(route_gates), "maintenance_candidate_id": maintenance_candidate_id,
+        "maintenance_proof_valid": bool(maintenance_proof_valid),
+        "resume_checkpoint": resume_checkpoint, "repair_evidence": repair_evidence,
+        "checkpoint_has_failure": bool(checkpoint_has_failure),
+        "has_project_and_rules": bool(has_project_and_rules), "repair_failures": repairs,
+        "baseline_sha256": baseline_sha256, "rules_non_empty": bool(rules_non_empty),
+    }, fb)
+
+
 def validated_required_doc_update_receipt(
     fields: dict[str, str],
 ) -> dict[str, str] | None:
     """Return a normalized trusted-receipt shape or fail closed."""
 
-    if fields.get("artifact_receipt_version") != REQUIRED_DOC_RECEIPT_VERSION:
-        return None
     baseline = fields.get("baseline_sha256")
     final = fields.get("final_sha256")
     final_size = fields.get("final_size_bytes")
-    if not is_sha256(baseline) or not is_sha256(final):
-        return None
-    if not isinstance(final_size, str) or not final_size.isdigit():
-        return None
-    return {
-        "artifact_receipt_version": REQUIRED_DOC_RECEIPT_VERSION,
-        "baseline_sha256": baseline,
-        "final_sha256": final,
-        "final_size_bytes": final_size,
-    }
+    if (
+        fields.get("artifact_receipt_version") != REQUIRED_DOC_RECEIPT_VERSION
+        or not is_sha256(baseline)
+        or not is_sha256(final)
+        or not isinstance(final_size, str)
+        or not final_size.isdigit()
+    ):
+        fb: dict[str, Any] = {"valid": False, "receipt": None}
+    else:
+        fb = {
+            "valid": True,
+            "receipt": {
+                "artifact_receipt_version": REQUIRED_DOC_RECEIPT_VERSION,
+                "baseline_sha256": baseline,
+                "final_sha256": final,
+                "final_size_bytes": final_size,
+            },
+        }
+    verdict = exact_capsule_policy("capsule-doc-receipt-policy", {
+        "mode": "validate_receipt", "fields": fields,
+    }, fb)
+    return verdict["receipt"] if verdict["valid"] else None
 
 
 def required_doc_failures(
@@ -325,15 +390,20 @@ def _required_doc_baseline(
 
 
 def _doc_record_for_target(records: Any, target: str) -> dict[str, Any] | None:
-    if not isinstance(records, list):
-        return None
-    for item in records:
-        if (
-            isinstance(item, dict)
-            and item.get("path") == target
-            and isinstance(item.get("size_bytes"), int)
-            and item["size_bytes"] >= 0
-            and is_sha256(item.get("sha256"))
-        ):
-            return item
-    return None
+    found = None
+    if isinstance(records, list):
+        for item in records:
+            if (
+                isinstance(item, dict)
+                and item.get("path") == target
+                and type(item.get("size_bytes")) is int
+                and item["size_bytes"] >= 0
+                and is_sha256(item.get("sha256"))
+            ):
+                found = item
+                break
+    fb = {"found": found is not None, "record": found}
+    verdict = exact_capsule_policy("capsule-refresh-policy", {
+        "mode": "select_doc_record", "target": target, "records": records,
+    }, fb)
+    return verdict["record"] if verdict["found"] else None

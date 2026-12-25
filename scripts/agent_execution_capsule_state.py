@@ -260,6 +260,27 @@ def native_capsule_probe(operation: str, payload: dict[str, Any]) -> dict | None
     return NativeProbe.request("--completion-probe", operation, payload)
 
 
+def _same_capsule_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_capsule_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_capsule_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def exact_capsule_policy(
+    operation: str,
+    payload: dict[str, Any],
+    fallback: dict[str, Any],
+) -> dict[str, Any]:
+    reply = native_capsule_probe(operation, payload)
+    return reply if isinstance(reply, dict) and _same_capsule_json(reply, fallback) else fallback
+
+
 def _native_binding(kind: str, payload: dict[str, Any]) -> str | None:
     result = native_capsule_probe("capsule-binding", {"kind": kind, "record": payload})
     digest = result.get("sha256") if result is not None else None

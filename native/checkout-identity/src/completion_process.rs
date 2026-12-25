@@ -212,6 +212,8 @@ mod capsule_doc_drift;
 mod capsule_ledger;
 #[path = "capsule_shape.rs"]
 mod capsule_shape;
+#[path = "capsule_policy.rs"]
+mod capsule_policy;
 #[path = "capsule_validation_batch.rs"]
 mod capsule_validation_batch;
 #[path = "capsule_worktree_signature.rs"]
@@ -1326,6 +1328,12 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some(
+                operation @ ("capsule-policy-cli-parse"
+                | "capsule-doc-receipt-policy"
+                | "capsule-binding-checks"
+                | "capsule-refresh-policy"),
+            ) => capsule_policy::CapsulePolicy::probe(operation, &payload),
             Some("incremental-scope-hashes") => {
                 incremental_finish_scope::IncrementalFinishScope::hashes(&payload)
             }

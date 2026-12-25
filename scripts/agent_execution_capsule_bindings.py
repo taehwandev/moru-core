@@ -6,7 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from agent_execution_capsule_state import git_state, native_capsule_probe, sha256_file
+from agent_execution_capsule_state import (
+    exact_capsule_policy,
+    git_state,
+    native_capsule_probe,
+    sha256_file,
+)
 from agent_gate_evidence import read_gate_evidence_ledger
 from agent_route_state import preflight_evidence_sha256, route_fingerprint
 
@@ -19,29 +24,41 @@ def preflight_identity_failures(
     try:
         preflight = json.loads(evidence_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return ["execution capsule preflight identity is unavailable"]
+        return exact_capsule_policy("capsule-binding-checks", {
+            "mode": "preflight_identity", "preflight_available": False, "preflight_is_object": False,
+        }, {"failures": ["execution capsule preflight identity is unavailable"]})["failures"]
     if not isinstance(preflight, dict):
-        return ["execution capsule preflight identity is malformed"]
-    failures: list[str] = []
+        return exact_capsule_policy("capsule-binding-checks", {
+            "mode": "preflight_identity", "preflight_available": True, "preflight_is_object": False,
+        }, {"failures": ["execution capsule preflight identity is malformed"]})["failures"]
     try:
-        recorded_project = Path(str(preflight["project"])).expanduser().resolve()
+        recorded_project = str(Path(str(preflight["project"])).expanduser().resolve())
     except (KeyError, OSError, RuntimeError, ValueError):
         recorded_project = None
     try:
-        recorded_rules = Path(str(preflight["rules"])).expanduser().resolve()
+        recorded_rules = str(Path(str(preflight["rules"])).expanduser().resolve())
     except (KeyError, OSError, RuntimeError, ValueError):
         recorded_rules = None
-    if recorded_project != project:
-        failures.append("execution capsule preflight project identity does not match")
-    if recorded_rules != rules:
-        failures.append("execution capsule preflight rules identity does not match")
     resolved_evidence = evidence_path.resolve()
     state = project / ".moru"
-    if state.is_symlink() or not resolved_evidence.is_relative_to(state):
+    state_symlink = state.is_symlink()
+    within_state = resolved_evidence.is_relative_to(state)
+    proj_str, rules_str = str(project), str(rules)
+    failures: list[str] = []
+    if recorded_project != proj_str:
+        failures.append("execution capsule preflight project identity does not match")
+    if recorded_rules != rules_str:
+        failures.append("execution capsule preflight rules identity does not match")
+    if state_symlink or not within_state:
         failures.append(
             "execution capsule preflight evidence is outside the current project evidence root"
         )
-    return failures
+    return exact_capsule_policy("capsule-binding-checks", {
+        "mode": "preflight_identity", "preflight_available": True, "preflight_is_object": True,
+        "project": proj_str, "rules": rules_str,
+        "recorded_project": recorded_project, "recorded_rules": recorded_rules,
+        "state_is_symlink": state_symlink, "evidence_within_state": within_state,
+    }, {"failures": failures})["failures"]
 
 
 def gate_ledger_failures(
@@ -105,16 +122,22 @@ def file_binding_failures(
     path: Path,
     label: str,
 ) -> list[str]:
+    file_exists = path.is_file()
+    actual_sha = sha256_file(path) if file_exists else None
     failures = (
         []
         if record["filename"] == path.name
         else [f"execution capsule {label} filename does not match"]
     )
-    if not path.is_file():
+    if not file_exists:
         failures.append(f"execution capsule {label} is missing")
-    elif record["sha256"] != sha256_file(path):
+    elif record["sha256"] != actual_sha:
         failures.append(f"execution capsule {label} hash does not match")
-    return failures
+    return exact_capsule_policy("capsule-binding-checks", {
+        "mode": "file_binding", "recorded_filename": record["filename"],
+        "actual_filename": path.name, "recorded_sha256": record["sha256"],
+        "file_exists": file_exists, "actual_sha256": actual_sha, "label": label,
+    }, {"failures": failures})["failures"]
 
 
 def git_binding_failures(
@@ -127,10 +150,16 @@ def git_binding_failures(
     try:
         current = current or git_state(path)
     except (OSError, RuntimeError):
-        return [f"execution capsule {label} git state is unavailable"]
+        return exact_capsule_policy("capsule-binding-checks", {
+            "mode": "git_binding", "label": label, "current_available": False,
+        }, {"failures": [f"execution capsule {label} git state is unavailable"]})["failures"]
     failures = []
     if record["head"] != current["head"]:
         failures.append(f"execution capsule {label} git HEAD changed")
     if record["worktree_fingerprint"] != current["worktree_fingerprint"]:
         failures.append(f"execution capsule {label} worktree status changed")
-    return failures
+    return exact_capsule_policy("capsule-binding-checks", {
+        "mode": "git_binding", "label": label, "current_available": True,
+        "recorded_head": record["head"], "recorded_fingerprint": record["worktree_fingerprint"],
+        "current_head": current["head"], "current_fingerprint": current["worktree_fingerprint"],
+    }, {"failures": failures})["failures"]
