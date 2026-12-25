@@ -136,6 +136,8 @@ mod hq_sub_run_read;
 mod sub_run_policy;
 #[path = "checkout_retirement.rs"]
 mod checkout_retirement;
+#[path = "retire_archives_policy.rs"]
+mod retire_archives_policy;
 #[path = "aux_worktrees_policy.rs"]
 mod aux_worktrees_policy;
 #[path = "context_budget_policy.rs"]
@@ -867,6 +869,12 @@ impl CompletionProcess {
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("checkout-retirement") => checkout_retirement::inspect(&payload),
+            Some(
+                operation @ ("retire-archives-cli-validate"
+                | "retire-archives-classify-item"
+                | "retire-archives-runtime-proof"
+                | "retire-archives-project-report"),
+            ) => retire_archives_policy::RetireArchivesPolicy::probe(operation, &payload),
             Some(
                 operation @ ("aux-worktree-owner-policy"
                 | "aux-worktree-guard-policy"
