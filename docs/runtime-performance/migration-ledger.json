@@ -227,9 +227,9 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-preflight",
-      "remaining": "Port the CLI, route orchestration, evidence and authority boundaries. Python retains compatibility for unsupported diagnostics.",
+      "remaining": "Rust now also owns preflight worker capability enforcement (preflight-worker-env), worker evidence path boundary checks (preflight-worker-evidence), route argv assembly (preflight-route-command), and read-only route floor resolution (preflight-read-only-mode) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, and full standalone native preflight CLI orchestration and evidence writing.",
       "verification": {
-        "local": "Source-bound Rust projects ordered preflight failure diagnostics, preserves Unicode route-summary normalization and clipping, and declines unsupported payloads before emitting a result."
+        "local": "Source-bound Rust projects ordered preflight failure diagnostics, preserves Unicode route-summary normalization and clipping, and declines unsupported payloads before emitting a result. Source-level Rust slices for worker capability/evidence boundaries, route command assembly, and read-only mode are wired with Python unit parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
     },
     {

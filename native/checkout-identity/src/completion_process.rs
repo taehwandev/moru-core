@@ -12,6 +12,8 @@ mod codex_operator_review;
 mod doctor_diagnostics;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "preflight_policy.rs"]
+mod preflight_policy;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
 use self::capsule_doc_drift::CapsuleDocDrift;
@@ -968,6 +970,12 @@ impl CompletionProcess {
             Some("structure-source-paths") => structure_source_paths::StructureSourcePaths::filter(&payload),
             Some("structure-source-read") => structure_source_read::StructureSourceRead::batch(&payload),
             Some("preflight-failures") => preflight_failures::PreflightFailures::collect(&payload),
+            Some(
+                operation @ ("preflight-worker-env"
+                | "preflight-worker-evidence"
+                | "preflight-route-command"
+                | "preflight-read-only-mode"),
+            ) => preflight_policy::PreflightPolicy::probe(operation, &payload),
             Some("doctor-launcher") => doctor_launcher::DoctorLauncher::inspect(&payload),
             Some("doctor-memory") => doctor_memory::DoctorMemory::summarize(&payload),
             Some("doctor-node-manifests") => doctor_node_manifests::DoctorNodeManifests::inspect(&payload),
