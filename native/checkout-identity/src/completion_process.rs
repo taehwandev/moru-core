@@ -417,6 +417,8 @@ mod maintenance_projects;
 mod maintenance_owner;
 #[path = "maintenance_retention.rs"]
 mod maintenance_retention;
+#[path = "maintenance_policy.rs"]
+mod maintenance_policy;
 #[path = "scheduler_recovery.rs"]
 mod scheduler_recovery;
 #[path = "watchdog_policy_probe.rs"]
@@ -1132,6 +1134,12 @@ impl CompletionProcess {
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),
             Some("maintenance-protected-runs") => maintenance_retention::MaintenanceRetention::protected_runs(&payload),
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),
+            Some(
+                operation @ ("maintenance-cli-validate"
+                | "maintenance-retention-options"
+                | "maintenance-checkout-sweep-admit"
+                | "maintenance-batch-summary"),
+            ) => maintenance_policy::MaintenancePolicy::probe(operation, &payload),
             Some("scheduler-stale-tasks") => scheduler_recovery::SchedulerRecovery::stale(&payload),
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
             Some(

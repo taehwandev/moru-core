@@ -17,6 +17,7 @@ now visits every managed checkout, and each one gets exactly the same rules.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -45,6 +46,210 @@ DEFAULT_RETENTION_SECONDS = 30 * 24 * 60 * 60
 # lives in one is included only when the global projects.json names it.
 PRIVACY_PROTECTED_HOME_FOLDERS = frozenset({"Desktop", "Documents", "Downloads"})
 SKIPPED_SCAN_NAMES = frozenset({"node_modules", "build", "dist", "target"})
+_MAINTENANCE_CLI_FLAGS = (
+    "--help", "--project", "--all-projects", "--projects-registry", "--dry-run",
+    "--stale-after-seconds", "--retention-seconds", "--orphan-after-seconds", "--max-records",
+)
+_NEG_NUM_RE = re.compile(r"^-\d+$|^-\d*\.\d+$")
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_maintenance_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def validate_maintenance_cli_args(
+    argv: list[str], *, default_project: str | None = None,
+) -> dict[str, Any]:
+    """Fail-closed CLI argument classification mirroring argparse for agent-os-maintenance."""
+    def _res(status: str, *, project: str | None = None, all_projects: bool = False,
+             projects_registry: str | None = None, dry_run: bool = False,
+             stale_after_seconds: int = 3600, retention_seconds: int = DEFAULT_RETENTION_SECONDS,
+             orphan_after_seconds: int = DEFAULT_ORPHAN_AFTER_SECONDS, max_records: int = 100,
+             exit_code: int = 0, error_kind: str | None = None, error_detail: str | None = None) -> dict[str, Any]:
+        return {
+            "status": status, "project": project, "all_projects": all_projects,
+            "projects_registry": projects_registry, "dry_run": dry_run,
+            "stale_after_seconds": stale_after_seconds, "retention_seconds": retention_seconds,
+            "orphan_after_seconds": orphan_after_seconds, "max_records": max_records,
+            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
+        }
+
+    def _ref() -> dict[str, Any]:
+        project = default_project
+        all_projects = dry_run = False
+        projects_registry = None
+        stale_after, retention, orphan_after, max_records = 3600, DEFAULT_RETENTION_SECONDS, DEFAULT_ORPHAN_AFTER_SECONDS, 100
+        extras: list[str] = []
+        after_dd, idx = False, 0
+        while idx < len(argv):
+            tok = argv[idx]
+            idx += 1
+            if after_dd or tok == "--":
+                after_dd = True
+                extras.append(tok)
+                continue
+            if tok == "-h":
+                return _res("help")
+            if tok.startswith("-h"):
+                return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+            name, sep, inline = tok.partition("=")
+            matches = ([name] if name in _MAINTENANCE_CLI_FLAGS
+                       else [f for f in _MAINTENANCE_CLI_FLAGS if len(name) >= 3 and f.startswith(name)])
+            if len(matches) > 1:
+                return _res("error", exit_code=2, error_kind="ambiguous_option", error_detail=name)
+            if not matches:
+                extras.append(tok)
+                continue
+            flag = matches[0]
+            if flag == "--help":
+                return (_res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+                        if sep else _res("help"))
+            if flag in ("--all-projects", "--dry-run"):
+                if sep:
+                    return _res("error", exit_code=2, error_kind="ignored_argument", error_detail=flag)
+                if flag == "--all-projects":
+                    all_projects = True
+                else:
+                    dry_run = True
+                continue
+            if sep:
+                val = inline
+            elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEG_NUM_RE.match(argv[idx]))):
+                val = argv[idx]
+                idx += 1
+            else:
+                return _res("error", exit_code=2, error_kind="expected_argument", error_detail=flag)
+            if flag == "--project":
+                project = val
+            elif flag == "--projects-registry":
+                projects_registry = val
+            else:
+                try:
+                    parsed = int(val.strip())
+                except ValueError:
+                    return _res("error", exit_code=2, error_kind="invalid_int", error_detail=val)
+                if flag == "--stale-after-seconds":
+                    stale_after = parsed
+                elif flag == "--retention-seconds":
+                    retention = parsed
+                elif flag == "--orphan-after-seconds":
+                    orphan_after = parsed
+                elif flag == "--max-records":
+                    max_records = parsed
+        if extras:
+            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
+        return _res("ok", project=project, all_projects=all_projects, projects_registry=projects_registry,
+                    dry_run=dry_run, stale_after_seconds=stale_after, retention_seconds=retention,
+                    orphan_after_seconds=orphan_after, max_records=max_records)
+
+    fallback = _ref()
+    if not isinstance(argv, list) or not all(type(item) is str for item in argv):
+        return fallback
+    return _exact_maintenance_policy("maintenance-cli-validate", {
+        "argv": list(argv), "default_project": default_project,
+    }, fallback)
+
+
+def evaluate_maintenance_retention_options(
+    *, stale_after_seconds: int = 3600, retention_seconds: int = DEFAULT_RETENTION_SECONDS,
+    orphan_after_seconds: int = DEFAULT_ORPHAN_AFTER_SECONDS, max_records: int = 100,
+    dry_run: bool = False, all_projects: bool = False, curate_skills: bool = True,
+) -> dict[str, Any]:
+    """Fail-closed retention option bounds and skill-curation scope classification."""
+    reasons: list[str] = []
+    if stale_after_seconds < 0:
+        reasons.append("negative_stale_after")
+    if retention_seconds < 0:
+        reasons.append("negative_retention")
+    if orphan_after_seconds < 0:
+        reasons.append("negative_orphan_after")
+    if max_records < 0:
+        reasons.append("negative_max_records")
+    scope = ("none" if dry_run else "batch_once" if all_projects
+             else "per_project" if curate_skills else "disabled")
+    fallback = {
+        "valid": not reasons, "reasons": reasons, "skill_curation_scope": scope,
+        "evidence_orphan_within_retention": orphan_after_seconds <= retention_seconds,
+        "mode_label": "dry run, nothing changed" if dry_run else "applied",
+    }
+    return _exact_maintenance_policy("maintenance-retention-options", {
+        "stale_after_seconds": stale_after_seconds, "retention_seconds": retention_seconds,
+        "orphan_after_seconds": orphan_after_seconds, "max_records": max_records,
+        "dry_run": bool(dry_run), "all_projects": bool(all_projects), "curate_skills": bool(curate_skills),
+    }, fallback)
+
+
+def plan_maintenance_checkout_sweep(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Fail-closed privacy, scan-name, state-presence, and deduplication admission."""
+    seen: set[str] = set()
+    admitted: list[str] = []
+    skipped: list[dict[str, str]] = []
+    for row in entries:
+        path, name = str(row.get("path", "")), str(row.get("name", ""))
+        is_dir, is_default = bool(row.get("is_dir")), bool(row.get("is_default_root"))
+        is_explicit, is_worktree = bool(row.get("is_explicit_candidate")), bool(row.get("is_worktree"))
+        has_state, has_reg, has_runs = bool(row.get("has_state_dir")), bool(row.get("has_run_registry")), bool(row.get("has_runs_dir"))
+        if not path or "\0" in path:
+            reason = "invalid_path"
+        elif is_default and not is_explicit and name in PRIVACY_PROTECTED_HOME_FOLDERS:
+            reason = "privacy_protected_home_folder"
+        elif not is_explicit and not is_worktree and (name.startswith(".") or name in SKIPPED_SCAN_NAMES):
+            reason = "excluded_scan_name"
+        elif not is_dir or not has_state:
+            reason = "missing_moru_state"
+        elif not is_explicit and not is_worktree and not has_reg and not has_runs:
+            reason = "no_run_state"
+        elif path in seen:
+            reason = "duplicate_checkout"
+        else:
+            seen.add(path)
+            admitted.append(path)
+            continue
+        skipped.append({"path": path, "reason": reason})
+    fallback = {
+        "admitted": admitted, "skipped": skipped,
+        "admitted_count": len(admitted), "skipped_count": len(skipped),
+    }
+    return _exact_maintenance_policy("maintenance-checkout-sweep-admit", {"entries": list(entries)}, fallback)
+
+
+def summarize_maintenance_batch(projects: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
+    """Fail-closed batch rollup totals and exit-code projection."""
+    removal_key = "removable" if dry_run else "removed"
+    failed = total_settled = total_pruned = total_evidence = total_bytes = 0
+    for result in projects.values():
+        if "error" in result:
+            failed += 1
+            continue
+        pruned = result.get("pruned") or {}
+        evidence = result.get("pruned_run_evidence") or {}
+        total_settled += int(result.get("settled_runs") or 0)
+        total_pruned += int(pruned.get("runs") or 0)
+        total_evidence += int(evidence.get(removal_key) or 0)
+        total_bytes += int(evidence.get("removable_bytes") or 0)
+    fallback = {
+        "checkout_count": len(projects), "succeeded_count": len(projects) - failed,
+        "failed_count": failed, "total_settled_runs": total_settled,
+        "total_pruned_runs": total_pruned, "total_evidence_count": total_evidence,
+        "total_removable_bytes": total_bytes, "exit_code": 1 if failed else 0,
+        "status": "failed" if failed else "ok",
+    }
+    return _exact_maintenance_policy("maintenance-batch-summary", {
+        "dry_run": bool(dry_run), "projects": projects,
+    }, fallback)
 
 
 def _build_pass_summary(

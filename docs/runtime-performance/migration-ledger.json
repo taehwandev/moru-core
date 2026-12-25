@@ -196,11 +196,12 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-os-maintenance",
-      "remaining": "Native enumerates managed checkouts and plans ordinary registry, scheduler and event retention, including live-owner protection, expired settlement, whole-checkout run/task recovery and retry budgets. Python retains search-root policy, exceptional profiles, CLI, scoped claim admission, locked writes and reporting. Portable and installed acceptance remain open.",
+      "remaining": "Native enumerates managed checkouts and plans ordinary registry, scheduler and event retention, including live-owner protection, expired settlement, whole-checkout run/task recovery and retry budgets (maintenance_projects.rs, maintenance_retention.rs, maintenance_owner.rs, maintenance_report.rs). maintenance_policy.rs and maintenance_sweep_policy.rs now also own CLI argument/abbreviation/ambiguity validation (maintenance-cli-validate), retention-window bounds and skill-curation scope classification (maintenance-retention-options), privacy/scan-name/deduplication checkout-sweep admission (maintenance-checkout-sweep-admit), and all-projects batch summary rollup/exit-code projection (maintenance-batch-summary) with fail-closed Python fallback. Python retains search-root discovery, exceptional profiles, scoped claim admission, locked writes, and fallback. Native compilation, transported parity, and portable/installed acceptance remain open.",
       "verification": {
         "native_owner": "native/checkout-identity/src/maintenance_projects.rs",
         "portable": "PENDING transported two-host acceptance.",
-        "installed": "PENDING actual runtime acceptance."
+        "installed": "PENDING actual runtime acceptance.",
+        "policy_probe": "Source-level Rust maintenance_policy.rs and maintenance_sweep_policy.rs wired into scripts/agent_os_maintenance.py and scripts/agent-os-maintenance.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
     },
     {
