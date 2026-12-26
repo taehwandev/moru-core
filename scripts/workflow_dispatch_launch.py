@@ -32,6 +32,8 @@ from workflow_dispatch_handoff import (
     build_worker_result_packet,
     execution_policy,
     prepare_worker_output_dir,
+    worker_output_layout,
+    worker_output_location,
     worker_output_paths,
 )
 from workflow_dispatch_retry import DEFAULT_MAX_RETRIES, WorkerOutcome, read_worker_outcome, recovery_message
@@ -98,6 +100,18 @@ def _admit_dispatch_launch(
     return handoff, profile, allow_findings
 
 
+def _launch_output_paths(prepared: Mapping[str, object]) -> dict[str, str]:
+    """Accept only the complete expected layout before binding any path to the run."""
+    root, slot = worker_output_location(prepared)
+    expected = worker_output_layout(slot)
+    paths = expected
+    if slot.isascii() and len(slot) <= 4096 and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "dispatch-launch-outputs", {"slot": slot})
+        if type(reply) is dict and reply == expected:
+            paths = reply
+    return {key: str(root / paths[key]) for key in expected}
+
+
 def execute_dispatch_manifest(
     manifest: Mapping[str, object],
     *,
@@ -132,7 +146,7 @@ def execute_dispatch_manifest(
         non_authoring=str(manifest.get("authoring_policy", "")).startswith("read-only"),
         continuation_scope=str(manifest.get("continuation_scope", "")),
     )
-    output_paths = worker_output_paths(prepared)
+    output_paths = _launch_output_paths(prepared)
     prepared["worker_output_paths"] = output_paths
     last_message_path = Path(output_paths["last_message_path"])
     stream_log_path = Path(output_paths["stream_log_path"])

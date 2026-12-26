@@ -53,6 +53,8 @@ mod managed_worker_raw_cli;
 use crate::worker_executable;
 #[path = "dispatch_result_projection.rs"]
 mod dispatch_result_projection;
+#[path = "dispatch_launch_outputs.rs"]
+mod dispatch_launch_outputs;
 #[path = "dispatch_launch_policy.rs"]
 mod dispatch_launch_policy;
 #[path = "dispatch_guardian_policy.rs"]
@@ -886,6 +888,7 @@ impl CompletionProcess {
                 | "dispatch-retry-decision"
                 | "dispatch-cli-isolation"),
             ) => dispatch_launch_policy::DispatchLaunchPolicy::probe(operation, &payload),
+            Some("dispatch-launch-outputs") => dispatch_launch_outputs::project(&payload),
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some(
                 operation @ ("dispatch-select-work-kind"

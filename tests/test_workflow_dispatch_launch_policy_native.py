@@ -30,6 +30,7 @@ class DispatchLaunchPolicyNativeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
                 "dispatch-launch-admit",
+                "dispatch-launch-outputs",
                 "dispatch-worker-env",
                 "dispatch-retry-decision",
                 "dispatch-cli-isolation",
@@ -37,6 +38,47 @@ class DispatchLaunchPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_launch_outputs_match_reference_and_send_only_raw_slot(self):
+        for raw, slot in (("task: A-1_", "taskA-1_"), ("...", "default"), ("", "default")):
+            prepared = {
+                "preflight_evidence": self.root / "run name" / "preflight.json",
+                "worker_reservation_token": "private",
+                "worker_preflight_evidence": f"/other/{raw}/preflight.json" if raw else None,
+            }
+            directory = f"worker-outputs/{slot}"
+            reply = {
+                "details_path": f"{directory}/worker-details.md",
+                "stream_log_path": f"{directory}/worker-stream.log",
+                "result_path": f"{directory}/worker-result.json",
+                "last_message_path": f"{directory}/worker-last-message.txt",
+            }
+            with (self.subTest(raw=raw), mock.patch.object(launch.NativeProbe, "available", return_value=True),
+                  mock.patch.object(launch.NativeProbe, "request", return_value=reply) as probe):
+                actual = launch._launch_output_paths(prepared)
+            probe.assert_called_once_with("--completion-probe", "dispatch-launch-outputs",
+                                          {"slot": raw or "default"})
+            self.assertEqual(list(launch.worker_output_paths(prepared).items()), list(actual.items()))
+            self.assertEqual({k: str(self.root / "run name" / v) for k, v in reply.items()}, actual)
+
+    def test_launch_outputs_reject_wrong_slot_escape_extra_and_partial_replies(self):
+        prepared = {"worker_preflight_evidence": "/workers/a/preflight.json"}
+        expected = launch.worker_output_paths(prepared)
+        layout = launch.worker_output_layout("a")
+        for reply in (None, {}, [], launch.worker_output_layout("b"), dict(layout, extra="x"),
+                      dict(layout, stream_log_path="/elsewhere"), dict(layout, result_path="../result"),
+                      dict(layout, details_path=False), {"last_message_path": layout["last_message_path"]}):
+            with (self.subTest(reply=reply), mock.patch.object(launch.NativeProbe, "available", return_value=True),
+                  mock.patch.object(launch.NativeProbe, "request", return_value=reply) as probe):
+                self.assertEqual(expected, launch._launch_output_paths(prepared))
+                probe.assert_called_once()
+
+    def test_launch_outputs_absent_binary_and_unicode_use_python(self):
+        for available, slot in ((False, "worker"), (True, "한 글"), (True, "x" * 4097)):
+            prepared = {"worker_preflight_evidence": f"/workers/{slot}/preflight.json"}
+            with (mock.patch.object(launch.NativeProbe, "available", return_value=available),
+                  mock.patch.object(launch.NativeProbe, "request", side_effect=AssertionError("unexpected probe"))):
+                self.assertEqual(launch.worker_output_paths(prepared), launch._launch_output_paths(prepared))
 
     def test_launch_admit_dispatches_native_and_blocks_forged_allow(self) -> None:
         manifest = {
