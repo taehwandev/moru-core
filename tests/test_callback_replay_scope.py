@@ -135,6 +135,53 @@ class CallbackScope(unittest.TestCase):
                         active_run_bindings(self.project)
         self.assertFalse(self.log.exists())
 
+    def test_stop_keeps_the_only_coverage_decision_and_progress_record(self):
+        from agent_continuation_checkpoint import write_continuation_checkpoint
+        from agent_gate_evidence import record_gate_evidence
+        from test_agent_run_interruption import Run
+        from test_native_completion import contract
+
+        for runtime in ("claude", "codex"):
+            base = self.base / runtime
+            base.mkdir()
+            with patch.dict(os.environ, self.env, clear=True):
+                run = Run(str(base), runtime, packet=True, writable=True)
+                run.checkpoint()
+                write_continuation_checkpoint(
+                    project=run.project, rules=run.project, run_id=run.run["run_id"],
+                    binding_path=run.evidence, phase="acting", kind="decision",
+                    work={"requirements": contract(gate="verify"), "remaining_work": []})
+                record_gate_evidence(evidence_path=run.evidence, preflight=run.binding,
+                                     gate="verify", status="SUCCESS", evidence="Observed fixture check")
+            raw = encode(dict(hook_event_name="Stop", session_id="bound-session", cwd=str(run.project)))
+            for command in ([self.entry, runtime + "-stop-gate"],
+                            [sys.executable, PROJECT / "scripts" / (runtime + "_stop_gate.py")]):
+                self.log.write_bytes(b"")
+                p = subprocess.run(command, env=self.env, cwd=run.project, input=raw,
+                                   capture_output=True, timeout=20)
+                self.assertEqual((0, b""), (p.returncode, p.stderr))
+                self.assertEqual("block", json.loads(p.stdout)["decision"])
+                self.assertIn(b"requirement r1", p.stdout)
+                self.assertEqual(["coverage", "progress"], self.log.read_text().splitlines())
+                self.assertEqual(1, len(list(run.evidence.parent.glob("completion-progress-*.json"))))
+            (run.project / "plan.md").write_text("Synthetic result\n")
+            self.log.write_bytes(b"")
+            p = subprocess.run([self.entry, runtime + "-stop-gate"], env=self.env, cwd=run.project,
+                               input=raw, capture_output=True, timeout=20)
+            self.assertEqual((0, b"", b""), result(p))
+            self.assertEqual(["coverage"], self.log.read_text().splitlines())
+
+    def test_sole_owner_scope_cannot_reenable_optional_probes_or_override_python(self):
+        with patch.dict(os.environ, self.env, clear=True), callback_scope():
+            self.assertIsNone(NativeProbe.request("--completion-probe", "progress", {}))
+            with NativeProbe.sole_owner():
+                self.assertIsNone(NativeProbe.request("--registry-read-probe", "bindings", {}))
+                self.assertIsNone(NativeProbe.request("--completion-probe", "capsule-directory", {}))
+                with patch.dict(os.environ, MORU_LAUNCHER_BACKEND="python"):
+                    self.assertFalse(NativeProbe.available())
+                    self.assertIsNone(NativeProbe.request("--completion-probe", "coverage", {}))
+        self.assertFalse(self.log.exists())
+
     def test_all_checked_callbacks_keep_probes_local_and_child_commands_native(self):
         src = self.base / "source"
         files, dirs = pretool_contract(PROJECT)

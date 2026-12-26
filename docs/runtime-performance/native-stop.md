@@ -59,10 +59,23 @@ state to `interrupted` and its UTC `updated_at`. Like Python's
 the write attempt. Python handles checkpoint refresh and progress counters.
 
 Rust checks registered worktrees for delivery debt and repeats discovery
-under lock. The limits are 96 linked checkouts, 64 checked claims and 1 MiB
-of preflights per checkout, and 1,024 operator review directory entries
-including at most 128 JSON records. Overflow, worker evidence, Git directory
-overrides and ambiguous state select Python. Stop never deletes a checkout.
+under lock. A registration whose checkout directory is absent is skipped, as
+in Python; an existing but incomplete checkout selects Python. The limits are
+96 linked checkouts, 1,024 registry rows, 128 checked claims and 4 MiB of
+preflights per checkout (1 MiB per file), and 1,024 operator review directory
+entries including at most 128 JSON records. Overflow, worker evidence, Git
+directory overrides and ambiguous state select Python. Stop never deletes a
+checkout.
+
+Registry rows are filtered before these limits apply. `cancelled`, `failed`
+and `reconcile_required` rows are skipped because neither Python Stop path
+visits them. Duplicate evidence keys or run IDs select Python. A `paused`,
+`resuming`, `interrupted` or `blocked` row is quiet only when its preflight
+names another session, its private checkpoint of at most 24 KiB is bound to
+those exact preflight bytes, and no publication record exists beside it. Every
+completed row is still checked, so a newer finish cannot hide an older
+publication duty. The registry text read before the source check must be
+unchanged under both locks.
 
 Claude's legacy edit marker must be absent, already covered by a newer/equal
 finished/settled marker, or already reported by a newer/equal stop-blocked marker.

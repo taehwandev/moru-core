@@ -760,13 +760,16 @@ def opts_in(path: Path) -> bool:
 def find_project_root(cwd: Path) -> Path | None:
     """The repository that owns cwd, preferring a Git root over a marker.
 
-    Collecting every opt-in ancestor rather than returning the first one lets
-    prefer_git_root reject a documentation subdirectory that opts in but is
-    not the repository. Must stay identical between the pretool and stop gates.
+    Keep the Stop gate's nearest opted-in Git root, falling back to the
+    nearest marker. Recheck the filesystem for every lookup.
     """
     candidates: list[Path] = []
     for candidate in (cwd, *cwd.parents):
         if opts_in(candidate):
+            # No ancestor can outrank this first candidate if it is a
+            # checkout. A marker alone still needs the full Git selection.
+            if not candidates and (candidate / ".git").exists():
+                return candidate
             candidates.append(candidate)
         if candidate == candidate.parent:
             break

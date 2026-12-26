@@ -224,9 +224,12 @@ CHECKED_CALLBACKS = (
 _main_file = getattr(sys.modules.get("__main__"), "__file__", "") or ""
 _IN_CALLBACK = (os.path.basename(_main_file) in CHECKED_CALLBACKS
                 and Path(_main_file).resolve().parent == Path(__file__).resolve().parents[1])
-# (protocol, operation) exceptions require a unique writer or a measured
-# end-to-end win of at least 5 ms. All current callbacks have Python owners.
-_CALLBACK_PROBES: frozenset[tuple[str, str]] = frozenset()
+# Only the completion owner may re-enter for Stop. These have no Python
+# implementation. Suppressing them loses a block or a progress record.
+_CALLBACK_PROBES = frozenset({
+    ("--completion-probe", "coverage"),
+    ("--completion-probe", "progress"),
+})
 
 
 @contextmanager
@@ -242,26 +245,36 @@ def callback_scope():
 
 
 def _blocked(protocol, operation):
-    return _PYTHON_ONLY.get() or (_IN_CALLBACK and (protocol, operation) not in _CALLBACK_PROBES)
+    return NativeProbe.suppressed() or (_IN_CALLBACK and (protocol, operation) not in _CALLBACK_PROBES)
 
 
 _PYTHON_ONLY = ContextVar("python_only", default=False)
+_SOLE_OWNER = ContextVar("sole_owner", default=False)
+
+
+@contextmanager
+def _enabled(scope):
+    token = scope.set(True)
+    try:
+        yield
+    finally:
+        scope.reset(token)
 
 
 class NativeProbe:
     @staticmethod
-    @contextmanager
     def python_only():
         """Keep nested Python owners local without changing other in-process commands."""
-        token = _PYTHON_ONLY.set(True)
-        try:
-            yield
-        finally:
-            _PYTHON_ONLY.reset(token)
+        return _enabled(_PYTHON_ONLY)
+
+    @staticmethod
+    def sole_owner():
+        """Reach a decision without a Python owner; an explicit Python backend still wins."""
+        return _enabled(_SOLE_OWNER)
 
     @staticmethod
     def suppressed() -> bool:
-        return _PYTHON_ONLY.get() or (_IN_CALLBACK and not _CALLBACK_PROBES)
+        return (_IN_CALLBACK or _PYTHON_ONLY.get()) and not _SOLE_OWNER.get()
 
     @staticmethod
     def available() -> bool:

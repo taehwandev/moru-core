@@ -68,7 +68,15 @@ impl PretoolProcess {
         {
             return false;
         }
-        if command.contains("agent_sub_run.py") || worker_syntax(command) {
+        // hq_lead_effect and unproven_worktree_retirement both require a
+        // Python interpreter. Keep even potential interpreter arguments for
+        // Python, along with escapes and retirement markers. The closed
+        // reader grammar below rejects joined words and substitutions.
+        let worker_script = command.contains("agent_sub_run.py")
+            && (command.contains("python")
+                || command.contains("retire-")
+                || command.contains('\\'));
+        if worker_script || worker_syntax(command) {
             return false;
         }
         let codex = args[0] == "codex-pretool-gate"

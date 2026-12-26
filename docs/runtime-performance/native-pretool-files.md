@@ -44,6 +44,27 @@ Escaped or large custom-call code falls back rather than guessing JavaScript
 semantics. The shared native custom-call boundary is 16 KiB/128 double quotes,
 also preserving Python path-error diagnostics for existing Git/pwd queries.
 
+Later increments admit these closed forms. Each keeps every uncertain neighbor
+on Python:
+
+- `jq` with one filter argument built from paths, literals, arrays, objects,
+  comparisons and the data functions listed in `pretool_jq.rs`. String escapes,
+  variables, `env`, `input`, `include` and definitions are not recognized.
+- An unquoted `~/` operand of a file reader, expanded from `HOME`. Parent
+  components and any symlink on the path select Python.
+- One brace list after a slash in a multi-input reader, with 2 to 12 members.
+  Every resulting path is checked. A result containing `.env` selects Python.
+- `grep` flags and counts after the pattern, with the same closed set.
+- `ps` with several PIDs and the listed output columns.
+- `git log`, `show`, `diff` and `rev-parse` with the `main`/`master` branch
+  names, their `origin` forms and ranges of them. `git branch` and `git tag`
+  never accept these names.
+
+A replay of 7 days of calls on 2026-12-27, limited to working directories that
+still exist, finished 27.26 percent of Claude and 38.45 percent of Codex Bash
+calls without Python (23.76 and 29.23 percent before these forms). The 637
+additional calls had no Python output or state change.
+
 ## Verification
 
 Before implementation, all 24 admitted-form/provider subcases failed the

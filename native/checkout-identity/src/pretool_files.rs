@@ -1,4 +1,7 @@
 //! Closed file-query shapes and conservative filesystem eligibility.
+#[path = "pretool_jq.rs"]
+mod jq;
+
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -22,13 +25,18 @@ impl FileQuery {
     }
 
     pub(crate) fn command(command: &str) -> Option<Self> {
-        let (tokens, patterns) = crate::literal_args::LiteralArgs::with_patterns(command)?;
+        let (mut tokens, patterns) = crate::literal_args::LiteralArgs::with_patterns(command)?;
+        for &index in &patterns {
+            if let Some(suffix) = tokens[index].strip_prefix("~/") {
+                tokens[index] = home_operand(suffix)?;
+            }
+        }
         let query = Self::parse(tokens, false)?;
         let reader = query.tokens[0].as_str();
         const MULTI_INPUT: &[&str] = &[
             "grep", "rg", "cat", "ls", "head", "tail", "wc", "sed", "jq", "du", "file", "nl",
         ];
-        // No globbing in a script, regex, option argument or program name.
+        // No expansion in a script, regex, option argument or program name.
         // A grep selector retains its fixed option prefix in every match.
         for i in &patterns {
             if reader == "grep" && grep_selector(&query.tokens[*i]) {
@@ -42,7 +50,7 @@ impl FileQuery {
         query
             .paths
             .iter()
-            .all(|i| !query.tokens[*i].contains('*') || patterns.contains(i))
+            .all(|i| !query.tokens[*i].contains(['*', '{']) || patterns.contains(i))
             .then_some(query)
     }
 
@@ -104,14 +112,17 @@ impl FileQuery {
             return None;
         }
         let mut paths = Vec::new();
-        for (index, word) in values.iter().enumerate().skip(operands) {
-            if values[0] == "grep" && grep_selector(word) {
+        let mut index = operands;
+        while let Some(word) = values.get(index) {
+            if values[0] == "grep" && word.starts_with('-') {
+                index = grep_options(&values, index)?;
                 continue;
             }
             if !Self::literal_path(word) && !directory_pattern(word) {
                 return None;
             }
             paths.push(index);
+            index += 1;
         }
         if values[0] == "grep" && !stdin && paths.is_empty() {
             return None;
@@ -145,6 +156,14 @@ impl FileQuery {
             .all(|p| resolvable_prefix(&cwd.join(p)))
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
+                if word.contains('{') {
+                    return brace_inputs(word).is_some_and(|inputs| {
+                        inputs.iter().all(|name| {
+                            let path = cwd.join(name);
+                            resolvable_prefix(&path) && (name.contains('*') || read_operand(&path))
+                        })
+                    });
+                }
                 // Python checks the unexpanded token. Its resolvable prefix
                 // above suffices for a reader with zero or more matches.
                 word.contains('*') || read_operand(&cwd.join(word))
@@ -152,9 +171,67 @@ impl FileQuery {
     }
 }
 
+// Python path_arguments expands ~/ from HOME. Only the unquoted form means
+// the same to the shell. Keep a literal absolute prefix even for a glob or
+// a basename that looks like a switch. No user lookup or link traversal.
+fn home_operand(suffix: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let root = Path::new(&home);
+    if !root.is_absolute()
+        || !FileQuery::literal_path(&home)
+        || !root.is_dir()
+        || suffix.starts_with('/')
+        || suffix.contains('~')
+    {
+        return None;
+    }
+    let path = root.join(suffix);
+    if path.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    for prefix in path.ancestors() {
+        match fs::symlink_metadata(prefix) {
+            Ok(meta) if !meta.is_symlink() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    path.into_os_string().into_string().ok()
+}
+
 // A fixed directory and slash survive shell expansion. Even a match named
 // like an option is data. No shell qualifiers, parent traversal or globstar.
 fn directory_pattern(word: &str) -> bool {
+    if word.contains('{') {
+        return brace_inputs(word).is_some();
+    }
+    directory_glob(word)
+}
+
+// One literal list in a multi-input file slot. Python sees the unexpanded
+// operand. Check each shell alternative too, including the path formed at
+// either join. A slash before the list prevents option injection.
+fn brace_inputs(word: &str) -> Option<Vec<String>> {
+    let (prefix, tail) = word.split_once('{')?;
+    let (members, suffix) = tail.split_once('}')?;
+    if !prefix.contains('/') || prefix.contains('*') || members.contains("..") {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    for member in members.split(',') {
+        if member.is_empty() || inputs.len() == 12 {
+            return None;
+        }
+        let name = format!("{prefix}{member}{suffix}");
+        if name.contains(".env") || !(FileQuery::literal_path(&name) || directory_glob(&name)) {
+            return None;
+        }
+        inputs.push(name);
+    }
+    (inputs.len() > 1).then_some(inputs)
+}
+
+fn directory_glob(word: &str) -> bool {
     word.split_once('*')
         .is_some_and(|(prefix, _)| prefix.contains('/'))
         && !word.contains("**")
@@ -203,8 +280,15 @@ fn read_operand(path: &Path) -> bool {
 }
 
 fn grep_operands(words: &[&str]) -> Option<usize> {
-    let mut index = 1;
-    while let Some(flags) = words.get(index)?.strip_prefix('-') {
+    let index = grep_options(words, 1)?;
+    let pattern = words.get(index)?;
+    (!pattern.is_empty() && !pattern.starts_with('=')).then_some(index + 1)
+}
+
+// Apply the same closed options on either side of the pattern. A separate
+// numeric argument belongs to its flag and cannot hide another option.
+fn grep_options(words: &[&str], mut index: usize) -> Option<usize> {
+    while let Some(flags) = words.get(index).and_then(|s| s.strip_prefix('-')) {
         if let Some(number) = flags.strip_prefix(['A', 'B', 'C', 'm']) {
             let count = if number.is_empty() {
                 index += 1;
@@ -222,7 +306,7 @@ fn grep_operands(words: &[&str]) -> Option<usize> {
         }
         index += 1;
     }
-    (!words[index].is_empty() && !words[index].starts_with('=')).then_some(index + 1)
+    Some(index)
 }
 
 // Return the first file operand. Options with output paths or executable
@@ -233,12 +317,17 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || b",-".contains(&c));
     match words {
         ["sleep", seconds] if context_count(seconds) => Some(end),
-        ["ps", "-p", pid, "-o", columns] | ["ps", "-o", columns, "-p", pid]
-            if context_count(pid) && ps_columns(columns) =>
+        ["ps", "-p", pid, "-o", columns]
+        | ["ps", "-o", columns, "-p", pid]
+        | ["ps", "-ww", "-p", pid, "-o", columns]
+            if pid.split(',').all(context_count) && ps_columns(columns) =>
         {
             Some(end)
         }
-        ["ps", "-axo" | "-eo" | "-o", columns] | ["ps", "-ax", "-o", columns]
+        ["ps", "-axo" | "-eo" | "-o", columns]
+        | ["ps", "-ax", "-o", columns]
+        | ["ps", "-axo", columns, "-r" | "-m"]
+        | ["ps", "-ww", "-axo", columns]
             if ps_columns(columns) =>
         {
             Some(end)
@@ -296,8 +385,12 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         {
             Some(end)
         }
-        ["jq", "-r" | "-c" | "-e" | "-rc" | "-cr", filter, ..] if jq_filter(filter) => Some(3),
-        ["jq", filter, ..] if jq_filter(filter) => Some(2),
+        ["jq", "-r" | "-c" | "-e" | "-rc" | "-cr" | "-s" | "-sr" | "-rs" | "-sc" | "-cs", filter, ..]
+            if jq::projection(filter) =>
+        {
+            Some(3)
+        }
+        ["jq", filter, ..] if jq::projection(filter) => Some(2),
         ["awk", script] => {
             let body = script.strip_prefix('{')?.strip_suffix('}')?;
             let printed = body.trim_matches(' ').strip_prefix("print ")?;
@@ -318,6 +411,10 @@ fn ps_columns(columns: &str) -> bool {
                 | "stat"
                 | "state"
                 | "etime"
+                | "lstart"
+                | "start"
+                | "uid"
+                | "tty"
                 | "time"
                 | "rss"
                 | "vsz"
@@ -331,49 +428,6 @@ fn ps_columns(columns: &str) -> bool {
                 | "%mem"
         )
     })
-}
-
-fn jq_filter(filter: &str) -> bool {
-    filter.split('|').all(|item| {
-        let expr = item.trim_matches(' ');
-        if let Some(keys) = expr.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            return keys
-                .split(',')
-                .all(|key| jq_identifier(key.trim_matches(' ')));
-        }
-        if let Some(test) = expr
-            .strip_prefix("select(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            let Some((field, value)) = test.split_once("==") else {
-                return false;
-            };
-            let value = value.trim_matches(' ');
-            return field
-                .trim_matches(' ')
-                .strip_prefix('.')
-                .is_some_and(jq_identifier)
-                && (matches!(value, "true" | "false" | "null")
-                    || value
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .is_some_and(jq_identifier));
-        }
-        let path = expr
-            .strip_suffix("// empty")
-            .unwrap_or(expr)
-            .trim_end_matches(' ');
-        matches!(expr, "keys" | "length" | "values")
-            || (path.starts_with('.')
-                && path
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._[]?".contains(c)))
-    })
-}
-
-fn jq_identifier(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn find_tests(mut args: &[&str]) -> bool {

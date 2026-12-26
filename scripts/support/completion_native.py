@@ -9,8 +9,11 @@ from support.native_probe_transport import NativeProbe
 
 
 def completion_available() -> bool:
-    return NativeProbe.available()
+    with NativeProbe.sole_owner():
+        return NativeProbe.available()
 
 
 def completion_native(operation: str, payload: dict) -> dict | None:
-    return NativeProbe.request("--completion-probe", operation, payload)
+    # quality, requirements, coverage and progress exist only in Rust.
+    with NativeProbe.sole_owner():
+        return NativeProbe.request("--completion-probe", operation, payload)

@@ -11,7 +11,7 @@ impl LiteralArgs {
     }
 
     // Only file readers can prove that expansion at a particular argv index
-    // still leaves read operands. Preserve quoted stars as ordinary data.
+    // still leaves read operands. Preserve quoted stars and tildes as data.
     pub(crate) fn with_patterns(command: &str) -> Option<(Vec<String>, Vec<usize>)> {
         if command.len() > 16 * 1024 || command.chars().any(|c| c.is_control() && c != '\t') {
             return None;
@@ -51,14 +51,19 @@ impl LiteralArgs {
             } else {
                 let end = rest.find([' ', '\t']).unwrap_or(rest.len());
                 let value = &rest[..end];
-                if value.starts_with('~')
-                    || !value
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || "_./-:=%,+@~^*".contains(c))
+                let home = value.starts_with("~/");
+                let list = value.contains('{');
+                if (value.starts_with('~') && !home)
+                    || (home && list)
+                    || !value.chars().all(|c| {
+                        c.is_alphanumeric()
+                            || "_./-:=%,+@~^*".contains(c)
+                            || (list && matches!(c, '{' | '}'))
+                    })
                 {
                     return None;
                 }
-                if value.contains('*') {
+                if home || list || value.contains('*') {
                     patterns.push(words.len());
                 }
                 (value.to_owned(), &rest[end..])

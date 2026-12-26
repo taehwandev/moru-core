@@ -53,7 +53,47 @@ PATTERN_READS = (
     "wc -l src/leaf*.seed", "tail -9 src/*.seed", "head -n 9 ./n*",
     "nl -ba src/*.seed | head -2", "file src/*.seed", "cd src && cat ./*.txt",
 )
+PROJECTIONS = (
+    "jq -r '.items[:3][] | [.kind, .count] | @tsv' notes",
+    "jq -sc 'map(select(.ripe == true)) | last' notes",
+    "jq -c '{items: .fruit[1:5], n: (.fruit | length)}' notes",
+    """cat notes | jq -r '.[] | .leaf // "missing"'""",
+    """jq '.[] | select(.kind == "green apple") | {x: .fruit, seed}' notes""",
+    "jq -sr 'sort_by(.name) | reverse | .[-1].key // null' notes",
+    "jq -c '.items[]? | select(.kind != null) | [.kind, .tags[0]] | @csv' notes",
+    """jq -s 'map(select(.fruit | test("apple|pear"))) | length' src/*.json""",
+)
+HISTORY = (
+    "git log --oneline -7 main", "git log --format='%h %s' main..HEAD",
+    "git -C src log --stat HEAD~2...origin/main", "git log master -- notes",
+    "git rev-parse --verify refs/heads/main", "git rev-parse origin/master",
+    "git show abcdef1:src/fruit", "git show 'main:seed names'",
+    "git diff --name-only origin/main...HEAD", "git diff main HEAD --stat",
+    "git -C . diff --check HEAD~1..abcdef1 -- notes",
+)
+HOME_READS = (
+    "ls -la ~/", "ls -lt ~/.moru | head -9", "cat ~/.moru/moru-root 2>&1",
+    "rg -n fruit ~/.moru/bin | head -7", "grep -n seed ~/.moru/moru-root",
+    "jq -s 'map(.item)' ~/data/*.json", "wc -l ~/garden/fruit", "ls ~/garden/*.txt",
+)
+WORKER_NAMES = (
+    "rg -n agent_sub_run.py notes", "grep -F agent_sub_run.py notes | head -3",
+    "git log -1 -- src/agent_sub_run.py", "cat grove/agent_sub_run.py 2>/dev/null",
+)
+FILE_LISTS = (
+    "cat grove/{twig,seed}", "rg -n fruit ./{src,notes}", "ls -lt ./{notes,src}",
+    "wc -l grove/notes.{md,txt}", "jq -r '.fruit' grove/{leaf,root}/*.json | head -2",
+    "grep -n fruit grove/{a,b}/notes 2>&1 || true", "cat grove/{leaf,root}.txt | sort",
+)
 READS = (
+    "grep -n fruit -A4 notes", "grep -E 'apple|pear' notes -B 3 -A2",
+    "grep -n seed -r src --include=*.seed", "grep leaf src -R -n",
+    "grep berry -m 2 src/*.seed -C3 2>/dev/null || true", "cat notes | grep fruit -A 1",
+    "grep -F fruit notes -i src -B2", r"grep -E '\bseed\b|root' -r -n src",
+    "ps -p 214,221 -o pid,ppid,lstart,comm=", "ps -o etime=,state= -p 205,271,288",
+    "ps -ww -p 214,228 -o pid,command", "ps -axo pid,lstart,etime,command | head -3",
+    "ps -axo pid,uid,tty,start,rss -m", "ps -ww -axo pid,etime,comm",
+    "ps -axo pid,lstart,pcpu,comm -r | head -6",
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
     "git -C . worktree list --porcelain | awk '{print $1}'",
@@ -75,8 +115,59 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS + PATTERN_READS
+) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES + FILE_LISTS
 UNSAFE = (
+    "grep fruit notes -A", "grep fruit notes -B -n", "grep seed -A1000001 notes",
+    "grep -n fruit notes -A -f tool", "grep fruit notes -A$(touch written)",
+    "grep fruit notes -r -f tool", "grep fruit -r src --output=written",
+    "grep seed -r src --include=*.txt | tee written", "grep fruit notes -r >written",
+    "grep -F fruit notes '-A2'", "grep fruit -C2 missing", "grep fruit -R src --pre=tool",
+    "grep fruit -r src -C2; git push", "grep fruit notes -R --exclude-from=tool",
+    "grep fruit -A2 *", "grep fruit -r src -m2 -iL", "grep fruit -r src --",
+    "ps -p 15,,17 -o pid", "ps -p 15, -o pid", "ps -p 15,-1 -o pid",
+    "ps -p 15,1000001 -o pid", "ps -p 15,17 -o pid,command=bad", "ps -p 15,17 -o pid,env",
+    "ps -p 15,$PID -o pid", "ps -p 15,$(touch written) -o pid", "ps -p 15,17 -o pid >written",
+    "ps -ww -p 15,17 -o pid | xargs kill", "ps -axo pid,lstart -e", "ps -axo pid,lstart -r; rm notes",
+    "cat 'grove/{a,b}'", "cat grove/{a,b}{c,d}", "cat grove/{a,{b,c}}", "cat grove/{a,}",
+    "cat grove/{a,b", "cat grove/{1..4}", "cat grove/{a,b}/../notes", "cat grove/{..,src}",
+    "cat ./{notes,missing}", "cat grove/{a,b} >written", "ls grove/{a,b}; touch written",
+    "cat grove/.{env,seed}", "cat grove/{a,$b}", "cat grove/{a,$(touch written)}",
+    "cat grove/{a,b}/**", "ls ~/grove/{a,b}", "git diff -- grove/{a,b}",
+    "rg {--pre=tool,seed} notes", "rg -n fruit {--pre=tool,notes}", "rg -g grove/{a,b} fruit src",
+    "rg -n grove/{a,b} notes", "uniq grove/{a,b}", "jq grove/{a,b} notes",
+    "ls src/{1,2,3,4,5,6,7,8,9,10,11,12,13}", "sed -n grove/{a,b} notes",
+    "echo python3 agent_sub_run.py", "ls; echo /usr/bin/python3 agent_sub_run.py retire-worktree",
+    "echo 'py'thon3 agent_sub_run.py", r"echo py\thon3 agent_sub_run.py",
+    "rg -n agent_sub_run.py notes | python3 agent_sub_run.py", "echo agent_sub_run.py retire-archives",
+    "echo worker; python3 agent_sub_run.py list", "rg -n agent_sub_run.py notes --pre=tool",
+    "cat grove/agent_sub_run.py >written", "rg -n agent_sub_run.py notes || git push",
+    "cat grove/agent_sub_run.py; echo worktree remove", "echo agent_sub_run.py $(touch written)",
+    "cat '~/.moru/moru-root'", 'ls "~/"', "ls ~root/", "ls ~+/", "ls ~//tmp",
+    "ls ~/../notes", "ls ~/$NAME", "ls ~/{notes,other}", "ls ~/$(touch written)",
+    "cat ~/.env", "cat ~/missing", "cat ~/garden/fruit >written", "ls ~/; git push",
+    "git -C ~/ status", "cd ~/ && ls", "echo ~/", "rg -n ~/fruit notes",
+    "rg --pre=tool twig ~/", "grep -n ~/ notes", "sed -n ~/ notes", "jq ~/ notes",
+    "uniq notes ~/output", "ls ~/foo**", "ls ~/foo/../*.txt", "ls ~/foo*(e:touch:)",
+    "git branch main", "git tag origin/main", "git show --stat main",
+    "git log main...-Otool", "git log main..--output=written", "git log HEAD....main",
+    "git log 'main'..HEAD", "git log main..HEAD --out=written", "git show main:../notes",
+    "git show main:--output", "git show main:$(touch written)", "git show main:src/*",
+    "git diff main..HEAD --ext-diff", "git diff origin/main HEAD --textconv",
+    "git diff main..HEAD abcdef1", "git log '--oneline' main",
+    "git log --oneline main || git push", "git rev-parse --verify -Otool",
+    "git log main -- --output=written", "git show 'main:src/fruit' >written",
+    "jq -sc 'map(input) | last' notes", "jq -s 'include \"tool\"; .a' notes",
+    "jq -L src 'map(.leaf)' notes", "jq -sf tool notes", "jq --run-tests notes",
+    "jq -s 'map(.x)' --arg name value notes", "jq -s 'map(.x)' -f tool",
+    "jq -s 'map(.x)' '--from-file=tool'", "jq -s 'map(.x)' *.json",
+    "jq -s 'map(.x)' ../src/*.json", "jq -s 'map(.x)' 'src/*.json'",
+    "jq 'map(.x)' notes | sh", "jq -r '.[] | .name // env' notes",
+    "jq '.[:2] | {field: (inputs)}' notes", "jq '.[] | select(.x = true)' notes",
+    "jq -s 'map(.x)'word notes", "jq 'map(.name) | tool::run' notes",
+    "jq 'map(.x) | last' notes --output=written", "jq -c 'map(.x)' .env",
+    "jq 'map(.x)' notes; git push", "jq 'map(.x)' notes 2>&1 >written",
+    "jq 'map(.x)' notes || rm notes", "jq 'map(.foo' notes",
+    "jq -s '" + "map(" * 15 + ".fruit" + ")" * 15 + "' notes",
     "echo worktree remove", "ls -d branch", "rg -n worktree remove src/*.seed",
     "grep -rn worktree remove --include=*.txt", "cat src/*.seed; echo worktree remove",
     "grep -rn berry src --include=*.seed >written", "grep -n src/* notes",
@@ -219,17 +310,78 @@ class NativeBashTests(unittest.TestCase):
     def test_reader_options_keep_operand_and_pipeline_shadow_checks(self):
         (self.project / "link").symlink_to("link")
         (self.project / "src/cut").symlink_to(self.launcher)
+        (self.project / "src/ps").symlink_to(self.launcher)
+        (self.project / "src/grep").symlink_to(self.launcher)
         (self.project / "nl").write_text("fixture")
         for alias in ALIASES:
             for cmd in ("head -13 link", "rg -i sprout link", "cat notes | nl -ba",
+                        "cat link/agent_sub_run.py", "rg -n agent_sub_run.py notes | nl -ba",
+                        "cd src && ps -p 214,221 -o pid,lstart",
+                        "grep fruit link -A2", "cd src && grep fruit -r .",
                         "cd src && ls -lt | cut -c1-18"):
                 with self.subTest(alias=alias, command=cmd):
                     raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
                     self.assertFalse(self.native(alias, raw))
 
+    def test_projection_paths_and_shadowed_pipeline_keep_the_original_request(self):
+        (self.project / "circle").symlink_to("circle")
+        (self.project / "linked").symlink_to("src")
+        (self.project / "src/jq").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd in ("jq -s 'map(.x)' circle/notes", "cat notes | jq 'map(.x)' notes",
+                        "cd linked && jq -s 'map(.x)' ./*.json", "jq -s 'map(.x)' missing"):
+                self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
+    def test_history_keeps_directory_and_program_checks(self):
+        (self.project / "circle").symlink_to("circle")
+        (self.project / "linked").symlink_to("src")
+        (self.project / "src/git").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd in ("git -C circle log main", "cd linked && git log main..HEAD",
+                        "cd src && git diff origin/main...HEAD", "git -C missing show main:notes"):
+                self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
+    def test_worker_retirement_mentioned_as_arguments_still_denies(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_sub_run.py"
+        for alias in ALIASES:
+            for action in ("retire-worktree", "retire-archives"):
+                cmd = f"echo python3 '{script}' {action}"
+                raw = b" " + encode(request(self.project, cmd)) + b"\n"
+                expected = self.call(alias, raw, backend="python")
+                self.assertEqual("deny", json.loads(expected[1])["hookSpecificOutput"]["permissionDecision"])
+                self.assertFalse(self.native(alias, raw))
+                self.assertEqual(expected, self.call(alias, raw))
+
+    def test_home_names_are_operands_only_and_links_replay(self):
+        home = self.base / "home"
+        (home / "--pre").touch()
+        (home / "linked").symlink_to(self.project)
+        (home / "circle").symlink_to("circle")
+        (self.project / "src/ls").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd in ("rg -n fruit ~/--pre", "ls ~/--*"):
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+                self.assertTrue(self.native(alias, raw))
+            for cmd in ("ls ~/linked", "cat ~/linked/notes", "ls ~/circle/*.txt",
+                        "cd src && ls ~/", "ls ~/linked/*", "rg -n seed ~/--pre --pre=tool"):
+                self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
     def test_pattern_readers_require_safe_prefix_arguments_and_environment(self):
         (self.project / "cycle").symlink_to("cycle")
         (self.project / "src/--pre=tool").touch()
+        (self.project / "src/--pre").touch()
+        (self.project / "src/seed").touch()
+        for alias in ALIASES:
+            raw = encode(request(self.project, "grep seed -r src/--*"))
+            self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+            self.assertTrue(self.native(alias, raw))
+            raw = encode(request(self.project, "rg -n fruit src/{--pre,seed}"))
+            self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+            self.assertTrue(self.native(alias, raw))
+            for command in ("cat ./{notes,cycle}", "rg -n fruit ./{src,cycle}/*.txt",
+                            "cat grove/{a,b} | head -2; touch written"):
+                self.assertFalse(self.native(alias, encode(request(self.project, command))))
         (self.project / "src/fruit.seed").touch()
         (self.project / "src/rg").symlink_to(self.launcher)
         for alias in ALIASES:
@@ -288,7 +440,11 @@ class NativeBashTests(unittest.TestCase):
             self.assertFalse(self.native(alias, write))
             self.assertEqual(before, self.gate_state())
             for session in (alias, "another-session"):
-                for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed"):
+                for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
+                                "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD",
+                                "ls -lt ~/.moru", "rg -n agent_sub_run.py notes",
+                                "cat grove/{twig,seed}", "ps -p 214,221 -o pid,lstart",
+                                "grep fruit notes -A2"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))
