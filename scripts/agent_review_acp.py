@@ -426,6 +426,27 @@ def _setup(client, cwd, checkpoint, resume_session):
     client.wait(mode['id'], 30, 30)
 
 
+def _cancel_plan(error, client):
+    if isinstance(error, KeyboardInterrupt):
+        failure = 'interrupt'
+    elif isinstance(error, TimeoutError):
+        failure = 'timeout'
+    else:
+        failure = 'invalid'
+    sent = client is not None and bool(client.prompt_sent)
+    expected = {
+        'cancel': sent,
+        'checkpoint_event': 'review.cancel_requested' if sent else None,
+        'failure_code': 'interrupted' if failure == 'interrupt' else None,
+    }
+    try:
+        return _exact_acp_policy('review-acp-cancel-plan', {
+            'failure': failure, 'client_created': client is not None, 'prompt_sent': sent,
+        }, expected)
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        return expected
+
+
 def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cancel_timeout=15,
                checkpoint=None, resume_session=''):
     """Retry startup once; never replay an accepted or ambiguously submitted turn."""
@@ -458,17 +479,12 @@ def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cance
             result['failure_code'] = 'transport_failure'
             if client is not None and not client.prompt_sent and not resume_session and attempt == 0:
                 retry_startup = True
-        except (TimeoutError, ValueError) as error:
-            result['failure_code'] = str(error)
-            if client is not None and client.prompt_sent:
+        except (TimeoutError, ValueError, KeyboardInterrupt) as error:
+            plan = _cancel_plan(error, client)
+            result['failure_code'] = plan['failure_code'] or str(error)
+            if plan['cancel']:
                 if checkpoint:
-                    checkpoint({'_event': 'review.cancel_requested'})
-                stopped = client.cancel(cancel_timeout)
-        except KeyboardInterrupt:
-            result['failure_code'] = 'interrupted'
-            if client is not None and client.prompt_sent:
-                if checkpoint:
-                    checkpoint({'_event': 'review.cancel_requested'})
+                    checkpoint({'_event': plan['checkpoint_event']})
                 stopped = client.cancel(cancel_timeout)
         except OSError:
             result['failure_code'] = 'runtime_unavailable'

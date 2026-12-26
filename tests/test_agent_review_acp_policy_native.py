@@ -23,6 +23,35 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class ReviewAcpPolicyNativeTests(unittest.TestCase):
+    def test_cancel_plan_exact_dispatch_and_fallback(self):
+        op = "review-acp-cancel-plan"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for error, kind in ((TimeoutError("private"), "timeout"), (ValueError("private"), "invalid"),
+                            (KeyboardInterrupt(), "interrupt")):
+            for client in (None, Mock(prompt_sent=False), Mock(prompt_sent=True)):
+                sent = client is not None and client.prompt_sent
+                exact = {"cancel": sent, "checkpoint_event": "review.cancel_requested" if sent else None,
+                         "failure_code": "interrupted" if kind == "interrupt" else None}
+                with patch.object(NativeProbe, "available", return_value=False):
+                    self.assertEqual(exact, acp._cancel_plan(error, client))
+                for reply in (exact, None, FileNotFoundError(), dict(exact, cancel=int(sent)),
+                              dict(exact, cancel=not sent), dict(exact, failure_code="success"),
+                              dict(exact, checkpoint_event="review.startup_retry"), dict(exact, retry=True)):
+                    with (
+                        patch.object(NativeProbe, "available", return_value=True),
+                        patch.object(NativeProbe, "request", side_effect=[reply]) as probe,
+                    ):
+                        result = acp._cancel_plan(error, client)
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "failure": kind, "client_created": client is not None, "prompt_sent": sent,
+                    })
+                    self.assertEqual(exact, result)
+                    self.assertIs(result["cancel"], sent)
+                    if reply is exact:
+                        self.assertIs(result, exact)
+
     def test_setup_requests_exact_dispatch_fallback_and_isolation(self):
         op = "review-acp-setup-requests"
         with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
@@ -71,6 +100,7 @@ class ReviewAcpPolicyNativeTests(unittest.TestCase):
 
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "review-acp-cancel-plan",
             "review-acp-setup-requests",
             "review-acp-cli-validate",
             "review-acp-frame-policy",
