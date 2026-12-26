@@ -264,6 +264,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "page-verify-shell-scope", "page-verify-source-packet", "page-verify-step-text",
     "page-verify-timeline-text", "page-verify-unverified-plan", "parallel-plan-validate",
     "path-claim-blockers",
+    "path-claim-edit-target",
     "path-claim-cli-parse", "path-claim-lease-policy", "path-claim-overlap-classify",
     "path-claim-report-format",
     "pending-publication-admission-policy", "pending-publication-cli-validate",

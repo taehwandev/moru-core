@@ -25,12 +25,42 @@ class PathClaimsPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "path-claim-blockers",
+            "path-claim-edit-target",
             "path-claim-cli-parse",
             "path-claim-overlap-classify",
             "path-claim-lease-policy",
             "path-claim-report-format",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_edit_target_precedence_and_private_inputs(self):
+        op = "path-claim-edit-target"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENROUTER_API_KEY": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        inputs = {"file_path": "private", "notebook_path": "other", "content": "hidden"}
+        payload = {"tool_name": "NotebookEdit", "tool_input": inputs}
+        with patch.object(path_claims.NativeProbe, "available", return_value=True), patch.object(
+            path_claims.NativeProbe, "request"
+        ) as probe:
+            for reply in ({"field": "file_path"}, None, [], {"field": "notebook_path"},
+                          {"field": "content"}, {"field": None}, {"field": "notebook_path", "extra": 1}):
+                probe.return_value = reply
+                self.assertEqual(path_claims._edit_target(payload), "private")
+                probe.assert_called_with("--completion-probe", op,
+                                         {"tool": "NotebookEdit", "file": True, "notebook": True})
+            probe.return_value = {"field": "file_path"}
+            payload["tool_name"] = "Read"
+            self.assertIsNone(path_claims._edit_target(payload))
+            inputs["file_path"] = ""
+            for tool in path_claims.HOOK_EDIT_TOOLS:
+                payload["tool_name"] = tool
+                self.assertEqual(path_claims._edit_target(payload), "other")
+        with patch.object(path_claims.NativeProbe, "available", return_value=False), patch.object(
+            path_claims.NativeProbe, "request"
+        ) as probe:
+            self.assertEqual(path_claims._edit_target(payload), "other")
+            probe.assert_not_called()
 
     def test_active_blockers_keep_order_and_exclude_private_metadata(self):
         paths = ["src", "src2", "한/x", ".", "src"]

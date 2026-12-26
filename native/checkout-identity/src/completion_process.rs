@@ -80,6 +80,8 @@ mod native_bundle;
 mod page_verify_round_outcomes;
 #[path = "path_claim_blockers.rs"]
 mod path_claim_blockers;
+#[path = "path_claim_edit_target.rs"]
+mod path_claim_edit_target;
 #[path = "pending_publication_notice.rs"]
 mod pending_publication_notice;
 #[path = "preflight_policy.rs"]
@@ -1755,6 +1757,7 @@ impl CompletionProcess {
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
             Some("path-claim-blockers") => path_claim_blockers::select(&payload),
+            Some("path-claim-edit-target") => path_claim_edit_target::select(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some(
