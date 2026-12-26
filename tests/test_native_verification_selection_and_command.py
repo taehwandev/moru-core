@@ -163,7 +163,7 @@ class NativeVerificationCommandTests(unittest.TestCase):
 
 
 class NativeVerificationHookReceiptTests(unittest.TestCase):
-    def test_receipt_read_and_evaluate_execution_probe_and_fallback(self) -> None:
+    def test_receipt_read_and_invalid_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             receipt = Path(tmp) / "result.json"
             receipt.write_text(json.dumps({
@@ -220,32 +220,25 @@ class NativeVerificationHookReceiptTests(unittest.TestCase):
                 probe.return_value = {"valid": False, "count": 0, "passed": False}
                 self.assertEqual((0, False), hook_mod._native_read_receipt(receipt, "test_*.py", observed))
 
-            binding = {"schema_version": 1, "id": "current", "snapshot": {"project": "local"}}
-            evaluate = hook_mod._evaluate_execution_verdict
-            with patch.object(NativeProbe, "available", return_value=False):
-                expected = evaluate(binding, 0, 1, True, True, 0.1, observed)
-            execution = json.loads(expected[2])
-            verdict = dict(success=True, result=expected[1], execution_json=json.dumps(execution, sort_keys=True),
-                           failure_signature_input=expected[3], fields=expected[4])
-            with patch.object(NativeProbe, "available", return_value=True), patch.object(
-                NativeProbe, "request", return_value=verdict
-            ) as probe:
-                out = evaluate(binding, 0, 1, True, True, 0.1, observed)
-                self.assertEqual(verdict["execution_json"], out[2])
-                self.assertIs(verdict["fields"], out[4])
-                self.assertTrue(probe.call_args.args[2]["include_fields"])
-                for changed in ({"id": "foreign"}, {"tests_run": True}, {"snapshot": {}}, {"passed_ids": []}):
-                    probe.return_value = dict(verdict, execution_json=json.dumps(dict(execution, **changed)))
-                    self.assertEqual(expected, evaluate(binding, 0, 1, True, True, 0.1, observed))
-                for invalid in (None, dict(verdict, fields={}), dict(verdict, execution_json="{"),
-                                {k: v for k, v in verdict.items() if k != "fields"}):
-                    probe.return_value = invalid
-                    self.assertEqual(expected, evaluate(binding, 0, 1, True, True, 0.1, observed))
-                probe.return_value = verdict
-                for args in ((1, 1, True, True), (0, 0, True, True), (0, 1, False, True), (0, 1, True, False)):
-                    out = evaluate(binding, *args, 0.1, observed)
-                    self.assertFalse(out[0])
-                    self.assertEqual({}, out[4])
+    def test_execution_binds_observations_and_never_upgrades_a_failure(self):
+        binding = {"schema_version": 1, "id": "current", "snapshot": {"project": "local"}}
+        observed = {"passed_ids": ["t.Case.test_a"], "passed_count": 2, "skip_events": 0}
+        evaluate = hook_mod._evaluate_execution_verdict
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            success, result, payload, signature, fields = evaluate(binding, 0, 2, True, True, 0.25, observed)
+            self.assertTrue(success)
+            self.assertEqual(result, "exit=0; tests=2; passed=2; skip_events=0; elapsed=0.250s; inputs_unchanged=True")
+            self.assertEqual(signature, "verify exit=0; tests=2; inputs_unchanged=True")
+            self.assertEqual(fields, dict(executed="2", passed="2", skipped="0", failed="0", exit_code="0"))
+            execution = json.loads(payload)
+            self.assertEqual(execution, dict(binding, **observed, tests_run=2, successful=True, exit_code=0,
+                                             inputs_unchanged=True, failed_ids=[], passed_selectors=[],
+                                             failed_selectors=[], ids_complete=False))
+            self.assertIs(type(execution["tests_run"]), int)
+            for args in ((1, 1, True, True), (0, 0, True, True), (0, 1, False, True), (0, 1, True, False)):
+                out = evaluate(binding, *args, 0.1, observed)
+                self.assertFalse(out[0])
+                self.assertEqual({}, out[4])
 
 
 if __name__ == "__main__":
