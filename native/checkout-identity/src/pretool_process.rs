@@ -1,4 +1,4 @@
-//! Owner: native pretool ingress for Bash read sequences, pipelines and isolated file edits.
+//! Owner: native pretool ingress for reads, isolated edits and quiet Codex delegation.
 //! Allowed: existing query/source/transcript guards, std/JSON. Forbidden: shell
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
 #[path = "pretool_edit.rs"]
@@ -36,6 +36,9 @@ impl PretoolProcess {
         };
         match payload.get("tool_name").and_then(Value::as_str) {
             Some("Edit" | "Write") => return edit::quiet(launcher, &args[0], &payload).is_some(),
+            Some("spawn_agent" | "followup_task") if args[0] == "codex-pretool-gate" => {
+                return quiet_delegation(launcher, &payload)
+            }
             Some("Bash") => {}
             _ => return false,
         }
@@ -83,6 +86,29 @@ impl PretoolProcess {
         };
         crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
     }
+}
+
+// These tools do not enter the edit or shell gates. The visible-worker rule
+// runs first, though, and passes denials to the lesson recorder. Keep that
+// path in Python. Use the full source guard: the Bash subset omits the rule.
+fn quiet_delegation(launcher: &OsString, payload: &Value) -> bool {
+    if payload["hook_event_name"] != "PreToolUse"
+        || !payload["tool_input"].is_object()
+        || !payload["cwd"]
+            .as_str()
+            .is_some_and(|s| Path::new(s).is_absolute())
+        || env::var_os("MORU_SCOPE_FIREWALL").is_some_and(|v| v == "1")
+    {
+        return false;
+    }
+    let present = |key| env::var_os(key).is_some_and(|v| !v.is_empty());
+    if present("MORU_SESSION_ID")
+        && present("MORU_ADE_BIN")
+        && !env::var_os("MORU_ALLOW_BACKGROUND_AGENTS").is_some_and(|v| v == "1")
+    {
+        return false;
+    }
+    crate::pretool_guard::CallbackGuard::root(launcher, "codex-pretool-gate").is_some()
 }
 
 fn worker_syntax(command: &str) -> bool {

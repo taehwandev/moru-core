@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from native_launcher_support import require_launcher_binary
 from native_pretool_support import PROJECT, environment, result
 from support.native_probe_transport import NativeProbe
 from support.native_source_inputs import pretool_contract
@@ -63,9 +64,9 @@ class PythonEntryTests(unittest.TestCase):
             invoke.assert_not_called()
 
 
-@unittest.skipUnless(os.environ.get("MORU_WORKFLOW_TEST_BINARY"), "run the workflow_advisory Cargo test")
 class AdvisoryLauncherTests(unittest.TestCase):
     def setUp(self):
+        binary = require_launcher_binary("MORU_WORKFLOW_TEST_BINARY")
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
@@ -92,7 +93,6 @@ class AdvisoryLauncherTests(unittest.TestCase):
         self.launcher.write_text(_launcher_script_text(native=True))
         self.launcher.chmod(0o755)
         (directory.parent / "moru-root").write_text(str(self.root) + "\n")
-        binary = Path(os.environ["MORU_WORKFLOW_TEST_BINARY"])
         self.assertTrue(binary.is_file(), "run the workflow_advisory Cargo integration test")
         (directory / "moru-hook-native").symlink_to(binary.resolve())
         self.marker = self.base / "invocations"

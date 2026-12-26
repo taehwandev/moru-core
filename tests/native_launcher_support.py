@@ -7,12 +7,24 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from unittest import SkipTest
 from unittest.mock import patch
 
 from checkout_identity_support import PROJECT, environment
 from support.stable_launcher import ensure_stable_launcher
 
 NATIVE = PROJECT / ".moru/native/bin/moru-native-launcher"
+
+
+def require_launcher_binary(override=None):
+    """Prefer a Cargo integration test's exact binary, then this checkout's builds."""
+    if override and os.environ.get(override):
+        return Path(os.environ[override]).resolve(strict=True)
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or PROJECT / ".moru/cargo")
+    for binary in (target / "debug" / NATIVE.name, target / "release" / NATIVE.name, NATIVE):
+        if binary.is_file():
+            return binary.resolve()
+    raise SkipTest("no native launcher in Cargo debug/release or .moru/native/bin")
 
 
 def install(home, root=PROJECT, dry_run=False):

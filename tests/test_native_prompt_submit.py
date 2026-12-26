@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_launcher_support import require_launcher_binary
 from native_pretool_support import PROJECT, environment, result
 from support.native_source_inputs import pretool_contract
 from support.stable_launcher import _launcher_script_text
@@ -24,9 +25,7 @@ SESSION = "synthetic-submit"
 class PromptFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.binary = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo")) / "debug/moru-native-launcher"
-        if not cls.binary.is_file():
-            raise unittest.SkipTest("build the debug launcher before the prompt suite")
+        cls.binary = require_launcher_binary()
         temp = tempfile.TemporaryDirectory(prefix="prompt-submit-")
         cls.addClassCleanup(temp.cleanup)
         cls.base = Path(temp.name).resolve()
