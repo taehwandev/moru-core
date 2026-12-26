@@ -1,6 +1,8 @@
-//! Owner: native read-query ingress, including one literal cd and output pipe.
+//! Owner: native pretool ingress for read queries and isolated file edits.
 //! Allowed: existing query/source/transcript guards, std/JSON. Forbidden: shell
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
+#[path = "pretool_edit.rs"]
+mod edit;
 use crate::{callback_replay::CallbackReplay, pretool_scope::QueryScope};
 use serde_json::Value;
 use std::{
@@ -32,8 +34,10 @@ impl PretoolProcess {
         let Ok(payload) = serde_json::from_slice::<Value>(raw) else {
             return false;
         };
-        if payload.get("tool_name").and_then(Value::as_str) != Some("Bash") {
-            return false;
+        match payload.get("tool_name").and_then(Value::as_str) {
+            Some("Edit" | "Write") => return edit::quiet(launcher, &args[0], &payload).is_some(),
+            Some("Bash") => {}
+            _ => return false,
         }
         let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
             return false;
