@@ -101,7 +101,7 @@ class FinishRetrospectiveReportTests(unittest.TestCase):
                 self.assertEqual(source, probe.call_args_list[0].args[2]["run_source"])
                 probe.reset_mock()
                 self.assertEqual(expected, finish_hq_run_id(pre, env))
-                probe.assert_called_once_with("--completion-probe", "hq-report-run-id", source)
+                probe.assert_not_called()
 
     def test_legacy_or_commit_route_does_not_claim_a_check(self):
         output = self.report(["tests", "review hook"], [])

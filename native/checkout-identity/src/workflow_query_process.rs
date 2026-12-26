@@ -60,8 +60,6 @@ mod markdown_local_targets;
 #[path = "workflow_surface_doc_set_refs.rs"]
 mod surface_doc_set_refs;
 
-#[path = "workflow_doc_node_orphans.rs"]
-mod doc_node_orphans;
 
 #[path = "workflow_route_initial_contracts.rs"]
 mod route_initial_contracts;
@@ -89,8 +87,6 @@ mod kmp_project_layout;
 #[path = "workflow_project_signal_candidates.rs"]
 mod project_signal_candidates;
 
-#[path = "workflow_doc_graph_projection.rs"]
-mod doc_graph_projection;
 
 #[path = "workflow_catalog_projection.rs"]
 mod catalog_projection;
@@ -174,19 +170,17 @@ impl WorkflowQueryProcess {
             "threshold-followup-prose" => threshold_prose::validate(&payload()?),
             "markdown-local-targets" => markdown_local_targets::validate(&payload()?),
             "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload()?),
-            "guidance-node-orphans" => doc_node_orphans::validate(&payload()?),
             "route-initial-contracts" => route_initial_contracts::validate(payload()?),
             "retrospective-policy" => retrospective_policy::validate(&payload()?),
             "static-spill-label-coverage" => spill_label_coverage::validate(&payload()?),
             "raw-document-refs" => raw_document_refs::extract(&payload()?),
-            "doc-graph-required-rows" => doc_graph_projection::required_rows(&payload()?),
             "doc-graph-required-walk" => raw_document_refs::walk::expand(&payload()?),
             "surface-rules-schema" => surface_rules_schema::validate(&payload()?),
             "kmp-project-nested-layout" => kmp_project_layout::has_nested_common_main(&payload()?),
             "project-signal-candidates" => project_signal_candidates::candidates(&payload()?),
             "doc-entrypoint-corpus" => entrypoint_corpus::digests(&payload()?),
             "doc-guidance-batch" => guidance_batch::resolve(&payload()?),
-            operation @ ("doc-modal-digest" | "doc-first-seen") => {
+            operation @ "doc-modal-digest" => {
                 doc_resolution::resolve(operation, &payload()?)
             }
             operation @ ("catalog-supported-values"

@@ -23,6 +23,7 @@ class PythonEntryTests(unittest.TestCase):
     def test_python_owners_skip_probes_even_inside_an_existing_process(self):
         import agent_inprocess
         import workflow
+        import workflow_route
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -35,6 +36,7 @@ class PythonEntryTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.object(
                 NativeProbe, "request", side_effect=AssertionError("unexpected probe")
             ), redirect_stdout(io.StringIO()) as out:
+                self.assertFalse(workflow_route.resolve_docs("triage", None, [], advisory=True)["missing"])
                 self.assertEqual(0, workflow.main(["route", "triage", "--advisory"]))
                 self.assertEqual(0, workflow.main(["validate"]))
                 self.assertEqual(0, agent_inprocess.run_workflow_validate(PROJECT)["returncode"])
@@ -44,14 +46,21 @@ class PythonEntryTests(unittest.TestCase):
                 self.assertFalse(NativeProbe.suppressed())
 
     def test_nested_decline_precedes_memo_and_restores_the_caller(self):
-        with patch.object(NativeProbe, "_invoke", return_value=None) as invoke:
+        request = ("--workflow-query-probe", "doc-modal-digest", {"digests": ["a" * 64], "minimum": 2})
+        reply = subprocess.CompletedProcess([], 0, b'{"schema_version":1,"result":{"winner":""}}', b"")
+        with patch.dict("support.native_probe_transport._READ_MEMO", clear=True), \
+                patch.object(NativeProbe, "_invoke", return_value=reply) as invoke:
+            self.assertEqual(NativeProbe.request(*request), {"winner": ""})
+            invoke.assert_called_once()
+            invoke.reset_mock()
             with self.assertRaises(ValueError), NativeProbe.python_only():
                 with NativeProbe.python_only():
                     self.assertFalse(NativeProbe.available())
-                self.assertIsNone(NativeProbe.request("--workflow-query-probe", "doc-first-seen", {"ids": [1, 1]}))
-                invoke.assert_not_called()
+                self.assertIsNone(NativeProbe.request(*request))
                 raise ValueError("synthetic failure")
             self.assertFalse(NativeProbe.suppressed())
+            self.assertEqual(NativeProbe.request(*request), {"winner": ""})
+            invoke.assert_not_called()
 
 
 @unittest.skipUnless(os.environ.get("MORU_WORKFLOW_TEST_BINARY"), "run the workflow_advisory Cargo test")

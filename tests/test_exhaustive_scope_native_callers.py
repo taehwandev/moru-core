@@ -253,7 +253,7 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             self.assertEqual(scope.enumerate_merged_branches(Path("/repo")), ["alpha"])
             probe.assert_not_called()
 
-    def test_next_batch_sends_only_bounded_id_status_pairs_and_falls_back(self) -> None:
+    def test_next_batch_limits_only_unexamined_items_in_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp) / "preflight.json"
             evidence.write_text("{}", encoding="utf-8")
@@ -268,78 +268,20 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             scope.record_item_status(evidence, "wt-4", "preserved", reason="private preserve note")
 
             expected = ["wt-3", "wt-5"]
-            expected_payload = {
-                "entries": [
-                    ["wt-1", "verified_done"],
-                    ["wt-2", "blocked"],
-                    ["wt-3", "unexamined"],
-                    ["wt-4", "preserved"],
-                    ["wt-5", "unexamined"],
-                    ["wt-6", "unexamined"],
-                ],
-                "limit": 2,
-            }
-            with patch.object(NativeProbe, "request", return_value={"batch": expected}) as probe:
-                self.assertEqual(scope.next_batch(evidence), expected)
-                probe.assert_called_once_with(
-                    "--completion-probe",
-                    "exhaustive-manifest-batch",
-                    expected_payload,
-                )
-                serialized = json.dumps(probe.call_args.args[2])
-                self.assertNotIn("private blocker prose", serialized)
-                self.assertNotIn("private preserve note", serialized)
-                self.assertNotIn(str(evidence), serialized)
+            self.assertEqual(scope.next_batch(evidence), expected)
+            self.assertEqual(scope.next_batch(evidence, limit=1), expected[:1])
+            self.assertEqual(scope.next_batch(evidence, limit=3), [*expected, "wt-6"])
+            malformed = {"missing": {}, "bad": None, "unknown": {"status": True}}
+            self.assertEqual(scope.unexamined_batch(malformed), [])
 
-                for decline in (
-                    None,
-                    {},
-                    ["batch"],
-                    {"batch": []},
-                    {"batch": ["wt-3"]},
-                    {"batch": ["wt-5", "wt-3"]},
-                    {"batch": ["wt-3", "wt-6"]},
-                    {"batch": ["wt-3", "wt-3"]},
-                    {"batch": ["wt-3", "unknown"]},
-                    {"batch": ["wt-3", "wt-2"]},
-                    {"batch": expected, "extra": 1},
-                ):
-                    probe.return_value = decline
-                    self.assertEqual(scope.next_batch(evidence), expected)
-                probe.side_effect = OSError("sandboxed home")
-                self.assertEqual(scope.next_batch(evidence), expected)
-
-    def test_next_batch_skips_probe_on_missing_manifest_or_out_of_bound_inputs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = Path(tmp) / "preflight.json"
-            with patch.object(NativeProbe, "request") as probe:
-                self.assertEqual(scope.next_batch(missing), [])
-                probe.assert_not_called()
-
-            long_id = "w" * (scope._NATIVE_MAX_ITEM_ID_BYTES + 1)
-            scope.create_manifest(missing, kind="explicit", items=[long_id], batch_size=2)
-            with patch.object(NativeProbe, "request") as probe:
-                self.assertEqual(scope.next_batch(missing), [long_id])
-                probe.assert_not_called()
-
-            scope.create_manifest(missing, kind="explicit", items=["wt-1"], batch_size=2)
-            with patch.object(NativeProbe, "request") as probe:
-                self.assertEqual(
-                    scope.next_batch(missing, limit=scope._NATIVE_MAX_ENTRIES + 1),
-                    ["wt-1"],
-                )
-                probe.assert_not_called()
-
-    def test_next_batch_falls_back_for_non_utf8_manifest_id(self) -> None:
+    def test_missing_manifest_and_unusual_identifiers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp) / "preflight.json"
-            evidence.write_text("{}", encoding="utf-8")
-            item_id = "legacy-\ud800"
-            manifest = {"schema_version": 1, "items": {item_id: {"status": "unexamined"}}}
+            self.assertEqual(scope.next_batch(evidence), [])
+            ids = ["w" * 1025, "legacy-\ud800"]
+            manifest = {"schema_version": 1, "items": {i: {"status": "unexamined"} for i in ids}}
             evidence.with_name(scope.MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
-            with patch.object(NativeProbe, "request") as probe:
-                self.assertEqual(scope.next_batch(evidence), [item_id])
-                probe.assert_not_called()
+            self.assertEqual(scope.next_batch(evidence, limit=4097), ids)
 
 
 if __name__ == "__main__":

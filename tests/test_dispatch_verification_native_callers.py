@@ -64,14 +64,14 @@ class NativeDispatchVerificationCallersTest(unittest.TestCase):
             response = {"classification": "process_completion", "required": True,
                         "spec": {**declaration, "test_directory": "tests"}, "plan": plan}
             with patch.object(verification.NativeProbe, "available", return_value=True), patch.object(
-                verification.NativeProbe, "request", side_effect=[response, None]
+                verification.NativeProbe, "request", return_value=response
             ) as probe, patch.object(verification.ExecutionReceipts, "inspect_selection",
                                     return_value={"ok": False, "reason": "missing"}) as inspect:
                 verdict = verification.assess_completion_verification(
                     packet, required_verification=declaration, prepared=prepared, working_dir="/work")
                 self.assertFalse(verdict["satisfied"])
                 self.assertTrue(verdict["verification_required"])
-                self.assertEqual(["dispatch-verification-plan", "dispatch-verification-verdict"],
+                self.assertEqual(["dispatch-verification-plan"],
                                  [call.args[1] for call in probe.call_args_list])
                 self.assertNotIn("log", probe.call_args_list[0].args[2]["checks"][0])
                 inspect.assert_called_once_with(verification.Path("/worker"), selectors=["test_worker"],
@@ -87,20 +87,21 @@ class NativeDispatchVerificationCallersTest(unittest.TestCase):
 
     def test_final_verdict_needs_observed_success_and_bound_retry_path(self):
         prepared = {"rules": "/rules"}
-        with (patch.object(verification.NativeProbe, "available", return_value=True),
-              patch.object(verification.NativeProbe, "request") as probe,
+        with (patch.object(verification.NativeProbe, "request", side_effect=AssertionError),
               patch.object(verification, "build_verify_command") as command):
             def assess():
                 return verification.assess_completion_verification(
                     {}, required_verification=True, prepared=prepared, working_dir="/work")
 
-            probe.return_value = {"verdict": {"satisfied": True, "classification": "observed_verification"}}
             self.assertFalse(assess()["satisfied"])
-            prepared["worker_preflight_evidence"] = "/worker"
-            failed = {"ok": False, "reason": "foreign_preflight_binding", "missing_selectors": ["test_a"]}
-            with patch.object(verification.ExecutionReceipts, "inspect_selection", return_value=failed):
-                probe.return_value = {"retry_evidence_path": "/foreign", "verdict": {
-                    "verification_required": True, "satisfied": False, "classification": "missing",
-                    "reason": failed["reason"], "missing_selectors": ["test_a"]}}
-                self.assertEqual(failed["reason"], assess()["reason"])
-                command.assert_not_called()
+            prepared.update(worker_preflight_evidence="/worker", preflight_evidence="/parent")
+            first = {"ok": False, "reason": "missing_required_selector", "missing_selectors": ["a", "b"]}
+            for reason in ("foreign_preflight_binding", "foreign_verification_path",
+                           "noncanonical_verification_path", "mismatched_test_directory"):
+                failed = {"ok": False, "reason": reason, "missing_selectors": ["a"]}
+                with patch.object(verification.ExecutionReceipts, "inspect_selection", side_effect=[first, failed]):
+                    verdict = assess()
+                    self.assertFalse(verdict["satisfied"])
+                    self.assertEqual(verdict["reason"], reason)
+                    self.assertEqual(verdict["missing_selectors"], ["a"])
+                    command.assert_not_called()

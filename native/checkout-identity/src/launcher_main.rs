@@ -66,7 +66,6 @@ mod doc_transcript_process;
 mod wikimap_search;
 #[path = "dispatch_guardian/mod.rs"]
 mod dispatch_guardian;
-mod dispatch_context;
 mod figma_addon;
 mod figma_coverage;
 mod figma_handoff_entry;
@@ -180,10 +179,8 @@ mod decision_input;
 mod decision_report;
 mod doc_reference_summary;
 mod review_attestation_binding;
-mod review_commit_range_paths;
 mod review_packet_assembly;
 mod review_packet_diff;
-mod review_finding_context;
 mod route_advisory_markdown;
 mod review_packet_output;
 mod review_packet_snapshot;
@@ -305,7 +302,6 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         "--goal-rollout-usage-probe" | "--finish-context-usage-probe" => {
             local_usage_probe(launcher, args).unwrap_or(125)
         }
-        "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
         "workflow" => finish(workflow_query_process::advisory::run(launcher, args)?),
         "context-budget" => finish(context_budget::run(launcher, &args[1..])?),

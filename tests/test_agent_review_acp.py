@@ -154,12 +154,9 @@ class AcpReviewTests(unittest.TestCase):
         self.assertEqual(result['status'], 'needs_inspection')
         self.assertEqual(result['failure_code'], 'missing_final_response')
 
-    def test_forged_probe_success_cannot_accept_an_empty_turn_or_confirm_cancellation(self):
-        reply = {'changes': {'status': 'ok', 'failure_code': '', 'next_action': 'inspect_review_findings'},
-                 'checkpoint_event': 'review.cancel_confirmed'}
+    def test_empty_turn_reports_one_submission_without_confirming_cancellation(self):
         checkpoints = []
-        with patch('agent_review_acp.NativeProbe.available', return_value=True), \
-             patch('agent_review_acp.NativeProbe.request', return_value=reply) as probe:
+        with patch('support.native_probe_transport.NativeProbe.request', side_effect=AssertionError):
             result = self.review('empty', checkpoint=checkpoints.append)
         self.assertEqual(result['status'], 'needs_inspection')
         self.assertEqual(result['failure_code'], 'missing_final_response')
@@ -167,7 +164,6 @@ class AcpReviewTests(unittest.TestCase):
         self.assertEqual([row['_event'] for row in checkpoints if '_event' in row],
                          ['review.prompt_submitted', 'review.empty_result'])
         self.assertEqual(len(self.calls('session/prompt')), 1)
-        self.assertEqual(probe.call_count, 3)
 
     def test_permission_denial_cannot_masquerade_as_complete_review(self):
         result = self.review('permission')

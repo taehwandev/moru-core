@@ -29,7 +29,7 @@ SESSION = {"runtime": "claude", "session_id": "session-1"}
 
 class FinishDocsAndContextNativeCallersTest(unittest.TestCase):
     def test_transport_isolates_finish_docs_and_context_probes(self) -> None:
-        for op in ("finish-doc-target-check", "finish-doc-required-updates", "finish-context-nudge"):
+        for op in ("finish-doc-target-check", "finish-context-nudge"):
             with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
                 env = _process_environment("--completion-probe", op)
             self.assertIsNotNone(env)
@@ -48,7 +48,7 @@ class FinishDocsAndContextNativeCallersTest(unittest.TestCase):
             with patch.object(NativeProbe, "request", return_value=malformed):
                 self.assertEqual(1, len(required_doc_target_failures(target="AGENTS.md; README.md", route=route)))
 
-    def test_documented_required_doc_updates_uses_native_and_falls_back(self) -> None:
+    def test_documented_required_doc_updates_keep_original_file_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rules = Path(tmp).resolve()
             evidence_path = rules / "preflight.json"
@@ -66,19 +66,15 @@ class FinishDocsAndContextNativeCallersTest(unittest.TestCase):
                 gate="documentation",
                 fields={"decision": "updated", "target": "AGENTS.md", "reason": "test"},
             )
-            with patch.object(NativeProbe, "request", return_value=None):
-                expected = documented_required_doc_updates(evidence_path=evidence_path, route=route)
-            self.assertEqual(set(expected), {"AGENTS.md"})
-            with patch.object(NativeProbe, "request", return_value={"updates": expected}) as probe:
-                self.assertIs(expected, documented_required_doc_updates(evidence_path=evidence_path, route=route))
-                self.assertEqual("finish-doc-required-updates", probe.call_args.args[1])
-            fake = dict(expected["AGENTS.md"], final_sha256="b" * 64)
-            for malformed in (None, {}, {"updates": []}, {"updates": {}}, {"updates": {"AGENTS.md": "bad"}},
-                              {"updates": {"AGENTS.md": fake}}, {"updates": {"other": fake}}):
-                with patch.object(NativeProbe, "request", return_value=malformed):
-                    self.assertEqual(expected, documented_required_doc_updates(evidence_path=evidence_path, route=route))
+            with patch.object(NativeProbe, "request", side_effect=AssertionError):
+                updates = documented_required_doc_updates(evidence_path=evidence_path, route=route)
+            import hashlib
+            content = (rules / "AGENTS.md").read_bytes()
+            self.assertEqual(list(updates), ["AGENTS.md"])
+            self.assertEqual(updates["AGENTS.md"]["final_sha256"], hashlib.sha256(content).hexdigest())
+            self.assertEqual(updates["AGENTS.md"]["final_size_bytes"], str(len(content)))
 
-    def test_compact_projection_uses_only_latest_bound_document_receipts(self) -> None:
+    def test_only_latest_bound_document_receipts_authorize_updates(self) -> None:
         import agent_finish_documentation as docs
         from agent_route_state import route_fingerprint
 
@@ -102,17 +98,14 @@ class FinishDocsAndContextNativeCallersTest(unittest.TestCase):
                           route_fingerprint=route_fingerprint(route), entries=rows)
             with (patch.object(docs, "read_gate_evidence_ledger", return_value=ledger),
                   patch.object(docs, "preflight_evidence_sha256", wraps=docs.preflight_evidence_sha256) as sha,
-                  patch.object(NativeProbe, "request", return_value={"updates": {"a.md": old, "b.md": old}}) as probe):
+                  patch.object(NativeProbe, "request", side_effect=AssertionError) as probe):
                 self.assertEqual(documented_required_doc_updates(evidence_path=path, route=route), {"b.md": latest})
                 sha.assert_called_once_with(path)
-                probe.assert_called_once()
-                payload = probe.call_args.args[2]
-                self.assertEqual(payload["ledger"]["entries"], [{
-                    "gate": "documentation", "status": "SUCCESS",
-                    "fields": {"target": "b.md", "decision": "unchanged", **latest},
-                }])
-                self.assertLess(len(json.dumps(payload)), 2048)
-                probe.reset_mock()
+                for invalid in ({"artifact_receipt_version": "2"}, {"final_sha256": "short"},
+                                {"baseline_sha256": "g" * 64}, {"final_size_bytes": "-1"}):
+                    rows[-1] = entry("b.md", {**latest, **invalid})
+                    self.assertEqual(documented_required_doc_updates(evidence_path=path, route=route), {})
+                rows[-1] = entry("b.md", latest)
                 ledger["route_fingerprint"] = "stale"
                 self.assertEqual(documented_required_doc_updates(evidence_path=path, route=route), {})
                 ledger["route_fingerprint"] = route_fingerprint(route)

@@ -28,7 +28,6 @@ from support.marketing_bot_lane import (  # noqa: E402
 from support.marketing_catalog import (  # noqa: E402
     ARCHETYPES,
     DEFAULT_FORBIDDEN_JARGON,
-    _campaign_links,
     _ledger_tokens,
     _numeric_runs,
     _run_tokens,
@@ -60,13 +59,12 @@ def generate_keywords_for_profile(
     ]
     rows: List[Dict[str, str]] = []
     tags = [(t_tier, t_lang) for t_tier, t_lang, *_ in templates]
-    links = _campaign_links(url, arch, slug, templates, tier, lang)
-    for index in links if links is not None else keyword_template_indices(tags, tier, lang):
+    for index in keyword_template_indices(tags, tier, lang):
         t_tier, t_lang, kw, channel, hook = templates[index]
         rows.append({
             "product": name, "archetype": arch, "tier": t_tier, "lang": t_lang,
             "keyword": kw, "channel": channel, "landing": url, "hook": hook,
-            "utm_url": links[index] if links is not None else build_utm_url(
+            "utm_url": build_utm_url(
                 url, channel.split("/")[0].strip().lower(), f"organic_{arch}", f"{slug}_{t_tier}", kw),
         })
     return rows
@@ -74,17 +72,7 @@ def generate_keywords_for_profile(
 
 def diagnose_bottleneck(row: Dict[str, Any], archetype: str = "saas") -> Tuple[str, str]:
     counts, thresholds = _funnel_measurement(row, archetype)
-    stage = None
-    # Conversion to f64 is exact for these integers. Larger counts keep Python division.
-    if all(abs(count) <= 2**53 for count in counts):
-        response = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
-            "counts": counts, "thresholds": thresholds,
-        })
-        if type(response) is dict and set(response) == {"stage"}:
-            candidate = response["stage"]
-            if _valid_stage(candidate, counts, thresholds):
-                stage = candidate
-    return _stage_diagnosis(counts, thresholds, stage)
+    return _stage_diagnosis(counts, thresholds, None)
 
 
 def _funnel_measurement(row: Dict[str, Any], archetype: str) -> Tuple[List[int], List[float]]:
@@ -579,6 +567,14 @@ def _validate_copy_batch(variants, allowed_numbers):
     lengths = [sum(map(len, row)) for row in fields]
     if max(lengths) > 3 * 4096 or sum(lengths) > 128 * 3 * 4096:
         return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
+    claims, parts = _copy_runs(fields)
+    # Only numeric tokens and field signals cross the boundary.
+    # Share unused claim space with larger ledgers without growing the frame.
+    count = sum(map(len, claims))
+    slots = min(4096, 4352 - 8 * max(0, len(fields) - 64) - len(allowed_numbers))
+    compact = count > slots or not _runs_fit(claims, slots)
+    if not count or (not compact and not any("." in n or "," in n for row in claims for n in row)):
+        return [_local_copy_variant(v, allowed_numbers) for v in variants]
     signals = []
     for headline, subhead, cta in fields:
         lowered = " ".join((headline, subhead, cta)).lower()
@@ -586,47 +582,37 @@ def _validate_copy_batch(variants, allowed_numbers):
                         *(lowered.find(term) for term in DEFAULT_FORBIDDEN_JARGON)])
     labels = ["missing_headline", "missing_cta",
               *(f"forbidden_internal_jargon:{term}" for term in DEFAULT_FORBIDDEN_JARGON)]
-    claims, parts = _copy_runs(fields)
-    payload = {"version": 2, "fields": signals}
-    # Only numeric tokens and field signals cross the boundary.
-    # Share unused claim space with larger ledgers without growing the frame.
-    count = sum(map(len, claims))
     positions = range(len(variants))
     shared = None
     by_field = False
-    # Each additional row consumes eight field signals from the shared budget.
-    capacity = 4352 - 8 * max(0, len(fields) - 64)
-    if count:
-        slots = min(4096, capacity - len(allowed_numbers))
-        if count > slots or not _runs_fit(claims, slots):
-            shared = _shared_claims(claims, slots)
-            if shared is None and len(fields) > 1 and slots > len(parts):
-                shared = _shared_claims(parts, slots, by_field=True)
-                by_field = True
+    if compact:
+        shared = _shared_claims(claims, slots)
+        if shared is None and len(fields) > 1 and slots > len(parts):
+            shared = _shared_claims(parts, slots, by_field=True)
+            by_field = True
+        if shared is None:
+            shared = (_claim_parts(claims, slots) or _shared_interior(claims, slots)
+                      or _claim_columns(claims, slots))
             if shared is None:
-                shared = (_claim_parts(claims, slots) or _shared_interior(claims, slots)
-                          or _claim_columns(claims, slots))
-                if shared is None:
-                    return [_local_copy_variant(v, allowed_numbers) for v in variants]
-                by_field = True
-            if "parts" in shared:
-                slots -= 2 * len(fields)
-                claims = shared["parts"]
-                order = [slot for i in range(len(fields)) for slot in (0, i + 1, len(claims) - 1)]
-            else:
-                order = shared["order"]
-                slots -= len(order)
-                claims = shared["blocks"] if "blocks" in shared else shared["templates"]
-        # Only strings can equal normalized claims. Mask impossible matches
-        # without dropping their slots or disclosing unrelated ledger text.
-        ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
-        punctuated = any("." in n or "," in n for row in claims for n in row)
-        version = 5 if punctuated else (4 if None in ledger else 3)
-        if shared:
-            version = 9 if "blocks" in shared else 8 if "parts" in shared else 7 if by_field else 6
-        payload.update(version=version, claims=shared or claims, verified=ledger)
+                return [_local_copy_variant(v, allowed_numbers) for v in variants]
+            by_field = True
+        if "parts" in shared:
+            slots -= 2 * len(fields)
+            claims = shared["parts"]
+            order = [slot for i in range(len(fields)) for slot in (0, i + 1, len(claims) - 1)]
+        else:
+            order = shared["order"]
+            slots -= len(order)
+            claims = shared["blocks"] if "blocks" in shared else shared["templates"]
+    # Only strings can equal normalized claims. Mask impossible matches
+    # without dropping their slots or disclosing unrelated ledger text.
+    ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
+    version = 5
+    if shared:
+        version = 9 if "blocks" in shared else 8 if "parts" in shared else 7 if by_field else 6
+    payload = {"version": version, "fields": signals, "claims": shared or claims, "verified": ledger}
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
-    keys = {"issues", "rejected"} if count else {"issues"}
+    keys = {"issues", "rejected", "widths"}
     if by_field:
         keys.add("rejected_fields")
     elif shared:
@@ -635,18 +621,16 @@ def _validate_copy_batch(variants, allowed_numbers):
         positions = _claim_positions(shared["order"], groups, len(claims))
         if positions is None:
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
-    if payload["version"] in (5, 6, 7, 8, 9):
-        keys.add("widths")
-        widths = reply.get("widths") if type(reply) is dict else None
-        if type(widths) is not list or len(widths) != len(claims):
-            return [_local_copy_variant(v, allowed_numbers) for v in variants]
-        claims = [_run_tokens(row, sizes) for row, sizes in zip(claims, widths)]
-        if (any(row is None for row in claims)
-                or sum(1 + (len(n) > 32) for row in claims for n in row) > slots):
-            return [_local_copy_variant(v, allowed_numbers) for v in variants]
+    widths = reply.get("widths") if type(reply) is dict else None
+    if type(widths) is not list or len(widths) != len(claims):
+        return [_local_copy_variant(v, allowed_numbers) for v in variants]
+    claims = [_run_tokens(row, sizes) for row, sizes in zip(claims, widths)]
+    if (any(row is None for row in claims)
+            or sum(1 + (len(n) > 32) for row in claims for n in row) > slots):
+        return [_local_copy_variant(v, allowed_numbers) for v in variants]
     if type(reply) is dict and set(reply) == keys:
         # An in-range mask or ordered subset alone cannot certify a valid claim.
-        verified = set(ledger) if count else set()
+        verified = set(ledger)
         masks = reply["issues"]
         if type(masks) is list and len(masks) == len(variants) and all(
             type(mask) is int and 0 <= mask < 1 << len(labels)
@@ -654,7 +638,7 @@ def _validate_copy_batch(variants, allowed_numbers):
                     for i, value in enumerate(signal))
             for mask, signal in zip(masks, signals)
         ):
-            rows = reply["rejected"] if count else [[] for _ in variants]
+            rows = reply["rejected"]
             if type(rows) is list and len(rows) == len(claims) and all(
                 type(row) is list
                 and all(type(index) is int and 0 <= index < len(numbers) for index in row)

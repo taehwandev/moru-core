@@ -70,7 +70,6 @@ fn title(text: &str, source: &str) -> Option<String> {
 
 pub(super) fn render(request: &Value) -> Option<Value> {
     match request.get("mode") {
-        Some(mode) if mode == "layout" => return layout(request),
         Some(mode) if mode == "preview" => return preview(request),
         Some(mode) if mode == "dry-run" => return dry_run(request),
         Some(_) => return None,
@@ -193,17 +192,6 @@ fn read_plan_text(path: &Path, remaining: &mut usize) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
-
-    #[test]
-    fn bundle_layout() {
-        let plan = render(&json!({"mode":"layout","source":"platforms/android/ui.md"})).unwrap();
-        assert_eq!(plan["skill"], "platforms/android/skills/ui/SKILL.md");
-        assert_eq!(
-            plan["reference"],
-            "platforms/android/skills/ui/references/current-guidance.md"
-        );
-        assert!(render(&json!({"mode":"layout","source":"workflows/README.md"})).is_none());
-    }
 
     #[test]
     fn bundle_fresh_preview() {

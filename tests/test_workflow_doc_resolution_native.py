@@ -159,7 +159,7 @@ class DocResolutionFixtureTests(unittest.TestCase):
             self.assertEqual(resolution._modal_digest([digest] * 4097), digest)
             request.assert_not_called()
 
-    def test_expanded_docs_keep_first_occurrence_with_exact_fallback(self):
+    def test_expanded_docs_keep_first_occurrence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             skill = "common/skills/fixture/SKILL.md"
@@ -167,14 +167,6 @@ class DocResolutionFixtureTests(unittest.TestCase):
             (root / reference).parent.mkdir(parents=True)
             (root / reference).touch()
             docs = ["z.md", skill, reference, "z.md", skill]
-            with patch.object(resolution, "is_pointer_entrypoint", return_value=True), patch.object(
-                resolution.NativeProbe, "request"
-            ) as request:
-                for reply in ({"ids": [1, 0]}, {"ids": [0, 1]}, None, {"ids": [0, 0]}, {"ids": [True, 0]}, {"ids": [2, 0]}):
-                    with self.subTest(reply=reply):
-                        request.reset_mock(return_value=True)
-                        request.return_value = reply
-                        self.assertEqual(resolution.resolve_guidance_docs(root, docs), ["z.md", reference])
-                        request.assert_called_once_with(
-                            "--workflow-query-probe", "doc-first-seen", {"ids": [1, 0, 0, 1, 0]},
-                        )
+            with patch.object(resolution, "is_pointer_entrypoint", return_value=True):
+                self.assertEqual(resolution.resolve_guidance_docs(root, docs), ["z.md", reference])
+                self.assertEqual(resolution.resolve_guidance_docs(root, docs[::-1]), [reference, "z.md"])
