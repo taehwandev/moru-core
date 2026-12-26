@@ -1562,6 +1562,7 @@ impl CompletionProcess {
             ) => live_device_policy::LiveDevicePolicy::probe(operation, &payload),
             Some(
                 operation @ ("mutation-check-cli-parse"
+                | "mutation-check-summary"
                 | "mutation-check-validate-spec"
                 | "mutation-check-plan-apply"
                 | "mutation-check-classify-report"),

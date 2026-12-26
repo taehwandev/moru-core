@@ -194,6 +194,20 @@ def _plan_apply_policy(source: str, old: str, new: str) -> dict[str, Any]:
                                   _plan_apply_policy_python(source, old, new))
 
 
+def _summary_python(killed: int, survived: int, unapplied: int) -> dict[str, Any]:
+    lines = [f"{killed}/{killed + survived + unapplied} killed"]
+    if unapplied:
+        lines.append(f"{unapplied} mutant(s) never applied: the `old` text was not found exactly once")
+    return {"exit_code": 1 if survived or unapplied else 0, "lines": lines}
+
+
+def _summary(killed: int, survived: int, unapplied: int) -> dict[str, Any]:
+    return _exact_mutation_policy(
+        "mutation-check-summary", {"killed": killed, "survived": survived, "unapplied": unapplied},
+        _summary_python(killed, survived, unapplied),
+    )
+
+
 def _classify_report_policy_python(display_command: list[str], results: list[dict[str, Any]]) -> dict[str, Any]:
     verdicts: list[str] = []
     lines = [f"check: {' '.join(display_command)}"]
@@ -210,10 +224,9 @@ def _classify_report_policy_python(display_command: list[str], results: list[dic
             survived += 1
         verdicts.append(verdict)
         lines.append(f"{verdict:>11}  {row['label']}")
-    lines.append(f"{killed}/{len(results)} killed")
-    if unapplied:
-        lines.append(f"{unapplied} mutant(s) never applied: the `old` text was not found exactly once")
-    return {"exit_code": 1 if survived or unapplied else 0, "killed": killed, "survived": survived,
+    summary = _summary_python(killed, survived, unapplied)
+    lines.extend(summary["lines"])
+    return {"exit_code": summary["exit_code"], "killed": killed, "survived": survived,
             "unapplied": unapplied, "total": len(results), "verdicts": verdicts, "lines": lines}
 
 
@@ -341,18 +354,14 @@ def main(argv: list[str] | None = None, *, display_python: str | None = None) ->
     command = check_command(args.test)
     shown = [display_python, *command[1:]] if display_python is not None else command
     print(f"check: {' '.join(shown)}")
-    results: list[dict[str, Any]] = []
+    counts = {KILLED: 0, SURVIVED: 0, UNAPPLIED: 0}
     for mutant in mutants:
         verdict = judge(mutant, command, args.root)
-        results.append({
-            "label": mutant["label"],
-            "applied": verdict != UNAPPLIED,
-            "returncode": None if verdict == UNAPPLIED else (1 if verdict == KILLED else 0),
-        })
+        counts[verdict] += 1
         print(f"{verdict:>11}  {mutant['label']}")
 
-    report = _classify_report_policy(shown, results)
-    for line in report["lines"][1 + len(results):]:
+    report = _summary(counts[KILLED], counts[SURVIVED], counts[UNAPPLIED])
+    for line in report["lines"]:
         print(line)
     return report["exit_code"]
 

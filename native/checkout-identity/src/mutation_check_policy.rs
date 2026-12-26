@@ -1,4 +1,4 @@
-//! owner: MutationCheckPolicy; allowed imports: serde_json, std::collections::HashSet, and child mutation_check_cli_policy;
+//! owner: MutationCheckPolicy; allowed imports: serde_json, std::collections::HashSet, mutation_check_cli_policy and mutation_check_summary;
 //! forbidden imports: filesystem, subprocesses, environment, or clocks;
 //! callers/tests: scripts/mutation-check.py, mutation_check_policy_tests.rs, test_mutation_check_policy_native.py;
 //! verification: rustfmt --check and python3 -m unittest tests.test_mutation_check tests.test_mutation_check_policy_native.
@@ -8,12 +8,16 @@ use std::collections::HashSet;
 
 #[path = "mutation_check_cli_policy.rs"]
 mod cli;
+#[path = "mutation_check_summary.rs"]
+mod summary;
+use self::summary::MutationSummary;
 
 pub(super) struct MutationCheckPolicy;
 
 impl MutationCheckPolicy {
     pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         match operation {
+            "mutation-check-summary" => MutationSummary::project(payload),
             "mutation-check-cli-parse" => cli::MutationCheckCliPolicy::parse(payload),
             "mutation-check-validate-spec" => validate_spec(payload),
             "mutation-check-plan-apply" => plan_apply(payload),
@@ -186,13 +190,8 @@ fn classify_report(payload: &Value) -> Option<Value> {
         verdicts.push(verdict);
         lines.push(format!("{verdict:>11}  {label}"));
     }
-    lines.push(format!("{killed}/{} killed", results.len()));
-    if unapplied > 0 {
-        lines.push(format!(
-            "{unapplied} mutant(s) never applied: the `old` text was not found exactly once"
-        ));
-    }
-    let exit_code = if survived > 0 || unapplied > 0 { 1 } else { 0 };
+    let (exit_code, footer) = MutationSummary::footer(killed, survived, unapplied)?;
+    lines.extend(footer);
     Some(json!({
         "exit_code": exit_code,
         "killed": killed,

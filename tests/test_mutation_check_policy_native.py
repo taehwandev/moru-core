@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS, _process_environment  # noqa: E402
 
 
 def _load_mutation_check():
@@ -38,6 +39,7 @@ class MutationCheckPolicyNativeTests(unittest.TestCase):
             "mutation-check-validate-spec",
             "mutation-check-plan-apply",
             "mutation-check-classify-report",
+            "mutation-check-summary",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
 
@@ -123,6 +125,44 @@ class MutationCheckPolicyNativeTests(unittest.TestCase):
         self.assertEqual(self.mod._plan_apply_policy("a = 1\n", "", "x"),
                          {"applied": False, "match_count": 0, "reason": "empty_old", "mutated": None})
 
+    def test_summary_isolated_exact_and_absent(self):
+        op = "mutation-check-summary"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        warning = "1 mutant(s) never applied: the `old` text was not found exactly once"
+        expected = {"exit_code": 1, "lines": ["2/4 killed", warning]}
+        with mock.patch.object(NativeProbe, "available", return_value=True) as available, \
+                mock.patch.object(NativeProbe, "request", return_value=expected) as request:
+            self.assertIs(self.mod._summary(2, 1, 1), expected)
+            request.assert_called_once_with("--completion-probe", op, {"killed": 2, "survived": 1, "unapplied": 1})
+            for reply in (None, {}, dict(expected, exit_code=0), dict(expected, exit_code=True),
+                          dict(expected, extra=1), dict(expected, lines=["2/4 killed"])):
+                request.return_value = reply
+                result = self.mod._summary(2, 1, 1)
+                self.assertEqual(result, expected)
+                self.assertIsNot(result, reply)
+            request.reset_mock()
+            available.return_value = False
+            self.assertEqual(self.mod._summary(2, 0, 0), {"exit_code": 0, "lines": ["2/2 killed"]})
+            request.assert_not_called()
+
+    def test_main_streams_rows_and_sends_only_counts(self):
+        rows = [{"label": name} for name in ("caught", "ignored", "absent")]
+        with (mock.patch.object(self.mod, "load_spec", return_value=rows),
+              mock.patch.object(self.mod, "judge", side_effect=["KILLED", "SURVIVED", "NOT APPLIED"]),
+              mock.patch.object(NativeProbe, "available", return_value=True),
+              mock.patch.object(NativeProbe, "request", return_value=None) as request,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(self.mod.main(["--spec", "x", "--test", "suite"], display_python="python3"), 1)
+        request.assert_called_with("--completion-probe", "mutation-check-summary",
+                                   {"killed": 1, "survived": 1, "unapplied": 1})
+        self.assertEqual(out.getvalue().splitlines(), [
+            "check: python3 -m unittest suite", "     KILLED  caught", "   SURVIVED  ignored",
+            "NOT APPLIED  absent", "1/3 killed",
+            "1 mutant(s) never applied: the `old` text was not found exactly once",
+        ])
+
     def test_classify_report_and_main_wiring_preserve_verdicts_and_fallback(self) -> None:
         results = [
             {"label": "caught", "applied": True, "returncode": 1},
@@ -157,7 +197,7 @@ class MutationCheckPolicyNativeTests(unittest.TestCase):
                                    display_python="python3")
             self.assertEqual(rc, 0)
             self.assertEqual(out.getvalue(), "check: python3 -m unittest test_subject\n0/0 killed\n")
-            self.assertEqual(seen_ops, ["mutation-check-cli-parse", "mutation-check-classify-report"])
+            self.assertEqual(seen_ops, ["mutation-check-cli-parse", "mutation-check-summary"])
 
 
 if __name__ == "__main__":

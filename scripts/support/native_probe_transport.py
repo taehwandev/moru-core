@@ -218,6 +218,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "retire-delivery-cli-validate", "retire-delivery-forge-remote-policy",
     "retire-delivery-registered-checkout", "retire-delivery-validate-target",
     "muse-hook-pretool-plan", "muse-hook-pretool-verdict", "muse-hook-stop-verdict",
+    "mutation-check-summary",
     "mutation-check-classify-report", "mutation-check-cli-parse",
     "mutation-check-plan-apply", "mutation-check-validate-spec",
     "native-bundle-install-plan",
