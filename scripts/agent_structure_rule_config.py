@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from support.global_state import project_state_dir_target
+from support.git_read_scope import worktree_entry
 
 
 DEFAULT_RULE_PATH = ".agents/structure-rules.json"
@@ -50,6 +51,23 @@ def _default_git_run(command: list[str], cwd: Path) -> dict[str, Any]:
         return {"returncode": 1, "stdout": "", "stderr": ""}
 
 
+def missing_base_refs(project: Path, refs: tuple[str, ...]) -> bool:
+    """Only prefilter absent names in a review read scope. Git still resolves matches."""
+    if worktree_entry(("structure-base", project.resolve(), None)) is None or not refs:
+        return False
+    # show-ref matches suffixes, including tags and remote branches. A remote
+    # default can also resolve via refs/remotes/<name>/HEAD. Any match or
+    # diagnostic leaves the ordered, per-candidate verification in place.
+    patterns = [*refs, *(f"{ref}/HEAD" for ref in refs)]
+    try:
+        result = subprocess.run(["git", "show-ref", "--quiet", "--", *patterns],
+                                cwd=project, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 1 and not result.stderr
+
+
+
 def resolve_structure_config_base_ref(project: Path) -> tuple[str, str, bool]:
     """Resolve the merge-base with the protected/default branch, falling back to HEAD."""
     if not (project / ".git").exists():
@@ -62,6 +80,8 @@ def resolve_structure_config_base_ref(project: Path) -> tuple[str, str, bool]:
         candidates.append(origin_head["stdout"].strip()[len("refs/remotes/") :])
     candidates.extend(_DEFAULT_BASE_BRANCH_REFS)
     candidates.extend(branch for branch in _LOCAL_DEFAULT_BRANCHES if branch != current_branch)
+    if missing_base_refs(project, tuple(candidates)):
+        return "HEAD", "HEAD", True
     for candidate in dict.fromkeys(c for c in candidates if c):
         verified = _default_git_run(["git", "rev-parse", "--verify", "--quiet", candidate], project)
         if verified.get("returncode") != 0 or not verified.get("stdout", "").strip():
@@ -200,10 +220,18 @@ def load_structure_limits_config(
     exclude_blender_scripts = False
     config_paths: list[str] = []
 
-    resolved_base, base_label, base_fallback = (
-        resolve_structure_config_base_ref(project) if base_ref is None else (base_ref, base_ref, False)
-    )
-    base_text = _read_git_blob(project, resolved_base, DEFAULT_RULE_PATH)
+    # Path counting and structure review must use the same committed policy.
+    # Keep live files and local overrides outside this pre-validation epoch.
+    memo = worktree_entry(("structure-base", project.resolve(), base_ref))
+    if memo is not None and "base" in memo:
+        resolved_base, base_label, base_fallback, base_text = memo["base"]
+    else:
+        resolved_base, base_label, base_fallback = (
+            resolve_structure_config_base_ref(project) if base_ref is None else (base_ref, base_ref, False)
+        )
+        base_text = _read_git_blob(project, resolved_base, DEFAULT_RULE_PATH)
+        if memo is not None:
+            memo["base"] = resolved_base, base_label, base_fallback, base_text
     target_text = _read_target_config_text(project, DEFAULT_RULE_PATH, head_ref)
     if (project / ".git").exists() and base_text != target_text:
         failures.append(

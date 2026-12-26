@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_continuation_store
 import agent_execution_capsule_state as capsule_state
+import agent_worktree_fingerprint as fingerprint
 import support.bounded_git as bounded_git
 from support.git_read_scope import (
     git_read_scope,
@@ -135,6 +136,47 @@ class GitStateScopeTests(unittest.TestCase):
             self.assertEqual(recorded, capsule_state.git_state(self.project, recorded))
             strong = capsule_state.git_state(self.project)
         self.assertEqual(live, strong)
+
+    def test_head_moves_between_status_reads_with_unchanged_dirty_bytes(self):
+        original = fingerprint.hash_git_component
+        before = capsule_state.git_state(self.project)
+
+        def advance(*args):
+            original(*args)
+            git(self.project, "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                "commit", "-qm", "advance HEAD only", "--allow-empty")
+
+        with patch.object(capsule_state.NativeProbe, "available", return_value=False), git_read_scope():
+            with patch.object(fingerprint, "hash_git_component", side_effect=advance):
+                with self.assertRaisesRegex(RuntimeError, "HEAD or worktree changed"):
+                    capsule_state.git_state(self.project)
+            # An unstable capture must not populate the epoch's strong memo.
+            stable = capsule_state.git_state(self.project)
+        self.assertNotEqual(before["head"], stable["head"])
+        self.assertEqual(before["worktree_fingerprint"], stable["worktree_fingerprint"])
+        self.assertEqual(capsule_state.git_state(self.project), stable)
+
+    def test_structure_cache_keeps_live_overrides_and_refreshes_base(self):
+        from agent_structure_rule_config import load_structure_limits_config
+        from agent_review_hook import resolve_base_ref
+        from agent_command_runtime import run_command
+
+        with git_read_scope():
+            initial, errors = load_structure_limits_config(self.project)
+            self.assertEqual([], errors)
+            self.assertTrue(initial["config_base_fallback"])
+            self.assertEqual("", resolve_base_ref(self.project, run_command))
+            rules = self.project / ".agents/structure-rules.json"
+            rules.parent.mkdir()
+            rules.write_text('{"limits": {"max_added_lines": 420}}')
+            _, errors = load_structure_limits_config(self.project)
+            self.assertIn("changed relative to base", " ".join(errors))
+            git(self.project, "update-ref", "refs/remotes/origin/main", "HEAD")
+            invalidate_worktree_reads()
+            self.assertEqual("origin/main", resolve_base_ref(self.project, run_command))
+            current, errors = load_structure_limits_config(self.project)
+            self.assertEqual("origin/main", current["config_base_label"])
+            self.assertIn("changed relative to base", " ".join(errors))
 
     def test_check_ignore_is_asked_once_per_path(self):
         (self.project / ".gitignore").write_text(".moru/\n")
