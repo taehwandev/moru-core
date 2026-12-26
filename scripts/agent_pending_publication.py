@@ -520,7 +520,7 @@ def _retirement_notice(project: Path, evidence: Path) -> str:
     if inspect_checkout(project, project, branch, _git) != "attached":
         return ""
     local = all(kind(i["checkpoint"]) in ("publication.commit", LocalDeliveryProof.INTEGRATION)
-                for i in items)
+                for i in record["items"])
     mode = " --local-only" if local else ""
     atomic_write_json(marker, {"branch": branch})
     return (f"Integrated checkout {project} ({branch}) remains. Run "

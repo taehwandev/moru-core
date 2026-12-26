@@ -71,7 +71,7 @@ class SkillHistoryTests(unittest.TestCase):
         })])
         self.replies[op] = []
         result = self.observe("new-run", "new_gap")
-        self.assertEqual([name for name, _ in self.calls], [op, op, order, "capsule-outbound-policy"])
+        self.assertEqual([name for name, _ in self.calls], [op, op, order])
         self.assertEqual(self.calls[2][1]["query"], self.candidate)
         self.assertEqual(json.loads((self.root / result["relative_path"]).read_text())["candidate_order"], 7)
 
@@ -141,7 +141,7 @@ class SkillHistoryTests(unittest.TestCase):
         with patch.object(curator, "_python_groups", side_effect=AssertionError("rescanned")), \
              patch.object(curator, "_bounded_gap_types", side_effect=AssertionError("ranked twice")):
             result = curator.curate_observations(self.root)
-        self.assertEqual([op for op, _ in self.calls], ["skill-history-curate", "capsule-outbound-policy"])
+        self.assertEqual([op for op, _ in self.calls], ["skill-history-curate"])
         self.assertEqual(self.calls[0][1]["query"], 2)
         self.assertEqual((result["scanned"], result["eligible_count"]), (6, 1))
         self.assertEqual(result["queued"], [self.candidate])
