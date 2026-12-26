@@ -240,27 +240,26 @@ def test_gate_validation_failures(temp_dir: str) -> None:
     print("SUCCESS: Gate validation correctly rejected weak alignment brief.")
 
 
+def _hook_command(project: str, evidence: str, batch: str | None = None) -> list[str]:
+    stage = "finish" if batch is None else "gate-batch"
+    tail = (["--allow-vibeguard-review", "E2E testing in temporary directory"]
+            if batch is None else ["--gate-json", batch])
+    args = [stage, "--project", project, "--rules", str(ROOT), "--evidence", evidence, *tail]
+    payload = {"project": project, "rules": str(ROOT), "evidence": evidence, "batch": batch}
+    try:
+        args = _exact_smoke_policy("smoke-hook-command", payload, {"args": args})["args"]
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return [sys.executable, str(ROOT / "scripts" / "agent-hook.py"), *args]
+
+
 def test_gate_validation_success(temp_dir: str) -> None:
     print("\n--- Test 3: Gate validation success ---")
     data = GATE_FIXTURE.read_bytes()
     records = json.loads(data)
     batch = project_state_dir_target(Path(temp_dir)) / "smoke-gates.json"
     batch.write_bytes(data)
-    result = run_command(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "agent-hook.py"),
-            "gate-batch",
-            "--project",
-            temp_dir,
-            "--rules",
-            str(ROOT),
-            "--evidence",
-            str(_preflight(temp_dir)),
-            "--gate-json",
-            str(batch),
-        ]
-    )
+    result = run_command(_hook_command(temp_dir, str(_preflight(temp_dir)), str(batch)))
     assert result.returncode == 0, (
         f"Failed to record the gate batch:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
     )
@@ -273,20 +272,7 @@ def test_gate_validation_success(temp_dir: str) -> None:
 
 def test_finish_hook(temp_dir: str) -> None:
     print("\n--- Test 4: Finish hook check ---")
-    cmd = [
-        sys.executable,
-        str(ROOT / "scripts" / "agent-hook.py"),
-        "finish",
-        "--project",
-        temp_dir,
-        "--rules",
-        str(ROOT),
-        "--evidence",
-        str(_preflight(temp_dir)),
-        "--allow-vibeguard-review",
-        "E2E testing in temporary directory",
-    ]
-    result = run_command(cmd)
+    result = run_command(_hook_command(temp_dir, str(_preflight(temp_dir))))
     assert result.returncode == 0, f"Finish hook failed:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
     print("SUCCESS: Finish hook approved completed triage workflow.")
 

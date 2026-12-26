@@ -31,6 +31,27 @@ class RunSmokeChecksPolicyNativeTests(unittest.TestCase):
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
 
+    def test_hook_command(self):
+        op = "smoke-hook-command"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for batch, stage, tail in (
+            (None, "finish", ["--allow-vibeguard-review", "E2E testing in temporary directory"]),
+            ("gate file", "gate-batch", ["--gate-json", "gate file"]),
+        ):
+            args = [stage, "--project", "a b", "--rules", str(ROOT), "--evidence", "경로", *tail]
+            expected = [sys.executable, str(ROOT / "scripts" / "agent-hook.py"), *args]
+            with mock.patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual(expected, smoke._hook_command("a b", "경로", batch))
+            for reply in (None, OSError(), {"args": args}, {"args": args + ["--force"]},
+                          {"args": args[:-1] + ["other"]}, {"args": args, "extra": True}):
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                    self.assertEqual(expected, smoke._hook_command("a b", "경로", batch))
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "project": "a b", "rules": str(ROOT), "evidence": "경로", "batch": batch})
+
     def test_suite_replay_only_on_decline_and_isolated_environment(self):
         op = "smoke-checks-suite-outcome"
         with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
