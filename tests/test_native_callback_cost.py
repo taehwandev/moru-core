@@ -74,6 +74,38 @@ class CallbackCost(unittest.TestCase):
             self.assertEqual(b"x", marker.read_bytes())
             marker.unlink()
 
+    def test_only_unlinked_current_sources_admit_a_native_read(self):
+        raw = b" \t" + encode(request(self.project)) + b"\r\n"
+
+        def check(native):
+            for alias in ALIASES:
+                self.route(alias, raw, native)
+
+        check(True)
+        path = self.source / "scripts/claude_pretool_gate.py"
+        original = path.read_bytes()
+        stamp = path.stat()
+        path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(stamp.st_mtime_ns, path.stat().st_mtime_ns)
+        check(False)
+        path.write_bytes(original)
+        check(True)
+        saved = self.base / "saved"
+        path.rename(saved)
+        check(False)
+        path.symlink_to(saved)
+        check(False)
+        path.unlink()
+        os.link(saved, path)
+        check(False)
+        saved.unlink()
+        shadow = path.with_name("new_policy.py")
+        shadow.write_bytes(b"")
+        check(False)
+        shadow.unlink()
+        check(True)
+
     def test_pretool_decline_is_one_python_process_with_no_native_retry(self):
         for alias in ALIASES:
             for cmd, native in (("git status --short", True), ("printf example > result.txt", False),
