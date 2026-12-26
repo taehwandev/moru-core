@@ -40,6 +40,8 @@ mod preflight_policy;
 mod workflow_doc_attribution;
 #[path = "workflow_doc_edge_order.rs"]
 mod workflow_doc_edge_order;
+#[path = "workflow_gate_order.rs"]
+mod workflow_gate_order;
 #[path = "workflow_platform_hint.rs"]
 mod workflow_platform_hint;
 #[path = "workflow_routing_policy.rs"]
@@ -2105,6 +2107,7 @@ impl CompletionProcess {
             ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
             Some("workflow-doc-attribution") => workflow_doc_attribution::select(&payload),
             Some("workflow-doc-edge-order") => workflow_doc_edge_order::order(&payload),
+            Some("workflow-gate-order") => workflow_gate_order::order(&payload),
             Some("workflow-platform-hint") => workflow_platform_hint::select(&payload),
             Some("workflow-validation-report") => workflow_validation_report::report(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
