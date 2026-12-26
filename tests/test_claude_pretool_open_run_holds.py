@@ -25,7 +25,6 @@ class OpenRunPublicationHoldTests(unittest.TestCase):
     RELEASED = (
         "(swift test 2>&1 | tail -40)",
         "cd ~/git/app && (nohup npm run dev > /tmp/dev.log 2>&1 &)",
-        "cat >> docs/ard.md <<'EOF'\n\n## Settings Structure\n\nPersistence owner: `Settings` only.\nEOF",
         'pgrep -fl "Spill.app" || (rm -rf /Applications/Spill.app && ditto .build/Spill.app /Applications/Spill.app)',
         "cd app && git merge-base HEAD feature && (git diff --name-only HEAD | head)",
     )
@@ -63,6 +62,14 @@ class OpenRunPublicationHoldTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual("unreadable", publication_hold(command))
                 self.assertEqual("", open_run_publication_hold(command))
+
+    def test_quoted_append_is_passive_but_expanding_a_push_is_held(self) -> None:
+        command = "cat >> docs/ard.md <<'EOF'\n\n## Settings Structure\n\nPersistence owner: `Settings` only.\nEOF"
+        for check in (publication_hold, open_run_publication_hold):
+            with self.subTest(check=check.__name__):
+                self.assertEqual("", check(command))
+                self.assertEqual("", check("cat >> docs/ard.md <<'EOF'\n$(git push origin main)\nEOF"))
+                self.assertTrue(check("cat >> docs/ard.md <<EOF\n$(git push origin main)\nEOF"))
 
     def test_a_line_that_could_hide_a_publication_stays_held(self) -> None:
         for command in self.STILL_HELD:

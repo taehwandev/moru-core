@@ -357,14 +357,19 @@ class LoopCheckTests(unittest.TestCase):
         self.assertEqual('{"value": 99}', (target / "measurement.json").read_text())
 
     def test_shared_timeout_does_not_restart_for_goal(self):
-        self.write_test("test_regression.py", "time.sleep(0.35)")
-        self.write_test("test_goal.py", "time.sleep(1)")
-        started = time.monotonic()
-        result = self.run_check(timeout=0.7)
-        self.assertTrue(result["regression"]["passed"])
-        self.assertEqual(124, result["goal"]["exit"])
-        self.assertFalse(result["goal"]["passed"])
-        self.assertLess(time.monotonic() - started, 1.3)
+        # Each check fits a fresh budget, but only the first fits the shared one.
+        with patch("agent_loop_check.monotonic", return_value=0.0) as clock:
+            def execute(command, project, timeout, **kwargs):
+                duration = 0.35 if command[-1] == "test_regression.py" else 0.5
+                clock.return_value += min(duration, timeout)
+                return (0, 1, True) if duration <= timeout else (124, 0, False)
+
+            with patch("agent_loop_check.execute_unittest", side_effect=execute) as runner:
+                result = self.run_check(timeout=0.7)
+
+        self.assertEqual([0.7, 0.35], [call.args[2] for call in runner.call_args_list])
+        self.assertEqual({"exit": 0, "tests": 1, "passed": True}, result["regression"])
+        self.assertEqual({"exit": 124, "tests": 0, "passed": False}, result["goal"])
 
     def test_timeout_before_goal_does_not_execute_it(self):
         self.write_test("test_regression.py", "time.sleep(1)")
