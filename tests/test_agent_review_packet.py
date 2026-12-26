@@ -87,15 +87,17 @@ class ReviewPacketTest(unittest.TestCase):
         (self.root / rel).write_text(text, encoding="utf-8")
 
     def native_packet_environment(self):
+        from native_launcher_support import NATIVE
+
         artifact = os.environ.get("MORU_REVIEW_PACKET_TEST_LAUNCHER")
-        if not artifact:
-            self.skipTest("set MORU_REVIEW_PACKET_TEST_LAUNCHER to a built native launcher")
+        if not artifact and not NATIVE.is_file():
+            self.skipTest("native test artifact unavailable")
         home = self.base / "home"
         bin_dir = home / ".moru/bin"
         bin_dir.mkdir(parents=True)
         root = Path(__file__).resolve().parents[1]
         (bin_dir.parent / "moru-root").write_text(str(root), encoding="utf-8")
-        (bin_dir / "moru-hook-native").symlink_to(Path(artifact).resolve(strict=True))
+        (bin_dir / "moru-hook-native").symlink_to(Path(artifact or NATIVE).resolve(strict=True))
         return {"HOME": str(home), "PATH": os.defpath, "PYTHONUTF8": "1"}
 
     def test_native_source_lines_match_python_on_mixed_endings(self):
@@ -182,7 +184,8 @@ class ReviewPacketTest(unittest.TestCase):
             with self.subTest(length=len(new)):
                 reference = packet_module.difflib.unified_diff
                 expected = list(reference(old, new, "a/notes.txt", "b/notes.txt", lineterm=""))
-                with patch.object(NativeProbe, "request", return_value=None) as request, patch.object(
+                with patch.object(NativeProbe, "available", return_value=False), \
+                        patch.object(NativeProbe, "request", return_value=None) as request, patch.object(
                     packet_module.difflib, "unified_diff", wraps=reference,
                 ) as fallback:
                     actual, selection = packet_module._render_diff(old, new, "notes.txt")
@@ -330,11 +333,23 @@ class ReviewPacketTest(unittest.TestCase):
     def test_ambiguous_old_lines_bypass_ordered_plan(self):
         old = ["same", "same", *map(str, range(4100))]
         new = old[1:]
-        with patch.object(NativeProbe, "available", return_value=True), \
-                patch.object(NativeProbe, "request", side_effect=AssertionError):
-            diff, selection = packet_module._render_diff(old, new, "p", [])
-        self.assertEqual(diff, list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm="")))
-        self.assertIsNone(selection)
+        expected = list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm=""))
+        # Duplicates cannot supply unique old positions. Both occurrences must
+        # retain the same equality label, even when the aligner declines.
+        ids = list(map(str, range(4101)))
+        for reply in (None, {"line_ops": [*expected[:3], [" ", 4]]}):
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(packet_module.difflib, "unified_diff",
+                                 wraps=packet_module.difflib.unified_diff) as fallback:
+                diff, selection = packet_module._render_diff(old, new, "p", [])
+            probe.assert_called_once_with("--review-packet-probe", "unified-diff", {
+                "before": "a/p", "after": "b/p", "definition_spans": [],
+                "aligned_lines": [["0", *ids], ids],
+            })
+            fallback.assert_called_once_with(old, new, "a/p", "b/p", lineterm="")
+            self.assertEqual(diff, expected)
+            self.assertIsNone(selection)
 
     def test_whole_removal_rejects_partial_or_inconsistent_runs(self):
         old = ["value"] * 10001
@@ -387,10 +402,19 @@ class ReviewPacketTest(unittest.TestCase):
                     results[operation] = result
                     return result
 
-                with patch.dict(os.environ, env, clear=True), patch.object(NativeProbe, "request", side_effect=request):
-                    actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+                with patch.dict(os.environ, env, clear=True):
+                    # The standalone, uncompressed protocol still caps each side at 4096.
+                    raw = original("--review-packet-probe", "unified-diff", {
+                        "before": "a/notes.txt", "after": "b/notes.txt", "old": old, "new": new,
+                    })
+                    self.assertEqual(raw is not None, admitted)
+                    with patch.object(NativeProbe, "request", side_effect=request), patch.object(
+                        packet_module.difflib, "unified_diff", side_effect=AssertionError("Python diff")
+                    ):
+                        actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
                 self.assertEqual(actual, expected)
-                self.assertEqual(results["unified-diff"] is not None, admitted)
+                self.assertIn("line_ops", results["normalize-lines"]["change"])
+                self.assertNotIn("unified-diff", results)
 
     def test_popular_lines_affect_diff_but_do_not_select_unchanged_definitions(self):
         # With no uncommon anchor the displayed hunk replaces every line at 200.
@@ -948,8 +972,12 @@ class ReviewPacketTest(unittest.TestCase):
 
         with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
             expected = ReviewPacket.render(ReviewPacket.build(self.root, paths))
-        with patch.dict(os.environ, env, clear=True), patch.object(NativeProbe, "snapshot_review_source", side_effect=inspect):
-            packet = ReviewPacket.build(self.root, paths)
+        with patch.dict(os.environ, env, clear=True):
+            with patch.object(NativeProbe, "snapshot_review_source", side_effect=AssertionError("unbatched read")):
+                self.assertEqual(ReviewPacket.render(ReviewPacket.build(self.root, paths)), expected)
+            with patch.object(packet_module, "_native_guard_load", return_value=None), \
+                    patch.object(NativeProbe, "snapshot_review_source", side_effect=inspect):
+                packet = ReviewPacket.build(self.root, paths)
         self.assertEqual(ReviewPacket.render(packet), expected)
         self.assertEqual(observed, ["text", "binary", "text"])
         self.assertEqual(packet["files"][2]["status"], "unchanged")
@@ -1023,7 +1051,9 @@ class ReviewPacketTest(unittest.TestCase):
 
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(snapshot(b"x" * (256 * 1024 + 1)), {"kind": "oversize"})
-            with patch.object(packet_module, "_git", side_effect=move_during_read), \
+            # Exercise the per-blob reader when the combined snapshot declines.
+            with patch.object(packet_module, "_native_guard_load", return_value=None), \
+                    patch.object(packet_module, "_git", side_effect=move_during_read), \
                     patch.object(NativeProbe, "snapshot_review_blob", side_effect=inspect):
                 actual = ReviewPacket.build(self.root, paths)
         self.assertEqual(actual["head"], baseline)
@@ -1070,7 +1100,10 @@ class ReviewPacketTest(unittest.TestCase):
                     patch.object(NativeProbe, "request", side_effect=observe), \
                     patch.object(ReviewPacket, "render", side_effect=AssertionError("Python rendering")):
                 self.assertEqual(_main([*args, "--output", str(target)]), 0)
-                self.assertEqual([action for action, _ in actions], ["normalize-lines", "assemble", "output-support", "write-output"])
+                self.assertEqual([action for action, _ in actions], [
+                    "review-packet-guard-load", "normalize-lines", "assemble", "output-support", "write-output",
+                ])
+                self.assertEqual(list(actions[0][1]["loaded"]), ["notes.txt"])
                 self.assertEqual(actions[-1][1], {"written": True})
                 with contextlib.redirect_stderr(io.StringIO()) as errors:
                     self.assertEqual(_main([*args, "--output", str(target)]), 2)
@@ -1096,7 +1129,7 @@ class ReviewPacketTest(unittest.TestCase):
         request = NativeProbe.request
 
         def old_protocol(protocol, action, payload):
-            if action in {"normalize-lines", "render-packet", "output-support"}:
+            if action in {"review-packet-guard-load", "normalize-lines", "unified-diff", "render-packet", "output-support"}:
                 return None
             self.assertEqual(action, "assemble")
             reply = request(protocol, action, {key: value for key, value in payload.items() if key != "render_output"})
