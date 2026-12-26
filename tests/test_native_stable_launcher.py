@@ -302,7 +302,14 @@ class NativeStableLauncherTests(unittest.TestCase):
             deferred("send", "--run", run)
             deferred("wait", "--run", run, "--timeout", "0")
 
+    def _isolate_context_budget(self):
+        # The native guard defers to Python when the test runner's PYTHONPATH leaks in.
+        clean = patch.dict(os.environ, pretool_environment(self.base), clear=True)
+        clean.start()
+        self.addCleanup(clean.stop)
+
     def test_context_budget_native_bytes_and_python_fallback(self):
+        self._isolate_context_budget()
         empty = self.base / "empty-path"
         empty.mkdir()
         for name in ("-", "-42", "-.5", "-1.25", "-１２"):
@@ -330,6 +337,7 @@ class NativeStableLauncherTests(unittest.TestCase):
         self.assertIn(b"UnicodeDecodeError", result.stderr)
 
     def test_context_budget_streams_through_limit_and_defers_unsafe_inputs(self):
+        self._isolate_context_budget()
         empty = self.base / "empty-path"
         empty.mkdir()
         source = self.base / "context.txt"
