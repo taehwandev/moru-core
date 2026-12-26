@@ -2362,16 +2362,18 @@ class ClaudePreToolGateTests(unittest.TestCase):
                 "tool_input": {"file_path": str(target)},
             }
 
+            evidence = resolve_runtime_evidence(project, {"runtime": "claude", "session_id": "s5"})
+            packet = evidence.with_name("continuation.json")
             for attempt in range(3):
+                payload["tool_use_id"] = f"toolu_write_{attempt}"
                 code, out = _decide(payload)
+                self.assertEqual((0, ""), (code, out), attempt)
                 target.write_text(f"attempt {attempt}\n", encoding="utf-8")
-                post = gate.ClaudeContinuationAdapter.post_mutation(
-                    {**payload, "hook_event_name": "PostToolUse"}
-                )
-                with self.subTest(attempt=attempt):
-                    self.assertEqual(0, code)
-                    self.assertEqual("", out)
-                    self.assertIsNone(post)
+                post = {**payload, "hook_event_name": "PostToolUse"}
+                gate.ClaudeContinuationAdapter.post_mutation({**post, "tool_use_id": "unrelated"})
+                self.assertIsNotNone(json.loads(packet.read_text())["checkpoint"]["mutation_pending"])
+                self.assertIsNone(gate.ClaudeContinuationAdapter.post_mutation(post))
+                self.assertIsNone(json.loads(packet.read_text())["checkpoint"]["mutation_pending"])
 
     def test_project_local_custom_preflight_allows_its_exact_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
