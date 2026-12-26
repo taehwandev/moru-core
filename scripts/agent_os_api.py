@@ -61,7 +61,7 @@ def runtime_adapter_catalog() -> list[dict[str, Any]]:
     installation or OS-level sandbox behavior.
     """
 
-    return [
+    expected = [
         runtime_adapter_contract(
             runtime,
             capabilities={"read_only": True, "workspace_write": True, "isolated_write": True},
@@ -70,6 +70,22 @@ def runtime_adapter_catalog() -> list[dict[str, Any]]:
         ) | {"integration_status": "bridge-contract"}
         for runtime in SUPPORTED_RUNTIMES
     ]
+    reply = NativeProbe.request("--completion-probe", "os-status-adapter-catalog",
+                                {"runtimes": list(SUPPORTED_RUNTIMES)})
+    if type(reply) is not dict or reply != {"catalog": expected}:
+        return expected
+    # Equality alone accepts integer capability flags and boolean versions.
+    catalog = []
+    for row, reference in zip(reply["catalog"], expected):
+        if type(row["contract_version"]) is not int or any(
+            type(flag) is not bool for flag in row["capabilities"].values()
+        ):
+            return expected
+        # Preserve Python insertion order even for sorted JSON replies.
+        ordered = {key: row[key] for key in reference}
+        ordered["capabilities"] = {key: row["capabilities"][key] for key in reference["capabilities"]}
+        catalog.append(ordered)
+    return catalog
 
 
 def validate_runtime_adapter_catalog(catalog: list[Mapping[str, Any]]) -> list[str]:

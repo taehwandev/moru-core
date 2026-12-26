@@ -156,7 +156,9 @@ class OsStatusPolicyNativeTests(unittest.TestCase):
             snap = obs.status_snapshot(self.root)
         self.assertEqual(2, snap["active_runs"])
         self.assertEqual({"queued": 1}, snap["task_counts"])
-        self.assertEqual([("--completion-probe", "os-status-snapshot-rollup")], [c[:2] for c in calls])
+        self.assertEqual([("--completion-probe", "os-status-snapshot-rollup"),
+                          ("--completion-probe", "os-status-adapter-catalog")], [c[:2] for c in calls])
+        self.assertEqual({"runtimes": ["codex", "claude", "antigravity"]}, calls[1][2])
         self.assertEqual({"run_states", "task_states", "event_types"}, set(calls[0][2]))
         self.assertNotIn("PRIVATE", json.dumps(calls[0][2]))
 

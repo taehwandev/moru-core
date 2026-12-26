@@ -655,6 +655,8 @@ mod shell_run_policy;
 mod shell_run_stop;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
+#[path = "os_status_adapter_catalog.rs"]
+mod os_status_adapter_catalog;
 #[path = "os_status_cli_policy.rs"]
 mod os_status_cli_policy;
 #[path = "os_status_goal_usage_policy.rs"]
@@ -1357,6 +1359,7 @@ impl CompletionProcess {
             Some(operation @ "os-status-goal-usage-policy") => {
                 os_status_goal_usage_policy::OsStatusGoalUsagePolicy::probe(operation, &payload)
             }
+            Some("os-status-adapter-catalog") => os_status_adapter_catalog::project(&payload),
             Some(operation @ "os-status-trend-helpers") => {
                 os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
             }
