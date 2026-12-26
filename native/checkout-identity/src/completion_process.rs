@@ -165,6 +165,8 @@ mod hook_gate_validation;
 mod hook_gate_records;
 #[path = "hook_lifecycle_policy.rs"]
 mod hook_lifecycle_policy;
+#[path = "hook_preflight_options.rs"]
+mod hook_preflight_options;
 #[path = "hook_transfer_cancel_policy.rs"]
 mod hook_transfer_cancel_policy;
 #[path = "hook_resume_policy.rs"]
@@ -1201,6 +1203,9 @@ impl CompletionProcess {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
             Some("hook-gate-validation") => hook_gate_validation::routes(&payload),
+            Some("hook-preflight-options") => {
+                hook_preflight_options::HookPreflightOptions::probe(&payload)
+            }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some(
                 operation @ ("hook-failure-policy"

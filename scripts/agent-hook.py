@@ -159,18 +159,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _preflight_arguments(args: argparse.Namespace) -> list[str]:
-    command = [
-        "--project", str(args.project),
-        "--rules", str(args.rules),
-        "--command", args.command,
-    ]
+    # Keep values (especially request text and reservation tokens) local.
+    values = {
+        "--project": [str(args.project)],
+        "--rules": [str(args.rules)],
+        "--command": [args.command],
+    }
     if args.request_classified:
-        command.append("--request-classified")
-        command.extend(["--classification-evidence", args.classification_evidence])
-        if args.request:
-            command.extend(["--request", args.request])
-    else:
-        command.extend(["--request", args.request])
+        values["--request-classified"] = []
+        values["--classification-evidence"] = [args.classification_evidence]
+    if not args.request_classified or args.request:
+        values["--request"] = [args.request]
+    tail = {}
     for option, value in (
         ("--continuation-scope", getattr(args, "continuation_scope", "")),
         ("--intent-envelope", getattr(args, "intent_envelope", "")),
@@ -180,20 +180,33 @@ def _preflight_arguments(args: argparse.Namespace) -> list[str]:
         # Start validated this claim; preflight records it so a named discard can find it.
         ("--owner-message-evidence", getattr(args, "owner_message_evidence", "")),
     ):
-        if value:
-            command.extend([option, value])
-    for platform in args.platform:
-        command.extend(["--platform", platform])
-    for concern in args.concern:
-        command.extend(["--concern", concern])
-    for path in getattr(args, "surface_path", []):
-        command.extend(["--surface-path", path])
-    if args.read_only:
-        command.append("--read-only")
-    if args.evidence:
-        command.extend(["--evidence", str(args.evidence)])
-    if args.worker_reservation_token:
-        command.extend(["--worker-reservation-token", args.worker_reservation_token])
+        tail[option] = [value] if value else []
+    tail["--platform"] = list(args.platform)
+    tail["--concern"] = list(args.concern)
+    tail["--surface-path"] = list(getattr(args, "surface_path", []))
+    tail["--read-only"] = [True] if args.read_only else []
+    tail["--evidence"] = [str(args.evidence)] if args.evidence else []
+    token = args.worker_reservation_token
+    tail["--worker-reservation-token"] = [token] if token else []
+
+    counts = {name: len(items) for name, items in tail.items()}
+    options = list(values) + [name for name, count in counts.items() for _ in range(count)]
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-preflight-options", {
+            "classified": bool(args.request_classified),
+            "request_present": bool(args.request),
+            "counts": counts,
+        })
+        if reply == {"options": options}:
+            options = reply["options"]
+
+    values.update(tail)
+    streams = {name: iter(items) for name, items in values.items()}
+    command = []
+    for name in options:
+        command.append(name)
+        if name not in ("--request-classified", "--read-only"):
+            command.append(next(streams[name]))
     return command
 
 
