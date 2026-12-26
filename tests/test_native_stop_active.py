@@ -1,10 +1,13 @@
 """Active Stop callbacks through the generated launcher, with isolated Git and HOME."""
+import argparse
 import fcntl
 import hashlib
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import resource
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -223,6 +226,70 @@ class ActiveStopTests(unittest.TestCase):
                         self.project.parent / "peer-96"], check=True, capture_output=True, timeout=10)
         self.assert_replays()
 
+    def test_peer_claim_rejects_links_and_nonregular_files(self):
+        self.start_run("codex")
+        populate(self, 1, 0)
+        self.assert_interrupted()
+        runs = self.project.parent / "peer-0/.moru/runs"
+        evidence = next(runs.glob("*/preflight.json"))
+        for path in (runs, evidence.parent, evidence):
+            with self.subTest(path=path.name):
+                saved = path.rename(path.with_name("original"))
+                path.symlink_to(saved)
+                self.assert_replays()
+                path.unlink()
+                saved.rename(path)
+        evidence.unlink()
+        os.mkfifo(evidence)
+        self.assert_replays()
+
+    def test_git_checks_bracket_diff_and_failure_replays(self):
+        self.start_run("claude")
+        history = self.base / "home/git-reads"
+        git = self.trap / "git"
+        git.unlink()
+        git.write_text(
+            '#!/bin/sh\n'
+            'op=$1\n'
+            'if [ "$op" = -C ]; then op=$3; fi\n'
+            'echo "$op" >> "$HOME/git-reads"\n'
+            'if [ "$op" = status ]; then\n'
+            '  if [ -f "$HOME/seen" ] && [ -f "$HOME/bad-status" ]; then exit 1; fi\n'
+            '  : > "$HOME/seen"\n'
+            'fi\n'
+            'if [ "$op" = diff ] && [ -f "$HOME/bad-diff" ]; then exit 1; fi\n'
+            'if [ "$2" = --show-toplevel ] && [ -f "$HOME/bad-root" ]; then\n'
+            '  echo /; echo 0000000000000000000000000000000000000000; exit 0\n'
+            'fi\n'
+            'if [ "$2" = --verify ] && [ -f "$HOME/bad-head" ]; then\n'
+            '  echo 0000000000000000000000000000000000000000; exit 0\n'
+            'fi\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+        git.chmod(0o700)
+        self.assert_interrupted()
+        self.assertEqual(["check-ignore", "rev-parse", "status", "diff", "status", "rev-parse"],
+                         history.read_text().splitlines())
+        for failure in ("root", "diff", "status", "head"):
+            with self.subTest(failure=failure):
+                (history.parent / "seen").unlink(missing_ok=True)
+                flag = history.parent / ("bad-" + failure)
+                flag.touch()
+                self.assert_replays()
+                flag.unlink()
+
+    def test_ignored_head_path_still_makes_git_diff_ambiguous(self):
+        self.start_run("claude")
+        with (self.project / ".git/info/exclude").open("a") as ignore:
+            ignore.write("\n/HEAD\n")
+        # A dangling link is invisible to exists() and the status snapshot.
+        # The original Git diff refuses both forms of ambiguous HEAD.
+        path = self.project / "HEAD"
+        path.symlink_to("missing")
+        self.assert_replays()
+        path.unlink()
+        path.touch()
+        self.assert_replays()
+
 
 def populate(case, peers, entries):
     """Each synthetic Git worktree owns eight completed claims and the two locks."""
@@ -256,32 +323,63 @@ def populate(case, peers, entries):
 
 
 def benchmark():
-    for runtime in RUNTIMES:
-        for peers, entries in ((0, 0), (20, 0), (60, 0), (64, 512), (96, 1024)):
-            case = ActiveStopTests()
-            try:
-                case.setUp()
-                case.start_run(runtime)
-                populate(case, peers, entries)
-                case.assert_interrupted()
-                original = case.registry.read_bytes()
-                samples = {"auto": [], "python": []}
-                for i in range(10):
-                    for backend in (list(samples) if i % 2 == 0 else reversed(samples)):
-                        case.registry.write_bytes(original)
-                        start = time.perf_counter_ns()
-                        outcome = case.call(backend)
-                        samples[backend].append((time.perf_counter_ns() - start) / 1e6)
-                        case.assertEqual(SILENT, outcome)
-                        case.assertEqual("interrupted", case.run_data.state())
-                print(runtime, peers, entries, "median ms",
-                      {k: round(statistics.median(v), 3) for k, v in samples.items()}, flush=True)
-            finally:
-                case.doCleanups()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime", choices=RUNTIMES, default="claude")
+    parser.add_argument("--peers", type=int, choices=(0, 20, 60, 64, 90, 96), default=0)
+    parser.add_argument("--entries", type=int, choices=(0, 512, 1024), default=0)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--first", type=int, choices=range(10), default=0)
+    args = parser.parse_args(sys.argv[2:])
+
+    def cpu_ms():
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return (usage.ru_utime + usage.ru_stime) * 1000
+
+    case = ActiveStopTests()
+    try:
+        case.setUp()
+        case.start_run(args.runtime)
+        populate(case, args.peers, args.entries)
+        sibling = case.launcher.with_name("moru-hook-native")
+        current = sibling.resolve(strict=True)
+        variants = {"baseline": args.baseline.resolve(strict=True)} if args.baseline else {}
+        variants.update(native=current, python=None)
+        original = case.registry.read_bytes()
+        samples = {name: [] for name in variants}
+        deadline = time.monotonic() + 48
+        for i in range(args.first, 10):
+            for name in (variants if i % 2 == 0 else reversed(variants)):
+                binary = variants[name]
+                if binary:
+                    sibling.unlink()
+                    sibling.symlink_to(binary)
+                case.registry.write_bytes(original)
+                if binary and not samples[name]:
+                    case.calls.write_text("")
+                    case.assertEqual(SILENT, case.call(trapped=True))
+                    case.assertEqual("", case.calls.read_text())
+                    case.assertEqual("interrupted", case.run_data.state())
+                    case.registry.write_bytes(original)
+                cpu = cpu_ms()
+                start = time.perf_counter_ns()
+                outcome = case.call("auto" if binary else "python")
+                wall = (time.perf_counter_ns() - start) / 1e6
+                used = cpu_ms() - cpu
+                case.assertEqual(SILENT, outcome)
+                case.assertEqual("interrupted", case.run_data.state())
+                samples[name].append((wall, used))
+                print(i, name, round(wall, 3), round(used, 3), flush=True)
+            if time.monotonic() >= deadline:
+                break
+        print(args.runtime, args.peers, args.entries, "rounds", i + 1 - args.first,
+              "median wall and CPU ms", {name: [round(statistics.median(c), 3) for c in zip(*values)]
+                                         for name, values in samples.items()})
+    finally:
+        case.doCleanups()
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--benchmark"]:
+    if sys.argv[1:2] == ["--benchmark"]:
         benchmark()
     else:
         unittest.main()

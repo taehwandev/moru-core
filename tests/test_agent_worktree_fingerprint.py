@@ -108,6 +108,75 @@ class WorktreeFingerprintTests(unittest.TestCase):
         self.assertNotEqual(first.fingerprint, second.fingerprint)
         self.assertEqual(("unborn", second), capsule_state.capture_head_and_state(project))
 
+    def test_each_fresh_capture_binds_head_to_both_status_reads(self):
+        tracked = self.project / "tracked.txt"
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as spawn:
+            before = git_state(self.project)
+            tracked.write_text("updated\n")
+            after = git_state(self.project)
+        calls = [call.args[0] for call in spawn.call_args_list]
+        self.assertEqual(["status", "diff", "status"] * 2, [call[1] for call in calls])
+        self.assertTrue(all("--branch" in call for call in calls if call[1] == "status"))
+        self.assertNotEqual(before["worktree_fingerprint"], after["worktree_fingerprint"])
+        self.assertEqual(capsule_state._capture_git_state(self.project, None)[0], after)
+
+    def test_change_between_status_reads_retries_then_refuses(self):
+        import agent_worktree_fingerprint as owner
+        scan = owner.hash_git_component
+        edits = []
+
+        def change(*args, **kwargs):
+            scan(*args, **kwargs)
+            edits.append("edit")
+            (self.project / "tracked.txt").write_text("".join(edits))
+
+        with patch.object(owner, "hash_git_component", side_effect=change):
+            with self.assertRaisesRegex(RuntimeError, "^worktree changed during execution-capsule fingerprint capture$"):
+                git_state(self.project)
+        self.assertEqual(owner.MAX_CAPTURE_ATTEMPTS, len(edits))
+
+    def test_head_change_between_status_reads_cannot_pass_on_identical_bytes(self):
+        import agent_worktree_fingerprint as owner
+        scan = owner.hash_git_component
+
+        def advance(*args, **kwargs):
+            scan(*args, **kwargs)
+            self._git("commit", "--allow-empty", "-qm", "advance")
+
+        with patch.object(owner, "hash_git_component", side_effect=advance):
+            with self.assertRaisesRegex(RuntimeError, "^git HEAD changed during execution-capsule state capture$"):
+                git_state(self.project)
+
+    def test_head_retry_still_has_its_own_worktree_retry(self):
+        import agent_worktree_fingerprint as owner
+        scan = owner.hash_git_component
+        tracked = self.project / "tracked.txt"
+        attempts = []
+
+        def change(*args, **kwargs):
+            scan(*args, **kwargs)
+            attempts.append(None)
+            if len(attempts) == 1:
+                self._git("commit", "--allow-empty", "-qm", "advance")
+            elif len(attempts) == 2:
+                tracked.write_text("updated\n")
+
+        with patch.object(owner, "hash_git_component", side_effect=change):
+            observed = git_state(self.project)
+        self.assertEqual(3, len(attempts))
+        self.assertEqual(capsule_state._capture_git_state(self.project, None)[0], observed)
+
+    def test_ambiguous_head_path_keeps_git_refusal(self):
+        (self.project / "HEAD").write_text("ambiguous")
+        with self.assertRaises(RuntimeError):
+            git_state(self.project)
+
+    def test_filename_equal_to_pinned_commit_is_not_an_ambiguous_head(self):
+        head = capsule_state.git_output(self.project, "rev-parse", "--verify", "HEAD").strip()
+        (self.project / head).write_text("untracked")
+        expected = capsule_state._capture_git_state(self.project, None)[0]
+        self.assertEqual(expected, git_state(self.project))
+
     def test_unchanged_record_reuses_strong_fingerprint(self) -> None:
         (self.project / "untracked.txt").write_text("local\n", encoding="utf-8")
         recorded = git_state(self.project)

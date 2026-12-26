@@ -75,6 +75,9 @@ quiet/settled Stop, next and prepared-status paths. Twenty-eight primary boundar
 coverage, all involving native work (including partial entry/discovery,
 launcher, pretool, mailbox callback/CLI, Stop, next, status and work-card listing).
 The latest native extensions add no new timing claim; earlier measurements remain historical.
+A declined pretool callback now selects the Python backend for its replay, so
+the gate no longer restarts native probes. Source freshness still hashes every
+listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.

@@ -7,21 +7,20 @@ from unittest.mock import patch
 
 from agent_global_lessons import lesson_summary
 import agent_skill_retention as retention
+from native_launcher_support import require_launcher_binary
 from native_pretool_support import PROJECT, environment
 
 
 class NativeSkillRetentionSummaryTests(unittest.TestCase):
     def test_report_matches_python_and_leaves_fixture_unchanged(self):
-        binary = os.environ.get("MORU_TEST_SKILL_SUMMARY_BIN")
-        if not binary:
-            self.skipTest("set MORU_TEST_SKILL_SUMMARY_BIN to the local debug test binary")
+        binary = require_launcher_binary("MORU_TEST_SKILL_SUMMARY_BIN")
         with tempfile.TemporaryDirectory() as name:
             base = Path(name).resolve()
             env = environment(base)
             home = Path(env["HOME"]) / ".moru"
             (home / "bin").mkdir(parents=True)
             (home / "moru-root").write_text(str(PROJECT), encoding="utf-8")
-            (home / "bin/moru-hook-native").symlink_to(Path(binary).resolve(strict=True))
+            (home / "bin/moru-hook-native").symlink_to(binary)
             state = Path(env["MORU_STATE_HOME"])
             root = state / "skill-learning"
             observations = root / "observations"

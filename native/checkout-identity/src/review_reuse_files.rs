@@ -22,19 +22,25 @@ const RACY_WINDOW_NS: i128 = 2_000_000_000;
 type MemoKey = (String, u64, u64, u32, u64, i128, i128);
 type FileErr = (Option<i32>, &'static str);
 
-pub(super) struct ReviewReuseFiles;
+pub(super) struct ReviewReuseFiles {
+    memo: Option<HashMap<MemoKey, Value>>,
+}
 
 impl ReviewReuseFiles {
+    pub(super) fn new(memo_path: Option<&str>) -> Self {
+        Self { memo: memo_path.map(Self::load_memo) }
+    }
+
     pub(super) fn records(
+        &mut self,
         root: &Path,
         paths: &[String],
         follow_rules: bool,
-        memo_path: Option<&str>,
     ) -> Result<Map<String, Value>, FileErr> {
         if paths.len() > MAX_FILES {
             return Err((None, "ValueError"));
         }
-        let mut memo = memo_path.map(Self::load_memo);
+        let memo = &mut self.memo;
         let mut records = Map::new();
         let mut count = 0usize;
         let mut bytes = 0u64;
@@ -217,4 +223,46 @@ impl ReviewReuseFiles {
     }
 
     fn fs_err(err: std::io::Error) -> FileErr { (Some(err.raw_os_error().unwrap_or(0)), "OSError") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_checker_revalidates_identity_and_bounds_even_on_memo_hits() {
+        let root = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("moru-review-{}-{:?}", std::process::id(), std::thread::current().id()));
+        fs::create_dir(&root).unwrap();
+        let checker = root.join("scripts");
+        fs::create_dir(&checker).unwrap();
+        let file = checker.join("check.py");
+        fs::write(&file, "a = 1").unwrap();
+        let meta = fs::symlink_metadata(&file).unwrap();
+        let mut scan = ReviewReuseFiles::new(Some(root.join("absent").to_str().unwrap()));
+        let first = scan.records(&root, &["scripts/check.py".into()], true).unwrap();
+        let name = ["check.py".into()];
+        let old = first["scripts/check.py"].clone();
+        assert_eq!(scan.records(&checker, &name, false).unwrap()["check.py"], old);
+
+        // Seed an exact hit without waiting for the racy timestamp window.
+        let key = (
+            file.to_str().unwrap().to_owned(), meta.dev(), meta.ino(), meta.mode(), meta.size(),
+            i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+            i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
+        );
+        scan.memo.as_mut().unwrap().insert(key, json!({"cached": true}));
+        assert_eq!(scan.records(&checker, &name, false).unwrap()["check.py"]["cached"], true);
+        let mut budget = MAX_BYTES;
+        assert!(ReviewReuseFiles::regular(&file, &meta, &mut budget, scan.memo.as_mut()).is_err());
+
+        // Same size, different inode. The previous hit must not mask the edit.
+        let replacement = root.join("replacement");
+        fs::write(&replacement, "a = 2").unwrap();
+        fs::rename(&replacement, &file).unwrap();
+        let second = scan.records(&checker, &name, false).unwrap();
+        assert_ne!(second["check.py"]["sha256"], old["sha256"]);
+        assert_eq!(second, ReviewReuseFiles::new(None).records(&checker, &name, false).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

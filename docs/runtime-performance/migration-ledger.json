@@ -428,7 +428,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-pretool-gate",
-      "remaining": "Rust shares the unit 20 query, Bash and edit owners and records admitted edits in checkouts that require workflow entry. Denials, exhausted budgets, claims, ticket policy, other mutations and uncertain state replay to Python. Verify installed callback parity.",
+      "remaining": "Rust shares the unit 20 query, Bash and edit owners, defers quiet spawn_agent and followup_task calls outside managed terminals, and records admitted edits in checkouts that require workflow entry. Denials, exhausted budgets, claims, ticket policy, other mutations and uncertain state replay to Python. Verify installed callback parity.",
       "verification": {
         "diff_queries": "Same shared classifier and34/4/199 checks as unit20; new ordinary diff forms preserve Codex transcript binding and exact Python replay. See native-pretool-diff.md. Full pretool and cross-host acceptance remain open.",
         "staged_diff_queries": "Same shared staged/reordered diff classifier as unit20, including Codex transcript and both-runtime shadow refusal checks. Unit24 stays partial; see native-pretool-diff.md.",
@@ -500,7 +500,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agy-hook",
-      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks, scanning up to 4,096 process directories and 256 live session marks. Gated calls, evidence injection, Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
+      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks, scanning up to 4,096 process directories and 256 live session marks, read-only run_command calls through the shared Bash classifier, absolute media reads with a valid header, and Stop while a non-daemon background task is still running. Gated calls, evidence injection, final Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
       "verification": {
         "doc_transcript": "Actual AGY CHECKPOINT delivery/whole-read marker flow compares source/native; native file scans and encoding/stream fallbacks are verified. See native-doc-transcript.md.",
         "callback_ingress": "PASS: source-bound macOS debug Rust handles bounded no-op pre-tool callbacks and malformed JSON with exact per-event fail-open bytes. The generated AGY PreToolUse command traverses the default shell launcher with empty PATH for ordinary file reads. Gated calls and unsupported or oversized input use one Python invocation with the full original stream. Prompt and stop retain the default Python path; no gate, stop or verifier authority moved.",
@@ -1227,6 +1227,7 @@
     "scripts/agent_continuation_claim.py",
     "scripts/agent_continuation_drift.py",
     "scripts/agent_continuation_fields.py",
+    "scripts/agent_continuation_git.py",
     "scripts/agent_continuation_mutation_state.py",
     "scripts/agent_continuation_outbound.py",
     "scripts/agent_continuation_packet.py",

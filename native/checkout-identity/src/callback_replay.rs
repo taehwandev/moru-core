@@ -18,7 +18,17 @@ impl CallbackReplay {
         args: &[OsString],
         mut input: impl Read,
     ) -> i32 {
-        let child = Command::new("python3")
+        let mut python = Command::new("python3");
+        // A declined pretool call belongs entirely to the Python backend.
+        // Otherwise even a single denial can start a dozen registry and
+        // completion probes, each validating the same sources again.
+        if matches!(
+            args.first().and_then(|a| a.to_str()),
+            Some("claude-pretool-gate" | "codex-pretool-gate")
+        ) {
+            python.env("MORU_LAUNCHER_BACKEND", "python");
+        }
+        let child = python
             .arg(launcher)
             .args(args)
             .stdin(Stdio::piped())

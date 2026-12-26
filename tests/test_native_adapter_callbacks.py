@@ -174,6 +174,49 @@ class AdapterCallbacks(unittest.TestCase):
                 self.assertEqual(expected, self.invoke(adapter, "pre-tool", payload))
                 self.assertEqual(before, self.snapshot())
 
+    def test_agy_absolute_media_preserves_python_verdict_and_state(self):
+        from agy_hook_adapter import _MEDIA_READ_EXTENSIONS
+
+        headers = {
+            ".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff",
+            ".gif": b"GIF89a", ".webp": b"RIFF0000WEBP", ".pdf": b"%PDF-", ".wav": b"RIFF0000WAVE",
+        }
+
+        def compare(path, native, decision):
+            args = {"Path": "", "AbsolutePath": f" {path}\t"}
+            data = {**self.step, "toolCall": {"name": "read_file", "args": args}}
+            case = ("agy-hook", "pre-tool", data)
+            before = self.snapshot()
+            expected = self.invoke(*case, backend="python")
+            self.assertEqual(decision, json.loads(expected[1])["decision"])
+            self.assertEqual(before, self.snapshot())
+            if native:
+                actual = self.invoke(*case, PATH=str(self.trap))
+                self.assertEqual((0, b'{"decision": "allow"}\n', b""), actual)
+            else:
+                self.replay(*case)
+                actual = self.invoke(*case)
+            self.assertEqual(expected, actual)
+            self.assertEqual(before, self.snapshot())
+
+        for ext in sorted(_MEDIA_READ_EXTENSIONS):
+            with self.subTest(ext=ext):
+                path = self.project / ("예시" + ext.upper())
+                path.write_bytes(headers.get(ext, b"x"))
+                compare(path, True, "allow")
+                if ext in headers:
+                    path.write_bytes(headers[ext][:-1])
+                    compare(path, False, "deny")
+        empty = self.project / "empty.mp3"
+        empty.touch()
+        compare(empty, False, "deny")
+        compare(self.project / "absent.zip", False, "deny")
+        compare(self.project / "absent.jpeg", True, "allow")
+        compare("relative.png", False, "allow")
+        link = self.project / "link.gif"
+        link.symlink_to(self.project / "예시.GIF")
+        compare(link, False, "deny")
+
     def test_pending_delivery_and_quota_effects_match_python(self):
         pending = self.grok / "sid.pending"
         quota = self.grok / "rate-limit.json"

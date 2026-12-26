@@ -111,12 +111,15 @@ impl ReviewReuseSnapshot {
         other_args.extend_from_slice(&selected);
         names_bytes.extend_from_slice(&Self::git(project, &other_args)?);
         let changed = Self::null_paths(&names_bytes)?;
-        let files = ReviewReuseFiles::records(project, &changed, false, None)?;
+        let files = ReviewReuseFiles::new(None).records(project, &changed, false)?;
         Self::verify_index(project, &selected, &files)?;
         let rules_names = Self::null_paths(&Self::git(rules, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?)?;
-        let rules_files = ReviewReuseFiles::records(rules, &rules_names, true, memo_path)?;
+        // A checker under rules is listed twice. Share hashes only inside this
+        // capture. Each list still checks its own parents, metadata and limits.
+        let mut inputs = ReviewReuseFiles::new(memo_path);
+        let rules_files = inputs.records(rules, &rules_names, true)?;
         let checker_names = ReviewReuseFiles::collect_py_files(checker)?;
-        let checker_files = ReviewReuseFiles::records(checker, &checker_names, false, memo_path)?;
+        let checker_files = inputs.records(checker, &checker_names, false)?;
         let mut snap = Map::new();
         if let Some(base) = base_out {
             snap.insert("base".into(), json!(base));

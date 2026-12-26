@@ -40,7 +40,6 @@ from __future__ import annotations
 
 
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -676,6 +675,7 @@ def _noted_this_session(payload: dict | None, code: str) -> bool:
     transcript = str((payload or {}).get("transcript_path") or "")
     if not transcript or not Path(transcript).is_file():
         return False
+    import hashlib
     digest = hashlib.sha256(f"{transcript}\0{code}".encode()).hexdigest()[:32]
     marker = global_state_dir() / "policy-notes" / digest
     if marker.exists():
@@ -3256,11 +3256,12 @@ def _queue_unread_required_docs(payload: dict) -> None:
     if not gate_enabled():
         return
     from agent_closeout_command import closeout_project
-    from agent_required_doc_delivery import delivery_text
 
     closeout = closeout_project(payload) if payload.get("tool_name") in BASH_TOOLS else None
     if payload.get("tool_name") not in EDIT_TOOLS and closeout is None:
         return
+    from agent_required_doc_delivery import delivery_text
+
     if closeout is not None:
         payload = {**payload, "tool_input": {"file_path": str(closeout)}}
 
