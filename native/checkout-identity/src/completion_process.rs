@@ -595,6 +595,8 @@ mod agy_pretool_response;
 mod agy_stop_request;
 #[path = "agy_delivery_order.rs"]
 mod agy_delivery_order;
+#[path = "agy_delivery_reuse.rs"]
+mod agy_delivery_reuse;
 #[path = "agy_invocation_context.rs"]
 mod agy_invocation_context;
 #[path = "agy_inflight.rs"]
@@ -1932,6 +1934,7 @@ impl CompletionProcess {
             Some("agy-inflight") => agy_inflight::probe(&payload),
             Some("agy-pretool-plan") => crate::agy_hook_process::AgyHookProcess::pretool_plan(&payload),
             Some("agy-delivery-order") => agy_delivery_order::plan(&payload),
+            Some("agy-delivery-reuse") => agy_delivery_reuse::plan(&payload),
             Some("agy-delivery-runs") => {
                 agy_invocation_context::AgyInvocationContext::delivery_runs(&payload)
             }

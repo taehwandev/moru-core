@@ -91,6 +91,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "agent-entry-source-plan",
     "agent-entry-text-result",
     "agy-delivery-order",
+    "agy-delivery-reuse",
     "agent-entry-scope-policy", "agent-entry-target-scope", "agy-delivery-runs",
     "agy-stop-request",
     "agy-pretool-response",
