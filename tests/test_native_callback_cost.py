@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -105,6 +106,55 @@ class CallbackCost(unittest.TestCase):
         check(False)
         shadow.unlink()
         check(True)
+
+    def test_replay_rejects_stale_timestamp_and_hash_bytecode(self):
+        scripts = self.source / "scripts"
+        gate = scripts / "claude_pretool_gate.py"
+        policy = scripts / "support/example_policy.py"
+        gate.write_text(
+            "import sys\n"
+            "def audit(event, args):\n"
+            "    if event == 'compile' and str(args[1]).endswith('example_policy.py'):\n"
+            "        print('compile')\n"
+            "sys.addaudithook(audit)\n"
+            "from support.example_policy import verdict\n"
+            "def main(): print(verdict + '1')\n"
+            "if __name__ == '__main__': raise SystemExit(main())\n")
+        raw = encode(request(self.project))
+        for alias in ALIASES:
+            cache = self.base / alias
+            env = dict(PYTHONPYCACHEPREFIX=str(cache), PYTHONDONTWRITEBYTECODE="")
+            policy.write_text("verdict = 'allow'\n")
+            stamp = policy.stat()
+            # Seed the legacy, timestamp-based cache in the interpreter used
+            # by the launcher. The new file keeps both of its validation keys.
+            subprocess.run(["python3", "-c", "import py_compile,sys; py_compile.compile("
+                            "sys.argv[1], doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)",
+                            str(policy)], check=True, env={"HOME": str(self.home), "PATH": os.environ["PATH"], **env})
+            pyc, = cache.rglob("example_policy.*.pyc")
+            self.assertEqual(0, int.from_bytes(pyc.read_bytes()[4:8], "little"))
+            for verdict in ("deny!", "block"):
+                policy.write_text(f"verdict = '{verdict}'\n")
+                os.utime(policy, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.assertEqual(policy.stat().st_size, stamp.st_size)
+                self.assertEqual(policy.stat().st_mtime_ns, stamp.st_mtime_ns)
+                expected = (verdict + "1\n").encode()
+                self.assertEqual((0, b"compile\n" + expected, b""), self.call(alias, raw, **env))
+                self.assertEqual(3, int.from_bytes(pyc.read_bytes()[4:8], "little"))
+                self.assertEqual((0, expected, b""), self.call(alias, raw, backend="python", **env))
+            gate_pyc, = cache.rglob("claude_pretool_gate.*.pyc")
+            self.assertEqual(3, int.from_bytes(gate_pyc.read_bytes()[4:8], "little"))
+            # Codex reaches the same gate via runpy. Both routes must use new
+            # source even with a warm cache and cache writes disabled.
+            stamp = gate.stat()
+            body = gate.read_bytes()
+            gate.write_bytes(body.replace(b"'1'", b"'2'"))
+            os.utime(gate, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            cached = gate_pyc.read_bytes()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            self.assertEqual((0, b"block2\n", b""), self.call(alias, raw, **env))
+            self.assertEqual(cached, gate_pyc.read_bytes())
+            gate.write_bytes(body)
 
     def test_pretool_decline_is_one_python_process_with_no_native_retry(self):
         for alias in ALIASES:
