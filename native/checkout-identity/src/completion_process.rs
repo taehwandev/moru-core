@@ -423,8 +423,6 @@ mod review_doc_reference_scan;
 mod review_boundary_policy;
 #[path = "review_journal_state.rs"]
 mod review_journal_state;
-#[path = "review_acp_protocol.rs"]
-mod review_acp_protocol;
 #[path = "review_hook_policy.rs"]
 mod review_hook_policy;
 #[path = "review_hook_details.rs"]
@@ -903,9 +901,6 @@ impl CompletionProcess {
             }
             Some("review-boundary-policy") => review_boundary_policy::evaluate(&payload),
             Some("review-journal-binding") => review_journal_state::ReviewJournalState::binding(&payload),
-            Some(operation @ ("review-acp-setup-validate" | "review-acp-turn-verdict")) => {
-                review_acp_protocol::evaluate(operation, &payload)
-            }
             Some(operation @ ("review-hook-input-policy" | "review-hook-scope-policy")) => {
                 review_hook_policy::evaluate(operation, &payload)
             }

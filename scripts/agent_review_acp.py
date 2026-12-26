@@ -23,14 +23,6 @@ import subprocess
 import threading
 import time
 
-from support.native_probe_transport import NativeProbe
-
-
-def _native_acp_setup(payload):
-    if not NativeProbe.available():
-        return None
-    return NativeProbe.request('--completion-probe', 'review-acp-setup-validate', payload)
-
 
 def _validate_time_limits(idle_timeout, max_seconds, cancel_timeout):
     for value in (idle_timeout, max_seconds, cancel_timeout):
@@ -43,15 +35,6 @@ def _validate_initialize(initial, resume_session):
     capabilities = initial.get('agentCapabilities') if isinstance(initial, dict) else None
     load = isinstance(capabilities, dict) and capabilities.get('loadSession') is True
     resume = bool(resume_session)
-    # Non-integer versions retain the Python reference's equality semantics.
-    if type(version) is int:
-        reply = _native_acp_setup({
-            'mode': 'initialize', 'protocol_one': version == 1,
-            'resume_requested': resume, 'load_session': load,
-        })
-        if (type(reply) is dict and len(reply) == 1 and reply.get('ok') is True
-                and version == 1 and (not resume or load)):
-            return
     if version != 1:
         raise ValueError('unsupported_protocol')
     if resume and not load:
@@ -67,14 +50,6 @@ def _validate_session_new(result, client, checkpoint):
         checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
     modes = result.get('modes', {})
     available = modes.get('availableModes') if isinstance(modes, dict) else None
-    if isinstance(available, list) and 0 < len(available) <= 256:
-        ids = [m.get('id') if isinstance(m, dict) else None for m in available]
-        if all(type(mode) is str and len(mode) <= 128 for mode in ids):
-            reply = _native_acp_setup({'mode': 'session-new-plan', 'ids': ids})
-            if type(reply) is dict and set(reply) == {'plan_index'}:
-                index = reply['plan_index']
-                if type(index) is int and 0 <= index < len(ids) and ids[index] == 'plan':
-                    return
     if not isinstance(available, list) or not any(
         isinstance(m, dict) and m.get('id') == 'plan'
         for m in available
@@ -119,12 +94,6 @@ def _apply_turn_verdict(result, stopped, client, checkpoint):
         'prompt_sent': client is not None and bool(client.prompt_sent),
     }
     decision = _turn_decision(**observations)
-    if NativeProbe.available() and (reason is None or isinstance(reason, str)):
-        reply = NativeProbe.request('--completion-probe', 'review-acp-turn-verdict', observations)
-        # Only accept the exact event and partial update justified by this turn.
-        # No session data, prior failure codes or response text cross the probe.
-        if type(reply) is dict and reply == decision:
-            decision = reply
     result['cancellation_confirmed'] = reason == 'cancelled'
     if checkpoint and decision['checkpoint_event']:
         checkpoint({'_event': decision['checkpoint_event']})
@@ -135,16 +104,7 @@ def _should_launch_review(state):
     cleanup_error = bool(state.get('cleanup_error'))
     finished = state.get('phase') == 'finished'
     inspection = state.get('status') == 'needs_inspection'
-    reply = _native_acp_setup({
-        'mode': 'should-launch',
-        'cleanup_error': cleanup_error,
-        'phase': 'finished' if finished else '',
-        'status': 'needs_inspection' if inspection else '',
-    })
-    expected = not cleanup_error and (not finished or inspection)
-    if type(reply) is dict and len(reply) == 1 and reply.get('launch') is expected:
-        return reply['launch']
-    return expected
+    return not cleanup_error and (not finished or inspection)
 
 
 class _TransportError(Exception):
