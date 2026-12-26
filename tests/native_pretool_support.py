@@ -36,6 +36,22 @@ def prepare(base, source=PROJECT):
     return home / ".moru/bin/moru-hook", project
 
 
+def prepare_bash(base):
+    """Exercise a queued integration-test binary through a temporary trampoline."""
+    from support.stable_launcher import _launcher_script_text
+
+    launcher, project = prepare(base)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo"))
+    debug = target / "debug/moru-native-launcher"
+    if debug.is_file():
+        launcher.write_text(_launcher_script_text(native=True))
+        binary = launcher.with_name("moru-hook-native")
+        if binary.exists():
+            binary.rename(base / "unused-launcher")
+        binary.symlink_to(debug.resolve())
+    return launcher, project
+
+
 def request(project, command="git status --short", **fields):
     return {"tool_name": "Bash", "cwd": str(project), "session_id": "synthetic-pretool",
             "tool_input": {"command": command}, **fields}
