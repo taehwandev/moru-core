@@ -98,12 +98,7 @@ def skill_ids_from_doc_paths(paths: Iterable[str]) -> set[str]:
     container, whatever depth the document sits at below it.
     """
 
-    raw_paths = [str(raw) for raw in paths]
-    if not raw_paths:
-        return set()
-    result = _skill_query("skill-catalog-doc-paths", {"paths": raw_paths})
-    ids = _checked_ids(result["ids"]) if result.keys() == {"ids"} else None
-    return ids if ids is not None else _ids_from_paths(raw_paths)
+    return _ids_from_paths([str(raw) for raw in paths])
 
 
 def _ids_from_paths(raw_paths: list[str]) -> set[str]:

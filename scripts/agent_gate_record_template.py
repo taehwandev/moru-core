@@ -18,7 +18,6 @@ import json
 from collections.abc import Iterable
 
 from agent_gate_evidence import FIELD_REQUIREMENTS, gate_field_enums
-from support.native_probe_transport import NativeProbe
 
 
 class GateRecordRejected(ValueError):
@@ -48,19 +47,6 @@ def _retrospective_extra_fields() -> list[str]:
     return [*CAUSAL_RETROSPECTIVE_FIELDS, *MEMORY_DECISION_FIELDS[:2]]
 
 
-def _schema_for_gates(gates: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]]]:
-    gate_fields: dict[str, list[str]] = {}
-    gate_enums: dict[str, dict[str, list[str]]] = {}
-    for gate in dict.fromkeys(gates):
-        gate_fields[gate] = list(FIELD_REQUIREMENTS.get(gate, ()))
-        gate_enums[gate] = {name: list(vals) for name, vals in gate_field_enums(gate).items()}
-    return gate_fields, gate_enums
-
-
-def _is_str_list(value: object) -> bool:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-
 def gate_record_template(gate: str, *, hook: str = "gate-batch", extra_fields: Iterable[str] = ()) -> str:
     """Return one copyable record for exactly this gate, every required field a placeholder."""
 
@@ -70,19 +56,6 @@ def gate_record_template(gate: str, *, hook: str = "gate-batch", extra_fields: I
     is_collab = gate in CollaborationPlanRecords.GATES
     retro_extra = _retrospective_extra_fields()
     enums = gate_field_enums(gate)
-    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
-        "kind": "record_template",
-        "gate": gate,
-        "hook": hook,
-        "extra_fields": extra_list,
-        "is_collaboration_gate": is_collab,
-        "field_names": list(FIELD_REQUIREMENTS.get(gate, ())),
-        "retrospective_extra_fields": retro_extra,
-        "enums": {name: list(vals) for name, vals in enums.items()},
-    })
-    if isinstance(reply, dict) and set(reply) == {"line"} and isinstance(reply["line"], str):
-        return reply["line"]
-
     if is_collab:
         return (f"fill-in template for {gate}: gate-batch --from-plan "
                 "validates the existing delegation plan and records its remaining role/scope/brief metadata; "
@@ -110,18 +83,6 @@ def remaining_gate_requirement_lines(remaining: list[str], loaded_skills: Iterab
 
     loaded_list = sorted(loaded_skills)
     retro_extra = _retrospective_extra_fields()
-    gate_fields, gate_enums = _schema_for_gates(remaining)
-    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
-        "kind": "remaining_requirements",
-        "remaining": list(remaining),
-        "loaded_skills": loaded_list,
-        "retrospective_extra_fields": retro_extra,
-        "gate_fields": gate_fields,
-        "gate_enums": gate_enums,
-    })
-    if isinstance(reply, dict) and set(reply) == {"lines"} and _is_str_list(reply["lines"]):
-        return reply["lines"]
-
     lines = [f"Remaining route gates: {remaining}"]
     for gate in remaining:
         if gate in _NOT_RECORDED:
@@ -158,19 +119,6 @@ def remaining_gate_template_lines(remaining: list[str], loaded_skills: Iterable[
     from agent_collaboration_plan_records import CollaborationPlanRecords
 
     loaded_list = sorted(loaded_skills)
-    gate_fields, gate_enums = _schema_for_gates(remaining)
-    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
-        "kind": "remaining_templates",
-        "remaining": list(remaining),
-        "loaded_skills": loaded_list,
-        "collaboration_gates": list(CollaborationPlanRecords.GATES),
-        "retrospective_extra_fields": _retrospective_extra_fields(),
-        "gate_fields": gate_fields,
-        "gate_enums": gate_enums,
-    })
-    if isinstance(reply, dict) and set(reply) == {"lines"} and _is_str_list(reply["lines"]):
-        return reply["lines"]
-
     lines = [f"Remaining route gates: {remaining}"]
     plan_hint_shown = False
     for gate in remaining:
@@ -205,15 +153,6 @@ def gate_value_hints(gate: str, failures: list[str], loaded_skills: Iterable[str
     """Name the exact field a content rule rejected and one valid value shape."""
 
     loaded_list = sorted(loaded_skills)
-    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
-        "kind": "value_hints",
-        "gate": gate,
-        "failures": list(failures),
-        "loaded_skills": loaded_list,
-    })
-    if isinstance(reply, dict) and set(reply) == {"hints"} and _is_str_list(reply["hints"]):
-        return reply["hints"]
-
     text = " ".join(failures).lower()
     if gate == "tests":
         return [
@@ -260,23 +199,7 @@ def content_rejection_hints(
 ) -> list[str]:
     """Batch value hints and repair templates for every rejected gate."""
 
-    from agent_collaboration_plan_records import CollaborationPlanRecords
-
     loaded_list = sorted(loaded_skills)
-    gate_fields, gate_enums = _schema_for_gates(by_gate.keys())
-    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
-        "kind": "content_rejection_hints",
-        "by_gate": [[gate, list(failures)] for gate, failures in by_gate.items()],
-        "loaded_skills": loaded_list,
-        "hook": hook,
-        "collaboration_gates": list(CollaborationPlanRecords.GATES),
-        "retrospective_extra_fields": _retrospective_extra_fields(),
-        "gate_fields": gate_fields,
-        "gate_enums": gate_enums,
-    })
-    if isinstance(reply, dict) and set(reply) == {"hints"} and _is_str_list(reply["hints"]):
-        return reply["hints"]
-
     hints: list[str] = []
     for gate, gate_failures in by_gate.items():
         if gate_failures:

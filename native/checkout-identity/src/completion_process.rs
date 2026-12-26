@@ -91,8 +91,6 @@ mod finish_context_nudge;
 mod finish_final_checks;
 #[path = "finish_check_steps.rs"]
 mod finish_check_steps;
-#[path = "gate_record_template.rs"]
-mod gate_record_template;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
 
@@ -595,10 +593,9 @@ impl CompletionProcess {
             };
         }
         let result = match args[1].to_str() {
-            Some(
-                operation @ ("input-normalizer-intent-slug"
-                | "input-normalizer-decision-source-alias"),
-            ) => agent_input_normalizer::probe(operation, &payload),
+            Some(operation @ "input-normalizer-decision-source-alias") => {
+                agent_input_normalizer::probe(operation, &payload)
+            }
             Some(
                 operation @ ("page-verify-basic-results"
                 | "page-verify-basic-round"
@@ -684,9 +681,6 @@ impl CompletionProcess {
                 | "finish-review-validation-record"),
             ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
             Some("finish-readonly-and-vibeguard") => finish_check_steps::FinishCheckSteps::probe(&payload),
-            Some("gate-record-template") => {
-                gate_record_template::GateRecordTemplate::probe(&payload)
-            }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
@@ -711,7 +705,6 @@ impl CompletionProcess {
             }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
-            Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(
                 operation @ ("hq-sub-run-status"
                 | "hq-sub-run-keep-exclusions"
