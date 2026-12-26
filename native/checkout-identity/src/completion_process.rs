@@ -371,6 +371,8 @@ mod preflight_failures;
 mod structure_diff;
 #[path = "structure_check_policy.rs"]
 mod structure_check_policy;
+#[path = "structure_block_candidates.rs"]
+mod structure_block_candidates;
 #[path = "structure_block_findings.rs"]
 mod structure_block_findings;
 #[path = "structure_block_spans.rs"]
@@ -2045,6 +2047,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("structure-block-candidates") => structure_block_candidates::select(&payload),
             Some("structure-deletion-selection") => structure_deletion_selection::select(&payload),
             Some("structure-check-preview") => structure_check_preview::project(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
