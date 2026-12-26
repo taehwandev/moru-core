@@ -896,10 +896,15 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
                 return corrupt if operation == "figma-bundle-prepare" else probe(operation, payload, source)
 
             candidate = copy.deepcopy(before)
+            # Decline the independent dense Markdown probe as well so the
+            # malformed preparation exercises the Python overview fallback.
             with patch.dict(os.environ, self.env, clear=True), patch.object(
+                    schema, "_probe", side_effect=corrupt_prepare) as markdown_probe, patch.object(
                     figma_manifest, "_probe", side_effect=corrupt_prepare) as intercepted, patch.object(
                     figma_markdown, "_markdown_overview_reference", wraps=figma_markdown._markdown_overview_reference) as fallback:
                 self.assertEqual(expected, output.persist(candidate, ["existing"], args))
+            self.assertEqual(1, sum(call.args[0] == "figma-bundle-prepare"
+                                    for call in markdown_probe.call_args_list))
             fallback.assert_called_once()
             self.assertIn("figma-bundle-prepare", [call.args[0] for call in intercepted.call_args_list])
             self.assertEqual(summary, candidate)
