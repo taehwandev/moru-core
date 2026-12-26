@@ -26,6 +26,8 @@ mod behavior_trace_render;
 mod build_probe_sequence;
 #[path = "build_publication_plan.rs"]
 mod build_publication_plan;
+#[path = "capsule_check_report.rs"]
+mod capsule_check_report;
 #[path = "capsule_identity_drift.rs"]
 mod capsule_identity_drift;
 #[path = "claude_compile_paths.rs"]
@@ -2335,6 +2337,7 @@ impl CompletionProcess {
             Some("capsule-worktree-policy") => {
                 capsule_worktree_policy::CapsuleWorktreePolicy::probe(&payload)
             }
+            Some("capsule-check-report") => capsule_check_report::project(&payload),
             Some("capsule-identity-drift") => capsule_identity_drift::project(&payload),
             Some("capsule-workspace-doc-policy") => {
                 capsule_workspace_doc_policy::CapsuleWorkspaceDocPolicy::probe(&payload)

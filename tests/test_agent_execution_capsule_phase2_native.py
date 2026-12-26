@@ -30,6 +30,7 @@ from support.native_probe_transport import (
 )
 
 PHASE2_OPS = (
+    "capsule-check-report",
     "capsule-identity-drift",
     "capsule-outbound-policy",
     "capsule-state-policy",
@@ -39,6 +40,36 @@ PHASE2_OPS = (
 
 
 class CapsulePhase2NativeTests(unittest.TestCase):
+    def test_check_report_exact_projection_and_declines(self):
+        for path, reasons in (("capsule", []), ("경로", ["b", "a", "b"]), (None, ["missing"])):
+            report = {"reusable": not reasons, "reasons": reasons}
+            if path is not None:
+                report["capsule"] = path
+            expected = {"report": report, "exit": int(bool(reasons))}
+            with patch.object(NativeProbe, "available", return_value=False) as available, patch.object(
+                    NativeProbe, "request") as request:
+                self.assertEqual(cap._check_report(path, reasons), expected)
+                request.assert_not_called()
+                available.return_value = True
+                request.return_value = expected
+                self.assertIs(cap._check_report(path, reasons), expected)
+                request.assert_called_once_with("--completion-probe", "capsule-check-report", {
+                    "capsule": path, "reasons": reasons,
+                })
+                for reply in (None, [], {}, dict(expected, exit=bool(reasons)), dict(expected, extra=1),
+                              dict(expected, report=dict(report, reusable=bool(reasons))),
+                              dict(expected, report=dict(report, reasons=["a", "b", "b"]))):
+                    request.return_value = reply
+                    actual = cap._check_report(path, reasons)
+                    self.assertEqual(actual, expected)
+                    self.assertIsNot(actual, reply)
+                request.side_effect = FileNotFoundError
+                self.assertEqual(cap._check_report(path, reasons), expected)
+                request.reset_mock()
+                self.assertEqual(cap._check_report(path, ["x"] * 257)["exit"], 1)
+                self.assertEqual(cap._check_report(path, ["é" * 32769])["exit"], 1)
+                request.assert_not_called()
+
     def test_identity_drift_preserves_failure_order_and_sends_only_flags(self):
         record = {"phase": "draft", "route_fingerprint": "private", "request_fingerprint": "old"}
         expected = [

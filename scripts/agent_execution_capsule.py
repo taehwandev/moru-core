@@ -340,6 +340,23 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_report(path: str | None, reasons: list[str]) -> dict:
+    report = {"reusable": not reasons, "reasons": reasons}
+    if path is not None:
+        report["capsule"] = path
+    fallback = {"report": report, "exit": int(bool(reasons))}
+    if len(reasons) > 256:
+        return fallback
+    try:
+        if sum(len(text.encode("utf-8")) for text in [path or "", *reasons]) <= 65536:
+            return exact_capsule_policy("capsule-check-report", {
+                "capsule": path, "reasons": reasons,
+            }, fallback)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return fallback
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
     if isinstance(raw, list) and raw[:1] != ["check"] and all(type(a) is str for a in raw):
@@ -382,15 +399,11 @@ def main(argv: list[str] | None = None) -> int:
             evidence,
             route,
         )
-        print(json.dumps({
-            "capsule": str(capsule_path),
-            "reusable": not failures,
-            "reasons": failures,
-        }, sort_keys=True))
-        return 0 if not failures else 1
+        outcome = _check_report(str(capsule_path), failures)
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-        print(json.dumps({"reusable": False, "reasons": [str(error)]}, sort_keys=True))
-        return 1
+        outcome = _check_report(None, [str(error)])
+    print(json.dumps(outcome["report"], sort_keys=True))
+    return outcome["exit"]
 
 
 if __name__ == "__main__":
