@@ -25,6 +25,39 @@ WORK_B = "fedcba9876543210fedcba9876543210"
 
 
 class WorkCardsPolicyNativeTests(unittest.TestCase):
+    def test_read_plan_accepts_only_exact_readonly_options(self):
+        exact = {"open": True, "primary": "?mode=ro", "version_error_retry": "?mode=ro&immutable=1"}
+        for reply in (exact, None, OSError(), {}, dict(exact, open=1), dict(exact, primary="?mode=rwc"),
+                      dict(exact, version_error_retry="?mode=rw"), dict(exact, extra=True)):
+            with mock.patch.object(cards.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = cards._read_plan(False, True)
+                self.assertEqual(result, exact)
+                self.assertIs(result["open"], True)
+                if reply is exact:
+                    self.assertIs(result, exact)
+                probe.assert_called_once_with("--completion-probe", "work-cards-read-plan", {
+                    "directory_symlink": False, "database_file": True,
+                })
+        with mock.patch.object(cards.NativeProbe, "request", return_value=exact):
+            for flags in ((True, True), (True, False), (False, False)):
+                self.assertEqual(cards._read_plan(*flags), {"open": False})
+
+    def test_readonly_recovery_uses_same_escaped_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a #?" / cards.STORE_NAME / cards.DATABASE_NAME
+            path.parent.mkdir(parents=True)
+            path.touch()
+            with (mock.patch.object(cards, "global_state_dir", return_value=path.parent.parent),
+                  mock.patch.object(cards.NativeProbe, "request", return_value=None),
+                  mock.patch.object(cards, "_check_version", side_effect=[sqlite3.OperationalError(), 1]),
+                  mock.patch.object(sqlite3, "connect") as connect):
+                cards._connect_readonly()
+                uri = path.resolve().as_uri()
+                self.assertEqual(connect.call_args_list, [
+                    mock.call(uri + "?mode=ro", uri=True, timeout=2),
+                    mock.call(uri + "?mode=ro&immutable=1", uri=True, timeout=2),
+                ])
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -86,6 +119,7 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
             for op in (
                 "work-cards-liveness-plan",
                 "work-cards-partition",
+                "work-cards-read-plan",
                 "work-cards-validate-inputs",
                 "work-cards-stale-state",
                 "work-cards-context-lines",

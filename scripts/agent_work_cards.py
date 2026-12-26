@@ -131,16 +131,32 @@ def _connect() -> sqlite3.Connection:
     return connection
 
 
+def _read_plan(directory_symlink: bool, database_file: bool) -> dict[str, Any]:
+    expected = {"open": False} if directory_symlink or not database_file else {
+        "open": True, "primary": "?mode=ro", "version_error_retry": "?mode=ro&immutable=1",
+    }
+    try:
+        reply = NativeProbe.request("--completion-probe", "work-cards-read-plan", {
+            "directory_symlink": directory_symlink, "database_file": database_file,
+        })
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return expected
+    return _exact_card_reply(reply, expected)
+
+
 def _connect_readonly() -> sqlite3.Connection | None:
     """The lookup path: never creates a directory, database, table or pragma.
 
     None means there is nothing to read yet, which a lookup reports as empty.
     """
     path = global_state_dir() / STORE_NAME / DATABASE_NAME
-    if path.parent.is_symlink() or not path.is_file():
+    linked = path.parent.is_symlink()
+    # Resolve before the probe so it cannot widen the link-check window.
+    uri = path.resolve().as_uri() if not linked and path.is_file() else None
+    plan = _read_plan(linked, uri is not None)
+    if not plan["open"]:
         return None
-    uri = f"{path.resolve().as_uri()}?mode=ro"
-    connection = sqlite3.connect(uri, uri=True, timeout=2)
+    connection = sqlite3.connect(uri + plan["primary"], uri=True, timeout=2)
     try:
         _check_version(connection)
     except sqlite3.OperationalError:
@@ -148,7 +164,7 @@ def _connect_readonly() -> sqlite3.Connection | None:
         # writer removed its shared-memory file. Without that file no WAL
         # content is pending, so the main file alone is the whole store.
         connection.close()
-        connection = sqlite3.connect(f"{uri}&immutable=1", uri=True, timeout=2)
+        connection = sqlite3.connect(uri + plan["version_error_retry"], uri=True, timeout=2)
         _check_version(connection)
     connection.row_factory = sqlite3.Row
     table = connection.execute(
