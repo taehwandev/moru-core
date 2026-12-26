@@ -54,6 +54,8 @@ mod react_rn_manifest_inventory;
 mod retire_archive_batches;
 #[path = "runs_prune_report_reads.rs"]
 mod runs_prune_report_reads;
+#[path = "triage_source_ranking.rs"]
+mod triage_source_ranking;
 #[path = "unittest_empty_receipt.rs"]
 mod unittest_empty_receipt;
 #[path = "workflow_routing_policy.rs"]
@@ -1274,6 +1276,7 @@ impl CompletionProcess {
             Some(operation @ "os-status-trend-helpers") => {
                 os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
             }
+            Some("triage-source-ranking") => triage_source_ranking::rank(&payload),
             Some(
                 operation @ ("triage-cli-policy"
                 | "triage-item-gate"

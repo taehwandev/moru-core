@@ -408,22 +408,37 @@ def _relevance(item):
 
 
 def _decision_summary(results):
-    if results and NativeProbe.available():
-        report = NativeProbe.request("--decision-cache-probe", "summarize", {
-            "rows": [(item["required"], item["status"] == "unscored", _relevance(item))
-                     for item in results],
-        })
-        if report is not None and set(report) == {"order", "unscored"}:
-            order, unscored = report["order"], report["unscored"]
-            if (type(unscored) is int and 0 <= unscored <= len(results)
-                    and type(order) is list and len(order) == len(results)
-                    and all(type(index) is int and 0 <= index < len(results) for index in order)
-                    and len(set(order)) == len(results)):
+    if 0 < len(results) <= 16_384 and NativeProbe.available():
+        rows = [[item["required"], item["status"] == "unscored", _relevance(item)] for item in results]
+        if all(type(required) is bool and probability(score) for required, _, score in rows):
+            report = NativeProbe.request("--completion-probe", "triage-source-ranking", {"rows": rows})
+            unscored = sum(missing for _, missing, _ in rows)
+            if (type(report) is dict and set(report) == {"order", "unscored"}
+                    and type(report["unscored"]) is int and report["unscored"] == unscored
+                    and _exact_rank_order(report["order"], rows)):
+                order = report["order"]
                 return [results[index]["id"] for index in order], unscored
     ranked = sorted(results, key=lambda item: (
         not (item["required"] or item["status"] == "unscored"), -_relevance(item),
     ))
     return [item["id"] for item in ranked], sum(item["status"] == "unscored" for item in results)
+
+
+def _exact_rank_order(order, rows):
+    # A strict total order including the input index rules out duplicates.
+    # At full length this proves the exact stable permutation in one pass.
+    if type(order) is not list or len(order) != len(rows):
+        return False
+    previous = None
+    for index in order:
+        if type(index) is not int or not 0 <= index < len(rows):
+            return False
+        required, missing, score = rows[index]
+        key = (not (required or missing), -score, index)
+        if previous is not None and previous >= key:
+            return False
+        previous = key
+    return True
 
 
 def _read_only_report_text(payload, options, plan, now) -> str | None:

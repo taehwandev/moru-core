@@ -77,10 +77,40 @@ class ResearchTriagePolicyNativeTests(unittest.TestCase):
                 "triage-item-gate",
                 "triage-error-classify",
                 "triage-report-assemble",
+                "triage-source-ranking",
             ):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_ranking_exact_priority_ties_and_fallback(self):
+        rows = [[False, False, 1], [False, True, 0], [True, False, -0.0], [True, False, 0.5]]
+        results = [
+            {"id": name, "required": required, "status": "unscored" if missing else "cached",
+             "answers": {"relevant": {"noul": score}}}
+            for name, (required, missing, score) in zip("abcd", rows)
+        ]
+        expected = (["d", "b", "c", "a"], 1)
+        good = {"order": [3, 1, 2, 0], "unscored": 1}
+        with (mock.patch.object(adapter.NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(adapter.NativeProbe, "request", return_value=good) as request,
+              mock.patch.object(adapter, "sorted", wraps=sorted, create=True) as fallback):
+            self.assertEqual(adapter._decision_summary(results), expected)
+            request.assert_called_once_with("--completion-probe", "triage-source-ranking", {"rows": rows})
+            fallback.assert_not_called()
+            for reply in (None, {}, dict(good, unscored=True), dict(good, unscored=2), dict(good, extra=0),
+                          dict(good, order=[3, 2, 1, 0]), dict(good, order=[0, 3, 1, 2]),
+                          dict(good, order=[1, 3, 2, 0]), dict(good, order=[3, True, 2, 0]),
+                          dict(good, order=[3, 1, 1, 0]), dict(good, order=[3, 1, 2, 4])):
+                request.return_value = reply
+                fallback.reset_mock()
+                self.assertEqual(adapter._decision_summary(results), expected)
+                fallback.assert_called_once()
+            request.reset_mock()
+            self.assertEqual(adapter._decision_summary([]), ([], 0))
+            available.return_value = False
+            self.assertEqual(adapter._decision_summary(results), expected)
+            request.assert_not_called()
 
     def test_cli_policy_dispatches_native_and_blocks_forged_valid_on_bad_bounds(self) -> None:
         forged_valid = {
