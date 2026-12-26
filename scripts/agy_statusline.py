@@ -16,8 +16,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support.statusline import (  # noqa: E402
-    _chained_output_plan, _exact_statusline_policy, color_enabled, render, run_chained,
+    _chained_output_plan, _exact_statusline_policy, color_enabled, parse, render, run_chained,
 )
+from support.native_probe_transport import NativeProbe  # noqa: E402
 
 
 def _is_chain_flag(flag: str) -> bool:
@@ -76,6 +77,33 @@ def _output_plan(mine: str, chained: str) -> dict:
     return _chained_output_plan("agy-statusline-output", mine, chained)
 
 
+def _standalone_plan(raw: str, color: bool) -> dict:
+    expected = _output_plan(render(raw, color=color), "")
+    try:
+        if not expected["write_stdout"] or not NativeProbe.available():
+            return expected
+        data = parse(raw)
+        if data.get("rate_limits"):
+            return expected
+        model = data.get("model", "")
+        if isinstance(model, str):
+            model = {"id": model}
+        workspace = data.get("workspace", {})
+        if not isinstance(model, dict) or not isinstance(workspace, dict):
+            return expected
+        fields = {
+            "display_name": model.get("display_name", ""), "id": model.get("id", ""),
+            "project_dir": workspace.get("project_dir", ""), "current_dir": workspace.get("current_dir", ""),
+            "cwd": data.get("cwd", ""),
+        }
+        if not all(isinstance(value, str) for value in fields.values()):
+            return expected
+        fields.update(home=str(Path.home()), color=color)
+        return _exact_statusline_policy("agy-statusline-draw", fields, expected)
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_args = sys.argv[1:] if argv is None else list(argv)
     fast = _cli_policy("parse_chain", {"argv": raw_args}, native=False)
@@ -95,8 +123,11 @@ def main(argv: list[str] | None = None) -> int:
 
     raw = _read_stdin()
     color = color_enabled()
-    chained = run_chained(chain, raw) if chain else ""
-    outcome = _output_plan(render(raw, color=color), chained)
+    if chain:
+        chained = run_chained(chain, raw)
+        outcome = _output_plan(render(raw, color=color), chained)
+    else:
+        outcome = _standalone_plan(raw, color)
     if outcome["write_stdout"]:
         sys.stdout.write(outcome["line"])
     return outcome["exit_code"]

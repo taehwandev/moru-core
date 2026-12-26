@@ -18,12 +18,44 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 class AgyStatuslinePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_agy_statusline_policy_ops(self) -> None:
         for op in (
+            "agy-statusline-draw",
             "agy-statusline-output",
             "agy-statusline-render-policy",
             "agy-statusline-merge-policy",
             "agy-statusline-cli-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_standalone_projection_isolated_and_exact(self):
+        op = "agy-statusline-draw"
+        raw = ('{"model":{"display_name":"","id":" 모델 ","private":"hidden"},'
+               '"workspace":{"project_dir":"","current_dir":"/here"},"cwd":"/other","secret":"hidden"}')
+        expected = {"line": "모델 · /here", "write_stdout": True, "exit_code": 0}
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "hidden"}, clear=True), \
+                patch.object(NativeProbe, "available", return_value=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+            for reply in (expected, None, OSError(), dict(expected, line="forged"),
+                          dict(expected, exit_code=False), dict(expected, extra=True)):
+                with patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                    result = agy_statusline._standalone_plan(raw, False)
+                self.assertEqual(result, expected)
+                self.assertIs(type(result["exit_code"]), int)
+                self.assertEqual(result is reply, reply is expected)
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "display_name": "", "id": " 모델 ", "project_dir": "", "current_dir": "/here",
+                    "cwd": "/other", "home": "/fixture", "color": False,
+                })
+
+    def test_standalone_unsupported_and_absent_use_shared_renderer(self):
+        for available, raw in ((False, '{"model":"M"}'), (True, "bad"),
+                               (True, '{"model":{"id":42}}'),
+                               (True, '{"rate_limits":{"five_hour":{"used_percentage":65}}}')):
+            with patch.object(NativeProbe, "available", return_value=available), \
+                    patch.object(NativeProbe, "request") as probe:
+                self.assertEqual(agy_statusline._standalone_plan(raw, True)["line"],
+                                 statusline.render(raw, color=True))
+                probe.assert_not_called()
 
     def test_chained_output_isolated_and_exact(self):
         op = "agy-statusline-output"

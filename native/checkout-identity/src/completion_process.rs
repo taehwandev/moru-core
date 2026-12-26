@@ -553,6 +553,8 @@ mod codex_statusline_policy;
 mod build_runtime_policy;
 #[path = "statusline_output.rs"]
 mod statusline_output;
+#[path = "agy_statusline_draw.rs"]
+mod agy_statusline_draw;
 #[path = "agy_statusline_policy.rs"]
 mod agy_statusline_policy;
 #[path = "claude_statusline_policy.rs"]
@@ -1865,6 +1867,7 @@ impl CompletionProcess {
                 | "build-runtime-source-inputs"
                 | "build-runtime-receipt-project"),
             ) => build_runtime_policy::BuildRuntimePolicy::probe(operation, &payload),
+            Some("agy-statusline-draw") => agy_statusline_draw::plan(&payload),
             Some("agy-statusline-output" | "claude-statusline-output") => {
                 statusline_output::StatuslineOutput::plan(&payload)
             }
