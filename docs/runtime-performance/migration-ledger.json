@@ -93,7 +93,8 @@
       80,
       81,
       82,
-      83
+      83,
+      84
     ],
     "external_boundary": [
       53
@@ -319,7 +320,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "project-memory",
-      "remaining": "Native recall, bounded conditional applicability scores from Python-tokenized positive terms (applicability-scores), source-file-free recall projection/budget, record reads/scans, source-blob/status batches, history traversal/ordinary field selection, capture scalar validation/ordinary digest/fused analysis binding, ordinary analysis binding/candidate selection, consolidation grouping, startup/live/replacement upkeep, strict review-date/fused report with ordinary expired/expiring, unfinished replacement and group entry rendering, strict startup ISO-date/count, ordinary startup text normalization and ordered count-notice rendering are implemented; project_memory_policy.rs now also owns retire state transition/idempotency (memory-retire-policy), CLI retire/analysis-recall/consolidate bounds guards (memory-cli-guard), consolidation summary notice formatting with POSIX shell quoting (memory-summary-notice), and bounded ungrouped analysis snapshot selection (memory-analysis-freshness) with fail-closed Python fallback. Python admission/final compatible JSON encoding, source-backed rendering, cache-only aggregation/error transport, history value materialization/custom projection, capture metadata/custom digests and source/analysis evidence/store handling, atomic retire writes, analysis source freshness, fallback rendering and budgets, consolidation custom/exceptional normalization, custom report rendering and final assembly, startup command assembly/quoting and legacy/custom notice rendering, exceptional startup/report calendars and date formats, exceptional profiles and retirement remain open. Recall context and startup text are locally verified with debug fixtures; native compilation, parity, release/bundle, installed and exact Linux acceptance for these increments remain pending.",
+      "remaining": "Native recall, bounded conditional applicability scores from Python-tokenized positive terms (applicability-scores), source-file-free recall projection/budget, record reads/scans, source-blob/status batches, history traversal/ordinary field selection, capture scalar validation/ordinary digest/fused analysis binding, ordinary analysis binding/candidate selection, consolidation grouping, startup/live/replacement upkeep, strict review-date/fused report with ordinary expired/expiring, unfinished replacement and group entry rendering, strict startup ISO-date/count, ordinary startup text normalization and ordered count-notice rendering are implemented; project_memory_policy.rs now also owns retire state transition/idempotency (memory-retire-policy), CLI retire/analysis-recall/consolidate bounds guards (memory-cli-guard), consolidation summary notice formatting with POSIX shell quoting (memory-summary-notice), and bounded ungrouped analysis snapshot selection (memory-analysis-freshness) with fail-closed Python fallback. memory_recall_window.rs verifies ranked context widths and prefix character budgets (memory-recall-window) with exact Python fallback. Python admission/final compatible JSON encoding, source-backed rendering, cache-only aggregation/error transport, history value materialization/custom projection, capture metadata/custom digests and source/analysis evidence/store handling, atomic retire writes, analysis source freshness, fallback rendering and budgets, consolidation custom/exceptional normalization, custom report rendering and final assembly, startup command assembly/quoting and legacy/custom notice rendering, exceptional startup/report calendars and date formats, exceptional profiles and retirement remain open. Recall context and startup text are locally verified with debug fixtures; native compilation, parity, release/bundle, installed and exact Linux acceptance for these increments remain pending.",
       "supporting_sources": [
         "scripts/support/native_memory.py",
         "scripts/support/native_memory_context.py",
@@ -1239,6 +1240,15 @@
       "verification": {
         "policy_probe": "Source-level Rust retire_delivery_policy.rs and retire_delivery_guards.rs wired into scripts/agent_retire_delivery.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
+    },
+    {
+      "id": "scripts/agent_skill_delivery.py",
+      "inventory_id": 84,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Port read-only skill delivery reporting and verify Git history classification and CLI parity.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
@@ -1469,6 +1479,7 @@
     "scripts/agent_skill_backlog.py",
     "scripts/agent_skill_catalog.py",
     "scripts/agent_skill_curator.py",
+    "scripts/agent_skill_delivery.py",
     "scripts/agent_skill_draft.py",
     "scripts/agent_skill_feedback.py",
     "scripts/agent_skill_followup.py",

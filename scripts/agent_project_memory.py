@@ -870,7 +870,19 @@ def _prepare_ranked_window(selection):
              for record in selected[:len(costs)]]
     # A mismatched width cannot authorize reading ahead. Keep the ordinary
     # lazy renderer with its original ranked rows and predecessor lookup.
-    if list(map(len, bases)) != costs or sum(costs[:start]) > MAX_RECALL_CHARS:
+    widths = list(map(len, bases))
+    valid = widths == costs and sum(costs[:start]) <= MAX_RECALL_CHARS
+    expected = {"prefix": start if valid else None}
+    from support.native_probe_transport import NativeProbe
+
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "memory-recall-window", {
+            "start": start, "costs": costs, "widths": widths, "budget": MAX_RECALL_CHARS,
+        })
+        start = _exact_policy_reply(reply, expected)["prefix"]
+    else:
+        start = expected["prefix"]
+    if start is None:
         return selection
     return dict(selection, selected=selected[start:], prefix=["- "+base for base in bases[:start]],
                 bases=bases[start:])

@@ -23,6 +23,44 @@ import agent_project_memory_consolidate as consolidate  # noqa: E402
 from support import native_probe_transport  # noqa: E402
 
 
+class RecallWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [{"body": "비공개"}, {"body": "private"}]
+        self.bases = [json.dumps(row, ensure_ascii=False) for row in self.rows]
+        self.widths = list(map(len, self.bases))
+        self.selection = dict(selected=self.rows, parents=[], window=(1, self.widths))
+        fields = mock.patch.object(memory, "_context_fields", side_effect=lambda row, parents: row)
+        fields.start()
+        self.addCleanup(fields.stop)
+
+    def test_exact_budget_and_local_materialization(self):
+        probe = native_probe_transport.NativeProbe
+        budget = self.widths[0]
+        with mock.patch.object(memory, "MAX_RECALL_CHARS", budget):
+            with mock.patch.object(probe, "available", return_value=False):
+                expected = memory._prepare_ranked_window(self.selection)
+            self.assertEqual(expected["prefix"], ["- " + self.bases[0]])
+            self.assertEqual(expected["bases"], self.bases[1:])
+            for reply in ({"prefix": 1}, None, {"prefix": 2}, {"prefix": None}, {"prefix": 0, "extra": 1}):
+                with (self.subTest(reply=reply), mock.patch.object(probe, "available", return_value=True),
+                      mock.patch.object(probe, "request", return_value=reply) as request):
+                    result = memory._prepare_ranked_window(self.selection)
+                    self.assertEqual(result, expected)
+                    self.assertIs(result["selected"][0], self.rows[1])
+                    request.assert_called_once_with("--completion-probe", "memory-recall-window", {
+                        "start": 1, "costs": self.widths, "widths": self.widths, "budget": budget,
+                    })
+
+    def test_forged_prefix_cannot_bypass_budget_or_tail_width(self):
+        probe = native_probe_transport.NativeProbe
+        for budget, costs in ((self.widths[0] - 1, self.widths), (1200, [self.widths[0], 1])):
+            selection = dict(self.selection, window=(1, costs))
+            with (mock.patch.object(memory, "MAX_RECALL_CHARS", budget),
+                  mock.patch.object(probe, "available", return_value=True),
+                  mock.patch.object(probe, "request", return_value={"prefix": 1})):
+                self.assertIs(memory._prepare_ranked_window(selection), selection)
+
+
 class AnalysisFreshnessTests(unittest.TestCase):
     def setUp(self):
         self.current = "a" * 64
@@ -104,7 +142,8 @@ class ProjectMemoryPolicyNativeTests(unittest.TestCase):
     def test_memory_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.project), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
-            for op in ("memory-retire-policy", "memory-cli-guard", "memory-summary-notice", "memory-analysis-freshness"):
+            for op in ("memory-retire-policy", "memory-cli-guard", "memory-summary-notice",
+                       "memory-analysis-freshness", "memory-recall-window"):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
@@ -119,7 +158,9 @@ class ProjectMemoryPolicyNativeTests(unittest.TestCase):
             retired = memory._retire(self.project, rec["id"])
         self.assertEqual("retired", retired["status"])
         self.assertTrue(retired.get("retired_at"))
-        self.assertEqual(("--completion-probe", "memory-retire-policy"), req.call_args.args[:2])
+        # The subsequent atomic write may also probe capsule outbound policy.
+        calls = [call.args[:2] for call in req.call_args_list]
+        self.assertEqual(1, calls.count(("--completion-probe", "memory-retire-policy")))
 
         # Second retire is idempotent even if a forged reply asks to rewrite.
         forged_rewrite = {

@@ -6,7 +6,7 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **83 execution units** across **33 primary runtime units and 50 ancillary
+Track **84 execution units** across **33 primary runtime units and 51 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
@@ -77,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 73 of 83 units. Seventy-two
-are partial and one needs revalidation. Another 9 are planned and one has an
+The ledger records native implementation coverage for 82 of 84 units. Eighty-one
+are partial and one needs revalidation. One is planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -264,6 +264,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Partial native | Preview, archive and restore HQ history while protecting active continuations. |
 | 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Partial native | Check integration or explicit discard authority before retiring recovery archives. |
 | 83 | `scripts/agent_retire_delivery.py` | Direct Python CLI | Python retained | Verify delivery, archive evidence and retire only the approved checkout and branch. |
+| 84 | `scripts/agent_skill_delivery.py` | Direct Python CLI | Python retained | Report skill delivery against local Git history. |
 
 ## Delivery order
 
