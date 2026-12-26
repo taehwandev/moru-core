@@ -101,7 +101,7 @@ fn no_required_docs(path: &Path) -> Option<()> {
         LocalState::safe_path(root, &state)?;
         let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
         let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
-        StopState::candidate(root, None)?;
+        StopState::candidate(root, None, false)?;
     }
     Some(())
 }
