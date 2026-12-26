@@ -21,9 +21,31 @@ from test_agent_continuation_checkpoint import initialize_git
 
 PRE = "claude-pretool-gate"
 POST = "claude-continuation-hook"
+CODEX = "codex-pretool-gate"
 # No durations or random identifiers in these packets. The hashed tool id,
 # generation, binding, worktree identities and every other byte must match.
 TIMES = (("updated_at",), ("checkpoint", "mutation_pending", "started_at"))
+
+
+class CheckpointImports(unittest.TestCase):
+    def test_unbound_gate_read_skips_org_and_receipt_writer(self):
+        # Start clean so earlier tests cannot mask either import.
+        code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from agent_continuation_checkpoint import first_unfinished_checkpoint
+assert first_unfinished_checkpoint(Path("preflight.json")) == "verify"
+assert "org_layer" not in sys.modules
+assert "agent_execution_capsule_docs" not in sys.modules
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "home").mkdir()
+            edits.write(base / "preflight.json", {"route": {"gates": ["verify"]}})
+            env = dict(environment(base), MORU_LAUNCHER_BACKEND="python")
+            subprocess.run([sys.executable, "-I", "-B", "-c", code, str(edits.PROJECT / "scripts")],
+                           cwd=base, env=env, check=True, timeout=30)
 
 
 class ClaudeEditCheckpoint(unittest.TestCase):
@@ -53,7 +75,7 @@ class ClaudeEditCheckpoint(unittest.TestCase):
         binary.rename(case.base / "native")
         binary.write_text(
             '#!/bin/sh\ncase "$2" in\n'
-            '  claude-pretool-gate|claude-continuation-hook) printf N >> "$HOME/entries";;\n'
+            '  claude-pretool-gate|codex-pretool-gate|claude-continuation-hook) printf N >> "$HOME/entries";;\n'
             '  *) printf X >> "$HOME/entries";;\nesac\nexec "$HOME/../native" "$@"\n'
         )
         binary.chmod(0o700)
@@ -178,6 +200,35 @@ class ClaudeEditCheckpoint(unittest.TestCase):
     def test_malformed_edit(self):
         self.event["tool_input"] = None
         self.refused()
+
+    def codex_patch(self):
+        self.case.data["runtime_session"]["runtime"] = "codex"
+        edits.write(self.case.evidence, self.case.data)
+        body = "*** Begin Patch\n*** Update File: src/model.rs\n@@\n-before\n+after\n*** End Patch\n"
+        return dict(self.event, tool_name="apply_patch", tool_input={"input": body})
+
+    def test_codex_patch_replay(self):
+        event = self.codex_patch()
+        packet = self.packet.read_bytes()
+        for tool in ("apply_patch", "ApplyPatch"):
+            with self.subTest(tool=tool):
+                self.assertEqual(edits.SILENT, self.parity(CODEX, dict(event, tool_name=tool)))
+                self.assertTrue(self.case.edited.is_file())
+                self.assertEqual(packet, self.packet.read_bytes())
+
+    def test_codex_read_only_replay(self):
+        event = self.codex_patch()
+        self.case.data["execution_mode"]["read_only"] = True
+        edits.write(self.case.evidence, self.case.data)
+        packet = self.packet.read_bytes()
+        for request in (event, self.event, self.case.event("Write", "src/new.py")):
+            with self.subTest(tool=request["tool_name"]):
+                first = self.invoke(CODEX, request, "python")
+                self.assertEqual(first, self.parity(CODEX, request))
+                self.assertEqual("deny", json.loads(first[1])["hookSpecificOutput"]["permissionDecision"])
+                self.assertEqual(packet, self.packet.read_bytes())
+                self.assertFalse(self.case.edited.exists())
+                self.assertFalse(self.case.budget.exists())
 
     def completed(self, event, target, role):
         original = json.loads(self.packet.read_bytes())
