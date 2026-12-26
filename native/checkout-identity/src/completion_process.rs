@@ -36,6 +36,8 @@ mod codex_statusline_insert;
 mod codex_stop_retry;
 #[path = "codex_workdir_selection.rs"]
 mod codex_workdir_selection;
+#[path = "continuation_resume_outcome.rs"]
+mod continuation_resume_outcome;
 #[path = "dispatch_launch_evidence.rs"]
 mod dispatch_launch_evidence;
 #[path = "dispatch_packet_decision.rs"]
@@ -1259,6 +1261,7 @@ impl CompletionProcess {
                 | "continuation-unresumed-context"
                 | "continuation-resume-brief"),
             ) => continuation_hook_policy::ContinuationHookPolicy::probe(operation, &payload),
+            Some("continuation-resume-outcome") => continuation_resume_outcome::plan(&payload),
             Some("codex-workdir-selection") => codex_workdir_selection::select(&payload),
             Some(
                 operation @ ("codex-pretool-verdict-shape"
