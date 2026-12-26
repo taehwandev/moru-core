@@ -46,6 +46,8 @@ mod pending_publication_notice;
 mod preflight_policy;
 #[path = "retire_archive_batches.rs"]
 mod retire_archive_batches;
+#[path = "runs_prune_report_reads.rs"]
+mod runs_prune_report_reads;
 #[path = "unittest_empty_receipt.rs"]
 mod unittest_empty_receipt;
 #[path = "workflow_routing_policy.rs"]
@@ -1491,6 +1493,7 @@ impl CompletionProcess {
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),
             Some("maintenance-protected-runs") => maintenance_retention::MaintenanceRetention::protected_runs(&payload),
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),
+            Some("runs-prune-report-reads") => runs_prune_report_reads::plan(&payload),
             Some(
                 operation @ ("runs-prune-cli-parse"
                 | "runs-prune-report-format"

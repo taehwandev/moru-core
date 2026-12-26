@@ -280,6 +280,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "review-purpose-owner-findings", "review-purpose-package-roles", "review-structure-path-batch",
     "review-structure-policy-resolve", "review-structure-preview-advisory", "review-subject-check",
     "route-policy-batch", "runs-prune-apply-guard", "runs-prune-classify",
+    "runs-prune-report-reads",
     "runs-prune-cli-parse", "runs-prune-report-format", "runtime-adapter-catalog-validate",
     "runtime-adapter-validate", "scope-firewall-verdicts",
     "skill-backlog-summary", "skill-bundle-cli-parse", "skill-bundle-report-policy",

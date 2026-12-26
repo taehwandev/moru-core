@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
-from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
+from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS, _process_environment  # noqa: E402
 
 
 def _load_runs_prune():
@@ -37,6 +37,7 @@ class RunsPrunePolicyNativeTests(unittest.TestCase):
         for op in (
             "runs-prune-cli-parse",
             "runs-prune-report-format",
+            "runs-prune-report-reads",
             "runs-prune-classify",
             "runs-prune-apply-guard",
         ):
@@ -178,6 +179,51 @@ class RunsPrunePolicyNativeTests(unittest.TestCase):
         self.assertEqual([], unplanned["approved_indices"])
         self.assertEqual([{"index": 0, "reason": "unplanned_path_list"}], unplanned["skipped"])
 
+    def test_report_reads_are_isolated_and_exact(self):
+        mod = _load_runs_prune()
+        op = "runs-prune-report-reads"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        report = {"unfinished": [Path("private")], "unclassified": [], "removable": [Path("old")]}
+        expected = dict(preview_count=1, measure_unclassified=False, measure_removable=True)
+        with patch.object(mod.NativeProbe, "available", return_value=True) as available, \
+                patch.object(mod.NativeProbe, "request", return_value=expected) as probe:
+            self.assertIs(mod._report_reads(report), expected)
+            probe.assert_called_once_with("--completion-probe", op,
+                                          {"unfinished": 1, "unclassified": 0, "removable": 1})
+            for reply in (None, {}, dict(expected, preview_count=True), dict(expected, measure_removable=1),
+                          dict(expected, measure_unclassified=True), dict(expected, apply=True)):
+                probe.return_value = reply
+                actual = mod._report_reads(report)
+                self.assertEqual(actual, expected)
+                self.assertIsNot(actual, reply)
+            available.return_value = False
+            probe.reset_mock()
+            for count in (0, 5, 6):
+                reads = mod._report_reads(dict(unfinished=range(count), unclassified=["other"], removable=[]))
+                self.assertEqual(reads, dict(preview_count=min(count, 5), measure_unclassified=True,
+                                             measure_removable=False))
+            probe.assert_not_called()
+
+    def test_forged_read_plan_cannot_expand_preview_or_trigger_apply(self):
+        mod = _load_runs_prune()
+        paths = [Path(_run_id(i)) for i in range(7)]
+        report = dict(unfinished=paths, unclassified=[], removable=[Path("old")],
+                      finished=[], kept=[], orphaned=[], abandoned=[])
+        forged = dict(preview_count=7, measure_unclassified=True, measure_removable=False, apply=True)
+        with (patch.object(mod, "runs_dir", return_value=ROOT), patch.object(mod, "plan", return_value=report),
+              patch.object(mod.NativeProbe, "available", return_value=True),
+              patch.object(mod.NativeProbe, "request", return_value=forged),
+              patch.object(mod, "phase_of", return_value="active") as phase,
+              patch.object(mod, "directory_bytes", return_value=12) as size,
+              patch.object(mod, "apply_plan") as apply, redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(mod.main([]), 0)
+        self.assertEqual([call.args[0] for call in phase.call_args_list], paths[:5])
+        size.assert_called_once_with(report["removable"])
+        apply.assert_not_called()
+        self.assertIn("... and 2 more", output.getvalue())
+
     def test_main_dispatches_cli_and_report_probes_and_falls_back_on_decline(self) -> None:
         mod = _load_runs_prune()
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,6 +250,7 @@ class RunsPrunePolicyNativeTests(unittest.TestCase):
                 code = mod.main(["--project", str(project), "--keep", "1"])
             self.assertEqual(0, code)
             self.assertIn("runs-prune-cli-parse", seen_ops)
+            self.assertIn("runs-prune-report-reads", seen_ops)
             self.assertIn("runs-prune-report-format", seen_ops)
             self.assertIn("keeping the newest 1 finished; removable: 1", stdout.getvalue())
             self.assertIn("report only; pass --apply to remove them", stdout.getvalue())
