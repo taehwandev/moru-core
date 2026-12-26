@@ -701,6 +701,8 @@ mod next_runtime_identity_policy;
 mod next_owned_evidence;
 #[path = "next_session_resolution_policy.rs"]
 mod next_session_resolution_policy;
+#[path = "review_packet_priority.rs"]
+mod review_packet_priority;
 #[path = "review_packet_nested.rs"]
 mod review_packet_nested;
 #[path = "review_packet_policy.rs"]
@@ -1422,6 +1424,7 @@ impl CompletionProcess {
             Some("next-session-resolution-policy") => {
                 next_session_resolution_policy::NextSessionResolutionPolicy::probe(&payload)
             }
+            Some("review-packet-priority") => review_packet_priority::plan(&payload),
             Some("review-packet-nested-lines") => review_packet_nested::select(&payload),
             Some(
                 operation @ ("review-packet-validate-inputs"

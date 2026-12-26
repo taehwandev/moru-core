@@ -22,6 +22,32 @@ from support import native_probe_transport  # noqa: E402
 
 
 class ReviewPacketPolicyNativeTests(unittest.TestCase):
+    def test_over_budget_priority_replays_kept_and_omitted_sections(self):
+        probe = native_probe_transport.NativeProbe
+        diffs = [("diffs", {"private": i}, {"path": str(i)}) for i in range(126)]
+        findings = [("findings", {"state": state}, {"id": i})
+                    for i, state in enumerate(("resolved", "open", "resolved"))]
+        context = ("contexts", {"text": "private"}, {"path": "context"})
+        groups = dict(diffs=diffs, findings=findings, contexts=[context], contracts=[], changed=[], helpers=[])
+        order = [*range(126), 127, 129, 126, 128]
+        exact = {"order": order, "keep": 128}
+        for reply in (None, exact, dict(exact, keep=129), dict(exact, order=order[:-2] + [128, 126]),
+                      dict(exact, order=[False, *order[1:]]), dict(exact, order=list(range(130))),
+                      dict(exact, order=order[:-1] + [130]), dict(exact, extra=True)):
+            fixed = [{"reason": "existing"}]
+            with mock.patch.object(probe, "available", return_value=True), mock.patch.object(
+                probe, "request", return_value=reply,
+            ) as request:
+                kept = packet_mod._Assembly.prioritize(groups, fixed)
+                request.assert_called_once_with("--completion-probe", "review-packet-priority", {
+                    "diffs": 126, "sources": 1, "resolved": [True, False, True]})
+            self.assertEqual(diffs + [findings[1], context], kept)
+            self.assertEqual([{"reason": "existing"}, {"id": 0, "reason": "section_count_budget"},
+                              {"id": 2, "reason": "section_count_budget"}], fixed)
+        with mock.patch.object(probe, "available", return_value=False), mock.patch.object(probe, "request") as request:
+            self.assertEqual(kept, packet_mod._Assembly.prioritize(groups, []))
+            request.assert_not_called()
+
     def test_nested_plan_uses_only_anonymous_spans_and_exact_booleans(self):
         sections = [
             {"symbol": "Outer", "start_line": 1, "end_line": 8},
@@ -70,6 +96,7 @@ class ReviewPacketPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "review-packet-priority",
                 "review-packet-nested-lines",
                 "review-packet-validate-inputs",
                 "review-packet-validate-checks",
