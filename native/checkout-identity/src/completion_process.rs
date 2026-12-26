@@ -139,6 +139,12 @@ mod hook_review_scope_rules;
 mod hook_review_attestation_projection;
 #[path = "hook_review_guidance_policy.rs"]
 mod hook_review_guidance_policy;
+#[path = "hook_skill_state_policy.rs"]
+mod hook_skill_state_policy;
+#[path = "hook_skill_feedback_policy.rs"]
+mod hook_skill_feedback_policy;
+#[path = "hook_skill_maintenance_policy.rs"]
+mod hook_skill_maintenance_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
@@ -1568,6 +1574,24 @@ impl CompletionProcess {
             Some("hook-review-guidance-policy") => {
                 hook_review_guidance_policy::HookReviewGuidancePolicy::probe(
                     "hook-review-guidance-policy",
+                    &payload,
+                )
+            }
+            Some("hook-skill-state-policy") => {
+                hook_skill_state_policy::HookSkillStatePolicy::probe(
+                    "hook-skill-state-policy",
+                    &payload,
+                )
+            }
+            Some("hook-skill-feedback-policy") => {
+                hook_skill_feedback_policy::HookSkillFeedbackPolicy::probe(
+                    "hook-skill-feedback-policy",
+                    &payload,
+                )
+            }
+            Some("hook-skill-maintenance-policy") => {
+                hook_skill_maintenance_policy::HookSkillMaintenancePolicy::probe(
+                    "hook-skill-maintenance-policy",
                     &payload,
                 )
             }

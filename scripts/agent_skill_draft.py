@@ -36,6 +36,7 @@ from agent_skill_state import (
     read_json,
 )
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 
 
 # Kept at the staged-item cap so the draft store cannot outgrow the pipeline
@@ -63,19 +64,27 @@ def draft_lock_path(candidate: str) -> Path:
     return Path("skill-learning") / "locks" / f"draft-{candidate}.json"
 
 
+def _native_draft_policy(mode: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "hook-skill-state-policy", {"kind": "draft_policy", "mode": mode, "data": data})
+    return reply if type(reply) is dict else None
+
+
 def normalize_proposal(value: str) -> str:
     """Return a bounded single-artifact rationale, or "" when unusable."""
 
-    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    if any(character in text for character in ("\x00",)):
-        return ""
-    # Control characters other than tab and newline indicate a pasted binary or
-    # terminal capture rather than authored rationale.
-    if any(ord(character) < 32 and character not in "\t\n" for character in text):
-        return ""
-    if not MIN_PROPOSAL_CHARS <= len(text) <= MAX_PROPOSAL_CHARS:
-        return ""
-    return text
+    raw = str(value or "")
+    text = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+    usable = (
+        not any(ch == "\x00" or (ord(ch) < 32 and ch not in "\t\n") for ch in text)
+        and MIN_PROPOSAL_CHARS <= len(text) <= MAX_PROPOSAL_CHARS
+    )
+    expected = text if usable else ""
+    reply = _native_draft_policy("normalize", {"proposal": raw})
+    if reply is not None and set(reply) == {"normalized", "sha256", "usable"} and reply["normalized"] == expected and reply["usable"] is bool(expected):
+        return reply["normalized"]
+    return expected
 
 
 def proposal_sha256(proposal: str) -> str:
@@ -88,7 +97,7 @@ def read_draft(root: Path, candidate: str) -> dict[str, Any]:
 
 def valid_draft(payload: dict[str, Any], candidate: str) -> bool:
     proposal = str(payload.get("proposal") or "")
-    return bool(
+    expected = bool(
         payload.get("schema_version") == SCHEMA_VERSION
         and payload.get("candidate_id") == candidate
         and payload.get("status") == "draft"
@@ -96,6 +105,10 @@ def valid_draft(payload: dict[str, Any], candidate: str) -> bool:
         and normalize_proposal(proposal) == proposal
         and payload.get("proposal_sha256") == proposal_sha256(proposal)
     )
+    reply = _native_draft_policy("valid_draft", {"payload": payload, "candidate": candidate})
+    if reply is not None and set(reply) == {"valid", "binding"} and reply["valid"] is expected:
+        return reply["valid"]
+    return expected
 
 
 def draft_binding(root: Path, candidate: str) -> dict[str, str]:
@@ -107,12 +120,15 @@ def draft_binding(root: Path, candidate: str) -> dict[str, str]:
     """
 
     payload = read_draft(root, candidate)
-    if not valid_draft(payload, candidate):
-        return {}
-    return {
-        "draft_id": str(payload.get("draft_id") or ""),
-        "draft_sha256": str(payload.get("proposal_sha256") or ""),
-    }
+    is_valid = valid_draft(payload, candidate)
+    expected = (
+        {"draft_id": str(payload.get("draft_id") or ""), "draft_sha256": str(payload.get("proposal_sha256") or "")}
+        if is_valid else {}
+    )
+    reply = _native_draft_policy("valid_draft", {"payload": payload, "candidate": candidate})
+    if reply is not None and set(reply) == {"valid", "binding"} and reply["valid"] is is_valid and reply["binding"] == expected:
+        return reply["binding"]
+    return expected
 
 
 def record_draft(
@@ -165,18 +181,35 @@ def record_draft(
                 "status": "draft",
             }
         occurrences = _merged_occurrences(existing if revising else {}, occurrence_key)
+        prior_rev = int(existing.get("revisions") or 0) if revising else 0
+        prep = _native_draft_policy("prepare_draft", {
+            "candidate": candidate, "proposal": normalized_proposal, "occurrence_id": occurrence_id,
+            "existing_occurrences": list(existing.get("occurrence_keys") or []) if revising and isinstance(existing.get("occurrence_keys"), list) else [],
+            "revising": revising, "prior_revisions": prior_rev,
+        })
+        expected_draft_id = opaque_key(f"{candidate}:{normalized_proposal}")
+        expected_sha = proposal_sha256(normalized_proposal)
+        expected_rev = prior_rev + 1 if revising else 1
+        use_prep = (
+            prep is not None and prep.get("ok") is True
+            and prep.get("normalized_proposal") == normalized_proposal
+            and prep.get("proposal_sha256") == expected_sha
+            and prep.get("draft_id") == expected_draft_id
+            and prep.get("occurrence_keys") == occurrences
+            and prep.get("revisions") == expected_rev
+        )
         payload = {
             "schema_version": SCHEMA_VERSION,
             "candidate_id": candidate,
-            "draft_id": opaque_key(f"{candidate}:{normalized_proposal}"),
+            "draft_id": prep["draft_id"] if use_prep else expected_draft_id,
             "skill_id": normalized_skill,
             "signal": normalized_signal,
             "status": "draft",
             "privacy": DRAFT_PRIVACY,
-            "proposal": normalized_proposal,
-            "proposal_sha256": proposal_sha256(normalized_proposal),
-            "occurrence_keys": occurrences,
-            "revisions": int(existing.get("revisions") or 0) + 1 if revising else 1,
+            "proposal": prep["normalized_proposal"] if use_prep else normalized_proposal,
+            "proposal_sha256": prep["proposal_sha256"] if use_prep else expected_sha,
+            "occurrence_keys": prep["occurrence_keys"] if use_prep else occurrences,
+            "revisions": prep["revisions"] if use_prep else expected_rev,
             "created_at": str(existing.get("created_at") or now()) if revising else now(),
             "updated_at": now(),
         }

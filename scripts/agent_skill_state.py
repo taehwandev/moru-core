@@ -11,6 +11,7 @@ from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json, is_sha256
 from agent_skill_history import SkillHistory
+from support.native_probe_transport import NativeProbe
 from support.path_inventory import json_file_count
 from agent_skill_catalog import (
     LEGACY_FEEDBACK_SIGNAL_MAPPING_VERSION,
@@ -25,6 +26,31 @@ DEFAULT_REVIEW_THRESHOLD = 2
 # A reusable gap found during the current task must be resolved in that same
 # closeout. Periodic and historical curation keeps the two-occurrence threshold.
 CURRENT_TASK_REVIEW_THRESHOLD = 1
+
+
+def _native_skill_state(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "hook-skill-state-policy", payload)
+    return reply if type(reply) is dict else None
+
+
+def _native_candidate_identities(skill_id: str, signal: str, occurrence_id: str = "") -> dict[str, Any]:
+    cand = candidate_id(skill_id, signal)
+    occ_key = opaque_key(occurrence_id)
+    obs_id = opaque_key(f"{cand}:{occ_key}") if occ_key else ""
+    expected = {
+        "safe_skill_id": safe_slug(skill_id),
+        "safe_signal": safe_slug(signal),
+        "canonical_signal": normalize_feedback_signal(signal) == signal,
+        "candidate_id": cand,
+        "occurrence_key": occ_key,
+        "observation_id": obs_id,
+    }
+    reply = _native_skill_state({
+        "kind": "identities", "skill_id": skill_id, "signal": signal, "occurrence_id": occurrence_id,
+    })
+    return reply if reply is not None and reply == expected else expected
 
 
 def candidate_id(skill_id: str, signal: str) -> str:
@@ -117,6 +143,19 @@ def candidate_gap_types(payload: dict[str, Any]) -> set[str]:
     }
 
 
+def _native_validate_candidate_record(
+    payload: dict[str, Any], candidate: str, *, expected_status: str
+) -> bool:
+    expected = valid_candidate_record(payload, candidate, expected_status=expected_status)
+    expected_gaps = sorted(candidate_gap_types(payload))
+    reply = _native_skill_state({
+        "kind": "validate_candidate", "payload": payload, "candidate": candidate, "expected_status": expected_status,
+    })
+    if reply is not None and reply == {"valid": expected, "gap_types": expected_gaps}:
+        return reply["valid"]
+    return expected
+
+
 def valid_candidate_record(
     payload: dict[str, Any], candidate: str, *, expected_status: str
 ) -> bool:
@@ -165,11 +204,16 @@ def skill_name_segment(target_relative: str) -> str:
     layout.
     """
 
+    reply = _native_skill_state({"kind": "skill_name_segment", "target_relative": target_relative})
     parts = Path(target_relative).parts
+    expected = ""
     for index, part in enumerate(parts):
         if part.lower() in {"skills", "llm-skills"} and index + 1 < len(parts):
-            return parts[index + 1].lower().replace("-", "_")
-    return ""
+            expected = parts[index + 1].lower().replace("-", "_")
+            break
+    if reply is not None and set(reply) == {"segment"} and reply["segment"] == expected:
+        return reply["segment"]
+    return expected
 
 
 def candidate_occurrence_count(root: Path, candidate: str) -> int:
@@ -210,7 +254,7 @@ def valid_maintenance_receipt(
     receipt: dict[str, Any], candidate: str, verification_kind: str
 ) -> bool:
     target_sha256 = str(receipt.get("target_sha256") or "")
-    return (
+    expected = (
         safe_slug(verification_kind)
         and receipt.get("candidate_id") == candidate
         and receipt.get("status") == "SUCCESS"
@@ -222,6 +266,13 @@ def valid_maintenance_receipt(
         and len(target_sha256) == 64
         and all(character in "0123456789abcdef" for character in target_sha256)
     )
+    reply = _native_skill_state({
+        "kind": "validate_maintenance_receipt", "receipt": receipt,
+        "candidate": candidate, "verification_kind": verification_kind,
+    })
+    if reply is not None and set(reply) == {"valid"} and reply["valid"] is expected:
+        return reply["valid"]
+    return expected
 
 
 def transition_record(source: Path, destination: Path, payload: dict[str, Any]) -> None:
