@@ -180,7 +180,6 @@ mod decision_input;
 mod decision_report;
 mod doc_reference_summary;
 mod review_attestation_binding;
-mod review_commit_range_paths;
 mod review_packet_assembly;
 mod review_packet_diff;
 mod review_finding_context;

@@ -411,8 +411,6 @@ mod exhaustive_scope;
 mod review_attestation_policy;
 #[path = "review_findings_normalize.rs"]
 mod review_findings_normalize;
-#[path = "review_commit_range_policy.rs"]
-mod review_commit_range_policy;
 #[path = "review_generated_attrs.rs"]
 mod review_generated_attrs;
 #[path = "review_integration_reuse.rs"]
@@ -890,9 +888,6 @@ impl CompletionProcess {
             }
             Some(operation @ ("review-findings-normalize" | "review-findings-summary")) => {
                 review_findings_normalize::evaluate(operation, &payload)
-            }
-            Some(operation @ ("review-commit-range-parse" | "review-commit-range-classify")) => {
-                review_commit_range_policy::evaluate(operation, &payload)
             }
             Some("review-generated-attrs-eval") => review_generated_attrs::evaluate(&payload),
             Some("review-integration-reuse-match") => review_integration_reuse::evaluate(&payload),

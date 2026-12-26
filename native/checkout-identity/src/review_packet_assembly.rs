@@ -4,7 +4,7 @@
 //! callers/tests: ReviewAssembly and native packet parity fixtures.
 //! verification: exact bytes, whole sections and omissions in priority order.
 use crate::{
-    doc_reference_summary, pretool_guard::CallbackGuard, review_commit_range_paths,
+    doc_reference_summary, pretool_guard::CallbackGuard,
     review_finding_context, review_packet_diff, review_packet_output::ReviewPacketOutput,
     review_packet_snapshot::ReviewPacketSnapshot, route_advisory_markdown, scoped_review_digest,
 };
@@ -66,7 +66,6 @@ impl ReviewPacketAssembly {
                         | "doc-reference-read-batch"
                         | "route-advisory-markdown"
                         | "scoped-input-digest"
-                        | "commit-range-paths"
                         | "unified-diff"
                         | "finding-context"
                         | "contract-groups"
@@ -96,9 +95,6 @@ impl ReviewPacketAssembly {
             }
             Some("scoped-input-digest") => {
                 Self::read_json().and_then(scoped_review_digest::project)
-            }
-            Some("commit-range-paths") => {
-                Self::read_json().and_then(review_commit_range_paths::project)
             }
             Some("unified-diff") => Self::read_json()
                 .as_ref()

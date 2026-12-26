@@ -141,7 +141,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "repair-command-eligibility", "repair-receipt-validate", "repair-target-owner",
     "repair-verification-plan",
     "review-attestation-inputs", "review-attestation-shape", "review-boundary-policy",
-    "review-commit-range-classify", "review-commit-range-parse", "review-doc-frontmatter",
+    "review-doc-frontmatter",
     "review-doc-frontmatter-batch", "review-doc-link-scan", "review-doc-orphan-scan",
     "review-doc-path-roles", "review-findings-normalize", "review-findings-summary",
     "review-generated-attrs-eval", "review-hook-input-policy", "review-hook-scope-policy",

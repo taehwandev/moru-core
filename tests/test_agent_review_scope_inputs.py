@@ -98,11 +98,8 @@ class UnbornReviewTests(unittest.TestCase):
 
 
 class CommitRangeProjectionTests(unittest.TestCase):
-    def test_subject_probe_is_bound_to_exact_git_objects_and_nul_paths(self):
-        import agent_review_commit_range as ranges
-
+    def test_subject_preserves_git_objects_and_nul_paths(self):
         base, head = "a" * 40, "b" * 40
-        subject = {"base_ref": "main", "head_ref": "HEAD", "base_sha": base, "head_sha": head}
         paths = ["a", "b\n\x1f", "a", "  name "]
         output = "\0".join(paths) + "\0"
 
@@ -112,27 +109,15 @@ class CommitRangeProjectionTests(unittest.TestCase):
                 return {"returncode": 0, "stdout": {"main^{commit}": base, "HEAD^{commit}": head}[command[-1]]}
             return {"returncode": 0, "stdout": output if command[1] == "diff" else ""}
 
-        valid = {"subject": subject, "paths": paths}
-        stale = [{**valid, "subject": {**subject, key: "f" * 40}} for key in subject]
-        invalid = [{**valid, "paths": row} for row in (
-            [], paths[:-1], paths[::-1], paths + paths, [output[:-1]], [1, "a"], ["", *paths],
-        )]
-        for reply in [valid, *stale, *invalid, {"paths": paths}, None]:
-            calls = []
-            with (self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True),
-                  patch.object(NativeProbe, "request", return_value=reply) as probe,
-                  patch.object(ranges, "_parent_paths", wraps=ranges._parent_paths) as fallback):
-                result = resolve_commit_range_subject(Path("."), "\x1cmain ", "HEAD\x1f", run)
-                self.assertEqual((base, head, paths),
-                                 (result["base_sha"], result["head_sha"], result["changed_paths"]))
-                self.assertEqual(fallback.call_count, int(reply is not valid))
-                probe.assert_called_once_with("--completion-probe", "review-commit-range-parse",
-                                              {"mode": "parse-subject", "subject": subject, "stdout": output})
-                self.assertEqual([cmd[1] for cmd in calls], ["rev-parse", "rev-parse", "merge-base", "diff", "rev-list"])
-                self.assertEqual(calls[2][-2:], [base, head])
-                self.assertEqual(calls[3][-3:-1], [base, head])
+        calls = []
+        result = resolve_commit_range_subject(Path("."), "\x1cmain ", "HEAD\x1f", run)
+        self.assertEqual((base, head, paths),
+                         (result["base_sha"], result["head_sha"], result["changed_paths"]))
+        self.assertEqual([cmd[1] for cmd in calls], ["rev-parse", "rev-parse", "merge-base", "diff", "rev-list"])
+        self.assertEqual(calls[2][-2:], [base, head])
+        self.assertEqual(calls[3][-3:-1], [base, head])
 
-    def test_invalid_ref_sha_or_empty_diff_cannot_be_rescued_by_a_probe(self):
+    def test_invalid_ref_sha_or_empty_diff_rejected(self):
         with (patch.object(NativeProbe, "available", return_value=True),
               patch.object(NativeProbe, "request", side_effect=AssertionError("unexpected probe"))):
             for ref in ("", "\x1c--all", "\x1f"):
@@ -168,17 +153,9 @@ class CommitRangeProjectionTests(unittest.TestCase):
             seen.append(command[-3])
             return {"returncode": 0, "stdout": "edited\nfile\0other\0" + command[-3][-1] + "\0"}
 
-        for selected, integrated in (([], changed), (authored, ["b", "a"]),
-                                     (["other", "edited\nfile", "other"], ["a", "b"]),
-                                     (["a", "b"], authored), expected):
-            seen = []
-            replies = [{"sources": ["side-a", "extra"]},
-                       {"authored": selected, "integrated": integrated, "integration_only": not selected}]
-            with (self.subTest(selected=selected, integrated=integrated),
-                  patch.object(NativeProbe, "available", return_value=True),
-                  patch.object(NativeProbe, "request", side_effect=replies)):
-                self.assertEqual(split_integrated_paths(Path("."), "base", "head", changed, run), expected)
-                self.assertEqual(seen, ["side-a", "side-b"])
+        seen = []
+        self.assertEqual(split_integrated_paths(Path("."), "base", "head", changed, run), expected)
+        self.assertEqual(seen, ["side-a", "side-b"])
 
     def test_large_parent_diff_streams_once_and_still_observes_late_errors(self):
         import agent_review_commit_range as ranges
@@ -196,9 +173,7 @@ class CommitRangeProjectionTests(unittest.TestCase):
 
         for last_code in (0, 1):
             seen = []
-            with (patch.object(NativeProbe, "available", return_value=True),
-                  patch.object(NativeProbe, "request", return_value=None) as probe,
-                  patch.object(ranges, "_parent_paths", wraps=ranges._parent_paths) as parsed):
+            with patch.object(ranges, "_parent_paths", wraps=ranges._parent_paths) as parsed:
                 args = (Path("."), "base", "head", ["edited", "side"], run)
                 if last_code:
                     with self.assertRaisesRegex(ValueError, "integrated path discovery failed"):
@@ -206,33 +181,19 @@ class CommitRangeProjectionTests(unittest.TestCase):
                 else:
                     self.assertEqual(split_integrated_paths(*args), (["edited"], ["side"]))
                 self.assertEqual(seen, ["a", "b", "c"])
-                self.assertEqual(probe.call_count, 1)
 
-    def test_native_handoff_and_unsupported_fallback_use_the_same_git_facts(self):
-        changed = ["authored", "side-a", "side-b", "authored"]
-        rows = [["authored", "side-a"], ["side-b", "authored"]]
-
-        def run(command, _project):
+    def test_line_based_output_preserves_separator_semantics(self):
+        def run(command, _):
             if command[1] == "rev-list":
-                return {"returncode": 0, "stdout": "merge first side-a side-b side-a"}
-            row = rows[0 if command[-3] == "side-a" else 1]
-            return {"returncode": 0, "stdout": "\0".join(row) + "\0"}
+                return {"returncode": 0, "stdout": "m p\x1fa\x1cm p b"}
+            seen.append(command[-3])
+            return {"returncode": 0, "stdout": "\x1fa\x1cb\r\nc"}
 
-        for reply in ({"authored": [0, 3]}, None, {"authored": [0, 4]},
-                      {"authored": []}, {"authored": [0]}, {"authored": [1, 2]}, {"authored": [False, 3]}):
-            with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True):
-                with patch.object(
-                    NativeProbe, "request",
-                    side_effect=lambda proto, op, payload: reply if op == "commit-range-paths" else None,
-                ) as request:
-                    result = split_integrated_paths(Path("."), "base", "head", changed, run)
-                self.assertEqual((["authored", "authored"], ["side-a", "side-b"]), result)
-                operations = [call.args[1] for call in request.call_args_list]
-                self.assertEqual(1, operations.count("review-commit-range-classify"))
-                self.assertEqual(1, operations.count("commit-range-paths"))
-                request.assert_called_with("--review-packet-probe", "commit-range-paths", {
-                    "changed_paths": changed, "parent_differences": rows,
-                })
+        seen = []
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            result = split_integrated_paths(Path("."), "base", "head", ["a", "d", "a", "b"], run)
+        self.assertEqual((["a", "a", "b"], ["d"]), result)
+        self.assertEqual(seen, ["a", "b"])
 
 
 if __name__ == "__main__":

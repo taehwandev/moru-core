@@ -15,7 +15,6 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import agent_review_attestation as att
-import agent_review_commit_range as cr
 import agent_review_findings as findings
 import agent_review_generated_attrs as gen_attrs
 import agent_review_integration_reuse as int_reuse
@@ -29,8 +28,6 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
             "review-attestation-inputs",
             "review-findings-normalize",
             "review-findings-summary",
-            "review-commit-range-parse",
-            "review-commit-range-classify",
             "review-generated-attrs-eval",
             "review-integration-reuse-match",
         )
@@ -143,29 +140,6 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
         ) as probe:
             self.assertEqual(expected_summary, findings.build_re_review_summary(expected, provenance="caller"))
         self.assertEqual("review-findings-summary", probe.call_args.args[1])
-
-    def test_commit_range_native_parse_and_classify(self) -> None:
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request", return_value={"ok": False, "error": "commit-range base ref is missing or unsafe"}
-        ):
-            with self.assertRaisesRegex(ValueError, "missing or unsafe"):
-                cr._validate_refs("-bad", "HEAD")
-
-        def run_cmd(cmd, _cwd):
-            if "rev-list" in cmd:
-                return {"returncode": 0, "stdout": "m1 p1 p2\n"}
-            return {"returncode": 0, "stdout": "a.py\0"}
-
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request",
-            side_effect=[
-                {"sources": ["p2"]},
-                {"authored": ["a.py"], "integrated": ["b.py"], "integration_only": False},
-            ],
-        ) as probe, patch.object(cr, "_classify_paths", side_effect=AssertionError):
-            authored, integrated = cr.split_integrated_paths(ROOT, "a" * 40, "b" * 40, ["a.py", "b.py"], run_cmd)
-        self.assertEqual((["a.py"], ["b.py"]), (authored, integrated))
-        self.assertEqual("review-commit-range-classify", probe.call_args.args[1])
 
     def test_generated_attrs_native_short_circuit_and_snapshot_fallback(self) -> None:
         gen_attrs.linguist_generated_path.cache_clear()
