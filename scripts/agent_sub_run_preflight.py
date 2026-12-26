@@ -233,7 +233,7 @@ def _parse_start_output(stdout: str) -> tuple[str | None, Path | None]:
     return run_id, evidence
 
 
-def _worker_guidance(handoff: dict[str, Any]) -> dict[str, str]:
+def _worker_guidance(handoff: dict[str, Any], *, with_header: bool = False) -> dict[str, str]:
     effect = handoff["approvedEffect"]
     cleanup = handoff.get("route") == "cleanup"
     separate = handoff["workDir"] != handoff["targetRepo"]
@@ -247,30 +247,40 @@ def _worker_guidance(handoff: dict[str, Any]) -> dict[str, str]:
         "discard": ("worktrees" if bound else "paths" if discard else
                     "cleanup" if cleanup and effect == "destructive" else "none"),
     }
-    if effect not in {"read", "local_write", "git_write", "external_write", "destructive"}:
-        return expected
-    reply = _native_reply("sub-run-worker-guidance", {
+    operation = "sub-run-worker-guidance"
+    payload = {
         "effect": effect, "cleanup": cleanup, "separate": separate,
         "bound_worktrees": bound, "discard": discard,
-    }, tuple(expected))
+    }
+    if with_header:
+        operation = "sub-run-worker-header"
+        payload.update(rebind=bool(handoff.get("rebind")), raw_agents=bool(handoff.get("allowRawAgents")))
+        expected["header"] = _header_template(separate, payload["rebind"], payload["raw_agents"])
+    if effect not in EFFECTS:
+        return expected
+    reply = _native_reply(operation, payload, tuple(expected))
     return reply if reply == expected else expected
+
+
+def _header_template(separate: bool, rebind: bool, raw_agents: bool) -> str:
+    lines = [
+        "[Moru Sub-Run Preflight]",
+        "- Target repo: {targetRepo}",
+        "- cwd: {workDir}" if separate else "- cwd: target repo",
+        "- Run: {coreRunId}",
+        "- Evidence: {evidencePath}",
+        "- Session: {sessionId}" + (" (placeholder; first hook binds your session)" if rebind else ""),
+        "- Approved effect: {approvedEffect} (no escalation without approval)",
+    ]
+    if raw_agents:
+        lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
+    return "\n".join(lines)
 
 
 def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     """Prepend the bound Moru preflight context so the worker uses this exact run."""
-    lines = [
-        "[Moru Sub-Run Preflight]",
-        f"- Target repo: {handoff['targetRepo']}",
-        "- cwd: target repo" if handoff['workDir'] == handoff['targetRepo'] else f"- cwd: {handoff['workDir']}",
-        f"- Run: {handoff['coreRunId']}",
-        f"- Evidence: {handoff['evidencePath']}",
-        f"- Session: {handoff['sessionId']}" + (
-            " (placeholder; first hook binds your session)" if handoff.get("rebind") else ""),
-        f"- Approved effect: {handoff['approvedEffect']} (no escalation without approval)",
-    ]
-    if handoff.get("allowRawAgents"):
-        lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
-    guidance = _worker_guidance(handoff)
+    guidance = _worker_guidance(handoff, with_header=True)
+    lines = [guidance["header"].format_map(handoff)]
     if guidance["closeout"] == "read":
         lines.extend([
             "Already started. Keep the project read-only. Even with no diff, follow the bound route's required "

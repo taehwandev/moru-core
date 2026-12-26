@@ -159,6 +159,32 @@ class SubRunTargetRequestTests(unittest.TestCase):
 
 
 class SubRunRouteDefaultTests(unittest.TestCase):
+    def test_header_dispatch_keeps_session_and_paths_local(self):
+        op = "sub-run-worker-header"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(native_probe_transport._process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        handoff = dict(targetRepo="/repo", workDir="/{work}", coreRunId="run", sessionId="private",
+                       evidencePath="/proof", approvedEffect="read", rebind=True)
+        header = ("[Moru Sub-Run Preflight]\n- Target repo: {targetRepo}\n- cwd: {workDir}\n"
+                  "- Run: {coreRunId}\n- Evidence: {evidencePath}\n"
+                  "- Session: {sessionId} (placeholder; first hook binds your session)\n"
+                  "- Approved effect: {approvedEffect} (no escalation without approval)")
+        valid = dict(header=header, closeout="read", commit="none", delivery="none", discard="none")
+        with patch(PROBE, return_value=valid) as probe:
+            self.assertIs(preflight._worker_guidance(handoff, with_header=True), valid)
+            probe.assert_called_once_with("--completion-probe", op, {
+                "effect": "read", "cleanup": False, "separate": True, "bound_worktrees": False,
+                "discard": False, "rebind": True, "raw_agents": False})
+        with patch(PROBE, side_effect=OSError("absent")):
+            expected = preflight.format_worker_prompt("Inspect.", handoff)
+        self.assertTrue(expected.startswith(header.format_map(handoff) + "\n"))
+        for reply in (None, valid, dict(valid, header="{unknown}"), dict(valid, extra="x"),
+                      dict(valid, header=header + "\n- Raw agent CLIs: allowed for this run (owner-approved)"),
+                      dict(valid, delivery="publish"), dict(valid, header=False)):
+            with patch(PROBE, return_value=reply):
+                self.assertEqual(preflight.format_worker_prompt("Inspect.", handoff), expected)
+
     def test_worker_guidance_isolation(self):
         with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
             env = native_probe_transport._process_environment("--completion-probe", "sub-run-worker-guidance")
