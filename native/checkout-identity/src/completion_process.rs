@@ -473,6 +473,8 @@ mod overhead_tool_ranking;
 mod overhead_report_policy;
 #[path = "page_verify_policy.rs"]
 mod page_verify_policy;
+#[path = "judge_service_envelope.rs"]
+mod judge_service_envelope;
 #[path = "judge_service_policy.rs"]
 mod judge_service_policy;
 #[path = "figma_asset_bindings.rs"]
@@ -1690,6 +1692,7 @@ impl CompletionProcess {
                 | "page-verify-backend-policy"
                 | "page-verify-effect-record"),
             ) => page_verify_policy::PageVerifyPolicy::probe(operation, &payload),
+            Some("judge-service-envelope") => judge_service_envelope::project(&payload),
             Some(
                 operation @ ("judge-service-cli-parse"
                 | "judge-service-request-guard"

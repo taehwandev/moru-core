@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import hmac
 import json
 import os
@@ -234,6 +235,21 @@ def keep_round(keep_dir: Path, body: dict, results: list) -> None:
     (folder / "results.json").write_text(_archive_text(results, ensure_ascii=False), encoding="utf-8")
 
 
+@functools.lru_cache(maxsize=4)
+def _success_envelope(kind: str) -> tuple[int, str]:
+    # Cache only fixed protocol metadata, never checklist, verdict or state data.
+    fields = {"derive": "items", "judge": "results", "state_ack": "ok", "state_read": "value"}
+    envelope = _exact_judge_policy(
+        "judge-service-envelope", {"kind": kind}, {"status": 200, "field": fields[kind]},
+    )
+    return envelope["status"], envelope["field"]
+
+
+def _success_response(kind: str, value) -> tuple[int, dict]:
+    status, field = _success_envelope(kind)
+    return status, {field: value}
+
+
 def make_handler(token: str, *, derive=None, judge=None, keep_dir: Path | None = None):
     derive = derive or verify.derive_checklist
     judge = judge or verify.judge_loaded
@@ -265,14 +281,14 @@ def make_handler(token: str, *, derive=None, judge=None, keep_dir: Path | None =
             try:
                 body = json.loads(self.rfile.read(length))
                 if guard["route"] == "derive":
-                    return self.reply(200, {"items": derive(str(body["request"]))})
+                    return self.reply(*_success_response("derive", derive(str(body["request"]))))
                 if guard["route"] == "judge":
                     results = judge(body["items"], body["evidence"], body["images"])
                     results = verify._judge_code_into(
                         results, body["items"], str(body.get("source") or ""), ask=verify.chat)
                     if keep_dir is not None:
                         keep_round(keep_dir, body, results)
-                    return self.reply(200, {"results": results})
+                    return self.reply(*_success_response("judge", results))
                 if guard["route"] == "state":
                     raw_key, value = str(body["key"]), body.get("value")
                     decision = _state_policy({
@@ -285,8 +301,8 @@ def make_handler(token: str, *, derive=None, judge=None, keep_dir: Path | None =
                     elif decision["action"] == "set":
                         STATE[decision["key"]] = value
                     if decision["response_kind"] == "ok":
-                        return self.reply(200, {"ok": True})
-                    return self.reply(200, {"value": STATE.get(decision["key"])})
+                        return self.reply(*_success_response("state_ack", True))
+                    return self.reply(*_success_response("state_read", STATE.get(decision["key"])))
                 return self.reply(404, {"error": "unknown path"})
             except Exception as error:  # noqa: BLE001 - report, never crash the service
                 err = _response_policy("error_response", {

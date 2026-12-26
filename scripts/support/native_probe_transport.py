@@ -200,7 +200,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "hq-report-validate-envelope", "hq-sub-run-keep-exclusions",
     "incremental-scope-hashes", "incremental-scope-verify", "input-normalizer-decision-source-alias",
     "input-normalizer-intent-slug",
-    "judge-service-cli-parse", "judge-service-request-guard",
+    "judge-service-cli-parse", "judge-service-envelope", "judge-service-request-guard",
     "judge-service-response-policy", "judge-service-state-policy",
     "lab-continuation-task", "lab-worker-context-policy", "lab-worker-launch-argv",
     "lab-worker-open-report", "lab-worker-reuse-rank", "lab-worker-turn-policy",
