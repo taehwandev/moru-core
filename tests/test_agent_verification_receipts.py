@@ -231,10 +231,6 @@ class ExecutionReceiptTests(unittest.TestCase):
 
         def probe(protocol, operation, payload):
             self.assertEqual('--completion-probe', protocol)
-            if operation == 'verification-receipt-fact':
-                self.assertEqual(f.preflight['runtime_session'],
-                                 json.loads(payload['snapshot_json'])['session'])
-                return next(fact for fact in expected if fact['id'] == payload['data']['id'])
             self.assertEqual('verification-receipt-timeline', operation)
             if len(payload['facts']) == 1:
                 self.assertTrue(payload['facts'][0]['pending'])
@@ -255,7 +251,7 @@ class ExecutionReceiptTests(unittest.TestCase):
                           {'positions': []}, {'positions': [0]}):
                 self.assertEqual('later_matching_verification_failed',
                                  reader.inspect(f.path, execution_id=earlier)['reason'])
-            self.assertIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
+            self.assertNotIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
 
     def test_overlapping_failed_ids_bind_distinct_failures_in_timeline_and_coverage(self):
         import agent_verification_receipts as receipts
@@ -286,8 +282,8 @@ class ExecutionReceiptTests(unittest.TestCase):
                 for pairs in (valid, [['a', 'f' * 32], *valid], [], None):
                     probe.return_value = {'coverage': pairs} if pairs is not None else None
                     with patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local:
-                        actual, _ = receipts.covered_execution_plan(
-                            rows, ['a', 'b'], 'tests', None, admitted_newest=reverse)
+                        actual = receipts.covered_executions(
+                            rows, ['a', 'b'], 'tests', admitted_newest=reverse)
                     self.assertEqual(actual, {'b': 'f' * 32})
                     self.assertEqual(local.called, pairs is not valid)
                     payload = probe.call_args.args[2]
@@ -606,8 +602,8 @@ class ExecutionReceiptTests(unittest.TestCase):
                       patch.object(receipts.NativeProbe, 'request',
                                    return_value={'coverage': pairs} if pairs else None) as probe,
                       patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local):
-                    actual, _ = receipts.covered_execution_plan(rows, labels, 'tests', None,
-                                                                 admitted_newest=newest)
+                    actual = receipts.covered_executions(
+                            rows, labels, 'tests', admitted_newest=newest)
                 self.assertEqual(list(actual.items()), list(map(tuple, valid)))
                 self.assertEqual(local.called, pairs is not valid)
                 payload = probe.call_args.args[2]
@@ -646,8 +642,8 @@ class ExecutionReceiptTests(unittest.TestCase):
                 for pairs in (valid, [['a', facts[22]['id']], valid[1]], valid + [['b', facts[-1]['id']]], None):
                     probe.return_value = {'coverage': pairs} if pairs else None
                     with patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local:
-                        result, _ = receipts.covered_execution_plan(rows, selected, 'tests', None,
-                                                                   admitted_newest=newest)
+                        result = receipts.covered_executions(
+                            rows, selected, 'tests', admitted_newest=newest)
                     self.assertEqual(list(result.items()), list(expected.items()))
                     self.assertEqual(local.called, pairs is not valid)
                     payload = probe.call_args.args[2]
@@ -705,7 +701,7 @@ class ExecutionReceiptTests(unittest.TestCase):
             for answer in (valid, valid[::-1], None):
                 probe.return_value = {'coverage': answer} if answer else None
                 with patch.object(receipts, '_local_coverage', wraps=receipts._local_coverage) as local:
-                    got, _ = receipts.covered_execution_plan(facts, selected, 'tests', None, admitted_newest=True)
+                    got = receipts.covered_executions(facts, selected, 'tests', admitted_newest=True)
                     self.assertEqual(list(got.items()), list(map(tuple, valid)))
                     self.assertEqual(local.called, answer != valid)
                 payload = probe.call_args.args[2]
@@ -736,8 +732,8 @@ class ExecutionReceiptTests(unittest.TestCase):
             # pass remains authoritative, never the partially passing retry.
             earlier = expected[0]['id']
             native.request.return_value = {'coverage': [[label, earlier]], 'terminals': [0, 2]}
-            self.assertEqual(({label: earlier}, None), receipts.covered_execution_plan(
-                rows, [label], expected[0]['test_directory'], {}, admitted_newest=True))
+            self.assertEqual({label: earlier}, receipts.covered_executions(
+                rows, [label], expected[0]['test_directory'], admitted_newest=True))
             local.assert_not_called()
             native.request.return_value = {'positions': [2], 'terminals': [0, 2]}
             self.assertEqual(expected, reader.history(f.path))
@@ -758,7 +754,7 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertEqual([facts[0]['id']], expected['execution_ids'])
         valid = [0, 2]
         for terminals in (valid, [0, 0], [0], [False, 2], [2, 0], [0, 1], None):
-            reply = {'coverage': [[label, facts[0]['id']]], 'verdict': expected, 'terminals': terminals}
+            reply = {'coverage': [[label, facts[0]['id']]], 'terminals': terminals}
             with self.subTest(terminals=terminals), patch.object(receipts, 'NativeProbe') as native, \
                     patch.object(receipts, '_newest_first', wraps=receipts._newest_first) as local:
                 native.available.return_value = True
@@ -886,16 +882,14 @@ class ExecutionReceiptTests(unittest.TestCase):
         missing = {'ok': False, 'reason': 'missing_required_selector', 'missing_selectors': ['x', 'y', 'x']}
         with patch('agent_verification_receipts.NativeProbe') as native:
             for selectors, expected in ((['case.a', 'case.b'], success), (['x', 'case.a', 'y', 'x', 'case.b'], missing)):
-                for verdict in (expected, dict(success, ok=1), dict(success, execution_ids=['b' * 32]),
-                                dict(missing, missing_selectors=[])):
-                    native.request.return_value = {'coverage': [['case.a', execution], ['case.b', execution]],
-                                                   'verdict': verdict}
+                for available in (False, True):
+                    native.available.return_value = available
+                    native.request.return_value = {'coverage': [['case.a', execution], ['case.b', execution]]}
                     result = _selection_verdict([(0, fact)], selectors, 'tests')
                     self.assertEqual(expected, result)
                     self.assertIs(result['ok'], expected['ok'])
-                    self.assertTrue(native.request.call_args.args[2]['include_verdict'])
-                    if verdict is expected:
-                        self.assertIs(result, verdict)
+                    if available:
+                        self.assertNotIn('include_verdict', native.request.call_args.args[2])
 
     def test_selection_decline_keeps_interruption_and_invalid_ledger_rows(self):
         from agent_verification_receipts import NativeProbe

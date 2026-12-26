@@ -1,5 +1,5 @@
 //! owner: projection, pairing and selector coverage of admitted verification evidence.
-//! allowed imports: JSON, SHA-256, standard collections, selector letters and active verification batch planning.
+//! allowed imports: JSON, SHA-256, standard collections and selector letters.
 //! forbidden imports: filesystem, authority checks and process execution.
 //! callers/tests: completion probe and verification receipt selection fixtures.
 //! verification: ordered coverage, interrupted runs and later failure overlap.
@@ -211,20 +211,6 @@ impl VerificationCoverage {
         Self::coverage(payload, facts[start..].iter())
     }
 
-    fn pending_plan(
-        payload: &Value,
-        selectors: &[&str],
-        positions: &HashMap<&str, usize>,
-    ) -> Option<Value> {
-        let batch = payload.get("batch")?;
-        batch.get("commands")?;
-        super::active_verify_batch::pending::plan(
-            batch,
-            selectors.iter().copied().map(Some),
-            |label| positions.contains_key(label),
-        )
-    }
-
     // Build one membership index per distinct invocation scope. Scope and
     // observation slots are independent, including across directory changes.
     fn successful_scopes(payload: &Value) -> Option<Vec<HashSet<&str>>> {
@@ -354,28 +340,7 @@ impl VerificationCoverage {
                 }
             }
         }
-        let mut result = json!({"coverage": covered});
-        if let Some(plan) = Self::pending_plan(payload, &selectors, &positions) {
-            result["batch"] = plan;
-        }
-        if payload.get("include_verdict") == Some(&Value::Bool(true)) {
-            let missing: Vec<_> = selectors
-                .into_iter()
-                .filter(|label| !positions.contains_key(*label))
-                .collect();
-            result["verdict"] = if missing.is_empty() {
-                let mut seen = HashSet::new();
-                let ids: Vec<_> = covered
-                    .into_iter()
-                    .map(|(_, id)| id)
-                    .filter(|id| seen.insert(*id))
-                    .collect();
-                json!({"ok":true,"reason":"observed_verification_verified","execution_ids":ids})
-            } else {
-                json!({"ok":false,"reason":"missing_required_selector","missing_selectors":missing})
-            };
-        }
-        Some(result)
+        Some(json!({"coverage": covered}))
     }
 }
 
@@ -554,6 +519,11 @@ mod tests {
         fact["failed_ids"][1] = json!("한.3글");
         assert_eq!(affected_selectors(&fact, vec!["all"]).unwrap(), vec!["all"]);
         fact["failed_ids"][1] = json!("한.é");
+        assert_eq!(
+            affected_selectors(&fact, vec!["all"]).unwrap(),
+            vec!["한.글", "한.é"]
+        );
+        fact["failed_ids"][1] = json!("한.☃");
         assert!(affected_selectors(&fact, vec!["all"]).is_none());
         fact["ids_complete"] = json!(false);
         assert_eq!(affected_selectors(&fact, vec!["all"]).unwrap(), vec!["all"]);
@@ -670,33 +640,12 @@ mod tests {
         let mut loader = observation("loader", "a", false);
         loader["passed_ids"] = json!(["loader._FailedTest.a", "a.case"]);
         let mut payload = json!({"selectors":["b","a","a","missing","missing"],
-            "test_directory":"tests", "include_verdict":true,
+            "test_directory":"tests",
             "facts":[observation("unused","outside",false), masked, loader, observation("last","b",false)]});
         let result = VerificationCoverage::collect(&payload).unwrap();
         assert_eq!(result["coverage"], json!([["a", "loader"], ["b", "last"]]));
-        assert_eq!(
-            result["verdict"]["missing_selectors"],
-            json!(["missing", "missing"])
-        );
         payload["facts"][0]["id"] = Value::Null;
         assert!(VerificationCoverage::collect(&payload).is_none());
-    }
-
-    #[test]
-    fn indexed_plan_matches_standalone_after_removal_and_duplicate_selection() {
-        let mut payload = json!({"selectors":["a","b","a","c"], "test_directory":"tests",
-            "facts":[observation("3","a",true),observation("2","b",false),observation("1","a",false)],
-            "batch":{"commands":["keep"]}});
-        let standalone = super::super::active_verify_batch::plan(&json!({
-            "selectors":payload["selectors"], "covered":["b"], "commands":["keep"]}))
-        .unwrap();
-        let result = VerificationCoverage::selection(&payload).unwrap();
-        assert_eq!(result["batch"], standalone);
-        assert_eq!(result["batch"]["next"], json!(["a", "a", "c"]));
-        payload["batch"]["commands"] = json!([false]);
-        let declined = VerificationCoverage::selection(&payload).unwrap();
-        assert!(declined.get("batch").is_none());
-        assert_eq!(declined["coverage"], result["coverage"]);
     }
 
     #[test]
@@ -782,16 +731,9 @@ mod tests {
         });
         let select = |p: &Value| VerificationCoverage::selection(p).unwrap()["coverage"].clone();
         assert_eq!(select(&payload), json!([["a", "1"], ["b", "2"]]));
-        payload["include_verdict"] = json!(true);
-        let verdict = |p: &Value| VerificationCoverage::selection(p).unwrap()["verdict"].clone();
-        assert_eq!(verdict(&payload)["execution_ids"], json!(["1", "2"]));
         payload["selectors"] = json!(["c", "b", "a", "c"]);
-        assert_eq!(verdict(&payload)["missing_selectors"], json!(["c", "c"]));
+        assert_eq!(select(&payload), json!([["a", "1"], ["b", "2"]]));
         payload["facts"][1] = observation("3", "a", true);
-        assert_eq!(
-            verdict(&payload)["missing_selectors"],
-            json!(["c", "a", "c"])
-        );
         assert_eq!(select(&payload), json!([["b", "2"]]));
         payload["facts"][1] = Value::Null;
         assert_eq!(select(&payload), json!([["b", "2"]]));

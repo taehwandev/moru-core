@@ -77,8 +77,6 @@ mod finish_gate_policy_batch;
 mod finish_retrospective_default_policy;
 #[path = "finish_status_read_probe.rs"]
 mod finish_status_read_probe;
-#[path = "next_verify_advice_policy.rs"]
-mod next_verify_advice_policy;
 #[path = "observed_test_policy.rs"]
 mod observed_test_policy;
 #[path = "repair_verification_policy.rs"]
@@ -351,8 +349,6 @@ mod repair_command_eligibility;
 mod observed_test_history;
 #[path = "observed_test_shell_chain.rs"]
 mod observed_test_shell_chain;
-#[path = "active_verify_batch.rs"]
-mod active_verify_batch;
 #[path = "evidence_reference_freshness.rs"]
 mod evidence_reference_freshness;
 #[path = "loop_unittest_observation.rs"]
@@ -817,9 +813,7 @@ impl CompletionProcess {
             Some("observed-test-claude-record") => observed_test_policy::ObservedTestPolicy::claude_record(&payload),
             Some("observed-test-enforce-plan") => observed_test_policy::ObservedTestPolicy::enforce_plan(&payload),
             Some("repair-verification-plan") => repair_verification_policy::RepairVerificationPolicy::evaluate(&payload),
-            Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),
-            Some("next-verification-advice") => next_verify_advice_policy::NextVerifyAdvicePolicy::evaluate(&payload),
             Some("evidence-reference-freshness") => evidence_reference_freshness::check(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-report") => maintenance_report::render(&payload),

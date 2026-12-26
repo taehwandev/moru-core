@@ -85,7 +85,7 @@ _WRITE_FAILURES = {
 
 
 _ISOLATED_COMPLETION_OPERATIONS = frozenset({
-    "active-verify-batch", "agent-entry-report", "app-worker-available", "capsule-snapshot",
+    "agent-entry-report", "app-worker-available", "capsule-snapshot",
     "capsule-validate-full",
     "capsule-validate-preflight-snapshot", "capsule-validate-source-docs", "device-mcp-registration",
     "claude-prompt-idle", "dispatch-packet-status",
@@ -126,7 +126,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "loop-verify-candidate", "loop-verify-restored", "loop-verify-scope", "maintenance-report",
     "maintenance-retention-counts", "managed-worker-launcher", "managed-worker-raw-cli",
     "marketing-bot-score", "marketing-copy-claims", "marketing-funnel-stage",
-    "marketing-keyword-templates", "marketing-profile-ledger", "next-verification-advice",
+    "marketing-keyword-templates", "marketing-profile-ledger",
     "next-verification-targets", "observed-test-claude-record", "observed-test-diagnostic",
     "observed-test-enforce-plan", "observed-test-promotion", "observed-test-shell-chain",
     "org-status-report", "page-verify-answers", "page-verify-basic-results", "page-verify-basic-round",

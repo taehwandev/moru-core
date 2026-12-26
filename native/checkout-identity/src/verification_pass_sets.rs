@@ -251,10 +251,9 @@ mod tests {
         let failure = json!({"id":"fail","pattern":"*","inputs_sha256":"s","test_directory":"tests",
                              "successful":false,"pending":false,"selectors":["a"],
                              "failed_ids":["a.case"],"ids_complete":true});
-        let mut payload = json!({"selectors":["b","a"],"test_directory":"tests","include_verdict":true,
+        let mut payload = json!({"selectors":["b","a"],"test_directory":"tests",
             "indexed_facts":[b,failure,a,null,a], "pass_sets":[[["a.case","loader._FailedTest.b"],["b"]]]});
-        let expected = json!({"coverage":[["b","last"]],"verdict":{"ok":false,
-            "reason":"missing_required_selector","missing_selectors":["a"]}});
+        let expected = json!({"coverage":[["b","last"]]});
         assert_eq!(
             VerificationCoverage::selection(&payload),
             Some(expected.clone())
