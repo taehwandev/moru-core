@@ -31,13 +31,96 @@ from support.stable_launcher import stable_launcher_path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+_NEXT_CLI_FLAGS = ("--help", "--project", "--evidence", "--format")
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _exact_next_reply(reply: object, expected: dict[str, Any]) -> dict[str, Any]:
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[k]) is type(expected[k]) for k in expected)
-    ):
+    if isinstance(reply, dict) and _same_json(reply, expected):
         return reply
     return expected
+
+
+def _exact_cli_gate_policy(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    return _exact_next_reply(
+        NativeProbe.request("--completion-probe", "next-action-cli-gate-policy", payload),
+        fallback,
+    )
+
+
+def _validate_next_cli_args(
+    argv: list[str], *, default_project: str | None = None,
+) -> dict[str, Any]:
+    def _res(status: str, *, project: str | None = None, evidence: str | None = None,
+             fmt: str = "markdown", exit_code: int = 0,
+             error_kind: str | None = None, error_detail: str | None = None) -> dict[str, Any]:
+        return {
+            "status": status, "project": project, "evidence": evidence, "format": fmt,
+            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
+        }
+
+    def _ref() -> dict[str, Any]:
+        project, evidence, fmt, extras, after_dd, idx = default_project, None, "markdown", [], False, 0
+        while idx < len(argv):
+            tok = argv[idx]
+            idx += 1
+            if after_dd or tok == "--":
+                after_dd = True
+                extras.append(tok)
+                continue
+            if tok == "-h":
+                return _res("help")
+            if tok.startswith("-h"):
+                return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
+            name, sep, inline = tok.partition("=")
+            matches = ([name] if name in _NEXT_CLI_FLAGS
+                       else [f for f in _NEXT_CLI_FLAGS if len(name) >= 3 and f.startswith(name)])
+            if len(matches) > 1:
+                return _res("error", exit_code=2, error_kind="ambiguous_option", error_detail=name)
+            if not matches:
+                extras.append(tok)
+                continue
+            flag = matches[0]
+            if flag == "--help":
+                return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help") if sep else _res("help")
+            if sep:
+                val = inline
+            elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-"):
+                val = argv[idx]
+                idx += 1
+            else:
+                return _res("error", exit_code=2, error_kind="expected_argument", error_detail=flag)
+            if flag == "--project":
+                project = val
+            elif flag == "--evidence":
+                evidence = val
+            elif flag == "--format":
+                if val not in ("markdown", "json"):
+                    return _res("error", exit_code=2, error_kind="invalid_choice", error_detail=val)
+                fmt = val
+        if extras:
+            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
+        return _res("ok", project=project, evidence=evidence, fmt=fmt)
+
+    fallback = _ref()
+    if not isinstance(argv, list) or not all(type(item) is str for item in argv):
+        return fallback
+    return _exact_cli_gate_policy(
+        {"kind": "validate_cli", "argv": list(argv), "default_project": default_project}, fallback,
+    )
 
 
 def discover_changed_paths(project: Path) -> list[str]:
@@ -119,21 +202,33 @@ def _build_gate_batch_command(
     from agent_gate_record_template import _placeholder
 
     records: list[dict[str, Any]] = []
+    gate_specs: list[dict[str, Any]] = []
     for gate in gates:
         causal = CAUSAL_RETROSPECTIVE_FIELDS if gate == "retrospective check" else ()
         names = list(dict.fromkeys([*FIELD_REQUIREMENTS.get(gate, ()), *causal]))
         enums = gate_field_enums(gate)
-        fields = {name: _placeholder(gate, name, enums) for name in names}
+        raw_pairs = [[name, _placeholder(gate, name, enums)] for name in names]
+        gate_specs.append({"gate": gate, "fields": raw_pairs})
+        fields = {name: val for name, val in raw_pairs}
         if gate == "retrospective check" and loaded_skills:
             # Name the loaded skills only; the outcome must come from the agent's own check.
             fields["skills_checked"] = ", ".join(loaded_skills)
         records.append({"gate": gate, "status": "<SUCCESS or FAIL>", "fields": fields})
     serialized = json.dumps(records, ensure_ascii=False, separators=(",", ":"))
-    return (
+    expected_cmd = (
         f"{shell_quote(launcher)} gate-batch --project {shell_quote(str(project))} "
         f"--evidence {shell_quote(str(evidence_path))} "
         f"--gate-record '{serialized}'"
     )
+    return _exact_cli_gate_policy(
+        {
+            "kind": "build_gate_batch_command", "launcher": launcher,
+            "project": str(project), "evidence_path": str(evidence_path),
+            "gates": list(gates), "loaded_skills": list(loaded_skills),
+            "gate_specs": gate_specs,
+        },
+        {"command": expected_cmd},
+    )["command"]
 
 
 def _no_active_advice(launcher, resolved, verification):
@@ -152,6 +247,66 @@ def _no_active_advice(launcher, resolved, verification):
         expected,
     )
     return {**verdict, "verification": verification}
+
+
+def _resolve_active_step(
+    *,
+    remaining: list[str],
+    verify_cmd: str | None,
+    launcher: str,
+    resolved: Path,
+    preflight_path: Path,
+    review_flags: list[str],
+    loaded_skills: list[str],
+) -> tuple[str, str]:
+    target_gates: list[str] = []
+    if not remaining:
+        next_step = "finish"
+        copyable: str | None = (
+            f"{shell_quote(launcher)} finish --project {shell_quote(str(resolved))} "
+            f"--evidence {shell_quote(str(preflight_path))}"
+        )
+    elif "review hook" in remaining:
+        idx = remaining.index("review hook")
+        pre_review = [g for g in remaining[:idx] if g not in ("review hook", "commit readiness")]
+        other_pre = [g for g in pre_review if not (verify_cmd and g == "tests")]
+        if verify_cmd and "tests" in pre_review and not other_pre:
+            next_step, copyable = "verify", verify_cmd
+        elif other_pre:
+            next_step, target_gates, copyable = "record_pre_review_gates", other_pre, None
+        else:
+            next_step = "review"
+            flag_str = " ".join(f'{flag} "<observed evidence>"' for flag in review_flags)
+            copyable = (
+                f"{shell_quote(launcher)} review --project {shell_quote(str(resolved))} "
+                f"--evidence {shell_quote(str(preflight_path))} "
+                f"--review-outcome <pass|findings> {flag_str}"
+            )
+    else:
+        manual_remaining = [g for g in remaining if g not in ("review hook", "commit readiness")]
+        if verify_cmd and "tests" in manual_remaining:
+            next_step, copyable = "verify", verify_cmd
+        elif manual_remaining:
+            next_step, target_gates, copyable = "record_closeout_gates", manual_remaining, None
+        else:
+            next_step = "finish"
+            copyable = (
+                f"{shell_quote(launcher)} finish --project {shell_quote(str(resolved))} "
+                f"--evidence {shell_quote(str(preflight_path))}"
+            )
+    step_verdict = _exact_next_reply(
+        NativeProbe.request("--completion-probe", "next-action-step-decision", {
+            "remaining": remaining, "verify_cmd": verify_cmd, "launcher": launcher,
+            "project": str(resolved), "evidence": str(preflight_path), "review_flags": review_flags,
+        }),
+        {"next_step": next_step, "target_gates": target_gates, "copyable_command": copyable},
+    )
+    resolved_cmd = (
+        step_verdict["copyable_command"]
+        if step_verdict["copyable_command"] is not None
+        else _build_gate_batch_command(launcher, resolved, preflight_path, step_verdict["target_gates"], loaded_skills)
+    )
+    return step_verdict["next_step"], resolved_cmd
 
 
 def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[str, Any]:
@@ -204,71 +359,55 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
             )
 
     review_flags = required_review_evidence_flags(gates) if "review hook" in gates else []
-    target_gates: list[str] = []
-    if not remaining:
-        next_step = "finish"
-        copyable: str | None = (
-            f"{shell_quote(launcher)} finish --project {shell_quote(str(resolved))} "
-            f"--evidence {shell_quote(str(preflight_path))}"
-        )
-    elif "review hook" in remaining:
-        idx = remaining.index("review hook")
-        pre_review = [g for g in remaining[:idx] if g not in ("review hook", "commit readiness")]
-        other_pre = [g for g in pre_review if not (verify_cmd and g == "tests")]
-        if verify_cmd and "tests" in pre_review and not other_pre:
-            next_step, copyable = "verify", verify_cmd
-        elif other_pre:
-            next_step, target_gates, copyable = "record_pre_review_gates", other_pre, None
-        else:
-            next_step = "review"
-            flag_str = " ".join(f'{flag} "<observed evidence>"' for flag in review_flags)
-            copyable = (
-                f"{shell_quote(launcher)} review --project {shell_quote(str(resolved))} "
-                f"--evidence {shell_quote(str(preflight_path))} "
-                f"--review-outcome <pass|findings> {flag_str}"
-            )
-    else:
-        manual_remaining = [g for g in remaining if g not in ("review hook", "commit readiness")]
-        if verify_cmd and "tests" in manual_remaining:
-            next_step, copyable = "verify", verify_cmd
-        elif manual_remaining:
-            next_step, target_gates, copyable = "record_closeout_gates", manual_remaining, None
-        else:
-            next_step = "finish"
-            copyable = (
-                f"{shell_quote(launcher)} finish --project {shell_quote(str(resolved))} "
-                f"--evidence {shell_quote(str(preflight_path))}"
-            )
-    step_verdict = _exact_next_reply(
-        NativeProbe.request("--completion-probe", "next-action-step-decision", {
-            "remaining": remaining, "verify_cmd": verify_cmd, "launcher": launcher,
-            "project": str(resolved), "evidence": str(preflight_path), "review_flags": review_flags,
-        }),
-        {"next_step": next_step, "target_gates": target_gates, "copyable_command": copyable},
-    )
-    next_step = step_verdict["next_step"]
-    copyable = (
-        step_verdict["copyable_command"]
-        if step_verdict["copyable_command"] is not None
-        else _build_gate_batch_command(launcher, resolved, preflight_path, step_verdict["target_gates"], loaded_skills)
+    next_step, copyable = _resolve_active_step(
+        remaining=remaining,
+        verify_cmd=verify_cmd,
+        launcher=launcher,
+        resolved=resolved,
+        preflight_path=preflight_path,
+        review_flags=review_flags,
+        loaded_skills=loaded_skills,
     )
 
-    template_lines = remaining_gate_template_lines(remaining, loaded_skills)
-    if verification.get("batch_status"):
-        template_lines = [*template_lines, f"Bounded verification batch: {verification['batch_status']}"]
+    base_templates = remaining_gate_template_lines(remaining, loaded_skills)
+    batch_status = verification.get("batch_status")
+    expected_templates = (
+        [*base_templates, f"Bounded verification batch: {batch_status}"]
+        if batch_status else list(base_templates)
+    )
+    agent_run_id = str(preflight.get("agent_run_id") or "")
+    assembled = _exact_cli_gate_policy(
+        {
+            "kind": "assemble_active_info",
+            "route_gates": gates,
+            "recorded_gates": [g for g in gates if recorded.get(g)],
+            "reconciled": bool(reconciled),
+            "observed_selection_complete": bool(verification.get("observed_selection_complete", True)),
+            "batch_status": str(batch_status) if batch_status else None,
+            "template_lines": list(base_templates),
+            "agent_run_id": agent_run_id,
+            "evidence_parent_name": preflight_path.parent.name,
+        },
+        {
+            "remaining_gates": remaining,
+            "run_id": agent_run_id or preflight_path.parent.name,
+            "template_lines": expected_templates,
+            "ready_for_finish": not remaining,
+        },
+    )
 
     return {
         "status": "active_run",
         "project": str(resolved),
-        "run_id": str(preflight.get("agent_run_id") or preflight_path.parent.name),
+        "run_id": assembled["run_id"],
         "work_id": str((preflight.get("work") or {}).get("id") or ""),
         "command": str(route.get("command") or ""),
         "evidence": str(preflight_path),
-        "remaining_gates": remaining,
+        "remaining_gates": assembled["remaining_gates"],
         "loaded_skills": loaded_skills,
         "next_step": next_step,
         "copyable_command": copyable,
-        "template_lines": template_lines,
+        "template_lines": assembled["template_lines"],
         "review_shape": review_shape_line(required_review_evidence_flags(gates)) if "review hook" in gates else "",
         "verification": verification,
     }

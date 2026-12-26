@@ -34,6 +34,31 @@ from workflow_effect_policy import route_minimum_effect
 
 __all__ = []  # Internal predicates for the task queue, not an extension API.
 
+
+def _native_task_binding(payload: dict[str, object]) -> dict[str, object] | None:
+    reply = NativeProbe.request("--completion-probe", "mailbox-task-binding-policy", payload)
+    return reply if isinstance(reply, dict) else None
+
+
+def _admit_writable_scope(preflight: dict, route: dict, envelope: dict) -> None:
+    read_only = bool((preflight.get("execution_mode") or {}).get("read_only"))
+    route_min = route_minimum_effect(route.get("command", ""))
+    ok = not (read_only or route_min == "read" or not envelope.get("schema_valid")
+              or not envelope.get("envelope_present") or envelope.get("failures")
+              or envelope.get("effective_effect") not in {"local_write", "git_write", "external_write", "destructive"})
+    expected = {"ok": ok, "error": "" if ok else "task continuation needs an admitted writable scope"}
+    reply = _native_task_binding({
+        "kind": "admit_writable_scope", "read_only": read_only, "route_min_effect": route_min,
+        "envelope_schema_valid": bool(envelope.get("schema_valid")),
+        "envelope_present": bool(envelope.get("envelope_present")),
+        "envelope_has_failures": bool(envelope.get("failures")),
+        "effective_effect": str(envelope.get("effective_effect") or ""),
+    })
+    verdict = reply if (reply == expected) else expected
+    if not verdict["ok"]:
+        raise ValueError(str(verdict["error"]))
+
+
 def task_binding(project: Path, identity: dict, evidence: Path) -> dict:
     _require_local_path(project, evidence)
     evidence = evidence.resolve()
@@ -42,16 +67,10 @@ def task_binding(project: Path, identity: dict, evidence: Path) -> dict:
         raise ValueError("task continuation needs this session's active run")
     preflight = read_json_object(evidence)
     route = preflight.get("route") or {}
-    envelope = (route.get("request_classification") or {}).get("intent_envelope") or {}
-    if (preflight.get("execution_mode", {}).get("read_only") or route_minimum_effect(route.get("command", "")) == "read"
-            or not envelope.get("schema_valid") or not envelope.get("envelope_present")
-            or envelope.get("failures") or envelope.get("effective_effect") not in
-            {"local_write", "git_write", "external_write", "destructive"}):
-        raise ValueError("task continuation needs an admitted writable scope")
+    _admit_writable_scope(preflight, route, (route.get("request_classification") or {}).get("intent_envelope") or {})
     capsule_path = capsule_path_for_evidence(evidence)
     _require_local_path(project, capsule_path)
-    capsule = read_execution_capsule(capsule_path)
-    if validate_execution_capsule(capsule, project, Path(preflight["rules"]), evidence, route):
+    if validate_execution_capsule(read_execution_capsule(capsule_path), project, Path(preflight["rules"]), evidence, route):
         raise ValueError("task continuation capsule is invalid")
     return {"evidence": relative.as_posix(), "request": request_fingerprint(preflight.get("request_intake") or {}),
             "capsule": hashlib.sha256(capsule_path.read_bytes()).hexdigest()}
@@ -60,16 +79,32 @@ def task_binding(project: Path, identity: dict, evidence: Path) -> dict:
 def validate_task(project: Path, identity: dict, packet: dict, binding: dict) -> None:
     run_id = str(packet.get("source_run_id") or "")
     _validate_packet(packet, project, run_id, identity["runtime"], str(packet.get("message_id") or ""))
-    if packet["kind"] != "task" or _expired(packet, datetime.now(timezone.utc)):
-        raise ValueError("only a live execution-bound task can continue")
+    expired, binding_req = _expired(packet, datetime.now(timezone.utc)), binding.get("request")
+    if packet["kind"] != "task" or expired:
+        expected_err = {"ok": False, "error": "only a live execution-bound task can continue"}
+        reply = _native_task_binding({
+            "kind": "validate_task_packet", "packet_kind": str(packet["kind"]), "expired": expired,
+            "source_run_id": run_id, "evidence_fingerprint": str(packet.get("evidence_fingerprint") or ""),
+            "packet_request_fp": "", "binding_request_fp": binding_req if isinstance(binding_req, str) else "",
+        })
+        raise ValueError(str((reply if reply == expected_err else expected_err)["error"]))
     source = project_state_dir_target(project) / "runs" / run_id / "preflight.json"
     _require_local_path(project, source)
     _require_local_path(project, capsule_path_for_evidence(source))
     expected = hashlib.sha256(f"{run_id}/preflight.json".encode()).hexdigest()
     preflight = read_json_object(source)
-    if (packet["evidence_fingerprint"] != expected
-            or request_fingerprint(preflight.get("request_intake") or {}) != binding["request"]):
-        raise ValueError("message is outside the current authorized request")
+    pkt_req = request_fingerprint(preflight.get("request_intake") or {})
+    ok = packet["evidence_fingerprint"] == expected and pkt_req == binding_req
+    exp_reply = ({"ok": True, "error": "", "expected_evidence_fingerprint": expected} if ok
+                 else {"ok": False, "error": "message is outside the current authorized request"})
+    reply = _native_task_binding({
+        "kind": "validate_task_packet", "packet_kind": str(packet["kind"]), "expired": False,
+        "source_run_id": run_id, "evidence_fingerprint": str(packet["evidence_fingerprint"]),
+        "packet_request_fp": pkt_req, "binding_request_fp": binding_req,
+    }) if isinstance(binding_req, str) else None
+    verdict = reply if reply == exp_reply else exp_reply
+    if not verdict["ok"]:
+        raise ValueError(str(verdict["error"]))
     if validate_execution_capsule(read_execution_capsule(capsule_path_for_evidence(source)), project,
                                   Path(preflight["rules"]), source, preflight["route"]):
         raise ValueError("message source capsule is invalid")
@@ -77,26 +112,46 @@ def validate_task(project: Path, identity: dict, packet: dict, binding: dict) ->
 
 def validate_completion_binding(project: Path, identity: dict, binding: dict) -> None:
     """Validate a receipt against its enrolled run, without resuming that run."""
-    relative = Path(str(binding.get("evidence") or ""))
+    ev_rel = str(binding.get("evidence") or "")
+    relative = Path(ev_rel)
     evidence = project_state_dir_target(project) / "runs" / relative
-    if (relative.is_absolute() or evidence.name != "preflight.json"
-            or not is_run_local_continuation_evidence(project, evidence)):
-        raise ValueError("task completion needs a valid run-local evidence binding")
-    _require_local_path(project, evidence)
-    run = registered_run(project, evidence)
-    if run is None or run.get("run_id") != evidence.parent.name:
-        raise ValueError("task completion bound run is missing")
-    if run.get("state") not in {*ACTIVE_RUN_STATES, "interrupted", "completed"}:
-        raise ValueError(f"task completion unavailable for bound run state: {run.get('state')}")
-    preflight = read_json_object(evidence)
-    if Path(str(preflight.get("project") or "")).resolve() != project.resolve():
-        raise ValueError("task completion project binding has changed")
-    if not same_runtime_session(preflight.get("runtime_session"), identity,
-                                resume_generation=int(run.get("resume_generation") or 0)):
-        raise ValueError("task completion session binding is missing or stale")
-    if (request_fingerprint(preflight.get("request_intake") or {}) != binding.get("request")
-            or run.get("request_fingerprint") != binding.get("request")):
-        raise ValueError("task completion request binding has changed")
+    local_ok = not relative.is_absolute() and evidence.name == "preflight.json" and is_run_local_continuation_evidence(project, evidence)
+    run_found = run_id_ok = proj_ok = sess_ok = False
+    run_state = pf_req = run_req = err = ""
+    if not local_ok:
+        err = "task completion needs a valid run-local evidence binding"
+    else:
+        _require_local_path(project, evidence)
+        run = registered_run(project, evidence)
+        run_found, run_id_ok = run is not None, bool(run and run.get("run_id") == evidence.parent.name)
+        raw_state = (run or {}).get("state")
+        run_state = "None" if raw_state is None else str(raw_state)
+        if not run_found or not run_id_ok:
+            err = "task completion bound run is missing"
+        elif raw_state not in {*ACTIVE_RUN_STATES, "interrupted", "completed"}:
+            err = f"task completion unavailable for bound run state: {raw_state}"
+        else:
+            pf = read_json_object(evidence)
+            proj_ok = Path(str(pf.get("project") or "")).resolve() == project.resolve()
+            sess_ok = same_runtime_session(pf.get("runtime_session"), identity, resume_generation=int(run.get("resume_generation") or 0))
+            pf_req, run_req = request_fingerprint(pf.get("request_intake") or {}), str(run.get("request_fingerprint") or "")
+            if not proj_ok:
+                err = "task completion project binding has changed"
+            elif not sess_ok:
+                err = "task completion session binding is missing or stale"
+            elif pf_req != binding.get("request") or run.get("request_fingerprint") != binding.get("request"):
+                err = "task completion request binding has changed"
+    exp = {"ok": not err, "error": err}
+    breq = binding.get("request")
+    reply = _native_task_binding({
+        "kind": "validate_completion_binding", "evidence_relative": ev_rel, "run_local_valid": local_ok,
+        "run_found": run_found, "run_id_matches": run_id_ok, "run_state": run_state, "project_matches": proj_ok,
+        "session_matches": sess_ok, "preflight_request_fp": pf_req, "run_request_fp": run_req,
+        "binding_request_fp": breq if isinstance(breq, str) else "",
+    }) if isinstance(breq, str) or err != "task completion request binding has changed" else None
+    verdict = reply if reply == exp else exp
+    if not verdict["ok"]:
+        raise ValueError(str(verdict["error"]))
 
 
 class StopContext(NamedTuple):
@@ -184,34 +239,87 @@ def stop_contexts(
     return found
 
 
-def stop_signal_ready(payload: dict, identity: dict, context: StopContext | None = None) -> bool:
-    """User stops and approval waits outrank both active and finished work reminders."""
-    if payload.get("stop_hook_active") or any(payload.get(key) for key in
-            ("user_interrupted", "interrupted", "approval_pending", "waiting_for_approval")):
-        return False
-    if payload.get("stop_reason") not in (None, "", "end_turn", "completed"):
-        return False
+def _native_awaits_review(record: dict, session_id: str, now: float | None = None) -> bool:
+    current, expires_raw = time.time() if now is None else now, record.get("expires_at", 0)
+    expected = record.get("session_id") == session_id and record.get("status") == "pending" and expires_raw > current
+    if isinstance(expires_raw, (int, float)) and not isinstance(expires_raw, bool):
+        reply = _native_task_binding({
+            "kind": "awaits_review", "record_session_id": str(record.get("session_id") or ""),
+            "record_status": str(record.get("status") or ""), "expires_at": float(expires_raw),
+            "session_id": session_id, "now": float(current),
+        })
+        if reply is not None and set(reply) == {"awaits"} and reply["awaits"] is expected:
+            return reply["awaits"]
+    return expected
+
+
+def _stop_payload_allows(payload: dict) -> bool:
+    blocked = bool(payload.get("stop_hook_active")) or any(
+        payload.get(k) for k in ("user_interrupted", "interrupted", "approval_pending", "waiting_for_approval")
+    )
+    return not blocked and payload.get("stop_reason") in (None, "", "end_turn", "completed")
+
+
+def _eval_stop_readiness(
+    payload: dict, *, review_pending: bool, has_evidence: bool, independent_work: bool, packet: dict, use_native: bool,
+) -> tuple[bool, bool]:
+    signal_ready = _stop_payload_allows(payload) and not review_pending
+    work, phase = packet.get("work") or {}, str(packet.get("phase") or "")
+    has_rem, has_blk = bool(work.get("remaining_work")), bool(work.get("blockers"))
+    has_mut = (packet.get("checkpoint") or {}).get("mutation_pending") is not None
+    partial = independent_work and phase in {"scoped", "acting", "verifying", "reviewing"} and has_rem
+    ready = signal_ready and has_evidence and not (phase == "blocked" or (has_blk and not partial) or has_mut)
+    if use_native:
+        fields = {k: payload.get(k) for k in ("stop_hook_active", "user_interrupted", "interrupted",
+                  "approval_pending", "waiting_for_approval", "stop_reason") if k in payload}
+        reply = _native_task_binding({
+            "kind": "stop_readiness", "stop_payload": fields, "review_approval_pending": review_pending,
+            "has_evidence": has_evidence, "independent_work": independent_work,
+            "continuation": {"phase": phase, "has_remaining_work": has_rem,
+                             "has_blockers": has_blk, "has_mutation_pending": has_mut},
+        })
+        if reply is not None and set(reply) == {"signal_ready", "ready"} and reply["signal_ready"] is signal_ready and reply["ready"] is ready:
+            return reply["signal_ready"], reply["ready"]
+    return signal_ready, ready
+
+
+def _review_pending_for_session(identity: dict, context: StopContext | None) -> tuple[bool, bool]:
     if context is not None:
-        return not context.approval_pending
+        return context.approval_pending, False
     directory = _review_directory()
     paths = ordered_paths(directory, "*.json") if directory.exists() else []
     if len(paths) > 128:
+        return True, True
+    return any(_native_awaits_review(read_json_object(path), identity["session_id"]) for path in paths), False
+
+
+def stop_signal_ready(payload: dict, identity: dict, context: StopContext | None = None) -> bool:
+    """User stops and approval waits outrank both active and finished work reminders."""
+    if not _stop_payload_allows(payload):
+        return _eval_stop_readiness(payload, review_pending=False, has_evidence=False, independent_work=False,
+                                    packet={}, use_native=context is None)[0]
+    review_pending, overflow = _review_pending_for_session(identity, context)
+    if overflow:
         return False
-    return not any(_awaits_review(read_json_object(path), identity["session_id"]) for path in paths)
+    return _eval_stop_readiness(payload, review_pending=review_pending, has_evidence=False, independent_work=False,
+                                packet={}, use_native=context is None)[0]
 
 
 def stop_ready(payload: dict, identity: dict, project: Path, *, independent_work: bool = False,
                context: StopContext | None = None) -> bool:
-    if not stop_signal_ready(payload, identity, context):
-        return False
+    use_native = context is None
+    if not _stop_payload_allows(payload):
+        return _eval_stop_readiness(payload, review_pending=False, has_evidence=False, independent_work=independent_work,
+                                    packet={}, use_native=use_native)[1]
+    review_pending, overflow = _review_pending_for_session(identity, context)
+    if overflow or review_pending:
+        return False if overflow else _eval_stop_readiness(
+            payload, review_pending=True, has_evidence=False, independent_work=independent_work,
+            packet={}, use_native=use_native)[1]
     evidence = resolve_runtime_evidence(project, identity) if context is None else context.evidence
-    if evidence is None:
-        return False
-    from agent_continuation_store import continuation_path, read_continuation_packet
-    packet = read_continuation_packet(project, continuation_path(project, evidence.parent.name)).get("packet") or {}
-    work = packet.get("work") or {}
-    partial = independent_work and packet.get("phase") in {"scoped", "acting", "verifying", "reviewing"} and work.get("remaining_work")
-    if (packet.get("phase") == "blocked" or (work.get("blockers") and not partial)
-            or (packet.get("checkpoint") or {}).get("mutation_pending") is not None):
-        return False
-    return True
+    packet = {}
+    if evidence is not None:
+        from agent_continuation_store import continuation_path, read_continuation_packet
+        packet = read_continuation_packet(project, continuation_path(project, evidence.parent.name)).get("packet") or {}
+    return _eval_stop_readiness(payload, review_pending=False, has_evidence=evidence is not None,
+                                independent_work=independent_work, packet=packet, use_native=use_native)[1]

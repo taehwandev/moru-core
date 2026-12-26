@@ -45,6 +45,7 @@ from agent_run_owner import is_recorded_owner, owner_is_gone, process_owner
 from agent_runtime_session import runtime_session, same_runtime_session
 from agent_run_registry import read_registry_state, registry_path
 from agent_state_lock import project_state_lock, state_lock
+from support.native_probe_transport import NativeProbe
 
 
 CHECKPOINT_KINDS = ("initial", "pre_mutation", "post_mutation", "decision", "lifecycle", "stop", "reconcile")
@@ -302,6 +303,172 @@ def _reconcile_refusal(
     )
 
 
+def _native_reconcile_guard(
+    *,
+    run_id: str,
+    state: str,
+    has_pending: bool,
+    session_matches: bool,
+    owner_is_live: bool,
+    has_objective: bool,
+    verification_empty: bool,
+    phase: str,
+    pending_paths: list[str],
+    previous_changed_paths: list[str],
+    work_changed_paths: list[str],
+    required_docs_changed: bool,
+    preflight_path: str,
+) -> tuple[bool, str, str] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "hook-checkpoint-policy",
+        {
+            "kind": "reconcile_guard",
+            "run": {
+                "run_id": run_id,
+                "state": state,
+                "has_pending": has_pending,
+                "session_matches": session_matches,
+                "owner_is_live": owner_is_live,
+            },
+            "work": {
+                "has_objective": has_objective,
+                "verification_empty": verification_empty,
+                "phase": phase,
+                "pending_paths": pending_paths,
+                "previous_changed_paths": previous_changed_paths,
+                "work_changed_paths": work_changed_paths,
+            },
+            "drift": {
+                "required_docs_changed": required_docs_changed,
+                "preflight_path": preflight_path,
+            },
+        },
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"ok", "reason", "next_action"}
+        or type(reply["ok"]) is not bool
+        or not isinstance(reply["reason"], str)
+        or not isinstance(reply["next_action"], str)
+    ):
+        return None
+    if reply["ok"]:
+        # Fail closed against forged ok=True when session/work/drift guards fail.
+        if (
+            not session_matches
+            or not has_objective
+            or not verification_empty
+            or phase not in {"acting", "blocked"}
+            or required_docs_changed
+        ):
+            return None
+        return True, "", ""
+    if not reply["reason"] or not reply["next_action"]:
+        return None
+    return False, reply["reason"], reply["next_action"]
+
+
+def _native_pending_transition(
+    *,
+    checkpoint_kind: str,
+    previous_pending: dict[str, Any] | None,
+    mutation: dict[str, Any] | None,
+    project_unchanged: bool,
+    previous_in_flight: bool,
+    drift: dict[str, Any],
+    now_iso: str,
+) -> dict[str, Any] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "hook-checkpoint-policy",
+        {
+            "kind": "pending_transition",
+            "checkpoint_kind": checkpoint_kind,
+            "previous_pending": previous_pending,
+            "mutation": mutation,
+            "project_unchanged": project_unchanged,
+            "previous_in_flight": previous_in_flight,
+            "meta": {
+                "drift_project": drift["project"],
+                "drift_rules": drift["rules"],
+                "now_iso": now_iso,
+            },
+        },
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"ok", "action", "pending", "error_rule", "error_pointer"}
+        or type(reply["ok"]) is not bool
+        or reply["action"] not in {"keep", "set", "clear", "noop_duplicate", "error"}
+        or not isinstance(reply["error_rule"], str)
+        or not isinstance(reply["error_pointer"], str)
+    ):
+        return None
+    if not reply["ok"]:
+        if not reply["error_rule"]:
+            return None
+        return reply
+    if reply["action"] in {"clear"} and reply["pending"] is not None:
+        return None
+    if reply["action"] == "set" and not isinstance(reply["pending"], dict):
+        return None
+    return reply
+
+
+def _try_native_reconciliation(
+    project: Path,
+    rules: Path,
+    record: dict[str, Any],
+    binding: dict[str, Any],
+    base: dict[str, Any],
+    work: dict[str, Any],
+    phase: str | None,
+    *,
+    run_id: str,
+    pending: dict[str, Any] | None,
+    session_matches: bool,
+    owner_is_live: bool,
+) -> bool:
+    pending_paths = [str(p) for p in ((pending or {}).get("paths") or [])]
+    prev_paths = list(MutationCheckpointState._scope_paths((base.get("work") or {}).get("changed_scope")))
+    work_paths = list(MutationCheckpointState._scope_paths(work.get("changed_scope")))
+    preflight_path = str(continuation_path(project, run_id).with_name("preflight.json"))
+    common = dict(
+        run_id=run_id,
+        state=str(record.get("state") or ""),
+        has_pending=bool(pending),
+        session_matches=session_matches,
+        owner_is_live=owner_is_live,
+        has_objective=bool(work.get("objective")),
+        verification_empty=work.get("verification") == [],
+        phase=str(phase or ""),
+        pending_paths=pending_paths,
+        previous_changed_paths=prev_paths,
+        work_changed_paths=work_paths,
+        preflight_path=preflight_path,
+    )
+    guard = _native_reconcile_guard(required_docs_changed=False, **common)
+    if guard is None:
+        return False
+    ok, reason, next_action = guard
+    if not ok:
+        raise _reconcile_refusal(project, run_id, record, reason, next_action)
+    drift = verify_drift(project, rules, base, required_doc_records=binding_required_docs(binding))
+    if "required_docs" in drift.get("changed_signals", []):
+        drift_guard = _native_reconcile_guard(required_docs_changed=True, **common)
+        if drift_guard is not None and not drift_guard[0]:
+            raise _reconcile_refusal(project, run_id, record, drift_guard[1], drift_guard[2])
+        raise _reconcile_refusal(
+            project,
+            run_id,
+            record,
+            "required guidance changed: refresh the same action with start --evidence before reconciliation",
+            f"run start --evidence {preflight_path} before rerunning checkpoint --checkpoint-kind reconcile",
+        )
+    return True
+
+
 def _validate_reconciliation(project, rules, record, binding, base, work, phase):
     """Explicit recovery acknowledges observed state; it never grants authority."""
     identity = runtime_session()
@@ -316,6 +483,20 @@ def _validate_reconciliation(project, rules, record, binding, base, work, phase)
             resume_generation=int(record.get("resume_generation") or 0),
         )
     )
+    if _try_native_reconciliation(
+        project,
+        rules,
+        record,
+        binding,
+        base,
+        work,
+        phase,
+        run_id=run_id,
+        pending=pending,
+        session_matches=session_matches,
+        owner_is_live=is_live,
+    ):
+        return
     allowed_state = record.get("state") in (
         {"reconcile_required"}
         | (ACTIVE_CHECKPOINT_STATES | PAUSED_RECONCILE_STATES if pending else set())
@@ -617,6 +798,24 @@ def _pending(
     drift: dict[str, Any],
 ) -> dict[str, Any] | None:
     previous = (base.get("checkpoint") or {}).get("mutation_pending")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    proj_unchanged = _nothing_written_since(previous, drift) if isinstance(previous, dict) else True
+    prev_in_flight = _in_flight(previous) if isinstance(previous, dict) else False
+    native = _native_pending_transition(
+        checkpoint_kind=kind,
+        previous_pending=previous if isinstance(previous, dict) else None,
+        mutation=mutation if isinstance(mutation, dict) else None,
+        project_unchanged=proj_unchanged,
+        previous_in_flight=prev_in_flight,
+        drift=drift,
+        now_iso=now_iso,
+    )
+    if native is not None:
+        if not native["ok"]:
+            raise ContinuationPacketError(
+                [failure(native["error_rule"], native["error_pointer"])]
+            )
+        return native["pending"]
     if kind == "reconcile":
         return None
     if kind == "post_mutation":

@@ -24,6 +24,72 @@ from agent_skill_learning import (
 from agent_skill_maintenance import complete_verified_skill_maintenance
 from agent_skill_retention import prune_skill_learning_state
 from agent_skill_state import CURRENT_TASK_REVIEW_THRESHOLD, DEFAULT_REVIEW_THRESHOLD
+from support.native_probe_transport import NativeProbe
+
+
+def _native_skill_policy(operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if type(reply) is dict else None
+
+
+def _validate_feedback_input(
+    *, outcome: str, normalized_skill: str, skill_is_canonical: bool,
+    normalized_signal: str, retrospective: dict[str, str], gap_type: str, proposal: str,
+) -> tuple[dict[str, Any] | None, list[str], str, str]:
+    checked_list = parse_skill_ids(retrospective.get("skills_checked", ""))
+    norm_outcome = outcome.strip().lower()
+    err_res: dict[str, Any] | None = None
+    err_details: list[str] = []
+    if norm_outcome == "no_change":
+        err_res, err_details = {"created": False, "reason": "retrospective_gate_required"}, [
+            "skill-feedback no_change does not satisfy the required retrospective check",
+            "record the retrospective check gate with skills_checked, outcome, and "
+            "observation before finish; no skill observation was created",
+        ]
+    elif norm_outcome != "observed":
+        err_res, err_details = {"created": False, "reason": "invalid_observation_outcome"}, [
+            "skill observation skipped: invalid outcome; task completion is unchanged"
+        ]
+    elif not normalized_skill or not skill_is_canonical:
+        err_res, err_details = {"created": False, "reason": "unknown_canonical_skill"}, [
+            "skill observation skipped: unknown canonical skill; task completion is unchanged"
+        ]
+    elif not normalized_signal:
+        err_res, err_details = {"created": False, "reason": "unknown_feedback_signal"}, [
+            "skill observation skipped: signal is not schema-owned; task completion is unchanged"
+        ]
+    elif (
+        retrospective.get("outcome", "").strip().lower() != "reusable_gap"
+        or retrospective.get("observation", "").strip().lower() != "recorded"
+        or normalized_skill not in set(checked_list)
+    ):
+        err_res, err_details = {"created": False, "reason": "skill_not_checked_in_retrospective"}, [
+            "skill observation skipped: skill was not bound to the current retrospective; "
+            "task completion is unchanged"
+        ]
+    norm_prop = "" if err_res is not None else normalize_proposal(proposal)
+    eff_gap = ""
+    if err_res is None:
+        eff_gap = gap_type.strip() or (f"gap_{hashlib.sha256(norm_prop.encode('utf-8')).hexdigest()[:12]}" if norm_prop else "")
+    reply = _native_skill_policy("hook-skill-feedback-policy", {
+        "kind": "validate_feedback_input", "outcome": outcome,
+        "normalized_skill": normalized_skill, "skill_is_canonical": skill_is_canonical,
+        "normalized_signal": normalized_signal,
+        "retrospective": {
+            "outcome": str(retrospective.get("outcome", "")),
+            "observation": str(retrospective.get("observation", "")),
+            "checked_skills": checked_list,
+        },
+        "gap_type": gap_type, "proposal": proposal,
+    })
+    if reply is not None:
+        if err_res is not None and reply == {"ok": False, "result": err_res, "details": err_details}:
+            return reply["result"], reply["details"], "", ""
+        if err_res is None and reply == {"ok": True, "normalized_proposal": norm_prop, "effective_gap": eff_gap}:
+            return None, [], reply["normalized_proposal"], reply["effective_gap"]
+    return err_res, err_details, norm_prop, eff_gap
 
 
 def record_skill_feedback(
@@ -46,45 +112,16 @@ def record_skill_feedback(
     verify, and record the bounded maintenance before finish.
     """
 
-    normalized_outcome = outcome.strip().lower()
-    if normalized_outcome == "no_change":
-        return {"created": False, "reason": "retrospective_gate_required"}, [
-            "skill-feedback no_change does not satisfy the required retrospective check",
-            "record the retrospective check gate with skills_checked, outcome, and "
-            "observation before finish; no skill observation was created",
-        ]
-    if normalized_outcome != "observed":
-        return {"created": False, "reason": "invalid_observation_outcome"}, [
-            "skill observation skipped: invalid outcome; task completion is unchanged"
-        ]
-
     normalized_skill = normalize_skill_id(skill_id)
-    if not normalized_skill or normalized_skill not in canonical_skill_ids(project, rules):
-        return {"created": False, "reason": "unknown_canonical_skill"}, [
-            "skill observation skipped: unknown canonical skill; task completion is unchanged"
-        ]
+    skill_is_canonical = bool(normalized_skill) and normalized_skill in canonical_skill_ids(project, rules)
     normalized_signal = normalize_feedback_signal(signal)
-    if not normalized_signal:
-        return {"created": False, "reason": "unknown_feedback_signal"}, [
-            "skill observation skipped: signal is not schema-owned; task completion is unchanged"
-        ]
     retrospective = _retrospective_fields(evidence_path)
-    checked_skills = set(parse_skill_ids(retrospective.get("skills_checked", "")))
-    if (
-        retrospective.get("outcome", "").strip().lower() != "reusable_gap"
-        or retrospective.get("observation", "").strip().lower() != "recorded"
-        or normalized_skill not in checked_skills
-    ):
-        return {"created": False, "reason": "skill_not_checked_in_retrospective"}, [
-            "skill observation skipped: skill was not bound to the current retrospective; "
-            "task completion is unchanged"
-        ]
-
-    normalized_proposal = normalize_proposal(proposal)
-    effective_gap = gap_type.strip()
-    if not effective_gap and normalized_proposal:
-        digest = hashlib.sha256(normalized_proposal.encode("utf-8")).hexdigest()[:12]
-        effective_gap = f"gap_{digest}"
+    err_res, err_details, normalized_proposal, effective_gap = _validate_feedback_input(
+        outcome=outcome, normalized_skill=normalized_skill, skill_is_canonical=skill_is_canonical,
+        normalized_signal=normalized_signal, retrospective=retrospective, gap_type=gap_type, proposal=proposal,
+    )
+    if err_res is not None:
+        return err_res, err_details
     result = record_observation(
         state_home(),
         occurrence_id=_occurrence_id(evidence_path),
@@ -273,6 +310,11 @@ def _declined_curation_details(
         for item in items:
             grouped = f" ({count} candidates total)" if count > 1 and len(items) == 1 else ""
             details.append(f"    {item.get('candidate_id')}: {reason} -- {remedy}{grouped}")
+    reply = _native_skill_policy("hook-skill-feedback-policy", {
+        "kind": "declined_curation_details", "not_queued": not_queued, "focus_candidate_id": focus_candidate_id,
+    })
+    if reply is not None and reply == {"details": details}:
+        return reply["details"]
     return details
 
 
@@ -370,6 +412,32 @@ def _no_unrelated_worktree_drift(
     return cur_proj == rec_proj and cur_rules == rec_rules
 
 
+def _reseal_eligibility(
+    record: dict[str, Any], target_scope: str, target_relative: str, no_unrelated_drift: bool
+) -> tuple[bool, str]:
+    status = str(record.get("status") or "")
+    version = record.get("schema_version")
+    scope = str(record.get("review_scope") or "")
+    paths = [str(p) for p in (record.get("review_paths") or [])]
+    if not record or status != "SUCCESS" or version not in {2, 3}:
+        expected = (False, "")
+    elif scope.startswith("pathspec:") and target_scope == "project" and target_relative not in paths:
+        expected = (False, "review reseal skipped: target outside review_paths; rerun review hook")
+    elif not no_unrelated_drift:
+        expected = (False, "review reseal skipped: unrelated worktree changes detected since review; rerun review hook")
+    else:
+        expected = (True, "")
+    if type(version) is int:
+        reply = _native_skill_policy("hook-skill-maintenance-policy", {
+            "kind": "reseal_eligibility", "record_status": status, "schema_version": version,
+            "review_scope": scope, "review_paths": paths, "target_scope": target_scope,
+            "target_relative": target_relative, "no_unrelated_drift": no_unrelated_drift,
+        })
+        if reply is not None and reply == {"eligible": expected[0], "note": expected[1]}:
+            return reply["eligible"], reply["note"]
+    return expected
+
+
 def _reseal_review_after_skill_maintenance(
     *, project: Path, rules: Path, evidence_path: Path, candidate_id: str,
     target_relative: str, target_scope: str, target_root: Path,
@@ -414,17 +482,15 @@ def _reseal_review_after_skill_maintenance(
             )
         attestation_path = ReviewAttestation.path(evidence_path.resolve())
         record = read_json_object(attestation_path) if attestation_path.is_file() else {}
-        if not record or record.get("status") != "SUCCESS" or record.get("schema_version") not in {2, 3}:
-            return ""
-        if (
-            str(record.get("review_scope") or "").startswith("pathspec:")
-            and target_scope == "project"
-            and target_relative not in (record.get("review_paths") or [])
-        ):
-            return "review reseal skipped: target outside review_paths; rerun review hook"
         project_resolved, rules_resolved = project.resolve(), rules.resolve()
-        if not _no_unrelated_worktree_drift(project_resolved, rules_resolved, target_root.resolve(), target_relative, record):
-            return "review reseal skipped: unrelated worktree changes detected since review; rerun review hook"
+        no_drift = (
+            bool(record) and record.get("status") == "SUCCESS" and record.get("schema_version") in {2, 3}
+            and not (str(record.get("review_scope") or "").startswith("pathspec:") and target_scope == "project" and target_relative not in (record.get("review_paths") or []))
+            and _no_unrelated_worktree_drift(project_resolved, rules_resolved, target_root.resolve(), target_relative, record)
+        )
+        eligible, skip_note = _reseal_eligibility(record, target_scope, target_relative, no_drift)
+        if not eligible:
+            return skip_note
         record["project_git"], record["rules_git"] = git_states_for_paths(project_resolved, rules_resolved)
         record.pop("review_checks", None)
         rules_inputs, protected = review_rules_digests(project_resolved, rules_resolved, required_docs)

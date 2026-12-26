@@ -31,22 +31,28 @@ class _ContinuationOutboundError(ValueError):
     """Raised without echoing content rejected at an outbound boundary."""
 
 
-def _continuation_outbound_failures(value: Any) -> list[str]:
-    """Return stable rule ids when a value identifies continuation content."""
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
 
-    failures: set[str] = set()
+
+def _collect_strings(value: Any) -> list[str]:
+    strings: list[str] = []
     visited: set[int] = set()
 
-    def inspect(candidate: Any) -> None:
+    def walk(candidate: Any) -> None:
         if isinstance(candidate, Path):
-            inspect(candidate.as_posix())
+            strings.append(candidate.as_posix())
             return
         if isinstance(candidate, str):
-            if candidate == CONTINUATION_STORAGE_CLASS:
-                failures.add("continuation_schema_marker")
-            normalized = candidate.replace("\\", "/")
-            if _CONTINUATION_PATH.search(normalized):
-                failures.add("continuation_packet_path")
+            strings.append(candidate)
             return
         if isinstance(candidate, (bytes, bytearray, memoryview)):
             return
@@ -56,8 +62,8 @@ def _continuation_outbound_failures(value: Any) -> list[str]:
                 return
             visited.add(identity)
             for key, item in candidate.items():
-                inspect(key)
-                inspect(item)
+                walk(key)
+                walk(item)
             return
         if isinstance(candidate, (list, tuple, set, frozenset)):
             identity = id(candidate)
@@ -65,20 +71,60 @@ def _continuation_outbound_failures(value: Any) -> list[str]:
                 return
             visited.add(identity)
             for item in candidate:
-                inspect(item)
+                walk(item)
 
-    inspect(value)
+    walk(value)
+    return strings
+
+
+def _exact_outbound_policy(boundary: str, strings: list[str], fallback: dict[str, Any]) -> dict[str, Any]:
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", "capsule-outbound-policy", {
+        "mode": "evaluate_strings", "boundary": boundary, "strings": strings,
+    })
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
+def _continuation_outbound_failures(value: Any) -> list[str]:
+    """Return stable rule ids when a value identifies continuation content."""
+
+    failures: set[str] = set()
+    for candidate in _collect_strings(value):
+        if candidate == CONTINUATION_STORAGE_CLASS:
+            failures.add("continuation_schema_marker")
+        if _CONTINUATION_PATH.search(candidate.replace("\\", "/")):
+            failures.add("continuation_packet_path")
     return sorted(failures)
 
 
 def assert_no_continuation_outbound(value: Any, *, boundary: str) -> None:
     """Reject continuation markers and canonical packet paths before output."""
 
+    strings = _collect_strings(value)
     if boundary not in OUTBOUND_BOUNDARIES:
-        raise ValueError("unknown continuation outbound boundary")
-    failures = _continuation_outbound_failures(value)
-    if failures:
-        rules = ",".join(failures)
-        raise _ContinuationOutboundError(
-            f"continuation outbound denied at {boundary}: {rules}"
-        )
+        fallback: dict[str, Any] = {
+            "allowed": False,
+            "error_kind": "unknown_boundary",
+            "failures": [],
+            "message": "unknown continuation outbound boundary",
+        }
+    else:
+        failures = _continuation_outbound_failures(strings)
+        if failures:
+            rules = ",".join(failures)
+            fallback = {
+                "allowed": False,
+                "error_kind": "denied",
+                "failures": failures,
+                "message": f"continuation outbound denied at {boundary}: {rules}",
+            }
+        else:
+            fallback = {"allowed": True, "error_kind": "ok", "failures": [], "message": None}
+    verdict = _exact_outbound_policy(boundary, strings, fallback)
+    if verdict["error_kind"] == "unknown_boundary":
+        raise ValueError(verdict["message"])
+    if not verdict["allowed"]:
+        raise _ContinuationOutboundError(verdict["message"])

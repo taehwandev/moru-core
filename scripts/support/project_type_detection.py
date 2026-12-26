@@ -258,6 +258,66 @@ def _cmd_list(bases: Iterable[str]) -> list[str]:
     return [entry for base in bases for entry in _cmd_entries(base)]
 
 
+def _same_json(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def validate_permission_preview_batch(
+    projects: list[str], reply: object, *, include_scripts: bool,
+) -> dict[str, object]:
+    """Fail-closed validation of batched marker preview bounds and row shapes."""
+    eligible = 2 <= len(projects) <= 32 and len(set(projects)) == len(projects)
+    valid = False
+    flags: list[bool] = []
+    if eligible and isinstance(reply, dict) and set(reply) == {"rows"}:
+        rows = reply["rows"]
+        if isinstance(rows, list) and len(rows) == len(projects):
+            valid = True
+            for expected_path, row in zip(projects, rows):
+                if (not isinstance(row, dict)
+                        or set(row) not in ({"project", "markers"}, {"project", "markers", "scripts"})
+                        or row["project"] != expected_path or not _valid_markers(row["markers"])):
+                    valid = False
+                    flags = []
+                    break
+                flags.append(bool(include_scripts and _preview_scripts(row.get("scripts")) is not None))
+    fallback = {"eligible": eligible, "valid": valid, "valid_scripts_flags": flags}
+    if NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "doctor-validation-policy", {
+            "mode": "validate_preview_batch", "projects": list(projects),
+            "include_scripts": bool(include_scripts), "reply": reply,
+        })
+        if isinstance(native, dict) and _same_json(native, fallback):
+            return native
+    return fallback
+
+
+def filter_project_scan_dirs(entries: list[dict[str, object]], *, kind: str) -> list[str]:
+    """Filter child directory names for Node monorepo or Python source scanning."""
+    excluded = ("node_modules", ".git", "dist", ".next", "build")
+    if kind == "node_monorepo":
+        expected = [str(e["name"]) for e in entries if e.get("is_dir") is True and e.get("name") not in excluded]
+    elif kind == "python_sources":
+        expected = [str(e["name"]) for e in entries if e.get("is_dir") is True and not str(e["name"]).startswith(".")]
+    else:
+        raise ValueError(f"unsupported scan dir kind: {kind}")
+    if NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "doctor-remediation-policy", {
+            "mode": "filter_scan_dirs", "submode": kind, "entries": entries,
+        })
+        if isinstance(native, dict) and _same_json(native, {"eligible_dirs": expected}):
+            return native["eligible_dirs"]
+    return expected
+
+
 def _dedupe(values: list[str]) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []

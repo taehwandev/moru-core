@@ -157,6 +157,97 @@ def _active_delivered_keys(
     return keys
 
 
+def _lease_transition_decision(action: str, lease: dict, current_session_id: str) -> tuple[bool, str | None]:
+    lease_sid = lease.get("session_id") if isinstance(lease.get("session_id"), str) else None
+    lease_state = lease.get("state") if isinstance(lease.get("state"), str) else None
+    if action == "mark_delivered":
+        expected_update = lease.get("session_id") == current_session_id
+        expected_next = DELIVERED if expected_update else None
+    else:
+        expected_update = lease.get("session_id") == current_session_id and lease.get("state") == DELIVERED
+        expected_next = CLAIMED if expected_update else None
+    reply = NativeProbe.request("--completion-probe", "mailbox-delivery-claim-policy", {
+        "kind": "lease_transition", "action": action, "lease_session_id": lease_sid,
+        "lease_state": lease_state, "current_session_id": current_session_id,
+    })
+    if (
+        isinstance(reply, dict) and set(reply) == {"update", "next_state"}
+        and reply["update"] is expected_update and reply["next_state"] == expected_next
+    ):
+        return reply["update"], reply["next_state"]
+    return expected_update, expected_next
+
+
+def _select_claim_plan(
+    pending: list[tuple[Path, Path, dict[str, object]]], store, lease_dir: Path,
+    runtime: str, session_id: str, moru_session: str, *, limit: int, already_claimed: int,
+    targeted_only: bool, now: datetime, seen_ids: set[str], seen_keys: set[tuple[str, str, str]],
+    delivered_keys: set[tuple[str, str, str]],
+) -> tuple[list[int], list[int]]:
+    candidates: list[dict[str, object]] = []
+    expected_claims: list[int] = []
+    expected_commits: list[int] = []
+    batch_ids: set[str] = set()
+    batch_scopes: set[tuple[str, str, str]] = set()
+    remaining = max(0, limit - already_claimed)
+    for index, (_path, _receipt, packet) in enumerate(pending):
+        pkt_moru = packet_moru_session_id(packet)
+        mid = str(packet["message_id"])
+        lease = _read_lease(lease_dir / f"{mid}.json")
+        lease_live = bool(lease) and _live(lease, now)
+        lease_sid = lease.get("session_id") if isinstance(lease.get("session_id"), str) else None
+        lease_state = lease.get("state") if isinstance(lease.get("state"), str) else None
+        scope = dedupe_scope(packet)
+        dkey = packet_dedupe_key(packet)
+        eligible_basic = (
+            not (targeted_only and not pkt_moru)
+            and matches_moru_session(packet, moru_session)
+            and mid not in seen_ids and mid not in batch_ids
+            and not (lease_live and (lease.get("session_id") != session_id or lease.get("state") == DELIVERED))
+        )
+        dedupe_acked = False
+        if remaining > 0 and eligible_basic and scope is not None:
+            try:
+                record = check_dedupe_record(store.dedupe_dir(runtime), scope[0], runtime, pkt_moru, scope[2], now)
+            except OSError:
+                record = None
+            dedupe_acked = bool(record is not None and record.get("state") == "acked")
+        candidates.append({
+            "index": index, "message_id": mid, "moru_session_id": pkt_moru or None,
+            "sender": str(packet.get("sender") or ""), "dedupe_key": dkey or None,
+            "lease_session_id": lease_sid, "lease_state": lease_state, "lease_live": lease_live,
+            "dedupe_acked": dedupe_acked, "in_seen_ids": mid in seen_ids,
+            "in_seen_or_delivered_keys": bool(scope is not None and (scope in delivered_keys or scope in seen_keys)),
+        })
+        if remaining <= 0 or not eligible_basic:
+            continue
+        if scope is not None:
+            if dedupe_acked:
+                expected_commits.append(index)
+                continue
+            if scope in delivered_keys or scope in seen_keys or scope in batch_scopes:
+                continue
+        batch_ids.add(mid)
+        if scope is not None:
+            batch_scopes.add(scope)
+        expected_claims.append(index)
+        remaining -= 1
+    if candidates and len(candidates) <= 256:
+        reply = NativeProbe.request("--completion-probe", "mailbox-delivery-claim-policy", {
+            "kind": "claim_select", "targeted_only": targeted_only,
+            "current_moru_session": moru_session, "current_session_id": session_id,
+            "limit": limit, "already_claimed": already_claimed, "candidates": candidates,
+        })
+        if (
+            isinstance(reply, dict) and set(reply) == {"claim_indices", "commit_acked_indices"}
+            and reply["claim_indices"] == expected_claims and reply["commit_acked_indices"] == expected_commits
+            and all(type(i) is int for i in reply["claim_indices"])
+            and all(type(i) is int for i in reply["commit_acked_indices"])
+        ):
+            return reply["claim_indices"], reply["commit_acked_indices"]
+    return expected_claims, expected_commits
+
+
 def _claim_from_store(
     store, runtime: str, session_id: str, moru_session: str, *, limit: int,
     targeted_only: bool, now: datetime, claimed: list[dict[str, object]],
@@ -165,46 +256,31 @@ def _claim_from_store(
     with state_lock(store.lock_path):
         lease_dir = store.lease_dir(runtime)
         pending = store.pending(runtime)
+        if not pending:
+            return
         delivered_keys = _active_delivered_keys(pending, lease_dir, now)
-        for path, receipt, packet in pending:
-            if targeted_only and not packet_moru_session_id(packet):
-                continue
-            if not matches_moru_session(packet, moru_session):
-                continue
+        claim_indices, commit_acked_indices = _select_claim_plan(
+            pending, store, lease_dir, runtime, session_id, moru_session, limit=limit,
+            already_claimed=len(claimed), targeted_only=targeted_only, now=now,
+            seen_ids=seen_ids, seen_keys=seen_keys, delivered_keys=delivered_keys,
+        )
+        for index in commit_acked_indices:
+            path, receipt, packet = pending[index]
+            store.commit(path, receipt, packet)
+            (lease_dir / f"{packet['message_id']}.json").unlink(missing_ok=True)
+        for index in claim_indices:
+            _path, _receipt, packet = pending[index]
             mid = str(packet["message_id"])
-            if mid in seen_ids:
-                continue
-            lease_path = lease_dir / f"{mid}.json"
-            lease = _read_lease(lease_path)
-            if lease and _live(lease, now):
-                if lease.get("session_id") != session_id or lease.get("state") == DELIVERED:
-                    continue
-            scope = dedupe_scope(packet)
-            if scope is not None:
-                try:
-                    record = check_dedupe_record(
-                        store.dedupe_dir(runtime), scope[0], runtime,
-                        packet_moru_session_id(packet), scope[2], now,
-                    )
-                except OSError:
-                    record = None
-                if record is not None and record.get("state") == "acked":
-                    store.commit(path, receipt, packet)
-                    lease_path.unlink(missing_ok=True)
-                    continue
-                if scope in delivered_keys or scope in seen_keys:
-                    continue
             lease_dir.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(lease_path, {
+            atomic_write_json(lease_dir / f"{mid}.json", {
                 "session_id": session_id, "state": CLAIMED, "leased_at": now.isoformat(),
                 "expires_at": (now + timedelta(seconds=LEASE_SECONDS)).isoformat(),
             })
             seen_ids.add(mid)
+            scope = dedupe_scope(packet)
             if scope is not None:
                 seen_keys.add(scope)
             claimed.append(packet)
-            if len(claimed) >= limit:
-                break
 
 
 def _record_acked_dedupe(store, runtime: str, packet: dict[str, object], now: datetime) -> None:
@@ -308,8 +384,11 @@ class SessionDelivery:
                 for message_id in sorted(wanted):
                     lease_path = lease_dir / f"{message_id}.json"
                     lease = _read_lease(lease_path)
-                    if lease.get("session_id") == self.session_id:
-                        atomic_write_json(lease_path, {**lease, "state": DELIVERED})
+                    if not lease:
+                        continue
+                    update, next_state = _lease_transition_decision("mark_delivered", lease, self.session_id)
+                    if update and next_state is not None:
+                        atomic_write_json(lease_path, {**lease, "state": next_state})
                         wanted.discard(message_id)
 
     def retry_rejected(self) -> None:
@@ -321,8 +400,9 @@ class SessionDelivery:
             with state_lock(store.lock_path):
                 for path in ordered_paths(directory, "*.json"):
                     lease = _read_lease(path)
-                    if lease.get("session_id") == self.session_id and lease.get("state") == DELIVERED:
-                        atomic_write_json(path, {**lease, "state": CLAIMED})
+                    update, next_state = _lease_transition_decision("retry_rejected", lease, self.session_id)
+                    if update and next_state is not None:
+                        atomic_write_json(path, {**lease, "state": next_state})
 
     def acknowledge(self) -> list[str]:
         """Commit every message this session was shown; safe to repeat."""

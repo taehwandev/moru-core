@@ -967,6 +967,74 @@ RETENTION_LIVE_OWNER_WINDOW_SECONDS = 30 * 60
 RETENTION_SETTLED_REASON = "retention_expired"
 
 
+def _same_json_value(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json_value(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _same_json_value(a, b) for a, b in zip(left, right)
+        )
+    return left == right
+
+
+def _exact_registry_policy(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", "maintenance-registry-policy", payload)
+    return reply if isinstance(reply, dict) and _same_json_value(reply, fallback) else fallback
+
+
+def _plan_settle_checkout_runs(
+    runs: list[dict[str, Any]], hq_attempts: dict[str, str], cwd_in_project: bool,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    candidates: list[tuple[int, str, bool]] = []
+    projectable = all(type(k) is str and type(v) is str for k, v in hq_attempts.items())
+    for idx, row in enumerate(runs):
+        state = row.get("state")
+        hq_id = row.get("hq_run_id")
+        is_cand = state not in SETTLED_RUN_STATES and hq_id in hq_attempts
+        owners_gone = (
+            all(owner_is_gone(row.get(k)) for k in ("owner", "claim_owner")) if is_cand else True
+        )
+        if projectable and (state is None or type(state) is str) and (hq_id is None or type(hq_id) is str):
+            rows.append({"state": state, "hq_run_id": hq_id, "owners_gone": owners_gone})
+        else:
+            projectable = False
+        if is_cand:
+            candidates.append((idx, hq_attempts[hq_id], owners_gone))
+    if not candidates:
+        expected: dict[str, Any] = {"status": "noop", "error": "", "updates": []}
+    elif cwd_in_project or any(not gone for _, _, gone in candidates):
+        expected = {"status": "error", "error": "a live process is using this worktree", "updates": []}
+    else:
+        updates = []
+        expected = {"status": "ok", "error": "", "updates": updates}
+        for idx, outcome, _ in candidates:
+            if outcome not in {"done", "failed", "stopped", "superseded", "cancelled"}:
+                expected = {"status": "error", "error": "HQ attempt is not terminal", "updates": []}
+                break
+            updates.append({
+                "index": idx,
+                "state": "completed" if outcome == "done" else "cancelled",
+                "hq_terminal_state": outcome,
+                "settled_reason": "hq_closeout",
+            })
+    if not projectable or not candidates:
+        return expected
+    return _exact_registry_policy(
+        {"kind": "settle_checkout_runs", "runs": rows, "hq_attempts": dict(hq_attempts),
+         "cwd_in_project": cwd_in_project},
+        expected,
+    )
+
+
 def settle_checkout_runs(project: Path, hq_attempts: dict[str, str]) -> None:
     """Settle local records for exact terminal HQ attempts whose processes exited."""
     from agent_aux_worktrees import _cwd_paths
@@ -981,22 +1049,27 @@ def settle_checkout_runs(project: Path, hq_attempts: dict[str, str]) -> None:
         runs = payload.get("runs")
         if not isinstance(runs, list) or any(not isinstance(row, dict) for row in runs):
             raise ValueError("unreadable run registry")
-        candidates = [row for row in runs if row.get("state") not in SETTLED_RUN_STATES
-                      and row.get("hq_run_id") in hq_attempts]
-        if not candidates:
+        has_candidates = any(
+            row.get("state") not in SETTLED_RUN_STATES and row.get("hq_run_id") in hq_attempts
+            for row in runs
+        )
+        if not has_candidates:
             return
-        if any(cwd.is_relative_to(project) for cwd in _cwd_paths()) or any(
-            not owner_is_gone(row.get(owner)) for row in candidates for owner in ("owner", "claim_owner")
-        ):
-            raise ValueError("a live process is using this worktree")
+        cwd_in_project = any(cwd.is_relative_to(project) for cwd in _cwd_paths())
+        plan = _plan_settle_checkout_runs(runs, hq_attempts, cwd_in_project)
+        if plan["status"] == "error":
+            raise ValueError(plan["error"])
+        if plan["status"] != "ok":
+            return
         now = datetime.now(timezone.utc).isoformat()
-        for row in candidates:
-            outcome = hq_attempts[row["hq_run_id"]]
-            if outcome not in {"done", "failed", "stopped", "superseded", "cancelled"}:
-                raise ValueError("HQ attempt is not terminal")
-            row.update(state="completed" if outcome == "done" else "cancelled",
-                       hq_terminal_state=outcome, settled_reason="hq_closeout",
-                       updated_at=now, settled_at=now)
+        for upd in plan["updates"]:
+            runs[upd["index"]].update(
+                state=upd["state"],
+                hq_terminal_state=upd["hq_terminal_state"],
+                settled_reason=upd["settled_reason"],
+                updated_at=now,
+                settled_at=now,
+            )
         _write_registry(path, payload)
 
 
@@ -1223,6 +1296,46 @@ def read_registry_state(path: Path) -> dict[str, Any]:
     return _read_registry(path)
 
 
+def _classify_holder_reference(
+    updated_raw: Any,
+    moment: datetime,
+    stale_after_seconds: int,
+    death_proven: bool,
+    gone: bool,
+) -> str:
+    if death_proven:
+        return "dead_proven"
+    try:
+        updated = datetime.fromisoformat(str(updated_raw))
+    except (TypeError, ValueError):
+        return "live" if not gone else "unproven_wait"
+    if updated >= moment - timedelta(seconds=stale_after_seconds):
+        return "unproven_wait" if gone else "live"
+    ceiling = moment - timedelta(
+        seconds=stale_after_seconds * LIVE_OWNER_GRACE_MULTIPLIER
+    )
+    return "live" if updated >= ceiling and not gone else "unproven_expired"
+
+
+def _resume_holder_state_reference(
+    run: dict[str, Any],
+    *,
+    stale_after_seconds: int = 3600,
+    now: datetime | None = None,
+) -> str:
+    owner = (
+        run.get("claim_owner")
+        if run.get("state") == CLAIMING_RUN_STATE
+        else run.get("owner")
+    )
+    death_proven = owner_death_is_proven(owner)
+    gone = True if death_proven else owner_is_gone(owner)
+    moment = now or datetime.now(timezone.utc)
+    return _classify_holder_reference(
+        run.get("updated_at"), moment, stale_after_seconds, death_proven, gone
+    )
+
+
 def resume_holder_state(
     run: dict[str, Any],
     *,
@@ -1236,19 +1349,25 @@ def resume_holder_state(
         if run.get("state") == CLAIMING_RUN_STATE
         else run.get("owner")
     )
-    if owner_death_is_proven(owner):
-        return "dead_proven"
+    death_proven = owner_death_is_proven(owner)
+    gone = True if death_proven else owner_is_gone(owner)
     moment = now or datetime.now(timezone.utc)
-    try:
-        updated = datetime.fromisoformat(str(run.get("updated_at")))
-    except (TypeError, ValueError):
-        return "live" if not owner_is_gone(owner) else "unproven_wait"
-    if updated >= moment - timedelta(seconds=stale_after_seconds):
-        return "unproven_wait" if owner_is_gone(owner) else "live"
-    ceiling = moment - timedelta(
-        seconds=stale_after_seconds * LIVE_OWNER_GRACE_MULTIPLIER
+    updated_raw = run.get("updated_at")
+    expected = _classify_holder_reference(
+        updated_raw, moment, stale_after_seconds, death_proven, gone
     )
-    return "live" if updated >= ceiling and not owner_is_gone(owner) else "unproven_expired"
+    return _exact_registry_policy(
+        {
+            "kind": "resume_holder_state",
+            "now": moment.isoformat(),
+            "stale_after_seconds": int(stale_after_seconds),
+            "grace_multiplier": LIVE_OWNER_GRACE_MULTIPLIER,
+            "updated_at": updated_raw if updated_raw is None or type(updated_raw) is str else str(updated_raw),
+            "owner_death_proven": death_proven,
+            "owner_gone": gone,
+        },
+        {"holder": expected},
+    )["holder"]
 
 
 def _register_locked(
@@ -1331,13 +1450,23 @@ def _bounded_history(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     excess = len(runs) - MAX_RUNS
     if excess <= 0:
         return runs
-    kept: list[dict[str, Any]] = []
-    for item in runs:
+    keep_indexes: list[int] = []
+    for idx, item in enumerate(runs):
         if excess > 0 and str(item.get("state")) in SETTLED_RUN_STATES:
             excess -= 1
             continue
-        kept.append(item)
-    return kept[-MAX_RUNS:]
+        keep_indexes.append(idx)
+    keep_indexes = keep_indexes[-MAX_RUNS:]
+    states = [
+        item.get("state") if item.get("state") is None or type(item.get("state")) is str
+        else str(item.get("state"))
+        for item in runs
+    ]
+    res = _exact_registry_policy(
+        {"kind": "bounded_history", "states": states, "max_runs": MAX_RUNS},
+        {"keep_indexes": keep_indexes},
+    )
+    return [runs[idx] for idx in res["keep_indexes"]]
 
 
 def _require_current_process_claim_owner(run: dict[str, Any]) -> None:
@@ -1557,7 +1686,10 @@ def _sweep_stale_runs(
             for run in recovered:
                 run["state"], run["updated_at"] = "failed", now.isoformat()
             return recovered, held
-    return _sweep_stale_runs_reference(
+        return _sweep_stale_runs_reference(
+            payload, project, stale_after_seconds, evidence_path, sweep_dead_owners, now, cutoff,
+        )
+    return _sweep_scoped_stale_runs(
         payload, project, stale_after_seconds, evidence_path, sweep_dead_owners, now, cutoff,
     )
 
@@ -1592,6 +1724,75 @@ def _native_stale_run_plan(
     return [runs[index] for index in recovered], [runs[index] for index in held]
 
 
+def _sweep_scoped_stale_runs(
+    payload: dict[str, Any], project: Path, stale_after_seconds: int, evidence_path: Path | None,
+    sweep_dead_owners: bool, now: datetime, cutoff: datetime,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    runs = payload["runs"]
+    rows: list[dict[str, Any]] = []
+    recovered_idx: list[int] = []
+    held_idx: list[int] = []
+    has_eligible = False
+    for idx, run in enumerate(runs):
+        state = run.get("state")
+        if state not in CLAIM_HOLDING_RUN_STATES:
+            rows.append({"state": state if state is None or type(state) is str else None,
+                         "same_path": False, "updated_at": None,
+                         "owner_death_proven": False, "owner_gone": False})
+            continue
+        same_path = evidence_path is None or _matches_evidence(run, project, evidence_path)
+        if not same_path and not sweep_dead_owners:
+            rows.append({"state": state, "same_path": False, "updated_at": None,
+                         "owner_death_proven": False, "owner_gone": False})
+            continue
+        has_eligible = True
+        owner = run.get("claim_owner") if state == CLAIMING_RUN_STATE else run.get("owner")
+        death_proven = owner_death_is_proven(owner)
+        gone = True if death_proven else owner_is_gone(owner)
+        updated_raw = run.get("updated_at")
+        rows.append({
+            "state": state, "same_path": same_path,
+            "updated_at": updated_raw if updated_raw is None or type(updated_raw) is str else str(updated_raw),
+            "owner_death_proven": death_proven, "owner_gone": gone,
+        })
+        holder = _classify_holder_reference(
+            updated_raw, now, stale_after_seconds, death_proven, gone
+        )
+        if not same_path:
+            if holder != "dead_proven":
+                continue
+        elif holder not in {"dead_proven", "unproven_expired"}:
+            try:
+                updated = datetime.fromisoformat(str(run["updated_at"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if holder == "live" and updated < cutoff:
+                held_idx.append(idx)
+            continue
+        recovered_idx.append(idx)
+    expected = {"recovered": recovered_idx, "held": held_idx}
+    plan = (
+        _exact_registry_policy(
+            {
+                "kind": "scoped_stale_sweep",
+                "sweep_dead_owners": bool(sweep_dead_owners),
+                "now": now.isoformat(),
+                "stale_after_seconds": int(stale_after_seconds),
+                "grace_multiplier": LIVE_OWNER_GRACE_MULTIPLIER,
+                "runs": rows,
+            },
+            expected,
+        )
+        if has_eligible else expected
+    )
+    recovered: list[dict[str, Any]] = []
+    for idx in plan["recovered"]:
+        runs[idx]["state"] = "failed"
+        runs[idx]["updated_at"] = now.isoformat()
+        recovered.append(runs[idx])
+    return recovered, [runs[idx] for idx in plan["held"]]
+
+
 def _sweep_stale_runs_reference(
     payload: dict[str, Any], project: Path, stale_after_seconds: int, evidence_path: Path | None,
     sweep_dead_owners: bool, now: datetime, cutoff: datetime,
@@ -1606,7 +1807,7 @@ def _sweep_stale_runs_reference(
         )
         if not same_path and not sweep_dead_owners:
             continue
-        holder = resume_holder_state(
+        holder = _resume_holder_state_reference(
             run,
             stale_after_seconds=stale_after_seconds,
             now=now,

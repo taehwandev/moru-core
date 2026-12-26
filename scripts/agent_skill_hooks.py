@@ -14,6 +14,16 @@ from agent_skill_feedback import (
     record_skill_review,
 )
 from agent_skill_state import CURRENT_TASK_REVIEW_THRESHOLD
+from support.native_probe_transport import NativeProbe
+
+
+def _native_hook_verdict(hook_kind: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "hook-skill-feedback-policy", {
+        "kind": "hook_verdict_project", "hook_kind": hook_kind, "data": data,
+    })
+    return reply if type(reply) is dict else None
 
 
 def skill_feedback_hook(args: Any) -> int:
@@ -51,6 +61,15 @@ def skill_feedback_hook(args: Any) -> int:
         (feedback.get("review") or {}).get("updated")
     )
     success = feedback.get("reason") != "retrospective_gate_required" and stage_ok
+    inv_err = not success
+    reply = _native_hook_verdict("skill_feedback", {
+        "has_extra": bool(extra), "created": bool(feedback.get("created")),
+        "idempotent": bool(feedback.get("idempotent")),
+        "review_updated": bool((feedback.get("review") or {}).get("updated")),
+        "reason": str(feedback.get("reason") or ""),
+    })
+    if reply is not None and reply == {"stage_ok": stage_ok, "success": success, "invocation_error": inv_err}:
+        success, inv_err = reply["success"], reply["invocation_error"]
     return finish_with_result(
         "skill-feedback",
         success,
@@ -58,7 +77,7 @@ def skill_feedback_hook(args: Any) -> int:
         args.output,
         {"skill_feedback": feedback},
         0,
-        invocation_error=not success,
+        invocation_error=inv_err,
     )
 
 
@@ -129,14 +148,20 @@ def skill_maintenance_hook(args: Any) -> int:
     )
     success = bool(maintenance.get("updated"))
     verification = maintenance.get("verification") or {}
+    extra_details: list[str] = []
     if verification:
-        details.append(
-            f"verification: {verification['kind']} exited {verification['returncode']}"
-        )
+        extra_details.append(f"verification: {verification['kind']} exited {verification['returncode']}")
         for stream in ("stdout", "stderr"):
             if verification.get(stream):
-                details.append(f"verification {stream}: {verification[stream]}")
+                extra_details.append(f"verification {stream}: {verification[stream]}")
+    reply = _native_hook_verdict("skill_maintenance", {"updated": success, "verification": verification or None})
+    if reply is not None and reply == {"success": success, "pending_closeout": not success, "extra_details": extra_details}:
+        details.extend(reply["extra_details"])
+        pending_closeout = reply["pending_closeout"]
+    else:
+        details.extend(extra_details)
+        pending_closeout = not success
     return finish_with_result(
         "skill-maintenance", success, details, args.output,
-        {"skill_maintenance": maintenance}, 0, pending_closeout=not success,
+        {"skill_maintenance": maintenance}, 0, pending_closeout=pending_closeout,
     )

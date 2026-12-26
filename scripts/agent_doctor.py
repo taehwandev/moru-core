@@ -178,6 +178,67 @@ def _decode_project_files(native: Any) -> tuple[list[str], bool, bool] | None:
     return None
 
 
+def _exact_doctor_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    return reply if isinstance(reply, dict) and _same_observation(reply, fallback) else fallback
+
+
+def evaluate_doctor_remediation_plan(report: dict[str, Any], *, routing_template: str) -> dict[str, Any]:
+    """Classify structured remediation findings and overall severity from a doctor report."""
+    instr = report["instructions"]
+    launchers = report["launchers"]
+    mem = report["state"]["project_memory"]
+    agents_present = bool(instr["agents_md_present"])
+    managed_block = bool(instr["managed_routing_block"])
+    launcher_issue = str(launchers["launcher_issue"])
+    moru_launcher = str(launchers["moru_launcher"])
+    project = str(report["project"])
+    expired_or_due = int(mem["expired_or_due"])
+    unreadable = int(mem["unreadable"])
+    findings: list[dict[str, Any]] = []
+    attention_count = advisory_count = 0
+    if launcher_issue:
+        attention_count += 1
+        findings.append({"code": "launcher_issue", "severity": "attention", "summary": launcher_issue, "command": None})
+    if not agents_present:
+        advisory_count += 1
+        findings.append({
+            "code": "missing_agents_md", "severity": "advisory",
+            "summary": f"No AGENTS.md; add the managed routing block from `{routing_template}`.", "command": None,
+        })
+    elif not managed_block:
+        advisory_count += 1
+        findings.append({
+            "code": "missing_managed_routing_block", "severity": "advisory",
+            "summary": f"AGENTS.md is missing the managed routing block from `{routing_template}`.", "command": None,
+        })
+    if expired_or_due > 0:
+        advisory_count += 1
+        cmd = f"{moru_launcher} project-memory consolidate --project {project}"
+        findings.append({
+            "code": "project_memory_due", "severity": "advisory",
+            "summary": f"Project memory has {expired_or_due} record(s) due for review; run `{cmd}`.", "command": cmd,
+        })
+    if unreadable > 0:
+        attention_count += 1
+        findings.append({
+            "code": "project_memory_unreadable", "severity": "attention",
+            "summary": f"Project memory has {unreadable} unreadable record(s) that need inspection.", "command": None,
+        })
+    severity = "attention" if attention_count > 0 else ("advisory" if advisory_count > 0 else "healthy")
+    fallback = {
+        "overall_severity": severity, "healthy": not findings,
+        "needs_routing_block": not agents_present or not managed_block,
+        "finding_count": len(findings), "attention_count": attention_count,
+        "advisory_count": advisory_count, "findings": findings,
+    }
+    return _exact_doctor_policy("doctor-remediation-policy", {
+        "mode": "plan_remediation", "routing_template": routing_template, "report": report,
+    }, fallback)
+
+
 def _inspect_project_files(project: Path) -> tuple[list[str], bool, bool]:
     native = _decode_project_files(NativeProbe.request(
         "--completion-probe", "doctor-project", {"project": str(project)},
@@ -186,6 +247,7 @@ def _inspect_project_files(project: Path) -> tuple[list[str], bool, bool]:
         return native
     agents_file = project / "AGENTS.md"
     has_agents = agents_file.is_file()
+    content: str | None = None
     has_managed_block = False
     if has_agents:
         try:
@@ -193,8 +255,10 @@ def _inspect_project_files(project: Path) -> tuple[list[str], bool, bool]:
             has_managed_block = MANAGED_BEGIN in content and MANAGED_END in content
         except OSError:
             has_managed_block = False
-
-    return detect_project_stacks(project), has_agents, has_managed_block
+    verdict = _exact_doctor_policy("doctor-validation-policy", {
+        "mode": "check_agents_routing_block", "agents_md_present": has_agents, "content": content,
+    }, {"agents_md_present": has_agents, "managed_routing_block": has_managed_block})
+    return detect_project_stacks(project), verdict["agents_md_present"], verdict["managed_routing_block"]
 
 
 def inspect_project_health(project: Path, *, rules: Path = ROOT) -> dict[str, Any]:

@@ -61,6 +61,27 @@ def cancel_active_run_if_current(*args, **kwargs):
     return cancel(*args, **kwargs)
 
 
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_session_policy(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", "next-session-resolution-policy", payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
 def _normalize_runtime_name(value: object) -> str:
     cleaned = str(value or "").strip().lower()
     return RUNTIME_ALIASES.get(cleaned, cleaned)
@@ -74,16 +95,27 @@ def cli_runtime_session_scope(session_id: str = "", runtime: str = "") -> Iterat
     cleaned_session_id = str(session_id or "").strip()
     detected, native_id = detect_runtime()
     requested_runtime = _normalize_runtime_name(runtime)
-    if not cleaned_session_id or (native_id and (
-        detected in {"codex", "claude"} or requested_runtime and requested_runtime != detected
-    )):
+    blocked = not cleaned_session_id or bool(native_id and (
+        detected in {"codex", "claude"} or (requested_runtime and requested_runtime != detected)
+    ))
+    cleaned_runtime = "" if blocked else (requested_runtime or detected or "cli")
+    admit = _exact_session_policy(
+        {
+            "kind": "cli_scope_admit",
+            "session_id": str(session_id or ""),
+            "requested_runtime": str(runtime or ""),
+            "detected_runtime": detected,
+            "native_session_id": native_id,
+        },
+        {"apply": not blocked, "runtime": cleaned_runtime, "session_id": "" if blocked else cleaned_session_id},
+    )
+    if not admit["apply"]:
         yield
         return
-    cleaned_runtime = requested_runtime or detected or "cli"
     previous = _CLI_SESSION_OVERRIDE
     _CLI_SESSION_OVERRIDE = {
-        "runtime": cleaned_runtime,
-        "session_id": cleaned_session_id,
+        "runtime": admit["runtime"],
+        "session_id": admit["session_id"],
     }
     try:
         yield
@@ -161,9 +193,18 @@ def record_session_close(project: Path, session: object, suffix: str) -> None:
     if not isinstance(session_id, str):
         return
     safe = "".join(ch for ch in session_id if ch.isalnum() or ch in "-_")
-    if not safe:
+    marker_name = _exact_session_policy(
+        {
+            "kind": "continuation_path_and_marker",
+            "subkind": "close_marker_name",
+            "session_id": session_id,
+            "suffix": suffix,
+        },
+        {"marker_name": (safe + suffix) if safe else ""},
+    )["marker_name"]
+    if not marker_name:
         return
-    marker = project_state_dir_target(Path(project)) / SESSION_MARKER_DIR / (safe + suffix)
+    marker = project_state_dir_target(Path(project)) / SESSION_MARKER_DIR / marker_name
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("", encoding="utf-8")
@@ -185,12 +226,20 @@ def is_run_local_continuation_evidence(
     except (OSError, ValueError):
         return False
     parts = relative.parts
-    return (
+    eligible = (
         len(parts) == 2
         and len(parts[0]) == RUN_ID_LENGTH
         and all(character in "0123456789abcdef" for character in parts[0])
         and bool(parts[1])
     )
+    return _exact_session_policy(
+        {
+            "kind": "continuation_path_and_marker",
+            "subkind": "continuation_rel_parts",
+            "parts": list(parts),
+        },
+        {"eligible": eligible},
+    )["eligible"]
 
 
 def resolve_runtime_evidence(
@@ -336,31 +385,41 @@ def resolve_followup_evidence(
         return ("none", None)
     active_matches: list[Path] = []
     paused_matches: list[Path] = []
-    completed_matches: list[Path] = []
-    for candidate in matches:
+    completed_matches: list[tuple[int, Path, float]] = []
+    match_rows: list[dict[str, Any]] = []
+    owner_cached: dict[str, Any] | None = None
+    for idx, candidate in enumerate(matches):
         run = bindings.get(evidence_binding_key(project, candidate))
         state = str((run or {}).get("state") or "")
+        owner_matches = False
         if state in ACTIVE_RUN_STATES:
             active_matches.append(candidate)
+            if owner_cached is None:
+                owner_cached = process_owner()
+            owner_matches = bool(owner_cached and (run or {}).get("owner") == owner_cached)
         elif state in paused_states:
             paused_matches.append(candidate)
-        elif state == "completed":
-            completed_matches.append(candidate)
-    if len(active_matches) == 1:
-        return ("blocked", None)
-    if len(active_matches) > 1:
-        owner = process_owner()
-        owned = [
-            candidate for candidate in active_matches
-            if owner and bindings[evidence_binding_key(project, candidate)].get("owner") == owner
-        ]
-        if len(owned) == 1:
-            return ("blocked", None)
-    if paused_matches:
-        return ("blocked", None)
-    if completed_matches:
-        return ("completed", max(completed_matches, key=_evidence_mtime))
-    return ("none", None)
+        mtime = _evidence_mtime(candidate) if state == "completed" else None
+        if state == "completed":
+            completed_matches.append((idx, candidate, mtime if mtime is not None else float("-inf")))
+        match_rows.append({
+            "state": state, "owner_matches": owner_matches,
+            "mtime": None if (mtime is None or mtime == float("-inf")) else mtime,
+        })
+    if len(active_matches) == 1 or (len(active_matches) > 1 and sum(1 for r in match_rows if r["owner_matches"]) == 1) or paused_matches:
+        expected_followup: dict[str, Any] = {"status": "blocked", "selected_index": None}
+    elif completed_matches:
+        best_idx = max(completed_matches, key=lambda triple: triple[2])[0]
+        expected_followup = {"status": "completed", "selected_index": best_idx}
+    else:
+        expected_followup = {"status": "none", "selected_index": None}
+    verdict = _exact_session_policy(
+        {"kind": "select_followup", "paused_states": sorted(paused_states), "matches": match_rows},
+        expected_followup,
+    )
+    if verdict["status"] == "completed" and verdict["selected_index"] is not None:
+        return ("completed", matches[verdict["selected_index"]])
+    return (verdict["status"], None)
 
 
 def _compatible_session_matches(
@@ -734,12 +793,26 @@ def settle_paused_runs_finished_later(
         return []
     latest = max(finished, key=lambda run: _utc_time(run.get("started_at")))
     latest_start = _utc_time(latest.get("started_at"))
+    superseded_by_ref = str(latest["run_id"])
+    paused_indexes_ref = [
+        idx for idx, (_candidate, run) in enumerate(paused)
+        if _utc_time(run.get("updated_at")) is not None
+        and str(run.get("run_id") or "")
+        and latest_start > _utc_time(run.get("updated_at"))
+    ]
+    plan = _exact_session_policy(
+        {
+            "kind": "select_superseded_paused",
+            "finished": [{"run_id": str(r.get("run_id") or ""), "started_at": r.get("started_at") if isinstance(r.get("started_at"), str) else None} for r in finished],
+            "paused": [{"run_id": str(r.get("run_id") or ""), "updated_at": r.get("updated_at") if isinstance(r.get("updated_at"), str) else None} for _, r in paused],
+        },
+        {"superseded_by": superseded_by_ref, "paused_indexes": paused_indexes_ref},
+    )
+    superseded_by = plan["superseded_by"]
     settled: list[tuple[str, str]] = []
-    for candidate, run in paused:
-        moved = _utc_time(run.get("updated_at"))
+    for idx in plan["paused_indexes"]:
+        candidate, run = paused[idx]
         run_id = str(run.get("run_id") or "")
-        if moved is None or not run_id or not latest_start > moved:
-            continue
         try:
             cancelled = cancel_active_run_if_current(
                 own,
@@ -748,12 +821,12 @@ def settle_paused_runs_finished_later(
                 expected_resume_generation=int(run.get("resume_generation") or 0),
                 expected_started_at=str(run.get("started_at") or ""),
                 states=PAUSED_SESSION_RUN_STATES,
-                superseded_by=str(latest["run_id"]),
+                superseded_by=superseded_by,
             )
         except (OSError, RuntimeError, TypeError, ValueError):
             continue
         if cancelled is not None:
-            settled.append((run_id, str(latest["run_id"])))
+            settled.append((run_id, superseded_by))
     return settled
 
 

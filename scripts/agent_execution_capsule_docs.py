@@ -308,17 +308,25 @@ def required_doc_failures(
             if type(observed) is list and all(type(item) is str for item in observed):
                 return observed
     failures: list[str] = []
+    observed_rows: list[dict[str, Any]] = []
+    validated_receipts: dict[str, dict[str, str]] = {}
     for item in recorded:
         relative = str(item["path"])
         try:
             current = doc_hash_record(relative, contained_doc_path(rules, relative))
         except (OSError, ValueError):
+            observed_rows.append({"path": relative, "available": False, "size_bytes": 0, "sha256": ""})
             failures.append(f"execution capsule required doc is unavailable: {relative}")
             continue
+        observed_rows.append({
+            "path": relative, "available": True,
+            "size_bytes": current["size_bytes"], "sha256": current["sha256"],
+        })
         receipt = validated_required_doc_update_receipt(
             update_receipts.get(relative, {})
         )
         if receipt is not None:
+            validated_receipts[relative] = receipt
             if receipt["baseline_sha256"] != item["sha256"]:
                 failures.append(
                     "execution capsule required doc documentation baseline does not match: "
@@ -338,7 +346,11 @@ def required_doc_failures(
             failures.append(f"execution capsule required doc size changed: {relative}")
         if current["sha256"] != item["sha256"]:
             failures.append(f"execution capsule required doc hash changed: {relative}")
-    return failures
+    return exact_capsule_policy("capsule-workspace-doc-policy", {
+        "mode": "doc_drift_classify", "submode": "evaluate_docs",
+        "expected_paths": expected, "recorded": recorded,
+        "observed": observed_rows, "receipts": validated_receipts,
+    }, {"failures": failures})["failures"]
 
 
 def required_doc_baseline_sha256(
@@ -368,25 +380,32 @@ def _required_doc_baseline(
     route = preflight.get("route") or {}
     expected_route_fingerprint = route_fingerprint(route)
     snapshot = preflight.get("execution_snapshot")
-    if (
-        isinstance(snapshot, dict)
-        and preflight_snapshot_binding_fingerprint(snapshot)
-        and snapshot.get("route_fingerprint") == expected_route_fingerprint
-    ):
-        baseline = _doc_record_for_target(snapshot.get("required_docs"), target)
-        if baseline is not None:
-            return baseline
+    snap_valid = isinstance(snapshot, dict) and bool(preflight_snapshot_binding_fingerprint(snapshot))
+    snap_route = bool(snap_valid and snapshot.get("route_fingerprint") == expected_route_fingerprint)
+    snap_baseline = _doc_record_for_target(snapshot.get("required_docs"), target) if snap_route else None
 
-    capsule = read_json_object(capsule_path_for_evidence(evidence_path))
-    preflight_record = capsule.get("preflight_evidence")
-    if not (
-        execution_capsule_binding_fingerprint(capsule)
-        and capsule.get("route_fingerprint") == expected_route_fingerprint
-        and isinstance(preflight_record, dict)
-        and preflight_record.get("sha256") == preflight_evidence_sha256(evidence_path)
-    ):
-        return None
-    return _doc_record_for_target(capsule.get("required_docs"), target)
+    cap_valid = cap_route = cap_sha = False
+    cap_baseline = None
+    if snap_baseline is None:
+        capsule = read_json_object(capsule_path_for_evidence(evidence_path))
+        preflight_record = capsule.get("preflight_evidence")
+        cap_valid = bool(execution_capsule_binding_fingerprint(capsule))
+        cap_route = bool(cap_valid and capsule.get("route_fingerprint") == expected_route_fingerprint)
+        cap_sha = bool(
+            cap_route and isinstance(preflight_record, dict)
+            and preflight_record.get("sha256") == preflight_evidence_sha256(evidence_path)
+        )
+        cap_baseline = _doc_record_for_target(capsule.get("required_docs"), target) if cap_sha else None
+
+    expected_src = "snapshot" if snap_baseline is not None else ("capsule" if cap_baseline is not None else "none")
+    chosen = exact_capsule_policy("capsule-workspace-doc-policy", {
+        "mode": "doc_drift_classify", "submode": "baseline_source",
+        "snapshot_valid": snap_valid, "snapshot_route_matches": snap_route,
+        "snapshot_has_target": snap_baseline is not None,
+        "capsule_valid": cap_valid, "capsule_route_matches": cap_route,
+        "capsule_preflight_sha_matches": cap_sha, "capsule_has_target": cap_baseline is not None,
+    }, {"source": expected_src})["source"]
+    return snap_baseline if chosen == "snapshot" else (cap_baseline if chosen == "capsule" else None)
 
 
 def _doc_record_for_target(records: Any, target: str) -> dict[str, Any] | None:

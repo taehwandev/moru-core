@@ -213,6 +213,178 @@ def adopts_moru_routing(root: Path) -> bool:
     return False
 
 
+def _native_validate_worktree_policy(parsed: object) -> bool | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-worktree-policy-validate",
+        {"policy": parsed},
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"valid", "needs_regex_check"}
+        or type(reply["valid"]) is not bool
+        or type(reply["needs_regex_check"]) is not bool
+    ):
+        return None
+    if not reply["valid"]:
+        return False
+    if not isinstance(parsed, dict):
+        return None
+    if reply["needs_regex_check"] or parsed.get("require_ticketed_product_branch") is True:
+        pattern = parsed.get("ticket_key_pattern")
+        if not isinstance(pattern, str) or not pattern.strip():
+            return None
+        try:
+            re.compile(pattern)
+        except re.error:
+            return False
+    return True
+
+
+def _native_project_publication_kind(
+    cwd_matches_root: bool, tokens: list[str], rules: list[dict]
+) -> str | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-worktree-policy-eval",
+        {
+            "kind": "project_publication_kind",
+            "cwd_matches_root": cwd_matches_root,
+            "tokens": tokens,
+            "rules": rules,
+        },
+    )
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"publication_kind"}
+        and reply["publication_kind"] in {"", "publishes", "not_publication"}
+    ):
+        return reply["publication_kind"]
+    return None
+
+
+def _native_ticket_product_path(
+    relative_path: str,
+    file_name: str,
+    policy: dict,
+    branch: str,
+    branch_matches_ticket: bool,
+) -> tuple[bool, str | None] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-worktree-policy-eval",
+        {
+            "kind": "ticket_product_path",
+            "relative_path": relative_path,
+            "file_name": file_name,
+            "prefixes": policy["product_path_prefixes"],
+            "file_names": policy["product_file_names"],
+            "suffixes": policy["product_suffixes"],
+            "branch": branch,
+            "branch_matches_ticket": branch_matches_ticket,
+        },
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"is_product", "denied", "reason"}
+        or type(reply["is_product"]) is not bool
+        or type(reply["denied"]) is not bool
+    ):
+        return None
+    if reply["denied"]:
+        reason = reply["reason"]
+        if (
+            not reply["is_product"]
+            or not isinstance(reason, str)
+            or not reason.startswith("Moru Core ticket gate: ")
+        ):
+            return None
+        return True, reason
+    if reply["reason"] is not None:
+        return None
+    return False, None
+
+
+def _native_worktree_deny_reason(
+    root: Path,
+    branch: str,
+    is_main: bool,
+    require_linked: bool,
+    cause: str,
+    named: str,
+    remedy: str,
+    is_codex: bool,
+) -> str | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-worktree-policy-eval",
+        {
+            "kind": "worktree_deny_reason",
+            "root": str(root),
+            "branch": branch,
+            "is_main_checkout": is_main,
+            "require_linked_worktree": require_linked,
+            "cause": cause,
+            "named": named,
+            "remedy": remedy,
+            "is_codex_runtime": is_codex,
+        },
+    )
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"reason"}
+        and isinstance(reply["reason"], str)
+        and reply["reason"].startswith("Moru worktree gate: ")
+    ):
+        return reply["reason"]
+    return None
+
+
+def _native_worktree_denial(
+    root: Path,
+    branch: str,
+    is_main: bool,
+    require_linked: bool,
+    protected_branches: list[str],
+    override_enabled: bool,
+    cause: str,
+    named: str,
+    remedy: str,
+    is_codex: bool,
+) -> tuple[bool, str | None] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-worktree-policy-eval",
+        {
+            "kind": "worktree_denial",
+            "root": str(root),
+            "branch": branch,
+            "is_main_checkout": is_main,
+            "require_linked_worktree": require_linked,
+            "protected_branches": protected_branches,
+            "override_enabled": override_enabled,
+            "cause": cause,
+            "named": named,
+            "remedy": remedy,
+            "is_codex_runtime": is_codex,
+        },
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"denied", "reason"}
+        or type(reply["denied"]) is not bool
+    ):
+        return None
+    if reply["denied"]:
+        reason = reply["reason"]
+        if not isinstance(reason, str) or not reason.startswith("Moru worktree gate: "):
+            return None
+        return True, reason
+    if reply["reason"] is not None:
+        return None
+    return False, None
+
+
 def declared_worktree_policy(root: Path) -> dict | None:
     """The tracked (or operator-requested) policy, without the governed default."""
 
@@ -223,6 +395,9 @@ def declared_worktree_policy(root: Path) -> dict | None:
         return default_worktree_policy() if local_worktree_policy_applies(root) else None
     except (OSError, ValueError):
         return default_worktree_policy()
+    native_valid = _native_validate_worktree_policy(parsed)
+    if native_valid is not None:
+        return parsed if native_valid else default_worktree_policy()
     if not isinstance(parsed, dict):
         return default_worktree_policy()
     keys = set(parsed)
@@ -331,8 +506,14 @@ def project_publication_kind(root: Path, tokens: list[str], cwd: Path) -> str:
     policy = worktree_policy(root)
     if not policy:
         return ""
+    rules = policy.get("publication_commands", [])
+    if not rules:
+        return ""
+    native_kind = _native_project_publication_kind(True, tokens, rules)
+    if native_kind is not None:
+        return native_kind
     matches = []
-    for rule in policy.get("publication_commands", []):
+    for rule in rules:
         prefix = rule["argv_prefix"]
         if tokens[: len(prefix)] == prefix:
             kind = "publishes" if rule["publishes"] else "not_publication"
@@ -397,6 +578,12 @@ def ticketed_product_branch_denial(root: Path, target: Path) -> str | None:
     except (OSError, ValueError):
         return None
     path = relative.as_posix()
+    branch = current_branch(root)
+    branch_matches = bool(re.search(policy["ticket_key_pattern"], branch))
+    native_ticket = _native_ticket_product_path(path, relative.name, policy, branch, branch_matches)
+    if native_ticket is not None:
+        denied, reason = native_ticket
+        return reason if denied else None
     product_path = any(
         path == prefix.rstrip("/") or path.startswith(prefix.rstrip("/") + "/")
         for prefix in policy["product_path_prefixes"]
@@ -405,10 +592,7 @@ def ticketed_product_branch_denial(root: Path, target: Path) -> str | None:
     product_path = product_path or any(
         path.endswith(suffix) for suffix in policy["product_suffixes"]
     )
-    if not product_path:
-        return None
-    branch = current_branch(root)
-    if re.search(policy["ticket_key_pattern"], branch):
+    if not product_path or branch_matches:
         return None
     return (
         "Moru Core ticket gate: product code cannot be edited on the "
@@ -529,9 +713,16 @@ def worktree_deny_reason(
     require_linked_worktree: bool = True,
     remedy: str = "",
 ) -> str:
+    is_main = (root / ".git").is_dir()
+    is_codex = os.environ.get("MORU_PRETOOL_RUNTIME", "") == "codex"
+    native_reason = _native_worktree_deny_reason(
+        root, branch, is_main, require_linked_worktree, cause, named, remedy, is_codex
+    )
+    if native_reason is not None:
+        return native_reason
     location = (
         "main checkout"
-        if require_linked_worktree and (root / ".git").is_dir()
+        if require_linked_worktree and is_main
         else f"protected branch `{branch}`"
     )
     if cause == NAMED_TARGET:
@@ -589,13 +780,29 @@ def worktree_denial(
         return None
     branch = current_branch(root)
     requires_linked = policy["require_linked_worktree"]
-    if (requires_linked and (root / ".git").is_dir()) or branch in set(policy["protected_branches"]):
-        return worktree_deny_reason(
-            root,
-            branch,
-            cause,
-            named,
-            require_linked_worktree=requires_linked,
-            remedy=remedy,
-        )
-    return None
+    is_main = (root / ".git").is_dir()
+    if not ((requires_linked and is_main) or branch in set(policy["protected_branches"])):
+        return None
+    is_codex = os.environ.get("MORU_PRETOOL_RUNTIME", "") == "codex"
+    native_result = _native_worktree_denial(
+        root,
+        branch,
+        is_main,
+        requires_linked,
+        list(policy["protected_branches"]),
+        False,
+        cause,
+        named,
+        remedy,
+        is_codex,
+    )
+    if native_result is not None and native_result[0] and native_result[1] is not None:
+        return native_result[1]
+    return worktree_deny_reason(
+        root,
+        branch,
+        cause,
+        named,
+        require_linked_worktree=requires_linked,
+        remedy=remedy,
+    )

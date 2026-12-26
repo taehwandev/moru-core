@@ -89,10 +89,25 @@ GATE_REQUIRED_REVIEW_EVIDENCE = {
 }
 
 
+def _native_hook_review(op: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", op, payload)
+    return reply if type(reply) is dict else None
+
+
 def required_review_evidence_flags(route_gates: list[str]) -> list[str]:
     """Return every review-hook evidence flag this route makes mandatory."""
 
     gates = set(route_gates)
+    if len(route_gates) <= 4096 and all(isinstance(g, str) for g in route_gates):
+        reply = _native_hook_review("hook-review-scope-rules", {"kind": "required_flags", "route_gates": list(route_gates)})
+        if (reply is not None and set(reply) == {"flags"} and type(reply["flags"]) is list
+                and all(type(item) is str for item in reply["flags"])
+                and len(reply["flags"]) == len(set(reply["flags"]))
+                and set(ALWAYS_REQUIRED_REVIEW_EVIDENCE).issubset(reply["flags"])
+                and all((flag in reply["flags"]) == (gate in gates) for gate, flag in GATE_REQUIRED_REVIEW_EVIDENCE.items())):
+            return reply["flags"]
     flags = list(ALWAYS_REQUIRED_REVIEW_EVIDENCE)
     flags.extend(
         flag for gate, flag in GATE_REQUIRED_REVIEW_EVIDENCE.items() if gate in gates
@@ -229,12 +244,7 @@ def _review_working_tree(
             run_command=run_command,
         )
     )
-    if (
-        repo_max_paths is not None
-        and not checks.get("small_change_path_cap")
-        and args.max_changed_paths == 25
-    ):
-        args.max_changed_paths = repo_max_paths
+    _apply_repo_max_paths_override(args, checks, repo_max_paths)
     checks["changed_path_count"] = (
         len(review_paths) if local_config_scope else len(status_before_lines)
     )
@@ -374,6 +384,89 @@ def _accepted_clean_scope(
     )
 
 
+def _apply_repo_max_paths_override(args: Any, checks: dict[str, Any], repo_max_paths: int | None) -> None:
+    small_cap, cur_max = bool(checks.get("small_change_path_cap")), getattr(args, "max_changed_paths", 25)
+    if repo_max_paths is not None and type(cur_max) is int:
+        reply = _native_hook_review("hook-review-scope-rules", {
+            "kind": "budget_override", "route_command": "small-change" if small_cap else "",
+            "max_changed_paths": cur_max, "repo_max_paths": repo_max_paths, "cached_limits": None,
+            "current_limits": {"max_source_file_lines": 500, "max_function_lines": 120, "max_added_lines": 300},
+            "structure_review_evidence": "", "cached_structure_evidence": "",
+        })
+        expected = repo_max_paths if (not small_cap and cur_max == 25) else (min(cur_max, 4) if small_cap else cur_max)
+        if (reply is not None and set(reply) == {"max_changed_paths", "small_change_path_cap", "structure_review_evidence"}
+                and reply["small_change_path_cap"] is small_cap and reply["max_changed_paths"] == expected):
+            args.max_changed_paths = reply["max_changed_paths"]
+            return
+    if repo_max_paths is not None and not small_cap and cur_max == 25:
+        args.max_changed_paths = repo_max_paths
+
+
+def _try_native_scope_verdict(
+    args: Any, checks: dict[str, Any], failures: list[str], finish_with_result: FinishWithResult,
+    on_invocation_error: Callable[[], None] | None, *, run_command: CommandRunner,
+    status_before: dict[str, Any], full_status_before: dict[str, Any], status_before_lines: list[str],
+    review_scope: str, clean_flags: dict[str, bool],
+) -> tuple[bool, int | None]:
+    empty_expected = any(clean_flags.values())
+    no_change_ok = review_scope == "no-change" and _verified_no_change_scope(args, full_status_before)
+    counted, raw_scope = checks.get("countable_changed_path_count", len(status_before_lines)), str(getattr(args, "review_scope", "") or "")
+    s_rc, f_rc = status_before.get("returncode"), full_status_before.get("returncode")
+    if not (type(s_rc) is int and type(f_rc) is int and type(counted) is int and type(args.max_changed_paths) is int):
+        return False, None
+    reply = _native_hook_review("hook-review-scope-rules", {
+        "kind": "scope_verdict", "review_scope": review_scope, "raw_review_scope": raw_scope,
+        "no_change_verified": no_change_ok, "status_before_rc": s_rc,
+        "status_before_review_only": bool(status_before.get("review_only")), "full_status_before_rc": f_rc,
+        "full_status_before_review_only": bool(full_status_before.get("review_only")),
+        "status_line_count": len(status_before_lines), "empty_scope_expected": empty_expected,
+        "countable_changed_path_count": counted, "max_changed_paths": args.max_changed_paths,
+        "small_change_path_cap": bool(checks.get("small_change_path_cap")),
+    })
+    verdict = reply.get("verdict") if reply is not None else None
+    if type(verdict) is not str:
+        return False, None
+    def _refuse(details: list[str]) -> tuple[bool, int]:
+        if on_invocation_error is not None:
+            on_invocation_error()
+        return True, finish_with_result("review", False, details, args.output, checks, args.repair_cycle, invocation_error=True)
+    if review_scope == "no-change":
+        if no_change_ok and verdict == "no_change_accepted":
+            checks["no_change_scope"] = {"accepted": True, "reason": "unchanged HEAD and no run mutations"}
+            return True, None
+        if not no_change_ok and verdict == "no_change_refused" and type(reply.get("details")) is list and reply["details"]:
+            return _refuse(reply["details"])
+        return False, None
+    if (s_rc != 0 and not status_before.get("review_only")) or (f_rc != 0 and not full_status_before.get("review_only")):
+        if verdict == "git_status_failed" and reply.get("failure") == "git status failed":
+            failures.append("git status failed")
+            return True, None
+        return False, None
+    if raw_scope == "repo-hygiene" and status_before_lines:
+        if verdict == "repo_hygiene_dirty" and type(reply.get("details")) is list and len(reply["details"]) == 5 and type(reply.get("scope_failure")) is str:
+            checks["review_scope_failure"] = reply["scope_failure"]
+            return _refuse(reply["details"])
+        return False, None
+    if not status_before_lines and not status_before.get("review_only"):
+        if not empty_expected and verdict == "empty_scope":
+            return _refuse(_empty_scope_details(args, run_command, review_scope, checks))
+        if empty_expected and verdict == "clean_scope_accepted":
+            key, reason = _accepted_clean_scope(
+                local_config_scope=clean_flags["local_config"], clean_integration_scope=clean_flags["integration"],
+                clean_repo_hygiene_scope=clean_flags["repo_hygiene"], clean_restored_scope=clean_flags["restored"],
+                clean_task_setup_scope=clean_flags["task_setup"],
+            )
+            checks[key] = {"accepted": True, "reason": reason}
+            return True, None
+        return False, None
+    if counted > args.max_changed_paths:
+        if verdict == "over_budget" and type(reply.get("scope_failure")) is str and type(reply.get("details")) is list and len(reply["details"]) == 3:
+            checks["review_scope_failure"] = reply["scope_failure"]
+            return _refuse(reply["details"])
+        return False, None
+    return (True, None) if verdict == "ok" else (False, None)
+
+
 def _review_scope_verdict(
     args: Any,
     checks: dict[str, Any],
@@ -403,6 +496,18 @@ def _review_scope_verdict(
     *which* of them made an empty diff acceptable.
     """
 
+    handled, native_result = _try_native_scope_verdict(
+        args, checks, failures, finish_with_result, on_invocation_error,
+        run_command=run_command, status_before=status_before, full_status_before=full_status_before,
+        status_before_lines=status_before_lines, review_scope=review_scope,
+        clean_flags={
+            "local_config": local_config_scope, "read_only": clean_read_only_scope,
+            "restored": clean_restored_scope, "task_setup": clean_task_setup_scope,
+            "repo_hygiene": clean_repo_hygiene_scope, "integration": clean_integration_scope,
+        },
+    )
+    if handled:
+        return native_result
     an_empty_scope_is_expected = (
         clean_read_only_scope
         or clean_restored_scope
@@ -1142,9 +1247,39 @@ def record_review_vibeguard(
 
 
 def vibeguard_review_failure(overall: str, project: Path, allow_reason: str) -> str:
+    reply = _native_hook_review("hook-review-scope-rules", {
+        "kind": "format_helpers", "subkind": "vibeguard_failure",
+        "data": {"overall": overall, "allow_reason": allow_reason},
+    })
+    expected_ok = overall == "Ready" or bool(allow_reason.strip())
+    if reply is not None and set(reply) == {"failure"} and type(reply["failure"]) is str and (reply["failure"] == "") == expected_ok:
+        return reply["failure"]
     if overall == "Ready" or allow_reason.strip():
         return ""
     return f"VibeGuard overall is {overall}"
+
+
+def _apply_worktree_stability_check(
+    subject_kind: str, status_rc: int, status_ro: bool, full_rc: int, full_ro: bool,
+    *, subject_changed: bool, paths_changed: bool, full_changed: bool, failures: list[str],
+) -> bool:
+    reply = _native_hook_review("hook-review-attestation-projection", {
+        "kind": "worktree_stability", "subject_kind": subject_kind,
+        "status_after_rc": status_rc, "status_after_review_only": status_ro,
+        "full_status_after_rc": full_rc, "full_status_after_review_only": full_ro,
+        "subject_changed": subject_changed, "paths_changed": paths_changed, "full_changed": full_changed,
+    })
+    if reply is None or set(reply) != {"failures"} or type(reply["failures"]) is not list or not all(type(x) is str and x for x in reply["failures"]):
+        return False
+    has_problem = (
+        (full_rc != 0 or subject_changed or full_changed) if subject_kind == "local-config"
+        else (full_rc != 0 or paths_changed or full_changed) if subject_kind == "commit-range"
+        else ((status_rc != 0 and not status_ro) or (full_rc != 0 and not full_ro) or paths_changed or full_changed)
+    )
+    if bool(reply["failures"]) != has_problem:
+        return False
+    failures.extend(reply["failures"])
+    return True
 
 
 def record_review_worktree_stability(
@@ -1168,6 +1303,12 @@ def record_review_worktree_stability(
         full_status_after, full_status_after_lines = git_status(args.project)
         checks["git_status_after"] = full_status_after
         checks["full_git_status_after"] = full_status_after
+        if _apply_worktree_stability_check(
+            "local-config", full_status_after["returncode"], False, full_status_after["returncode"], False,
+            subject_changed=current != review_subject, paths_changed=False,
+            full_changed=full_status_after_lines != full_status_before_lines, failures=failures,
+        ):
+            return
         if full_status_after["returncode"] != 0:
             failures.append("git status failed")
         elif current != review_subject:
@@ -1189,6 +1330,12 @@ def record_review_worktree_stability(
         checks["git_status_after"] = current["path_discovery"]
         full_status_after, full_status_after_lines = git_status(args.project)
         checks["full_git_status_after"] = full_status_after
+        if _apply_worktree_stability_check(
+            "commit-range", full_status_after["returncode"], False, full_status_after["returncode"], False,
+            subject_changed=False, paths_changed=current["changed_paths"] != status_before_lines,
+            full_changed=full_status_after_lines != full_status_before_lines, failures=failures,
+        ):
+            return
         if full_status_after["returncode"] != 0:
             failures.append("git status failed")
         elif current["changed_paths"] != status_before_lines:
@@ -1215,6 +1362,13 @@ def record_review_worktree_stability(
         status_after_lines = []
     checks["git_status_after"] = status_after
     checks["full_git_status_after"] = full_status_after
+    if _apply_worktree_stability_check(
+        "working-tree", status_after["returncode"], bool(status_after.get("review_only")),
+        full_status_after["returncode"], bool(full_status_after.get("review_only")),
+        subject_changed=False, paths_changed=status_after_lines != status_before_lines,
+        full_changed=full_status_after_lines != full_status_before_lines, failures=failures,
+    ):
+        return
     if status_after["returncode"] != 0 and not status_after.get("review_only"):
         failures.append("git status failed")
     elif full_status_after["returncode"] != 0 and not full_status_after.get("review_only"):
@@ -1225,24 +1379,40 @@ def record_review_worktree_stability(
         failures.append("review hook changed files outside the review pathspec; review hooks must stay read-only")
 
 
+def _project_review_failure_fields(signature: str, checks: dict[str, Any] | None) -> dict[str, str]:
+    stability = (checks or {}).get("review_snapshot_stability")
+    known = {"scope", "paths", "files", "rules_sha256", "checker_sha256", "python", "limits"}
+    if stability is None or isinstance(stability, dict):
+        reply = _native_hook_review("hook-review-attestation-projection", {
+            "kind": "failure_fields", "signature": signature, "review_snapshot_stability": stability,
+        })
+        if (reply is not None and set(reply) == {"fields"} and type(reply["fields"]) is dict
+                and reply["fields"].get("failure_signature") == signature
+                and set(reply["fields"]).issubset({"failure_signature", "review_snapshot_available", "review_snapshot_changed_fields"})
+                and all(type(v) is str for v in reply["fields"].values())):
+            changed_val = reply["fields"].get("review_snapshot_changed_fields", "")
+            tokens = [t.strip() for t in changed_val.split(",") if t.strip()] if changed_val else []
+            if all(t in known for t in tokens):
+                return reply["fields"]
+    fields = {"failure_signature": signature}
+    if isinstance(stability, dict):
+        available = stability.get("snapshot_available")
+        if isinstance(available, bool):
+            fields["review_snapshot_available"] = str(available).lower()
+        changed = stability.get("changed_fields")
+        if isinstance(changed, list):
+            fields["review_snapshot_changed_fields"] = ", ".join(
+                name for name in changed if isinstance(name, str) and name in known
+            )
+    return fields
+
+
 def record_review_failure(args: Any, failures: list[str], checks: dict[str, Any] | None = None) -> None:
     evidence_path = args.evidence if args.evidence else project_state_dir_target(args.project) / "preflight.json"
     try:
         preflight = json.loads(evidence_path.read_text(encoding="utf-8"))
         signature = failure_signature(failures)
-        fields = {"failure_signature": signature}
-        stability = (checks or {}).get("review_snapshot_stability")
-        if isinstance(stability, dict):
-            available = stability.get("snapshot_available")
-            if isinstance(available, bool):
-                fields["review_snapshot_available"] = str(available).lower()
-            changed = stability.get("changed_fields")
-            if isinstance(changed, list):
-                # Keep only producer-owned field names, never snapshot paths, hashes or contents.
-                known = {"scope", "paths", "files", "rules_sha256", "checker_sha256", "python", "limits"}
-                fields["review_snapshot_changed_fields"] = ", ".join(
-                    name for name in changed if isinstance(name, str) and name in known
-                )
+        fields = _project_review_failure_fields(signature, checks)
         record_gate_evidence(
             evidence_path=evidence_path,
             preflight=preflight,
@@ -1317,24 +1487,34 @@ def record_review_gate(
         review_subject=dict(checks.get("review_subject") or {}),
         git_records=git_states,
     )
+    evidence_text, gate_fields = _project_review_gate_record(attestation, checks)
     record_gate_evidence(
-        evidence_path=evidence_path,
-        preflight=preflight,
-        gate="review hook",
-        evidence=(
-            "read-only review hook completed with reported findings and left worktree unchanged"
-            if checks.get("reported_findings")
-            else "review hook completed successfully and left worktree unchanged"
-        ),
-        fields={
-            **ReviewAttestation.ledger_fields(attestation),
-            "workflow_validate": str((checks.get("workflow_validate") or {}).get("returncode", "")),
-            "vibeguard": str((checks.get("vibeguard") or {}).get("overall", "")),
-            **({"review_outcome": "findings"} if checks.get("reported_findings") else {}),
-        },
-        status="SUCCESS",
-        source="review",
+        evidence_path=evidence_path, preflight=preflight, gate="review hook",
+        evidence=evidence_text, fields=gate_fields, status="SUCCESS", source="review",
     )
+
+
+def _project_review_gate_record(attestation: dict[str, Any], checks: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    reported = bool(checks.get("reported_findings"))
+    wf_rc = (checks.get("workflow_validate") or {}).get("returncode", "")
+    vg_overall = (checks.get("vibeguard") or {}).get("overall", "")
+    expected_fields = {
+        **ReviewAttestation.ledger_fields(attestation),
+        "workflow_validate": str(wf_rc), "vibeguard": str(vg_overall),
+        **({"review_outcome": "findings"} if reported else {}),
+    }
+    if (type(wf_rc) is int or type(wf_rc) is str) and (type(vg_overall) is str or vg_overall is None):
+        reply = _native_hook_review("hook-review-attestation-projection", {
+            "kind": "gate_record", "attestation": attestation,
+            "workflow_validate_rc": wf_rc, "vibeguard_overall": vg_overall, "reported_findings": reported,
+        })
+        if reply is not None and set(reply) == {"evidence", "fields"} and type(reply["evidence"]) is str and reply["evidence"] and reply["fields"] == expected_fields:
+            return reply["evidence"], reply["fields"]
+    evidence_text = (
+        "read-only review hook completed with reported findings and left worktree unchanged"
+        if reported else "review hook completed successfully and left worktree unchanged"
+    )
+    return evidence_text, expected_fields
 
 
 STRUCTURE_EVIDENCE_FAILURES = (
@@ -1757,6 +1937,13 @@ def review_outcome_failures(outcome: str) -> list[str]:
     """Require a structural review decision instead of interpreting prose."""
 
     normalized = outcome.strip().lower()
+    reply = _native_hook_review("hook-review-scope-rules", {
+        "kind": "format_helpers", "subkind": "review_outcome_failures", "data": {"outcome": outcome},
+    })
+    if (reply is not None and set(reply) == {"failures"} and type(reply["failures"]) is list
+            and all(type(x) is str and x for x in reply["failures"])
+            and (len(reply["failures"]) == 0) == (normalized == "pass")):
+        return reply["failures"]
     if normalized == "pass":
         return []
     if normalized == "findings":
@@ -1803,6 +1990,27 @@ def review_pathspec(args: Any) -> list[str]:
     return [path.strip() for path in getattr(args, "review_path", []) if path.strip()]
 
 
+def _validate_initial_import_inputs(
+    base: str, review_paths: list[str], review_scope: str, porcelain_entries: list[str] | None = None
+) -> None:
+    reply = _native_hook_review("hook-review-scope-rules", {
+        "kind": "initial_import_validate", "base": base, "review_paths": review_paths,
+        "review_scope": review_scope, "porcelain_entries": porcelain_entries,
+    })
+    if reply is not None:
+        if set(reply) == {"ok", "error"} and reply["ok"] is False and type(reply["error"]) is str and reply["error"].startswith("initial import "):
+            raise ValueError(reply["error"])
+        if reply.get("ok") is True and not review_paths and review_scope == "working-tree" and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base)):
+            if porcelain_entries is None or (bool(porcelain_entries) and all(entry.startswith("A  ") for entry in porcelain_entries)):
+                return
+    if review_paths or review_scope != "working-tree":
+        raise ValueError("initial import requires whole working-tree review")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError("initial import requires a full upstream commit SHA")
+    if porcelain_entries is not None and (not porcelain_entries or any(not entry.startswith("A  ") for entry in porcelain_entries)):
+        raise ValueError("initial import requires all paths staged with no unstaged or untracked paths")
+
+
 def initial_import_comparison(
     args: Any, run_command: CommandRunner, review_paths: list[str]
 ) -> tuple[str, str] | None:
@@ -1810,10 +2018,7 @@ def initial_import_comparison(
     base = getattr(args, "initial_import_base", "").strip()
     if not base:
         return None
-    if review_paths or args.review_scope != "working-tree":
-        raise ValueError("initial import requires whole working-tree review")
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
-        raise ValueError("initial import requires a full upstream commit SHA")
+    _validate_initial_import_inputs(base, review_paths, args.review_scope)
     head = run_command(["git", "symbolic-ref", "--quiet", "HEAD"], args.project)
     ref = head["stdout"].strip()
     if head["returncode"] or not ref.startswith("refs/heads/"):
@@ -1828,8 +2033,9 @@ def initial_import_comparison(
         ["git", "status", "--porcelain", "-z", "--untracked-files=all"], args.project,
     )
     entries = [entry for entry in status["stdout"].split("\0") if entry]
-    if status["returncode"] or not entries or any(not entry.startswith("A  ") for entry in entries):
+    if status["returncode"]:
         raise ValueError("initial import requires all paths staged with no unstaged or untracked paths")
+    _validate_initial_import_inputs(base, review_paths, args.review_scope, porcelain_entries=entries)
     tree = run_command(["git", "write-tree"], args.project)
     if tree["returncode"]:
         raise ValueError("initial import could not materialize the index tree")
@@ -1857,7 +2063,26 @@ def resolve_review_subject(
     )
 
 
+def _native_subject_and_commands(
+    raw_scope: str, project: str, review_paths: list[str],
+    review_subject: dict[str, Any] | None, base_vibeguard: list[str] | None = None,
+) -> dict[str, Any] | None:
+    subject = review_subject if isinstance(review_subject, dict) else {"kind": "working-tree"}
+    if len(review_paths) > 4096 or not all(isinstance(p, str) for p in review_paths):
+        return None
+    reply = _native_hook_review("hook-review-scope-rules", {
+        "kind": "subject_and_commands", "raw_review_scope": raw_scope, "project": project,
+        "review_paths": list(review_paths), "base_vibeguard_command": list(base_vibeguard or []),
+        "review_subject": subject,
+    })
+    expected = {"subject_record", "scope_label", "structure_review_paths", "structure_review_commits", "diff_check_command", "local_config_diff_check", "vibeguard_help_command"}
+    return reply if reply is not None and set(reply) == expected else None
+
+
 def review_subject_record(subject: dict[str, Any]) -> dict[str, Any]:
+    native = _native_subject_and_commands("working-tree", "", [], subject)
+    if native is not None and type(native["subject_record"]) is dict and native["subject_record"].get("kind") in {"working-tree", "commit-range", "local-config"}:
+        return native["subject_record"]
     if subject.get("kind") == "local-config":
         return {
             "kind": "local-config",
@@ -1877,6 +2102,10 @@ def review_scope_label(
     review_paths: list[str],
     review_subject: dict[str, Any] | None = None,
 ) -> str:
+    raw_scope = str(getattr(args, "review_scope", "working-tree"))
+    native = _native_subject_and_commands(raw_scope, "", review_paths, review_subject)
+    if native is not None and type(native["scope_label"]) is str and native["scope_label"]:
+        return native["scope_label"]
     if (review_subject or {}).get("kind") == "commit-range":
         return (
             f"commit-range: {review_subject['base_sha']}..{review_subject['head_sha']}"
@@ -1885,7 +2114,7 @@ def review_scope_label(
         return "local-config: " + ", ".join(review_paths)
     if review_paths:
         return "pathspec: " + ", ".join(review_paths)
-    return getattr(args, "review_scope", "working-tree")
+    return raw_scope
 
 
 def git_status_for_review(
@@ -1934,6 +2163,9 @@ def diff_check_command(
     review_paths: list[str],
     review_subject: dict[str, Any] | None = None,
 ) -> list[str]:
+    native = _native_subject_and_commands("working-tree", "", review_paths, review_subject)
+    if native is not None and type(native["diff_check_command"]) is list and native["diff_check_command"][:3] == ["git", "diff", "--check"] and all(type(x) is str for x in native["diff_check_command"]):
+        return native["diff_check_command"]
     if (review_subject or {}).get("kind") == "commit-range":
         base, head = _structure_review_commits(review_subject)
         command = ["git", "diff", "--check", base, head, "--"]
@@ -1949,6 +2181,9 @@ def diff_check_command(
 def local_config_diff_check(project: Path, review_paths: list[str]) -> dict[str, Any]:
     """Represent byte-snapshot validation without claiming an ignored Git diff exists."""
 
+    native = _native_subject_and_commands("local-config", str(project), review_paths, {"kind": "local-config"})
+    if native is not None and type(native["local_config_diff_check"]) is dict and native["local_config_diff_check"].get("cwd") == str(project) and native["local_config_diff_check"].get("skipped") is True:
+        return native["local_config_diff_check"]
     return {
         "command": ["local-config-byte-snapshot", *review_paths],
         "cwd": str(project),
@@ -2005,6 +2240,9 @@ def vibeguard_supports_path_option(
 
 
 def _vibeguard_help_command(base_command: list[str]) -> list[str]:
+    native = _native_subject_and_commands("working-tree", "", [], None, base_vibeguard=base_command)
+    if native is not None and type(native["vibeguard_help_command"]) is list and native["vibeguard_help_command"] and native["vibeguard_help_command"][-1] == "--help" and all(type(x) is str for x in native["vibeguard_help_command"]):
+        return native["vibeguard_help_command"]
     if base_command[:2] == ["npx", "--yes"] and len(base_command) >= 3:
         return [*base_command[:3], "--help"]
     return [base_command[0], "--help"]
@@ -2204,6 +2442,12 @@ def _review_remaining_gate_lines(args: Any, *, include_structure_preview: bool =
 
 
 def review_prerequisite_failure_details(failures: list[str]) -> list[str]:
+    if len(failures) <= 4096 and all(isinstance(f, str) for f in failures):
+        reply = _native_hook_review("hook-review-scope-rules", {
+            "kind": "format_helpers", "subkind": "prerequisite_details", "data": {"failures": list(failures)},
+        })
+        if reply is not None and set(reply) == {"details"} and type(reply["details"]) is list and len(reply["details"]) == len(failures) + 1 and all(type(x) is str for x in reply["details"]):
+            return reply["details"]
     details = [f"review prerequisite: {failure}" for failure in failures]
     details.append(
         "review did not start: record or correct the missing prerequisite gate evidence, "
@@ -2219,6 +2463,13 @@ def review_scope_invocation_failure_details(
     small_change_cap: bool = False,
     limit: int = 4,
 ) -> list[str]:
+    if type(changed_path_count) is int and type(limit) is int:
+        reply = _native_hook_review("hook-review-scope-rules", {
+            "kind": "format_helpers", "subkind": "scope_invocation_details",
+            "data": {"failure": failure, "review_scope": review_scope, "changed_path_count": changed_path_count, "small_change_cap": bool(small_change_cap), "limit": limit},
+        })
+        if reply is not None and set(reply) == {"details"} and type(reply["details"]) is list and len(reply["details"]) == 3 and all(type(x) is str for x in reply["details"]):
+            return reply["details"]
     if small_change_cap:
         # The small-change route clamps the limit, so --max-changed-paths cannot help here.
         hint = (
@@ -2240,6 +2491,12 @@ def review_scope_invocation_failure_details(
 
 
 def format_checked_paths(paths: list[str]) -> str:
+    if len(paths) <= 4096 and all(isinstance(p, str) for p in paths):
+        reply = _native_hook_review("hook-review-scope-rules", {
+            "kind": "format_helpers", "subkind": "format_checked_paths", "data": {"paths": list(paths)},
+        })
+        if reply is not None and set(reply) == {"formatted"} and type(reply["formatted"]) is str and reply["formatted"]:
+            return reply["formatted"]
     if not paths:
         return "none"
     visible = paths[:8]

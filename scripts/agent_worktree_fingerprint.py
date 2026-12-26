@@ -240,6 +240,100 @@ def _sha256(value: Any) -> bool:
     return type(value) is str and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _parse_porcelain_records(
+    raw_records: list[bytes],
+    *,
+    excluded_path: bytes | None,
+    scoped: tuple[str, ...] | None,
+    max_files: int,
+    is_unborn_check: Any,
+) -> tuple[list[tuple[bytes, bytes, bool, bytes, bool, bool]], bool]:
+    expecting_original_path = False
+    original_path_is_deleted = False
+    entries: list[tuple[bytes, bytes, bool, bytes, bool, bool]] = []
+    dirty_submodule = False
+    ref_json_entries: list[dict[str, Any]] = []
+    utf8_ok = True
+    decoded_records: list[str] = []
+    excluded_str: str | None = None
+    if excluded_path is not None:
+        try:
+            excluded_str = excluded_path.decode("utf-8")
+        except UnicodeDecodeError:
+            utf8_ok = False
+    for idx, record in enumerate(raw_records):
+        if utf8_ok:
+            try:
+                decoded_records.append(record.decode("utf-8"))
+            except UnicodeDecodeError:
+                utf8_ok = False
+        if expecting_original_path:
+            expecting_original_path = False
+            if original_path_is_deleted:
+                in_sc = True if scoped is None else _path_in_scope(record, scoped)
+                entries.append((b"1", record, False, b"", False, in_sc))
+                if utf8_ok:
+                    ref_json_entries.append({
+                        "kind": "1", "path": decoded_records[-1], "added_like": False,
+                        "partial_status": False, "in_scope": in_sc, "record_index": None,
+                    })
+            original_path_is_deleted = False
+            continue
+        kind, relative_bytes, renamed = _status_path(record)
+        expecting_original_path = renamed
+        original_path_is_deleted = renamed and _rename_removes_original(record)
+        if relative_bytes is None or (excluded_path is not None and relative_bytes == excluded_path):
+            continue
+        if kind in {b"1", b"2"} and _dirty_submodule(record):
+            dirty_submodule = True
+            break
+        xy = _status_xy(record)
+        added_like = kind == b"?" or kind == b"2" or b"A" in xy
+        partial = len(xy) == 2 and xy[0:1] != b"." and xy[1:2] != b"."
+        in_sc = True if scoped is None else _path_in_scope(relative_bytes, scoped)
+        entries.append((kind, relative_bytes, added_like, record, partial, in_sc))
+        if utf8_ok:
+            ref_json_entries.append({
+                "kind": kind.decode("utf-8"), "path": relative_bytes.decode("utf-8"),
+                "added_like": added_like, "partial_status": partial,
+                "in_scope": in_sc, "record_index": idx,
+            })
+    is_unborn = bool(
+        not dirty_submodule and len(entries) > max_files
+        and all(_status_xy(rec) == b"A." for _, _, _, rec, _, _ in entries)
+        and is_unborn_check()
+    )
+    if utf8_ok and NativeProbe.available():
+        fallback = {
+            "dirty_submodule": dirty_submodule,
+            "entries": [] if dirty_submodule else ref_json_entries,
+            "initial_staged_budget": is_unborn,
+        }
+        reply = NativeProbe.request("--completion-probe", "capsule-worktree-policy", {
+            "mode": "parse_porcelain_v2", "records": decoded_records,
+            "excluded_path": excluded_str, "paths": list(scoped) if scoped else None,
+            "max_files": max_files, "is_unborn_head": is_unborn,
+        })
+        verdict = reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+        dirty_submodule = verdict["dirty_submodule"]
+        is_unborn = verdict["initial_staged_budget"]
+    if dirty_submodule:
+        raise RuntimeError("dirty submodule state cannot be bound to an execution capsule")
+    return entries, is_unborn
+
+
 def _capture_status(
     path: Path,
     fingerprint: Any | None,
@@ -249,62 +343,35 @@ def _capture_status(
     excluded_path: bytes | None = None,
     paths: Sequence[str] | None = None,
 ) -> None:
-    expecting_original_path = False
-    original_path_is_deleted = False
-    entries: list[tuple[bytes, bytes, bool, bytes]] = []
-
-    def visit(record: bytes) -> None:
-        nonlocal expecting_original_path, original_path_is_deleted
-        if expecting_original_path:
-            expecting_original_path = False
-            if original_path_is_deleted:
-                entries.append((b"1", record, False, b""))
-            original_path_is_deleted = False
-            return
-
-        kind, relative_bytes, renamed = _status_path(record)
-        expecting_original_path = renamed
-        original_path_is_deleted = renamed and _rename_removes_original(record)
-        if relative_bytes is None or (excluded_path is not None and relative_bytes == excluded_path):
-            return
-        if kind in {b"1", b"2"} and _dirty_submodule(record):
-            raise RuntimeError(
-                "dirty submodule state cannot be bound to an execution capsule"
-            )
-        xy = _status_xy(record)
-        added_like = kind == b"?" or kind == b"2" or b"A" in xy
-        entries.append((kind, relative_bytes, added_like, record))
-
+    raw_records: list[bytes] = []
     # Always scan the whole worktree so out-of-scope tracked and untracked edits
     # stay bound to the freshness signature and fingerprint; `paths` scopes only
     # the untracked file/byte budget so large out-of-scope renders do not block.
     visit_git_null_records(
         path,
         ("status", "--porcelain=v2", "-z", "--untracked-files=all"),
-        visit,
+        raw_records.append,
     )
-
     scoped = _normalize_pathspecs(paths)
-    if (
-        len(entries) > budget.max_files
-        and all(_status_xy(record) == b"A." for _, _, _, record in entries)
-        and _unborn_head(path)
-    ):
+    entries, use_initial_budget = _parse_porcelain_records(
+        raw_records, excluded_path=excluded_path, scoped=scoped,
+        max_files=budget.max_files, is_unborn_check=lambda: _unborn_head(path),
+    )
+    if use_initial_budget:
         budget.max_files = MAX_STAGED_INITIAL_FILES
 
     for relative_bytes in sorted(
-        {relative for _kind, relative, _added, _record in entries}
+        {relative for _kind, relative, _added, _record, _partial, _in_sc in entries}
     ):
         hash_component(signature, b"status-path", relative_bytes)
         if fingerprint is not None:
             hash_component(fingerprint, b"status-path", relative_bytes)
 
-    for kind, relative_bytes, added_like, record in sorted(
+    for kind, relative_bytes, added_like, record, partial, in_scope in sorted(
         entries,
         key=lambda entry: entry[1],
     ):
-        xy = _status_xy(record)
-        if len(xy) == 2 and xy[0:1] != b"." and xy[1:2] != b".":
+        if partial:
             hash_component(signature, b"partial-status", record)
             if fingerprint is not None:
                 hash_component(fingerprint, b"partial-status", record)
@@ -319,7 +386,7 @@ def _capture_status(
         _hash_metadata(signature, relative_bytes, metadata)
         if not added_like:
             continue
-        if scoped is not None and kind == b"?" and not _path_in_scope(relative_bytes, scoped):
+        if scoped is not None and kind == b"?" and not in_scope:
             if fingerprint is not None:
                 _hash_metadata(fingerprint, relative_bytes, metadata)
             continue

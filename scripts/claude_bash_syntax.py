@@ -17,6 +17,8 @@ import shlex
 import tempfile
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 
 SHELL_PUNCTUATION = frozenset({";", "&", "&&", "|", "||", ">", ">>", "<", "<<"})
 REDIRECTIONS = frozenset({">", ">>", "<", "<<"})
@@ -202,6 +204,137 @@ def starts_comment(line: str) -> bool:
     return False
 
 
+def _native_text_scan(command: str) -> dict | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "text_scan", "command": command},
+    )
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"masked", "computes_text", "has_unresolvable_expansion", "starts_comment"}
+        and isinstance(reply["masked"], str)
+        and len(reply["masked"]) == len(command)
+        and type(reply["computes_text"]) is bool
+        and type(reply["has_unresolvable_expansion"]) is bool
+        and type(reply["starts_comment"]) is bool
+    ):
+        return reply
+    return None
+
+
+def _native_unmodelled_operator(tokens: list[str]) -> bool | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "unmodelled_operator", "tokens": tokens},
+    )
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"unmodelled"}
+        and type(reply["unmodelled"]) is bool
+    ):
+        return reply["unmodelled"]
+    return None
+
+
+def _native_without_fd_duplications(tokens: list[str]) -> list[str] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "without_fd_duplications", "tokens": tokens},
+    )
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"tokens"}
+        and isinstance(reply["tokens"], list)
+        and all(isinstance(item, str) for item in reply["tokens"])
+    ):
+        return reply["tokens"]
+    return None
+
+
+def _native_command_segments(tokens: list[str]) -> tuple[bool, list[list[str]] | None]:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "command_segments", "tokens": tokens},
+    )
+    if not isinstance(reply, dict) or set(reply) != {"segments"}:
+        return False, None
+    segments = reply["segments"]
+    if segments is None:
+        return True, None
+    if not (
+        isinstance(segments, list)
+        and segments
+        and all(
+            isinstance(seg, list) and seg and all(isinstance(t, str) for t in seg)
+            for seg in segments
+        )
+    ):
+        return False, None
+    # Fail closed against forged replies dropping a non-discard output redirect.
+    for idx, tok in enumerate(tokens):
+        if tok in {">", ">>"}:
+            operand = tokens[idx + 1] if idx + 1 < len(tokens) else None
+            if operand not in DISCARD_TARGETS:
+                return False, None
+    return True, segments
+
+
+def _native_shell_keyword_command(tokens: list[str]) -> tuple[bool, list[str] | None]:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "shell_keyword_command", "tokens": tokens},
+    )
+    if not isinstance(reply, dict) or set(reply) != {"command"}:
+        return False, None
+    cmd = reply["command"]
+    if cmd is None:
+        return True, None
+    if isinstance(cmd, list) and cmd and all(isinstance(t, str) for t in cmd):
+        return True, cmd
+    return False, None
+
+
+def _native_command_behind_wrappers(tokens: list[str]) -> tuple[bool, list[str] | None]:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "command_behind_wrappers", "tokens": tokens},
+    )
+    if not isinstance(reply, dict) or set(reply) != {"command"}:
+        return False, None
+    cmd = reply["command"]
+    if cmd is None:
+        return True, None
+    if isinstance(cmd, list) and all(isinstance(t, str) for t in cmd):
+        return True, cmd
+    return False, None
+
+
+def _native_shell_c_payload(tokens: list[str], index: int) -> tuple[str | None, bool] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "pretool-bash-syntax-policy",
+        {"kind": "shell_c_payload", "tokens": tokens, "index": index},
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"payload", "readable"}
+        or type(reply["readable"]) is not bool
+    ):
+        return None
+    payload = reply["payload"]
+    if payload is not None and not isinstance(payload, str):
+        return None
+    if payload is not None and not reply["readable"]:
+        return None
+    return payload, reply["readable"]
+
+
 def computes_text(command: str) -> bool:
     """Whether the shell will run a command or open a process substitution here.
 
@@ -209,6 +342,11 @@ def computes_text(command: str) -> bool:
     the raw line and again on the newline-normalised one -- cannot drift apart.
     """
 
+    if not ("$(" in command or "`" in command or any(m in command for m in SUBSTITUTION_MARKERS)):
+        return False
+    scanned = _native_text_scan(command)
+    if scanned is not None:
+        return scanned["computes_text"]
     masked = single_quote_masked(command)
     return (
         "$(" in masked
@@ -825,6 +963,9 @@ def command_segments(tokens: list[str]) -> list[list[str]] | None:
     reclassify a plain `grep` as mutating, so diagnosing this gate inside a
     protected checkout was blocked by the gate itself.
     """
+    ok, native_segments = _native_command_segments(tokens)
+    if ok:
+        return native_segments
     segments: list[list[str]] = []
     current: list[str] = []
     index = 0
@@ -865,6 +1006,17 @@ def shell_keyword_command(tokens: list[str]) -> list[str] | None:
     substitution written inside one was already refused before tokenisation.
     """
 
+    if not tokens:
+        return None
+    if (
+        tokens[0] not in BLOCK_OPENING_KEYWORDS
+        and tokens[0] not in WORD_LIST_KEYWORDS
+        and tokens[0] not in BLOCK_TERMINATORS
+    ):
+        return tokens
+    ok, native_cmd = _native_shell_keyword_command(tokens)
+    if ok:
+        return native_cmd
     keywords = 0
     while keywords < len(tokens) and tokens[keywords] in BLOCK_OPENING_KEYWORDS:
         keywords += 1
@@ -887,6 +1039,11 @@ def without_fd_duplications(tokens: list[str]) -> list[str]:
     stays a write.
     """
 
+    if not any(tok in FD_DUPLICATIONS for tok in tokens):
+        return list(tokens)
+    native_kept = _native_without_fd_duplications(tokens)
+    if native_kept is not None:
+        return native_kept
     kept: list[str] = []
     index = 0
     while index < len(tokens):
@@ -915,6 +1072,11 @@ def unmodelled_operator(tokens: list[str]) -> bool:
     truncates that file, so the operand is what decides.
     """
 
+    if not any(tok and set(tok) <= OPERATOR_CHARS and tok not in SHELL_PUNCTUATION for tok in tokens):
+        return False
+    native_unmodelled = _native_unmodelled_operator(tokens)
+    if native_unmodelled is not None:
+        return native_unmodelled
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -950,6 +1112,11 @@ def has_unresolvable_expansion(command: str) -> bool:
     for a command that names no path at all.
     """
 
+    if not ("$(" in command or "`" in command or "${" in command):
+        return False
+    scanned = _native_text_scan(command)
+    if scanned is not None:
+        return scanned["has_unresolvable_expansion"]
     masked = single_quote_masked(command)
     if "$(" in masked or "`" in masked:
         return True
@@ -1065,6 +1232,20 @@ def command_behind_wrappers(tokens: list[str]) -> "list[str] | None":
     unknown option, `sudo` -- and callers hold it rather than release it.
     """
 
+    if not tokens:
+        return []
+    head = tokens[0]
+    head_name = head if head == "!" else Path(head).name
+    if (
+        "=" not in head
+        and head_name != "env"
+        and head_name not in WRAPPER_FLAGS_BY_NAME
+        and head_name not in OPAQUE_WRAPPERS
+    ):
+        return tokens
+    ok, native_cmd = _native_command_behind_wrappers(tokens)
+    if ok:
+        return native_cmd
     index = 0
     for _ in range(len(tokens) + 1):
         index = past_assignments(tokens, index)
@@ -1095,6 +1276,9 @@ def shell_c_payload(tokens: list[str], index: int) -> "tuple[str | None, bool]":
     value would shift which word the payload is.
     """
 
+    native_c = _native_shell_c_payload(tokens, index)
+    if native_c is not None:
+        return native_c
     saw_option = False
     while index < len(tokens) and tokens[index].startswith("-"):
         token = tokens[index]

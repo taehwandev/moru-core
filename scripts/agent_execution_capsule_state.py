@@ -89,11 +89,23 @@ def git_state(
     observed = (
         (strong["head"], strong["worktree_signature"]) if strong else memo.get("observed")
     )
-    if observed is not None and _is_reusable_git_state(recorded) and (
-        recorded["head"], recorded["worktree_signature"]
-    ) == observed:
+    reusable = _is_reusable_git_state(recorded)
+    if observed is not None and reusable and (recorded["head"], recorded["worktree_signature"]) == observed:
+        action = "reuse_recorded"
+    elif strong is not None:
+        action = "reuse_strong"
+    else:
+        action = "capture"
+    decision = exact_capsule_policy("capsule-state-policy", {
+        "mode": "git_state_epoch",
+        "recorded": recorded,
+        "has_strong": strong is not None,
+        "observed_head": observed[0] if observed is not None else None,
+        "observed_signature": observed[1] if observed is not None else None,
+    }, {"recorded_reusable": reusable, "action": action})
+    if decision["action"] == "reuse_recorded":
         return dict(recorded)
-    if strong is not None:
+    if decision["action"] == "reuse_strong":
         return dict(strong)
     state, reused = _capture_git_state(path, recorded, paths=scoped or None)
     if reused:
@@ -171,31 +183,59 @@ def git_states_for_paths(
 
     project = project.resolve()
     rules = rules.resolve()
-    scoped = tuple(item for item in (str(p).strip() for p in (project_paths or ())) if item) or None
+    raw_paths = [str(p) for p in project_paths] if project_paths is not None else None
+    norm_paths = [item for item in (p.strip() for p in (raw_paths or ())) if item]
     project_root = _git_repository_root_or_none(project)
-    if project == rules:
-        shared_state = (
-            (git_state(project, project_record, paths=scoped) if scoped else git_state(project, project_record))
-            if project_root is not None
-            else directory_state(project, project_record)
+    same_path = project == rules
+    rules_root = project_root if same_path else _git_repository_root_or_none(rules)
+    same_git_root = project_root is not None and project_root == rules_root
+    records_equal = project_record == rules_record
+    if same_path:
+        p_kind = "git" if project_root is not None else "directory"
+        ref_plan = {
+            "normalized_paths": norm_paths,
+            "strategy": "shared_git" if project_root is not None else "shared_dir",
+            "shared_record_mode": "project_record",
+            "project_kind": p_kind,
+            "rules_kind": p_kind,
+        }
+    elif same_git_root:
+        ref_plan = {
+            "normalized_paths": norm_paths,
+            "strategy": "shared_git",
+            "shared_record_mode": "equal_only" if records_equal else "none",
+            "project_kind": "git",
+            "rules_kind": "git",
+        }
+    else:
+        ref_plan = {
+            "normalized_paths": norm_paths,
+            "strategy": "split",
+            "shared_record_mode": "none",
+            "project_kind": "git" if project_root is not None else "directory",
+            "rules_kind": "git" if rules_root is not None else "directory",
+        }
+    plan = exact_capsule_policy("capsule-state-policy", {
+        "mode": "root_capture_plan", "same_path": same_path,
+        "project_is_git": project_root is not None,
+        "rules_is_git": None if same_path else (rules_root is not None),
+        "same_git_root": same_git_root, "records_equal": records_equal,
+        "project_paths": raw_paths,
+    }, ref_plan)
+    scoped = tuple(plan["normalized_paths"]) or None
+    if plan["strategy"] == "shared_git":
+        shared_rec = (
+            project_record if plan["shared_record_mode"] in ("project_record", "equal_only") else None
         )
+        shared_state = git_state(project, shared_rec, paths=scoped) if scoped else git_state(project, shared_rec)
         return shared_state, shared_state
-    rules_root = _git_repository_root_or_none(rules)
-    if project_root is not None and project_root == rules_root:
-        shared_record = project_record if project_record == rules_record else None
-        shared_state = (
-            git_state(project, shared_record, paths=scoped)
-            if scoped
-            else git_state(project, shared_record)
-        )
+    if plan["strategy"] == "shared_dir":
+        shared_state = directory_state(project, project_record)
         return shared_state, shared_state
     return (
         (git_state(project, project_record, paths=scoped) if scoped else git_state(project, project_record))
-        if project_root is not None
-        else directory_state(project, project_record),
-        git_state(rules, rules_record)
-        if rules_root is not None
-        else directory_state(rules, rules_record),
+        if plan["project_kind"] == "git" else directory_state(project, project_record),
+        git_state(rules, rules_record) if plan["rules_kind"] == "git" else directory_state(rules, rules_record),
     )
 
 
@@ -345,7 +385,12 @@ def preflight_snapshot_binding_fingerprint(snapshot: dict[str, Any]) -> str | No
 
 
 def write_native_capsule(path: Path, operation: str, fields: dict[str, Any]) -> dict | None:
-    if path.name != CAPSULE_FILENAME or path.parent.parent.name != "runs":
+    eligible = path.name == CAPSULE_FILENAME and path.parent.parent.name == "runs"
+    admitted = exact_capsule_policy("capsule-state-policy", {
+        "mode": "native_io_admit", "submode": "path_eligible",
+        "filename": path.name, "grandparent_name": path.parent.parent.name,
+    }, {"eligible": eligible})["eligible"]
+    if not admitted:
         return None
     temporary = uuid.uuid4().hex
     result = native_capsule_probe(operation, {
@@ -353,12 +398,34 @@ def write_native_capsule(path: Path, operation: str, fields: dict[str, Any]) -> 
     })
     if result is None:
         return None
-    if "errno" in result and result["errno"] is None:
+    error = result.get("errno") if isinstance(result, dict) else None
+    if operation == "capsule-replace":
+        ok = isinstance(result, dict) and set(result) == {"errno"} and error is None
+    elif operation == "capsule-refresh":
+        ok = (isinstance(result, dict) and set(result) == {"errno", "record"}
+              and error is None and type(result.get("record")) is dict)
+    else:
+        ok = isinstance(result, dict) and "errno" in result and error is None
+    if ok:
+        ref_verdict: dict[str, Any] = {"outcome": "ok", "errno": None}
+    elif isinstance(result, dict) and set(result) == {"errno"} and type(error) is int and 0 < error < 4096:
+        ref_verdict = {"outcome": "errno", "errno": error}
+    else:
+        ref_verdict = {"outcome": "indeterminate", "errno": None}
+    verdict = (
+        exact_capsule_policy("capsule-state-policy", {
+            "mode": "native_io_admit", "submode": "write_reply",
+            "operation": operation, "reply": result,
+        }, ref_verdict)
+        if operation in {"capsule-replace", "capsule-refresh"} else ref_verdict
+    )
+    if verdict["outcome"] == "ok":
         return result
-    error = result.get("errno")
-    if set(result) == {"errno"} and type(error) is int and 0 < error < 4096:
-        raise OSError(error, os.strerror(error), str(path))
-    raise OSError("native execution capsule replacement outcome could not be determined")
+    if verdict["outcome"] == "errno":
+        code = verdict["errno"]
+        raise OSError(code, os.strerror(code), str(path))
+    label = "refresh" if operation == "capsule-refresh" else "replacement"
+    raise OSError(f"native execution capsule {label} outcome could not be determined")
 
 
 def atomic_write_json(path: Path, payload: dict[str, Any], *,
