@@ -1921,7 +1921,9 @@ class NativeCompletionTests(unittest.TestCase):
         files = [{**structure._block_span_input(path, body), "limit": 1} for body in lines]
         self.assertTrue(all(file["kind"] == "brace-source" for file in files))
         result = self.check("structure-block-spans", {"files": files})
-        for header, legacy, native in zip(headers, expected, result["blocks"], strict=True):
+        self.assertEqual(len(headers), len(expected))
+        self.assertEqual(len(headers), len(result["blocks"]))
+        for header, legacy, native in zip(headers, expected, result["blocks"]):
             with self.subTest(header=header):
                 self.assertEqual(legacy, native)
         unicode_file = {**structure._block_span_input(path, ["export function 한() {", "  use();", "}"]),
@@ -2055,7 +2057,8 @@ class NativeCompletionTests(unittest.TestCase):
             expected = [list(row) for row in structure._file_findings(rows)[0]]
         self.assertEqual({"findings": expected}, self.check("structure-file-size", {"files": rows}))
         self.assertEqual([], expected[0][0])
-        for warning, span in zip(expected[0][1], [8, 5], strict=True):
+        self.assertEqual(2, len(expected[0][1]))
+        for warning, span in zip(expected[0][1], [8, 5]):
             self.assertIn(f"spans {span} lines", warning)
         self.assertEqual(1, len(expected[1][0]))
         self.assertIn("spans 7 lines", expected[1][0][0])
