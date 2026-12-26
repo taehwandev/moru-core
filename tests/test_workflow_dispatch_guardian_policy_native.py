@@ -15,14 +15,57 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import workflow_dispatch_process as proc
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 ORACLE_BASELINE = "7b6b230ed8ea49594d3117a1e12e7c63efa243b6"
 
 
 class DispatchGuardianPolicyNativeTests(unittest.TestCase):
+    def test_launch_plan_isolated_and_exact_before_artifact_selection(self):
+        operation = "dispatch-guardian-launch-plan"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", operation)))
+        guardian = ROOT / "scripts/workflow_dispatch_guardian.py"
+        frame = b"private worker command and environment\n"
+        expected = {"valid": True, "error": "", "legacy": [sys.executable, str(guardian)],
+                    "native": [str(guardian), "--dispatch-guardian"]}
+        with patch.object(NativeProbe, "available", return_value=False):
+            self.assertEqual(expected, proc._guardian_launch_plan(guardian, frame))
+        for reply in (expected, None, FileNotFoundError(), dict(expected, valid=1),
+                      dict(expected, legacy=["other"]), dict(expected, native=["--dispatch-exec-gate"]),
+                      dict(expected, extra=True)):
+            with (
+                patch.object(NativeProbe, "available", return_value=True),
+                patch.object(NativeProbe, "request", side_effect=[reply]) as probe,
+            ):
+                plan = proc._guardian_launch_plan(guardian, frame)
+            probe.assert_called_once_with("--completion-probe", operation, {
+                "python": sys.executable, "guardian": str(guardian),
+                "payload_bytes": len(frame), "ends_with_newline": True,
+            })
+            self.assertEqual(expected, plan)
+            self.assertIs(plan["valid"], True)
+            if reply is expected:
+                self.assertIs(expected, plan)
+
+    def test_launch_frame_limit_and_forged_approval(self):
+        guardian = Path("/guardian.py")
+        frame = b"x" * (proc._PAYLOAD_LIMIT - 1) + b"\n"
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"valid": True, "error": ""}),
+        ):
+            self.assertTrue(proc._guardian_launch_plan(guardian, frame)["valid"])
+            for payload, error in ((b"", "truncated_payload"), (b"x", "truncated_payload"),
+                                   (b"x" + frame, "worker_launch_payload_too_large")):
+                self.assertEqual({"valid": False, "error": error},
+                                 proc._guardian_launch_plan(guardian, payload))
+
     def test_operations_are_registered_and_immutable_oracles_unchanged(self) -> None:
         for op in (
+            "dispatch-guardian-launch-plan",
             "dispatch-guardian-profile-validate",
             "dispatch-guardian-ownership-check",
             "dispatch-guardian-outcome-classify",

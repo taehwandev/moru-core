@@ -57,6 +57,8 @@ mod dispatch_result_projection;
 mod dispatch_launch_outputs;
 #[path = "dispatch_launch_policy.rs"]
 mod dispatch_launch_policy;
+#[path = "dispatch_guardian_launch.rs"]
+mod dispatch_guardian_launch;
 #[path = "dispatch_guardian_policy.rs"]
 mod dispatch_guardian_policy;
 #[path = "dispatch_manifest_argv.rs"]
@@ -898,6 +900,7 @@ impl CompletionProcess {
             Some("dispatch-preview-summary") => {
                 dispatch_result_projection::project("dispatch-preview-summary", &payload)
             }
+            Some("dispatch-guardian-launch-plan") => dispatch_guardian_launch::plan(&payload),
             Some(
                 operation @ ("dispatch-guardian-profile-validate"
                 | "dispatch-guardian-ownership-check"
