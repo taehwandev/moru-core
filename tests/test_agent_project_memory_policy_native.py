@@ -23,6 +23,69 @@ import agent_project_memory_consolidate as consolidate  # noqa: E402
 from support import native_probe_transport  # noqa: E402
 
 
+class AnalysisFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        self.current = "a" * 64
+        self.snapshots = ["b" * 64, self.current, "c" * 64, self.current]
+        self.rows = [dict(id=str(i), body="private", analysis={"inputs": value})
+                     for i, value in enumerate(self.snapshots)]
+        self.outputs = [dict(item={"id": row["id"]}, size=20) for row in self.rows]
+
+    def test_current_positions_preserve_rank_and_projection_identity(self):
+        from support.native_memory_status import filter_analysis_snapshots
+
+        with mock.patch.object(native_probe_transport.NativeProbe, "request",
+                               return_value={"positions": [1, 3]}) as probe:
+            rows, outputs = filter_analysis_snapshots(self.rows, self.outputs, self.current)
+        probe.assert_called_once_with("--completion-probe", "memory-analysis-freshness",
+                                      {"current": self.current, "snapshots": self.snapshots})
+        self.assertEqual(2, len(rows))
+        for offset, index in enumerate((1, 3)):
+            self.assertIs(self.rows[index], rows[offset])
+            self.assertIs(self.outputs[index], outputs[offset])
+
+    def test_decline_or_bad_positions_leave_python_in_charge(self):
+        from support.native_memory_status import filter_analysis_snapshots
+
+        for reply in (None, {}, *({"positions": p} for p in (
+            [], [1], [3, 1], [1, 1], [0, 3], [True, 3], [1, 4], None
+        ))):
+            with self.subTest(reply=reply), mock.patch.object(
+                native_probe_transport.NativeProbe, "request", return_value=reply
+            ):
+                rows, outputs = filter_analysis_snapshots(self.rows, self.outputs, self.current)
+                self.assertIs(self.rows, rows)
+                self.assertIs(self.outputs, outputs)
+
+    def test_analysis_recall_checks_sources_after_snapshot_selection(self):
+        from support.native_memory_status import NativeMemoryStatus
+
+        for row in self.rows:
+            row["source_files"] = [{"path": row["id"], "blob": "a" * 40}]
+        for reply in (None, {"positions": [1, 3]}, {"positions": [0, 3]}):
+            with (
+                self.subTest(reply=reply),
+                mock.patch.object(memory, "_analysis_lookup", return_value=(self.rows, self.outputs)),
+                mock.patch.object(memory.EvidenceInputs, "capture", return_value=self.current),
+                mock.patch.object(native_probe_transport.NativeProbe, "request", return_value=reply),
+                mock.patch.object(NativeMemoryStatus, "_request", return_value=None),
+                mock.patch.object(NativeMemoryStatus, "evaluate", return_value=None),
+                mock.patch.object(memory, "_source_blob", side_effect=["b" * 40, "a" * 40]) as status,
+            ):
+                result = memory._analysis_recall(ROOT, "analysis", "Q", "C")
+                self.assertEqual([{"id": "3"}], result)
+                self.assertEqual(["1", "3"], [call.args[1] for call in status.call_args_list])
+
+    def test_malformed_and_already_current_batches_skip_dispatch(self):
+        from support.native_memory_status import filter_analysis_snapshots
+
+        with mock.patch.object(native_probe_transport.NativeProbe, "request") as probe:
+            filter_analysis_snapshots(self.rows[1::2], None, self.current)
+            self.rows[-1]["analysis"]["inputs"] = "X" * 64
+            filter_analysis_snapshots(self.rows, None, self.current)
+            probe.assert_not_called()
+
+
 class ProjectMemoryPolicyNativeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -41,7 +104,7 @@ class ProjectMemoryPolicyNativeTests(unittest.TestCase):
     def test_memory_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.project), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
-            for op in ("memory-retire-policy", "memory-cli-guard", "memory-summary-notice"):
+            for op in ("memory-retire-policy", "memory-cli-guard", "memory-summary-notice", "memory-analysis-freshness"):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))

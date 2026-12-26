@@ -646,6 +646,11 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         if positions is not None:
             candidates = [candidates[i] for i in positions]
         projected = owner._matching_rows({"rows":rows}, candidates)
+    elif _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]):
+        from support.native_memory_status import filter_analysis_snapshots
+        candidates, projected = filter_analysis_snapshots(candidates, projected, inputs)
+        if not candidates:
+            return []
     if APPLICABILITY_FIELDS is not _CONTEXT_APPLICABILITY or not _default_context_encoder():
         projected = None
     elif projected is None:

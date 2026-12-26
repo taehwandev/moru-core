@@ -1,4 +1,4 @@
-//! owner: project-memory retire transition policy, CLI command/mode guards, and consolidation upkeep notice + POSIX shell quoting.
+//! owner: project-memory analysis snapshot selection, retire transition policy, CLI command/mode guards, and consolidation upkeep notice + POSIX shell quoting.
 //! allowed imports: serde_json only.
 //! forbidden imports: filesystem, process execution, environment reads, credentials, clocks, and writes.
 //! callers/tests: completion_process, agent_project_memory, agent_project_memory_consolidate, project_memory_policy_tests, and test_agent_project_memory_policy_native.
@@ -19,11 +19,33 @@ pub(super) struct ProjectMemoryPolicy;
 impl ProjectMemoryPolicy {
     pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         match operation {
+            "memory-analysis-freshness" => Self::analysis_freshness(payload),
             "memory-retire-policy" => Self::retire_policy(payload),
             "memory-cli-guard" => Self::cli_guard(payload),
             "memory-summary-notice" => Self::summary_notice(payload),
             _ => None,
         }
+    }
+
+    // Snapshot identity is necessary but never substitutes for source verification.
+    fn analysis_freshness(payload: &Value) -> Option<Value> {
+        let obj = payload.as_object().filter(|o| o.len() == 2)?;
+        let current = obj.get("current")?.as_str()?;
+        let snapshots = obj.get("snapshots")?.as_array()?;
+        if !is_snapshot(current) || snapshots.len() > 512 {
+            return None;
+        }
+        let mut positions = Vec::new();
+        for (index, snapshot) in snapshots.iter().enumerate() {
+            let digest = snapshot.as_str()?;
+            if !is_snapshot(digest) {
+                return None;
+            }
+            if digest == current {
+                positions.push(index);
+            }
+        }
+        Some(json!({"positions": positions}))
     }
 
     fn retire_policy(payload: &Value) -> Option<Value> {
@@ -168,11 +190,18 @@ impl ProjectMemoryPolicy {
     }
 }
 
+fn is_snapshot(value: &str) -> bool {
+    value.len() == 64 && lowercase_hex(value)
+}
+
 fn is_hex_id(value: &str) -> bool {
-    value.len() == 16
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 16 && lowercase_hex(value)
+}
+
+fn lowercase_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn shlex_quote(token: &str) -> String {

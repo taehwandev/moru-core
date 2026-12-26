@@ -1078,6 +1078,7 @@ impl CompletionProcess {
             Some(
                 operation @ ("memory-retire-policy"
                 | "memory-cli-guard"
+                | "memory-analysis-freshness"
                 | "memory-summary-notice"),
             ) => project_memory_policy::ProjectMemoryPolicy::probe(operation, &payload),
             Some(

@@ -111,3 +111,21 @@ fn summary_notice_quotes_paths_like_python_shlex_and_suppresses_empty_counts() {
         json!("Project memory upkeep: expired=1 expiring=0 duplicates=2 shared_source=0 unfinished=1 -> /home/u/.moru/bin/moru-hook project-memory --project '/tmp/o'\"'\"'brien 한글' consolidate")
     );
 }
+
+#[test]
+fn analysis_freshness_preserves_positions_and_declines_partial_validation() {
+    let current = "a".repeat(64);
+    let stale = "b".repeat(64);
+    let mut request = json!({"current": current, "snapshots": [stale, current, current, stale]});
+    assert_eq!(
+        ProjectMemoryPolicy::probe("memory-analysis-freshness", &request),
+        Some(json!({"positions": [1, 2]}))
+    );
+    request["current"] = json!("c".repeat(64));
+    assert_eq!(
+        ProjectMemoryPolicy::analysis_freshness(&request),
+        Some(json!({"positions": []}))
+    );
+    request["snapshots"][3] = json!("A".repeat(64));
+    assert!(ProjectMemoryPolicy::analysis_freshness(&request).is_none());
+}
