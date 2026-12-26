@@ -48,6 +48,8 @@ mod grok_refresh_line;
 mod live_device_ready_selection;
 #[path = "mailbox_hook_json.rs"]
 mod mailbox_hook_json;
+#[path = "mailbox_pending_results.rs"]
+mod mailbox_pending_results;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 #[path = "page_verify_round_outcomes.rs"]
@@ -1175,6 +1177,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("mailbox-pending-results") => mailbox_pending_results::select(&payload),
             Some("mailbox-delivery-claim-policy") => {
                 mailbox_delivery_claim_policy::MailboxDeliveryClaimPolicy::probe(
                     "mailbox-delivery-claim-policy",
