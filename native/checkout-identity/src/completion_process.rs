@@ -157,7 +157,7 @@ mod admitted_gate_fold;
 #[path = "capsule_artifact.rs"]
 mod capsule_artifact;
 #[path = "capsule_binding.rs"]
-mod capsule_binding;
+pub(crate) mod capsule_binding;
 #[path = "capsule_check_cli.rs"]
 pub(crate) mod capsule_check_cli;
 #[path = "capsule_cli_args.rs"]

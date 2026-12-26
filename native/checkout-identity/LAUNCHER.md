@@ -25,12 +25,12 @@ selection. Only proven quiet state returns natively; all message, guidance and
 task effects replay the original request once to Python. Existing locks are
 acquired without creating files; a missing or busy lock selects compatibility.
 
-The [quiet/settled Stop increment](../../docs/runtime-performance/native-stop.md)
-adds both runtime Stop aliases to auto selection. Rust only proves a silent
-no-op under existing locks. Every unfinished/unknown run, continuation,
-interruption, legacy closeout and message acknowledgement effect remains owned
-by the current Python handlers. An early nonterminal-history check only rejects;
-native admission repeats its checks under locks after source validation.
+Both [Stop aliases](../../docs/runtime-performance/native-stop.md) can return
+silently for settled sessions or interrupt one matching v2 run with reconciled
+scope, no remaining work and unchanged Git state. Rust repeats the history
+checks under lock after source validation. The only native write is the atomic
+registry update for that run. Python handles checkpoint changes, reminders,
+approvals, legacy closeout, delivery and uncertain state.
 
 The [inactive-next increment](../../docs/runtime-performance/native-next.md)
 adds native `next` advice and safe verification-target discovery only when no
