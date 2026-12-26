@@ -76,6 +76,10 @@ HOME_READS = (
     "rg -n fruit ~/.moru/bin | head -7", "grep -n seed ~/.moru/moru-root",
     "jq -s 'map(.item)' ~/data/*.json", "wc -l ~/garden/fruit", "ls ~/garden/*.txt",
 )
+WORKER_NAMES = (
+    "rg -n agent_sub_run.py notes", "grep -F agent_sub_run.py notes | head -3",
+    "git log -1 -- src/agent_sub_run.py", "cat grove/agent_sub_run.py 2>/dev/null",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -98,8 +102,14 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS
+) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES
 UNSAFE = (
+    "echo python3 agent_sub_run.py", "ls; echo /usr/bin/python3 agent_sub_run.py retire-worktree",
+    "echo 'py'thon3 agent_sub_run.py", r"echo py\thon3 agent_sub_run.py",
+    "rg -n agent_sub_run.py notes | python3 agent_sub_run.py", "echo agent_sub_run.py retire-archives",
+    "echo worker; python3 agent_sub_run.py list", "rg -n agent_sub_run.py notes --pre=tool",
+    "cat grove/agent_sub_run.py >written", "rg -n agent_sub_run.py notes || git push",
+    "cat grove/agent_sub_run.py; echo worktree remove", "echo agent_sub_run.py $(touch written)",
     "cat '~/.moru/moru-root'", 'ls "~/"', "ls ~root/", "ls ~+/", "ls ~//tmp",
     "ls ~/../notes", "ls ~/$NAME", "ls ~/{notes,other}", "ls ~/$(touch written)",
     "cat ~/.env", "cat ~/missing", "cat ~/garden/fruit >written", "ls ~/; git push",
@@ -271,6 +281,7 @@ class NativeBashTests(unittest.TestCase):
         (self.project / "nl").write_text("fixture")
         for alias in ALIASES:
             for cmd in ("head -13 link", "rg -i sprout link", "cat notes | nl -ba",
+                        "cat link/agent_sub_run.py", "rg -n agent_sub_run.py notes | nl -ba",
                         "cd src && ls -lt | cut -c1-18"):
                 with self.subTest(alias=alias, command=cmd):
                     raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
@@ -293,6 +304,17 @@ class NativeBashTests(unittest.TestCase):
             for cmd in ("git -C circle log main", "cd linked && git log main..HEAD",
                         "cd src && git diff origin/main...HEAD", "git -C missing show main:notes"):
                 self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
+    def test_worker_retirement_mentioned_as_arguments_still_denies(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_sub_run.py"
+        for alias in ALIASES:
+            for action in ("retire-worktree", "retire-archives"):
+                cmd = f"echo python3 '{script}' {action}"
+                raw = b" " + encode(request(self.project, cmd)) + b"\n"
+                expected = self.call(alias, raw, backend="python")
+                self.assertEqual("deny", json.loads(expected[1])["hookSpecificOutput"]["permissionDecision"])
+                self.assertFalse(self.native(alias, raw))
+                self.assertEqual(expected, self.call(alias, raw))
 
     def test_home_names_are_operands_only_and_links_replay(self):
         home = self.base / "home"
@@ -372,7 +394,7 @@ class NativeBashTests(unittest.TestCase):
             for session in (alias, "another-session"):
                 for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
                                 "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD",
-                                "ls -lt ~/.moru"):
+                                "ls -lt ~/.moru", "rg -n agent_sub_run.py notes"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))
