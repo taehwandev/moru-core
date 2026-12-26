@@ -776,11 +776,14 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
         def inspect_native(argv, **kwargs):
             self.assertIn(argv[-1], ("figma-summary-schema", "figma-smoke-file-result", "figma-smoke-result",
                                      "figma-smoke-verdict", "figma-smoke-frames", "figma-bundle-manifest",
-                                     "figma-bundle-prepare"))
+                                     "figma-bundle-prepare", "figma-bundle-projection"))
             self.assertNotIn("CUSTOM_SMOKE_TOKEN", kwargs["env"])
             self.assertNotIn(fake_token.encode(), kwargs["input"])
             calls.append(argv[-1])
             done = real_run(argv, **kwargs)
+            if argv[-1] == "figma-bundle-projection":
+                calls[-1] = (argv[-1], json.loads(json.loads(kwargs["input"])["text"])[0])
+                self.assertEqual((0, b""), (done.returncode, done.stderr))
             if argv[-1] in ("figma-bundle-manifest", "figma-bundle-prepare"):
                 self.assertEqual((0, b""), (done.returncode, done.stderr))
             if argv[-1] == "figma-bundle-prepare":
@@ -1007,7 +1010,8 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             with self.subTest(reply=malformed), patch.object(live_smoke, "_probe", side_effect=analysis_reply):
                 calls.clear()
                 self.assertEqual(expected_failure, run_smoke("auto"))
-                self.assertEqual(["figma-smoke-frames"], calls)
+                self.assertEqual(["figma-smoke-frames", ("figma-bundle-projection", "asset-coverage"),
+                                  ("figma-bundle-projection", "validation-report")], calls)
         discovered = {"frames": ["frames/a.png"], "failures": [], "svg_count": 0, "png_count": 0}
         for bad in ({**discovered, "svg_count": True}, {**discovered, "frames": ["../outside.png"]},
                     {**discovered, "frames": ["frames/z.png", "frames/a.png"]}):
@@ -1453,7 +1457,7 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             self.assertEqual(result(reference), result(actual))
             probes = [f"figma-validate-cli {probe_status}"]
             if probe_status == 125:
-                probes.append("figma-validate-cli 125")
+                probes.extend(["figma-validate-cli 125", "figma-bundle-projection 125"])
             self.assertEqual(probes, log.read_text().splitlines())
             self.assertEqual(original_input, self.summary.read_bytes())
 
