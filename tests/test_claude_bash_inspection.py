@@ -225,18 +225,16 @@ class GateTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self._outer = os.environ.get(STATE_HOME_ENV)
-        os.environ[STATE_HOME_ENV] = str(Path(self._tmp.name) / "state")
+        self.addCleanup(self._tmp.cleanup)
+        environment = patch.dict(os.environ, {
+            "PATH": os.environ["PATH"], "HOME": self._tmp.name,
+            STATE_HOME_ENV: str(Path(self._tmp.name) / "state"),
+        }, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
         self.project = Path(self._tmp.name) / "proj"
         (self.project / ".moru").mkdir(parents=True)
         (self.project / "AGENTS.md").write_text("uses moru-hook\n", encoding="utf-8")
-
-    def tearDown(self) -> None:
-        if self._outer is None:
-            os.environ.pop(STATE_HOME_ENV, None)
-        else:
-            os.environ[STATE_HOME_ENV] = self._outer
-        self._tmp.cleanup()
 
     def decide(self, command: str) -> tuple[int, str]:
         buffer = io.StringIO()
@@ -332,6 +330,14 @@ class GateTests(unittest.TestCase):
             with self.subTest(family=family):
                 _, out = self.decide(command)
                 verdict, reason = self.decision(out)
+                if family in {"npm script", "path-invoked test runner"}:
+                    self.assertEqual("deny", verdict)
+                    self.assertIn("agent_shell_run.py start", reason)
+                    self.assertIn(command, reason)
+                    # Once admitted, the runner still cannot classify project code as safe.
+                    with patch.dict(os.environ, MORU_SHELL_RUN_DIR=self._tmp.name):
+                        _, out = self.decide(command)
+                    verdict, reason = self.decision(out)
                 self.assertEqual("defer", verdict)
                 self.assertIn("Moru command effect: unknown", reason)
                 self.assertIn("runs project code", reason)

@@ -56,6 +56,7 @@ class _Fixture(unittest.TestCase):
         environment = patch.dict(
             os.environ,
             {
+                "HOME": str(self.base / "home"),
                 "MORU_HOME": str(self.project),
                 "MORU_STATE_HOME": str(self.base / "state"),
                 "CLAUDE_PROJECT_DIR": str(self.project),
@@ -186,6 +187,21 @@ class CodeRunsInTheTempCheckoutTests(_Fixture):
     prefixed programs are scratch there like file utilities are.
     """
 
+    def test_raw_builds_still_require_runner_admission_in_scratch(self) -> None:
+        for command, action in (
+            ("python3 -m unittest discover -s tests", "start"),
+            ("python3 -m unittest tests.test_x", "run"),
+            ("npm test", "start"),
+            ("make", "start"),
+        ):
+            with self.subTest(command=command), redirect_stdout(io.StringIO()) as output:
+                pretool.decide({"session_id": "temp-checkout-scratch", "tool_name": "Bash",
+                                "cwd": str(self.bench), "tool_input": {"command": command}})
+                verdict = json.loads(output.getvalue())["hookSpecificOutput"]
+                self.assertEqual(verdict["permissionDecision"], "deny")
+                self.assertIn(f"agent_shell_run.py {action} ", verdict["permissionDecisionReason"])
+                self.assertIn(command, verdict["permissionDecisionReason"])
+
     def test_ordinary_code_execution_needs_no_run(self) -> None:
         (self.bench / "script.py").write_text("print(1)\n")
         (self.bench / "tool").write_text("#!/bin/sh\n")
@@ -193,28 +209,31 @@ class CodeRunsInTheTempCheckoutTests(_Fixture):
         (self.bench / "a").write_text("a\n")
         for command in (
             "python3 script.py",
-            "python3 -m unittest discover -s tests",
-            "npm test",
-            "npm run build",
-            "npx tsc --noEmit",
-            "make",
-            "make -C build",
-            "make build",
             "python3 scripts/foo.py",
             "./tool",
             "./tool --flag",
             f"{self.bench / 'tool'}",
             "node x.js",
-            "FOO=1 npm test",
             "env FOO=1 python3 script.py",
             "bash ./tool",
             "python3 script.py > out.log 2>&1",
-            "npm test && python3 script.py",
-            f"cd {self.bench} && make",
             "python3 -c \"import os; print(os.environ['MORU_HOME'])\"",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self._bash(command, cwd=self.bench), "allow")
+
+    def test_admitted_builds_in_scratch_need_no_workflow_start(self) -> None:
+        (self.bench / "build").mkdir()
+        (self.bench / "script.py").write_text("print(1)\n")
+        for command in (
+            "python3 -m unittest discover -s tests", "npm test", "npm run build",
+            "npx tsc --noEmit", "make", "make -C build", "make build", "FOO=1 npm test",
+            "npm test && python3 script.py", f"cd {self.bench} && make",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._bash(command, cwd=self.bench), "deny")
+                with patch.dict(os.environ, MORU_SHELL_RUN_DIR=str(self.base / "runner")):
+                    self.assertEqual(self._bash(command, cwd=self.bench), "allow")
 
     def test_a_scratch_verdict_is_never_stricter_than_an_ordinary_project(self) -> None:
         """Observed: `python3 -m unittest discover -s tests` was denied in the
@@ -228,7 +247,7 @@ class CodeRunsInTheTempCheckoutTests(_Fixture):
             "python3 -m unittest tests.test_x",
             "npm test",
         ):
-            with self.subTest(command=command):
+            with self.subTest(command=command), patch.dict(os.environ, MORU_SHELL_RUN_DIR=str(self.base / "runner")):
                 scratch = self._bash(command, cwd=self.bench)
                 self.assertEqual(scratch, "allow")
                 for other in (self.project, ordinary):
