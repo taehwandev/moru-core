@@ -189,7 +189,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "loop-binding-admission",
     "loop-cli-policy", "loop-double-scan-consistency", "loop-enrollment-config",
     "loop-frozen-verifier-selection", "loop-state-transition", "loop-unittest-observation",
-    "loop-verify-candidate", "loop-verify-restored", "loop-verify-scope",
+    "loop-input-paths", "loop-verify-candidate", "loop-verify-restored", "loop-verify-scope",
     "mailbox-cli-format", "mailbox-dedupe-packets", "mailbox-delivery-policy",
     "mailbox-hook-cli-policy", "mailbox-hook-output-policy", "mailbox-hook-task-policy",
     "mailbox-packet-build", "maintenance-batch-summary", "maintenance-checkout-sweep-admit",

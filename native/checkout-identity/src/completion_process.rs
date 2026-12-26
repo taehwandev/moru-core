@@ -443,6 +443,8 @@ mod agy_inflight;
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
 mod loop_enrollment_config;
+#[path = "loop_input_paths.rs"]
+mod loop_input_paths;
 #[path = "loop_input_verification.rs"]
 mod loop_input_verification;
 #[path = "loop_candidate_acceptance.rs"]
@@ -1219,6 +1221,7 @@ impl CompletionProcess {
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
             Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
+            Some("loop-input-paths") => loop_input_paths::input_paths(&payload),
             Some("loop-verify-scope") => loop_input_verification::verify(&payload, false),
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
             Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
