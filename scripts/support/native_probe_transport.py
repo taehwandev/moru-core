@@ -321,6 +321,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "route-policy-batch", "runs-prune-apply-guard", "runs-prune-classify",
     "runs-prune-cli-parse", "runs-prune-report-format", "runtime-adapter-catalog-validate",
     "runtime-adapter-validate", "scope-firewall-verdicts",
+    "skill-delivery-recurrence",
     "skill-delivery-state",
     "skill-bundle-candidates",
     "skill-backlog-summary", "skill-bundle-cli-parse", "skill-bundle-manifest", "skill-bundle-report-policy",

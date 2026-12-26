@@ -8,7 +8,7 @@ CLI and test_agent_skill_retention; verification: temporary Git history tests.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 import hashlib
 import json
@@ -141,20 +141,40 @@ def _observations(root):
     return latest
 
 
-def _seen_again(record, latest):
+def _observation_deltas(record, latest):
+    """None means unknown. An empty list means no matching observation."""
     try:
         done = datetime.fromisoformat(record["completed_at"])
         gaps = candidate_gap_types(record)
         if not gaps or not done.tzinfo:
             return None
-        return any(latest.get((record["candidate_id"], gap), done) > done for gap in gaps)
+        unit = timedelta(microseconds=1)
+        return [(stamp - done) // unit for gap in sorted(gaps)
+                if (stamp := latest.get((record["candidate_id"], gap))) is not None]
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _recurrence_flags(deltas):
+    expected = [None if row is None else any(value > 0 for value in row) for row in deltas]
+    if not 1 <= len(deltas) <= 4096 or sum(len(row) for row in deltas if row) > 32768:
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "skill-delivery-recurrence", {"deltas_us": deltas})
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    if type(reply) is dict and set(reply) == {"seen_again"}:
+        flags = reply["seen_again"]
+        if type(flags) is list and len(flags) == len(expected) and all(a is b for a, b in zip(flags, expected)):
+            return flags
+    return expected
 
 
 def report(root: Path, repo: Path, branch: str) -> list[dict]:
     """Historical backlog is advisory. Never write state or change finish."""
     rows = []
+    applied = []
+    deltas = []
     latest = _observations(root)
     for folder, statuses in (("review-queue", ("review_ready",)), ("staged", ("staged_patch",)),
                              ("completed", ("applied", "no_change", "rejected"))):
@@ -168,8 +188,11 @@ def report(root: Path, repo: Path, branch: str) -> list[dict]:
             row = {"candidate": path.stem, "skill": record["skill_id"], "state": status}
             if status == "applied":
                 row.update(_delivery(repo, record.get("delivery"), branch))
-                row["same_gap_observed_after_verification"] = _seen_again(record, latest)
+                applied.append(row)
+                deltas.append(_observation_deltas(record, latest))
             rows.append(row)
+    for row, flag in zip(applied, _recurrence_flags(deltas)):
+        row["same_gap_observed_after_verification"] = flag
     return rows
 
 

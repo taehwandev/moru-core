@@ -264,6 +264,8 @@ mod finish_report_output;
 mod hq_report_assembly;
 #[path = "hq_report_encoding.rs"]
 mod hq_report_encoding;
+#[path = "skill_delivery_recurrence.rs"]
+mod skill_delivery_recurrence;
 #[path = "skill_delivery_state.rs"]
 mod skill_delivery_state;
 #[path = "skill_bundle_candidates.rs"]
@@ -1603,6 +1605,7 @@ impl CompletionProcess {
             ) => finish_report_output::probe(operation, &payload),
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
             Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
+            Some("skill-delivery-recurrence") => skill_delivery_recurrence::classify(&payload),
             Some("skill-delivery-state") => skill_delivery_state::classify(&payload),
             Some("skill-bundle-candidates") => {
                 skill_bundle_candidates::LinkCandidates::plan(&payload)

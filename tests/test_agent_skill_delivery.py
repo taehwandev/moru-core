@@ -1,5 +1,6 @@
 """Offline skill delivery policy and probe boundary tests."""
 import os
+from datetime import datetime
 from pathlib import Path
 import sys
 import unittest
@@ -20,6 +21,42 @@ class SkillDeliveryTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
             self.assertEqual(_process_environment("--completion-probe", "skill-delivery-state"),
                              {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+            self.assertEqual(_process_environment("--completion-probe", "skill-delivery-recurrence"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_observations_match_candidate_and_gap_at_microsecond_precision(self):
+        record = dict(candidate_id="private", gap_types=["guard", "review"],
+                      completed_at="2026-01-01T09:00:00+09:00")
+        stamp = datetime.fromisoformat("2026-01-01T00:00:00.000001+00:00")
+        latest = {("other", "guard"): stamp, ("private", "other"): stamp}
+        self.assertEqual(delivery._observation_deltas(record, latest), [])
+        latest["private", "guard"] = stamp.replace(microsecond=0)
+        latest["private", "review"] = stamp
+        self.assertEqual(delivery._observation_deltas(record, latest), [0, 1])
+        for override in (dict(gap_types=[]), dict(completed_at="bad"), dict(completed_at="2026-01-01T09:00:00")):
+            self.assertIsNone(delivery._observation_deltas({**record, **override}, latest))
+
+    def test_recurrence_exact_batch_and_fallback(self):
+        deltas = [None, [], [-1, 0], [0, 1]]
+        valid = [None, False, False, True]
+        for reply in (None, OSError(), {"seen_again": valid}, {"seen_again": valid[::-1]},
+                      {"seen_again": [None, False, False, 1]}, {"seen_again": valid, "extra": True},
+                      {"seen_again": valid[:-1]}):
+            with patch.object(delivery.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = delivery._recurrence_flags(deltas)
+                self.assertEqual(result, valid)
+                self.assertIs(result[-1], True)
+                self.assertEqual(result is valid, type(reply) is dict and set(reply) == {"seen_again"}
+                                 and reply["seen_again"] is valid)
+                probe.assert_called_once_with("--completion-probe", "skill-delivery-recurrence",
+                                              {"deltas_us": deltas})
+
+    def test_empty_and_oversized_reports_stay_local(self):
+        with patch.object(delivery.NativeProbe, "request") as probe:
+            self.assertEqual(delivery._recurrence_flags([]), [])
+            self.assertEqual(delivery._recurrence_flags([None] * 4097), [None] * 4097)
+            self.assertEqual(delivery._recurrence_flags([[0] * 32769]), [False])
+            probe.assert_not_called()
 
     def test_match_precedence_and_reuse(self):
         for flags, expected in (
