@@ -82,6 +82,8 @@ mod react_rn_manifest_inventory;
 mod retire_archive_batches;
 #[path = "runs_prune_report_reads.rs"]
 mod runs_prune_report_reads;
+#[path = "shell_wait_outcome.rs"]
+mod shell_wait_outcome;
 #[path = "triage_source_ranking.rs"]
 mod triage_source_ranking;
 #[path = "unittest_empty_receipt.rs"]
@@ -1392,6 +1394,7 @@ impl CompletionProcess {
                 | "bg-worker-child-env"
                 | "bg-worker-turn-summary"),
             ) => bg_worker_policy::BgWorkerPolicy::probe(operation, &payload),
+            Some("shell-wait-outcome") => shell_wait_outcome::classify(&payload),
             Some(
                 operation @ ("shell-run-label-validate"
                 | "shell-run-admission-plan"

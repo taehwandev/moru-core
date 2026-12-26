@@ -288,6 +288,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "setup-bridge-cleanup-plan", "setup-cli-plan", "setup-codex-rules-plan",
     "setup-result-report",
     "setup-permissions-allow-plan", "shell-run-admission-plan", "shell-run-cli-validate",
+    "shell-wait-outcome",
     "shell-run-exit-classify", "shell-run-label-validate",
     "review-generated-attrs-eval", "review-hook-input-policy", "review-hook-scope-policy",
     "review-hook-verdict-details", "review-integration-reuse-match", "review-journal-binding",
