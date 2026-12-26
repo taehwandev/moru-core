@@ -84,8 +84,14 @@ def git_state(
     scoped = tuple(item for item in (str(p).strip() for p in (paths or ())) if item)
     key = ("git_state", str(path.resolve()), scoped) if scoped else ("git_state", str(path.resolve()))
     memo = worktree_entry(key)
-    if memo is None:
+    # A fresh, unrecorded observation needs the same two status reads as a
+    # scoped one. Read their branch OIDs too, without retaining either answer
+    # for the next observation. Keep the original Git ambiguity check when a
+    # worktree file named HEAD could make 'git diff HEAD' fail.
+    if memo is None and (recorded is not None or os.path.lexists(path / "HEAD")):
         return _capture_git_state(path, recorded, paths=scoped or None)[0]
+    if memo is None:
+        memo = {}
     strong = memo.get("strong")
     observed = (
         (strong["head"], strong["worktree_signature"]) if strong else memo.get("observed")
