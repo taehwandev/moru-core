@@ -84,6 +84,7 @@ class OsStatusPolicyNativeTests(unittest.TestCase):
                 "os-status-goal-schema",
                 "os-status-snapshot-rollup",
                 "os-status-long-run-row",
+                "os-status-long-runs",
             ):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
@@ -172,6 +173,31 @@ class OsStatusPolicyNativeTests(unittest.TestCase):
             snap_fallback = obs.status_snapshot(self.root)
         self.assertEqual(2, snap_fallback["active_runs"])
 
+    def test_long_run_snapshot_exact_table_and_declines(self):
+        rows = [("2026", "a"), ("2026", "z"), ("2025", "old")]
+        observations = [{"when_iso": stamp} for stamp, _ in rows]
+        expected = status_cli._render_long_runs_table(rows, use_native=False)
+        self.assertEqual(expected[1:], ["z", "a", "old"])
+        exact = {"lines": expected.copy()}
+        for reply in (exact, None, OSError(), {"lines": expected[:-1]},
+                      {"lines": expected[::-1]}, {"lines": expected, "extra": True}):
+            with self.subTest(reply=reply), mock.patch.object(
+                native_probe_transport.NativeProbe, "request", side_effect=[reply]
+            ) as req:
+                result = status_cli._long_run_snapshot(rows, observations)
+                self.assertEqual(result, expected)
+                if reply is exact:
+                    self.assertIs(result, exact["lines"])
+                elif isinstance(reply, dict):
+                    self.assertIsNot(result, reply["lines"])
+                req.assert_called_once_with("--completion-probe", "os-status-long-runs", {"rows": observations})
+
+    def test_long_run_snapshot_over_limit_preserves_all_rows_locally(self):
+        rows = [("—", "unknown")] * 513
+        with mock.patch.object(native_probe_transport.NativeProbe, "request") as req:
+            self.assertEqual(status_cli._long_run_snapshot(rows, [{}] * 513)[1:], ["unknown"] * 513)
+            req.assert_not_called()
+
     def test_show_long_runs_dispatches_native_and_blocks_forged_stale_label(self) -> None:
         run_dir = self.root / ".moru" / "shell-runs" / "build-1"
         run_dir.mkdir(parents=True)
@@ -192,7 +218,9 @@ class OsStatusPolicyNativeTests(unittest.TestCase):
             redirect_stdout(buf),
         ):
             status_cli.show_long_runs(self.root)
-        self.assertEqual(("--completion-probe", "os-status-long-run-row"), req.call_args.args[:2])
+        self.assertEqual(["os-status-cli-policy", "os-status-long-runs"],
+                         [call.args[1] for call in req.call_args_list])
+        self.assertEqual(len(req.call_args.args[2]["rows"]), 2)
         out = buf.getvalue()
         self.assertIn("확인 필요", out)
         self.assertIn("build · test", out)
