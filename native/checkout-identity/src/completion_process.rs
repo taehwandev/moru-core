@@ -653,6 +653,8 @@ mod pretool_bash_syntax_policy;
 mod pretool_bash_readonly_policy;
 #[path = "claude_prompt_policy.rs"]
 mod claude_prompt_policy;
+#[path = "claude_prompt_siblings.rs"]
+mod claude_prompt_siblings;
 #[path = "claude_prompt_delivery.rs"]
 mod claude_prompt_delivery;
 #[path = "muse_gate_failure.rs"]
@@ -1243,6 +1245,7 @@ impl CompletionProcess {
                 | "context-bundle-budget-policy"
                 | "context-bundle-validate-bundle"),
             ) => context_bundle_policy::ContextBundlePolicy::probe(operation, &payload),
+            Some("claude-prompt-sibling-index") => claude_prompt_siblings::index(&payload),
             Some("claude-prompt-delivery") => {
                 claude_prompt_delivery::ClaudePromptDelivery::plan(&payload)
             }

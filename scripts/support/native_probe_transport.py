@@ -118,6 +118,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "device-mcp-install-plan", "device-mcp-registration", "device-mcp-spec-validate",
     "device-mcp-ensure", "device-mcp-status-policy",
     "claude-prompt-continuity-policy", "claude-prompt-idle", "claude-prompt-quota-decision",
+    "claude-prompt-sibling-index",
     "claude-prompt-delivery",
     "claude-prompt-request-policy", "claude-statusline-cli-policy", "claude-statusline-merge-policy",
     "claude-statusline-output",
