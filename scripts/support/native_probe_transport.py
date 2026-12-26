@@ -280,7 +280,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "watchdog-maintenance-roots", "watchdog-scheduler-policy",
     "work-cards-cli-close", "work-cards-context-lines", "work-cards-stale-state", "work-cards-validate-inputs",
     "workflow-auto-route",
-    "workflow-dual-run-compare",
+    "workflow-dual-run-compare", "workflow-effect-ranks",
     "workflow-request-decision", "workflow-route-flags", "workspace-project-manifest",
 })
 

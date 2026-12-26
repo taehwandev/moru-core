@@ -1554,6 +1554,7 @@ impl CompletionProcess {
                 operation @ ("workflow-request-decision"
                 | "workflow-auto-route"
                 | "workflow-route-flags"
+                | "workflow-effect-ranks"
                 | "workflow-dual-run-compare"),
             ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from workflow_intent_envelope import EFFECT_RANK, highest_effect, validate_envelope
+from workflow_intent_envelope import EFFECT_RANK, EFFECTS, highest_effect, validate_envelope
 
 
 # The floor each route carries whatever the caller says. Answer- and
@@ -101,6 +101,39 @@ def effective_effect(
     )
 
 
+def _native_ranks(command: str, envelope: dict, tool_effect: str) -> tuple[str, str, bool] | None:
+    """Only validated effects reach this probe. Never send request or approval material."""
+    requested = envelope["requested_effects"]
+    prohibited = envelope.get("prohibited_effects", ())
+    if len(requested) > 64 or len(prohibited) > 64:
+        return None
+    required = [EFFECT_RANK[name] for name in requested]
+    required.extend((EFFECT_RANK[route_minimum_effect(command)],
+                     EFFECT_RANK.get(tool_effect, EFFECT_RANK[_UNKNOWN_ROUTE_FLOOR])))
+    limits = [EFFECT_RANK[name] for name in prohibited]
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", "workflow-effect-ranks", {
+            "required": required, "prohibited": limits})
+    except Exception:  # noqa: BLE001 - transport failure must not skip the Python policy
+        return None
+    if type(reply) is not dict or set(reply) != {"effective", "prohibited", "approval_required"}:
+        return None
+    rank, limit = reply["effective"], reply["prohibited"]
+    # A maximum must be present and dominate every source, including the tool and route.
+    if type(rank) is not int or rank not in required or any(r > rank for r in required):
+        return None
+    if limits:
+        if type(limit) is not int or limit not in limits or any(r > limit for r in limits):
+            return None
+    elif limit is not None:
+        return None
+    if reply["approval_required"] is not (rank >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]):
+        return None
+    return EFFECTS[rank], EFFECTS[limit] if limits else "read", reply["approval_required"]
+
+
 def effect_decision(
     command: str,
     envelope: dict[str, Any],
@@ -127,7 +160,13 @@ def effect_decision(
 
     failures: list[str] = []
     failures.extend(_binding_failures(envelope, request_fingerprint, runtime_session_id))
-    effect = effective_effect(command, envelope, tool_effect=tool_effect)
+    ranks = _native_ranks(command, envelope, tool_effect)
+    if ranks is None:
+        effect = effective_effect(command, envelope, tool_effect=tool_effect)
+        prohibited = highest_effect(envelope.get("prohibited_effects"))
+        approval_required = EFFECT_RANK[effect] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]
+    else:
+        effect, prohibited, approval_required = ranks
     if command == "small-change" and EFFECT_RANK[effect] > EFFECT_RANK["git_write"]:
         # Local commit may close the reviewed unit in this run. Remote writes
         # and destructive actions still need their own matching route.
@@ -144,7 +183,6 @@ def effect_decision(
     # Prohibiting an effect prohibits everything at least as dangerous.
     # Comparing names for equality let a request that forbade external_write
     # proceed at destructive, which is strictly worse than what it refused.
-    prohibited = highest_effect(envelope.get("prohibited_effects"))
     if envelope.get("prohibited_effects") and (
         EFFECT_RANK[effect] >= EFFECT_RANK[prohibited]
     ):
@@ -160,7 +198,8 @@ def effect_decision(
         failures.append(
             f"answer mode cannot reach the effective effect `{effect}`"
         )
-    failures.extend(_approval_failures(command, envelope, effect, approval))
+    if approval_required:
+        failures.extend(_approval_failures(command, envelope, effect, approval))
     return failures
 
 
@@ -194,8 +233,6 @@ def _approval_failures(
     effect: str,
     approval: dict[str, Any] | None,
 ) -> list[str]:
-    if EFFECT_RANK[effect] < EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
-        return []
     if not isinstance(approval, dict):
         return [
             f"the effective effect `{effect}` requires a recorded user approval; "

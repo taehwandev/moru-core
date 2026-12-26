@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn effect_floors_and_prohibitions_keep_the_highest_rank() {
+    let probe = |required: Value, prohibited: Value| {
+        WorkflowRoutingPolicy::probe(
+            "workflow-effect-ranks",
+            &json!({"required":required,"prohibited":prohibited}),
+        )
+    };
+    for rank in 0..=4 {
+        for required in [
+            json!([rank, 0, 0]),
+            json!([0, rank, 0]),
+            json!([0, 0, rank]),
+        ] {
+            assert_eq!(
+                probe(required, json!([1, 3, 2])),
+                Some(json!({"effective":rank,"prohibited":3,"approval_required":rank >= 2}))
+            );
+        }
+    }
+    assert!(probe(json!([0, 0]), json!([])).is_none());
+    assert!(probe(json!([0, 0, 5]), json!([])).is_none());
+    assert!(probe(json!([0, 0, 0]), json!([false])).is_none());
+    assert_eq!(
+        probe(json!([1, 0, 0]), json!([])).unwrap()["prohibited"],
+        Value::Null
+    );
+}
+
 fn base_flags(overrides: &[(&str, bool)]) -> Value {
     let mut map = serde_json::Map::new();
     for key in [
