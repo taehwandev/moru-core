@@ -597,6 +597,8 @@ mod pretool_bash_syntax_policy;
 mod pretool_bash_readonly_policy;
 #[path = "claude_prompt_policy.rs"]
 mod claude_prompt_policy;
+#[path = "claude_prompt_delivery.rs"]
+mod claude_prompt_delivery;
 #[path = "muse_hook_policy.rs"]
 mod muse_hook_policy;
 #[path = "lab_worker_launch.rs"]
@@ -1149,6 +1151,9 @@ impl CompletionProcess {
                 | "context-bundle-budget-policy"
                 | "context-bundle-validate-bundle"),
             ) => context_bundle_policy::ContextBundlePolicy::probe(operation, &payload),
+            Some("claude-prompt-delivery") => {
+                claude_prompt_delivery::ClaudePromptDelivery::plan(&payload)
+            }
             Some("claude-prompt-idle") => {
                 crate::mailbox_state::Mailboxes::claude_idle(&root, &payload)
             }

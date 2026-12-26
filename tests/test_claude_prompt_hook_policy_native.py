@@ -16,6 +16,7 @@ if str(ROOT / "scripts") not in sys.path:
 
 import agent_leader_quota
 import agent_mailbox_hook
+import claude_prompt_hook
 import claude_pretool_auto_start
 from support import native_probe_transport
 from support.native_probe_transport import NativeProbe
@@ -27,10 +28,41 @@ class ClaudePromptPolicyNativeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
+    def test_delivery_order_and_visibility(self):
+        for parts in ([], ["mailbox"], ["advisory"], ["advisory", "mailbox"]):
+            text = {k: "private" if k in parts else "" for k in ("advisory", "mailbox")}
+            pending = {"advisory": [], "mailbox": [object()]}
+            expected = {"parts": parts, "receipts": ["mailbox"] if text["mailbox"] else []}
+            with mock.patch.object(NativeProbe, "available", return_value=True), mock.patch.object(
+                NativeProbe, "request", return_value=expected
+            ) as request:
+                self.assertIs(expected, claude_prompt_hook._delivery_plan(text, pending))
+                request.assert_called_once_with("--completion-probe", "claude-prompt-delivery", {
+                    "advisory": bool(text["advisory"]), "mailbox": bool(text["mailbox"]),
+                    "advisory_pending": False, "mailbox_pending": True,
+                })
+
+    def test_delivery_decline_and_forged_acknowledgement(self):
+        text = {"advisory": "guide", "mailbox": ""}
+        pending = {"advisory": [object()], "mailbox": [object()]}
+        expected = {"parts": ["advisory"], "receipts": ["advisory"]}
+        for reply in (None, OSError(), dict(expected, receipts=["mailbox"]),
+                      dict(expected, parts=[]), dict(expected, extra=True)):
+            with mock.patch.object(NativeProbe, "available", return_value=True), mock.patch.object(
+                NativeProbe, "request", side_effect=[reply]
+            ):
+                self.assertEqual(expected, claude_prompt_hook._delivery_plan(text, pending))
+        with mock.patch.object(NativeProbe, "available", return_value=False), mock.patch.object(
+            NativeProbe, "request"
+        ) as request:
+            self.assertEqual(expected, claude_prompt_hook._delivery_plan(text, pending))
+            request.assert_not_called()
+
     def test_claude_prompt_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "ANTHROPIC_API_KEY": "sk-ant-secret", "OPENROUTER_API_KEY": "sk-or-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "claude-prompt-delivery",
                 "claude-prompt-request-policy",
                 "claude-prompt-quota-decision",
                 "claude-prompt-continuity-policy",
