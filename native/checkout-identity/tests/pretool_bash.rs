@@ -23,10 +23,11 @@ fn pretool_bash_completes_or_replays_original_bytes_once() {
         root.as_os_str().as_encoded_bytes(),
     )
     .unwrap();
+    // A replay must not select a backend for commands the callback starts.
     let spy = bin.join("python3");
     fs::write(
         &spy,
-        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> calls\ntest \"$MORU_LAUNCHER_BACKEND\" = python || exit 74\n/bin/cat\nexit 73\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> calls\ntest -z \"${MORU_LAUNCHER_BACKEND+set}\" || exit 74\n/bin/cat\nexit 73\n",
     )
     .unwrap();
     fs::set_permissions(&spy, fs::Permissions::from_mode(0o755)).unwrap();

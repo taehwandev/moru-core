@@ -53,6 +53,19 @@ class CallbackScope(unittest.TestCase):
         native.chmod(0o700)
         self.env = environment(self.base)
 
+    def test_standalone_launcher_lists_the_same_callbacks(self):
+        import ast
+        from support.native_probe_transport import CHECKED_CALLBACKS
+
+        # The launcher body must load without any other Moru module.
+        body = subprocess.run([sys.executable, "-I", "-B", "-c", "import runpy, sys; sys.stdout.write("
+                               "runpy.run_path(sys.argv[1])['LAUNCHER_SCRIPT'])",
+                               str(PROJECT / "scripts/support/launcher_python.py")],
+                              capture_output=True, text=True, check=True).stdout
+        listed, = [node.value for node in ast.parse(body).body if isinstance(node, ast.Assign)
+                   and node.targets[0].id == "CHECKED_CALLBACKS"]
+        self.assertEqual(CHECKED_CALLBACKS, ast.literal_eval(listed))
+
     def test_matching_locked_reads_and_no_checkpoint_or_probe_override(self):
         states = frozenset({"running", "paused", "resuming"})
         data = dict(state_dir=str(self.state), states=sorted(states),

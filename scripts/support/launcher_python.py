@@ -1,7 +1,5 @@
 """Self-contained Python launcher compatibility body; single alias owner."""
 
-from support.native_probe_transport import CHECKED_CALLBACKS
-
 LAUNCHER_SCRIPT = r'''#!/usr/bin/env python3
 import os
 import sys
@@ -92,7 +90,13 @@ HOOK_ALIASES = {
 # never the normal agent path. Require an explicit opt-in so an agent cannot
 # casually use it to dodge the wrapped `finish` hook's guardrails.
 DIRECT_FINISH_CHECK_ENV = "MORU_ALLOW_DIRECT_FINISH_CHECK"
-CHECKED_CALLBACKS = ''' + repr(CHECKED_CALLBACKS) + r'''
+# Also listed in support/native_probe_transport.py; a test keeps them equal.
+CHECKED_CALLBACKS = (
+    "claude_pretool_gate.py", "codex_pretool_gate.py", "claude_stop_gate.py", "codex_stop_gate.py",
+    "claude_continuation_hook.py", "claude_prompt_hook.py", "agent_mailbox_hook.py",
+    "agy_hook_adapter.py", "grok_hook_adapter.py",
+    "claude_statusline.py", "agy_statusline.py", "grok_statusline.py",
+)
 
 def main():
     if len(sys.argv) < 2:
