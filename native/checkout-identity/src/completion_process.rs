@@ -127,6 +127,12 @@ mod gate_record_template;
 mod hook_gate_records;
 #[path = "hook_lifecycle_policy.rs"]
 mod hook_lifecycle_policy;
+#[path = "hook_transfer_cancel_policy.rs"]
+mod hook_transfer_cancel_policy;
+#[path = "hook_resume_policy.rs"]
+mod hook_resume_policy;
+#[path = "hook_checkpoint_policy.rs"]
+mod hook_checkpoint_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
@@ -948,6 +954,21 @@ impl CompletionProcess {
                 | "hook-validate-args"
                 | "hook-compact-start-effects"),
             ) => hook_lifecycle_policy::HookLifecyclePolicy::probe(operation, &payload),
+            Some("hook-transfer-cancel-policy") => {
+                hook_transfer_cancel_policy::HookTransferCancelPolicy::probe(
+                    "hook-transfer-cancel-policy",
+                    &payload,
+                )
+            }
+            Some("hook-resume-policy") => {
+                hook_resume_policy::HookResumePolicy::probe("hook-resume-policy", &payload)
+            }
+            Some("hook-checkpoint-policy") => {
+                hook_checkpoint_policy::HookCheckpointPolicy::probe(
+                    "hook-checkpoint-policy",
+                    &payload,
+                )
+            }
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some(
                 operation @ ("hq-archive-cli-validate"
