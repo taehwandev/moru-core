@@ -26,7 +26,7 @@ fn pretool_bash_completes_or_replays_original_bytes_once() {
     let spy = bin.join("python3");
     fs::write(
         &spy,
-        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> calls\n/bin/cat\nexit 73\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> calls\ntest \"$MORU_LAUNCHER_BACKEND\" = python || exit 74\n/bin/cat\nexit 73\n",
     )
     .unwrap();
     fs::set_permissions(&spy, fs::Permissions::from_mode(0o755)).unwrap();
@@ -44,6 +44,15 @@ fn pretool_bash_completes_or_replays_original_bytes_once() {
             ("cat orchard/fruit || touch marker", false),
             ("cat orchard/fruit notes/child", false),
             ("cat orchard", false),
+            ("python3 -m unittest suite", false),
+            ("\tpwd;ls|wc", true),
+            ("# note\nLC_ALL=C cat notes", true),
+            ("ls&&pwd", true),
+            ("grep -rn fixture . --include=*.txt | wc -l", true),
+            ("rg -n fixture ./*.txt", true),
+            ("rg -n fixture *.txt", false),
+            ("cat ./*; echo worktree remove", false),
+            ("uniq ./*.txt", false),
             ("ls; git diff --output=written | wc -l", false),
             ("ls; echo '|' touch written", false),
             ("git branch 2>/dev/null", false),

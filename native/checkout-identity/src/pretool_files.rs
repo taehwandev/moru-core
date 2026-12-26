@@ -22,8 +22,28 @@ impl FileQuery {
     }
 
     pub(crate) fn command(command: &str) -> Option<Self> {
-        let tokens = crate::literal_args::LiteralArgs::parse(command)?;
-        Self::parse(tokens, false)
+        let (tokens, patterns) = crate::literal_args::LiteralArgs::with_patterns(command)?;
+        let query = Self::parse(tokens, false)?;
+        let reader = query.tokens[0].as_str();
+        const MULTI_INPUT: &[&str] = &[
+            "grep", "rg", "cat", "ls", "head", "tail", "wc", "sed", "jq", "du", "file", "nl",
+        ];
+        // No globbing in a script, regex, option argument or program name.
+        // A grep selector retains its fixed option prefix in every match.
+        for i in &patterns {
+            if reader == "grep" && grep_selector(&query.tokens[*i]) {
+                continue;
+            }
+            if !query.paths.contains(i) || !MULTI_INPUT.contains(&reader) {
+                return None;
+            }
+        }
+        // Keep quoted literal filenames on the original path contract.
+        query
+            .paths
+            .iter()
+            .all(|i| !query.tokens[*i].contains('*') || patterns.contains(i))
+            .then_some(query)
     }
 
     pub(crate) fn stdin_filter(command: &str) -> Option<Self> {
@@ -83,25 +103,30 @@ impl FileQuery {
         if !stdin && operands == values.len() && !OPTIONAL.contains(&values[0]) {
             return None;
         }
-        if !values[operands..]
-            .iter()
-            .all(|word| Self::literal_path(word))
-        {
+        let mut paths = Vec::new();
+        for (index, word) in values.iter().enumerate().skip(operands) {
+            if values[0] == "grep" && grep_selector(word) {
+                continue;
+            }
+            if !Self::literal_path(word) && !directory_pattern(word) {
+                return None;
+            }
+            paths.push(index);
+        }
+        if values[0] == "grep" && !stdin && paths.is_empty() {
             return None;
         }
-        Some(Self {
-            paths: (operands..tokens.len()).collect(),
-            tokens,
-        })
+        Some(Self { tokens, paths })
     }
 
+    pub(crate) const READERS: &'static [&'static str] = &[
+        "echo", "grep", "rg", "cat", "head", "tail", "wc", "sed", "ls", "find", "sort", "uniq",
+        "cut", "tr", "jq", "awk", "basename", "dirname", "stat", "file", "du", "df", "date",
+        "which", "test", "true", "printf", "nl", "ps", "sleep",
+    ];
+
     pub(crate) fn executable(&self) -> &'static str {
-        const READERS: &[&str] = &[
-            "echo", "grep", "rg", "cat", "head", "tail", "wc", "sed", "ls", "find", "sort", "uniq",
-            "cut", "tr", "jq", "awk", "basename", "dirname", "stat", "file", "du", "df", "date",
-            "which", "test", "true", "printf", "nl", "ps", "sleep",
-        ];
-        READERS
+        Self::READERS
             .iter()
             .copied()
             .find(|name| *name == self.tokens[0])
@@ -109,15 +134,41 @@ impl FileQuery {
     }
 
     pub(crate) fn ready(&self, cwd: &Path) -> bool {
+        if (self.tokens[0] == "rg" && std::env::var_os("RIPGREP_CONFIG_PATH").is_some())
+            || (self.tokens[0] == "grep" && std::env::var_os("GREP_OPTIONS").is_some())
+        {
+            return false;
+        }
         self.tokens
             .iter()
             .filter(|p| !p.starts_with('-'))
             .all(|p| resolvable_prefix(&cwd.join(p)))
-            && self
-                .paths
-                .iter()
-                .all(|index| read_operand(&cwd.join(&self.tokens[*index])))
+            && self.paths.iter().all(|index| {
+                let word = &self.tokens[*index];
+                // Python checks the unexpanded token. Its resolvable prefix
+                // above suffices for a reader with zero or more matches.
+                word.contains('*') || read_operand(&cwd.join(word))
+            })
     }
+}
+
+// A fixed directory and slash survive shell expansion. Even a match named
+// like an option is data. No shell qualifiers, parent traversal or globstar.
+fn directory_pattern(word: &str) -> bool {
+    word.split_once('*')
+        .is_some_and(|(prefix, _)| prefix.contains('/'))
+        && !word.contains("**")
+        && FileQuery::literal_path(&word.replace('*', "x"))
+}
+
+fn grep_selector(word: &str) -> bool {
+    let Some(("--include" | "--exclude" | "--exclude-dir", glob)) = word.split_once('=') else {
+        return false;
+    };
+    !glob.is_empty()
+        && glob
+            .chars()
+            .all(|c| c.is_alphanumeric() || "*?._-".contains(c))
 }
 
 // Python's _owning_project walks absent targets up to a present ancestor.
@@ -164,15 +215,9 @@ fn grep_operands(words: &[&str]) -> Option<usize> {
             if !context_count(count) {
                 return None;
             }
-        } else if let Some(glob) = flags.strip_prefix("-include=") {
-            if glob.is_empty()
-                || !glob
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "*?._-".contains(c))
-            {
-                return None;
-            }
-        } else if flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcRohH".contains(c)) {
+        } else if !grep_selector(words[index])
+            && (flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcRohH".contains(c)))
+        {
             return None;
         }
         index += 1;
@@ -415,7 +460,7 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             }
             pattern = true;
         } else {
-            if !FileQuery::literal_path(word) {
+            if !FileQuery::literal_path(word) && !directory_pattern(word) {
                 return None;
             }
             paths.push(index);
