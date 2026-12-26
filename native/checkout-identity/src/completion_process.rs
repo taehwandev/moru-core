@@ -745,6 +745,8 @@ mod watchdog_worker_routes;
 mod work_cards_lifecycle_policy;
 #[path = "work_cards_liveness_plan.rs"]
 mod work_cards_liveness_plan;
+#[path = "work_cards_partition.rs"]
+mod work_cards_partition;
 #[path = "work_cards_resume_policy.rs"]
 mod work_cards_resume_policy;
 #[path = "next_action_policy.rs"]
@@ -1477,6 +1479,7 @@ impl CompletionProcess {
                 work_cards_lifecycle_policy::WorkCardsLifecyclePolicy::probe(operation, &payload)
             }
             Some("work-cards-liveness-plan") => work_cards_liveness_plan::plan(&payload),
+            Some("work-cards-partition") => work_cards_partition::plan(&payload),
             Some(operation @ "work-cards-resume-policy") => {
                 work_cards_resume_policy::WorkCardsResumePolicy::probe(operation, &payload)
             }
