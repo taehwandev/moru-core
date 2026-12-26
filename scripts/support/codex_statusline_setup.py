@@ -340,19 +340,23 @@ def _append_array_items(
 ) -> str:
     body = text[opening + 1 : closing]
     last_syntax = _last_syntax_index(body)
-    if last_syntax is not None and body[last_syntax] != ",":
-        body = f"{body[: last_syntax + 1]},{body[last_syntax + 1 :]}"
-
+    comma = last_syntax is not None and body[last_syntax] == ","
+    core, newline, closing_indent = body.rpartition("\n")
+    multiline = bool(newline) and not closing_indent.strip()
+    blank = multiline and core.endswith("\n")
+    insert = last_syntax + 1 if last_syntax is not None and not comma else None
+    separator = ("" if blank else "\n") if multiline else ("" if last_syntax is None else " ")
+    plan = _exact_statusline_policy("codex-statusline-append", {
+        "length": len(body), "last": last_syntax, "comma": comma, "multiline": multiline, "blank": blank,
+    }, {"insert": insert, "separator": separator}, native=_native_profile_matches(text))
+    insert = plan["insert"]
+    body = core if multiline else body
+    if insert is not None:
+        body = f"{body[:insert]},{body[insert:]}"
     rendered = ", ".join(json.dumps(item) for item in items)
-    trailing_line = body.rsplit("\n", 1)
-    if len(trailing_line) == 2 and not trailing_line[1].strip():
-        core, closing_indent = trailing_line
-        item_indent = _item_indent(core, closing_indent)
-        separator = "" if core.endswith("\n") else "\n"
-        body = f"{core}{separator}{item_indent}{rendered}\n{closing_indent}"
-    else:
-        spacer = "" if last_syntax is None else " "
-        body = f"{body}{spacer}{rendered}"
+    if multiline:
+        rendered = f"{_item_indent(body, closing_indent)}{rendered}\n{closing_indent}"
+    body = f"{body}{plan['separator']}{rendered}"
     return f"{text[: opening + 1]}{body}{text[closing:]}"
 
 

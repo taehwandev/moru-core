@@ -38,6 +38,8 @@ mod codex_lookup_recovery;
 mod codex_operator_input;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
+#[path = "codex_statusline_append.rs"]
+mod codex_statusline_append;
 #[path = "codex_statusline_insert.rs"]
 mod codex_statusline_insert;
 #[path = "codex_stop_retry.rs"]
@@ -1758,6 +1760,7 @@ impl CompletionProcess {
                 | "react-rn-manifest-provenance-policy"
                 | "react-rn-manifest-report-policy"),
             ) => react_rn_manifest_policy::ReactRnManifestPolicy::probe(operation, &payload),
+            Some("codex-statusline-append") => codex_statusline_append::plan(&payload),
             Some("codex-statusline-insert") => codex_statusline_insert::plan(&payload),
             Some(
                 operation @ ("codex-statusline-setup-plan"

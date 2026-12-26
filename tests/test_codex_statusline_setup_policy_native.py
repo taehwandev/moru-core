@@ -16,12 +16,43 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 class CodexStatuslineSetupPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_codex_statusline_policy_ops(self) -> None:
         for op in (
+            "codex-statusline-append",
             "codex-statusline-insert",
             "codex-statusline-setup-plan",
             "codex-statusline-merge-policy",
             "codex-statusline-cli-report",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_append_plan_exact_layout_without_config_text(self):
+        op = "codex-statusline-append"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+        def append(body):
+            return statusline._append_array_items("[" + body + "]", 0, len(body) + 1, ["x"])
+
+        body = '\n  "한" # private\n'
+        expected = '[\n  "한", # private\n  "x"\n]'
+        with (patch.object(NativeProbe, "available", return_value=False) as available,
+              patch.object(NativeProbe, "request") as request):
+            self.assertEqual(append(body), expected)
+            request.assert_not_called()
+            available.return_value = True
+            request.return_value = {"insert": 6, "separator": "\n"}
+            self.assertEqual(append(body), expected)
+            request.assert_called_once_with("--completion-probe", op, {
+                "length": len(body), "last": 5, "comma": False, "multiline": True, "blank": False,
+            })
+            for reply in (None, {}, {"insert": 6.0, "separator": "\n"}, {"insert": 7, "separator": "\n"},
+                          {"insert": 6, "separator": " "}, {"insert": None, "separator": "\n"}):
+                request.return_value = reply
+                self.assertEqual(append(body), expected)
+            request.return_value = None
+            self.assertEqual(append(""), '["x"]')
+            self.assertEqual(append('"a",'), '["a", "x"]')
+            self.assertEqual(append('  "a"\n\n'), '[  "a",\n  "x"\n]')
 
     def test_insert_plan_isolated_layout_only(self):
         op = "codex-statusline-insert"

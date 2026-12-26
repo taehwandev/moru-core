@@ -122,6 +122,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "codex-lookup-recovery",
     "codex-operator-input",
     "codex-operator-review-prepare", "codex-operator-review-resolve", "codex-pretool-git-hazard",
+    "codex-statusline-append",
     "codex-statusline-insert",
     "codex-workdir-selection",
     "codex-pretool-scope-firewall", "codex-pretool-verdict-shape", "codex-statusline-cli-report",
