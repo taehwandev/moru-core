@@ -849,8 +849,7 @@ impl CompletionProcess {
             Some("review-packet-contracts-plan") => review_packet_contracts_plan::ReviewPacketContractsPlan::plan(&payload),
             Some("review-packet-context-plan") => review_packet_context_plan::ReviewPacketContextPlan::plan(&payload),
             Some(
-                operation @ ("review-doc-path-roles"
-                | "review-doc-frontmatter"
+                operation @ ("review-doc-frontmatter"
                 | "review-doc-frontmatter-batch"),
             ) => review_doc_metadata::classify(operation, &payload),
             Some(operation @ ("review-attestation-shape" | "review-attestation-inputs")) => {

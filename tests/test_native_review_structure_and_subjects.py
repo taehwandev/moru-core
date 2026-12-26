@@ -22,6 +22,20 @@ from support.native_probe_transport import NativeProbe
 
 
 class NativeReviewStructurePolicyTests(unittest.TestCase):
+    def test_no_untracked_additions_preserves_empty_plan_and_rejects_bad_listings(self):
+        commands = {}
+        observations = {key: {"returncode": 0, "stdout": "demo.py\0"} for key in
+                        ("diff_deleted_paths", "ls_files_copy_candidates")}
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            self.assertTrue(structure_mod._apply_unstaged_plan(
+                ROOT, structure_mod.review_runtime_command, observations, commands, {"demo.py": {"status": "M"}}))
+            for key in ("unstaged_move_detection", "unstaged_copy_detection"):
+                self.assertEqual({"matches": [], "similarity_threshold": 0.8}, commands[key])
+            for bad in ("unterminated", None):
+                observations["diff_deleted_paths"]["stdout"] = bad
+                self.assertFalse(structure_mod._apply_unstaged_plan(
+                    ROOT, structure_mod.review_runtime_command, observations, {}, {}))
+
     def test_resolve_policy_uses_native_reply_and_falls_back_on_malformed(self) -> None:
         cfg = {
             "limits": {"max_source_file_lines": 600},
@@ -177,6 +191,15 @@ class NativeReviewSubjectsTests(unittest.TestCase):
                 self.assertFalse(
                     subjects_mod.explicit_existing_review_paths(root, ["*.md"])
                 )
+
+    def test_ordinary_working_tree_cannot_use_clean_scope_exceptions(self):
+        args = SimpleNamespace(project=Path("."), review_scope="working-tree", evidence="unused")
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=AssertionError
+        ):
+            for check in (subjects_mod.clean_read_only_pathspec_review, subjects_mod.clean_restored_pathspec_review,
+                          subjects_mod.clean_task_setup_pathspec_review, subjects_mod.clean_repo_hygiene_review):
+                self.assertFalse(check(args, {"kind": "working-tree"}, []))
 
     def test_refusal_details_probe_and_fallback(self) -> None:
         with patch.object(NativeProbe, "available", return_value=True), \

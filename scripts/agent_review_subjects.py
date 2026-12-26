@@ -67,11 +67,6 @@ def clean_read_only_pathspec_review(
 ) -> bool:
     """Allow evidence-backed inspection of explicit files without inventing a diff."""
 
-    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
-    if probe_payload is not None:
-        native = _native_subject_bool("read_only_pathspec", probe_payload)
-        if native is not None:
-            return native
     if (
         review_subject.get("kind") == "commit-range"
         or getattr(args, "review_scope", "") != "pathspec"
@@ -79,6 +74,11 @@ def clean_read_only_pathspec_review(
         or not getattr(args, "evidence", None)
     ):
         return False
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("read_only_pathspec", probe_payload)
+        if native is not None:
+            return native
     try:
         payload = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
@@ -95,11 +95,6 @@ def clean_restored_pathspec_review(
 ) -> bool:
     """Allow a write-authorized run to attest paths restored to committed bytes."""
 
-    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
-    if probe_payload is not None:
-        native = _native_subject_bool("restored_pathspec", probe_payload)
-        if native is not None:
-            return native
     if (
         review_subject.get("kind") == "commit-range"
         or getattr(args, "review_scope", "") != "pathspec"
@@ -107,6 +102,11 @@ def clean_restored_pathspec_review(
         or not getattr(args, "evidence", None)
     ):
         return False
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("restored_pathspec", probe_payload)
+        if native is not None:
+            return native
     try:
         payload = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
@@ -143,11 +143,6 @@ def clean_task_setup_pathspec_review(
     the setup checkout would make the review subject less truthful, not more.
     """
 
-    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
-    if probe_payload is not None:
-        native = _native_subject_bool("task_setup_pathspec", probe_payload)
-        if native is not None:
-            return native
     if (
         review_subject.get("kind") == "commit-range"
         or getattr(args, "review_scope", "") != "pathspec"
@@ -155,6 +150,11 @@ def clean_task_setup_pathspec_review(
         or not getattr(args, "evidence", None)
     ):
         return False
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("task_setup_pathspec", probe_payload)
+        if native is not None:
+            return native
     try:
         payload = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
@@ -181,11 +181,6 @@ def clean_repo_hygiene_review(
 ) -> bool:
     """Allow a clean checkout after an explicitly destructive Git hygiene task."""
 
-    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
-    if probe_payload is not None:
-        native = _native_subject_bool("repo_hygiene", probe_payload)
-        if native is not None:
-            return native
     if (
         review_subject.get("kind") != "working-tree"
         or getattr(args, "review_scope", "") != "repo-hygiene"
@@ -193,6 +188,11 @@ def clean_repo_hygiene_review(
         or not getattr(args, "evidence", None)
     ):
         return False
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("repo_hygiene", probe_payload)
+        if native is not None:
+            return native
     try:
         payload = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError, json.JSONDecodeError):

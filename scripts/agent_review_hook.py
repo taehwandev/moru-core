@@ -113,19 +113,6 @@ def _status_line_path(line: str) -> str:
 
 
 def _status_line_paths(lines: list[str]) -> list[str]:
-    if lines and len(lines) <= 4096 and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
-            "mode": "status-paths",
-            "lines": lines,
-        })
-        if (
-            type(reply) is dict
-            and set(reply) == {"paths"}
-            and type(reply["paths"]) is list
-            and len(reply["paths"]) == len(lines)
-            and all(type(item) is str for item in reply["paths"])
-        ):
-            return reply["paths"]
     return [_status_line_path(line) for line in lines]
 
 
@@ -145,10 +132,13 @@ def _countable_changed_path_count(
     exclude_blender = bool(cfg.get("exclude_blender_scripts", False))
     repo_max_paths = cfg["limits"].get("max_changed_paths")
     paths = _status_line_paths(status_lines)
+    plain_code = not (exclude_paths or exclude_blender) and all(
+        Path(path).suffix.lower() in STRUCTURE_CODE_EXTENSIONS for path in paths
+    )
     batch = classify_review_paths_batch(
         exclude_check_paths=paths, exclude_paths=exclude_paths,
         exclude_blender_scripts=exclude_blender,
-    ) if paths and len(paths) <= 4096 else None
+    ) if paths and len(paths) <= 4096 and not plain_code else None
     excluded = 0
     for index, path in enumerate(paths):
         if not path:
@@ -2002,20 +1992,6 @@ def review_success_details(
     accepted_vibeguard_reason: str = "",
 ) -> list[str]:
     net_del = net_deletion_details(structure)
-    checked_count = structure["checked_path_count"]
-    if type(checked_count) is int and checked_count >= 0:
-        native = _native_verdict_details({
-            "kind": "success",
-            "review_scope": review_scope,
-            "structure_scope": str(structure["scope"]),
-            "net_deletions": net_del,
-            "checked_path_count": checked_count,
-            "vibeguard_overall": vibeguard_overall,
-            "accepted_vibeguard_reason": accepted_vibeguard_reason,
-            "warnings": [w for w in (structure.get("warnings") or []) if isinstance(w, str)],
-        })
-        if native is not None:
-            return native
     details = [
         "code review evidence recorded",
         "docs freshness evidence recorded",
