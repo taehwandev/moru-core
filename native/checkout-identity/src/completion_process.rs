@@ -351,8 +351,6 @@ mod repair_command_eligibility;
 mod observed_test_history;
 #[path = "observed_test_shell_chain.rs"]
 mod observed_test_shell_chain;
-#[path = "repair_target_owner.rs"]
-mod repair_target_owner;
 #[path = "active_verify_batch.rs"]
 mod active_verify_batch;
 #[path = "evidence_reference_freshness.rs"]
@@ -818,7 +816,6 @@ impl CompletionProcess {
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
             Some("observed-test-claude-record") => observed_test_policy::ObservedTestPolicy::claude_record(&payload),
             Some("observed-test-enforce-plan") => observed_test_policy::ObservedTestPolicy::enforce_plan(&payload),
-            Some("repair-target-owner") => repair_target_owner::select(&payload),
             Some("repair-verification-plan") => repair_verification_policy::RepairVerificationPolicy::evaluate(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),

@@ -138,7 +138,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "page-verify-result-table", "page-verify-screenshot-sample", "page-verify-settle-input-items",
     "page-verify-shell-scope", "page-verify-source-packet", "page-verify-step-text",
     "page-verify-timeline-text", "page-verify-unverified-plan", "parallel-plan-validate",
-    "repair-command-eligibility", "repair-receipt-validate", "repair-target-owner",
+    "repair-command-eligibility", "repair-receipt-validate",
     "repair-verification-plan",
     "review-attestation-inputs", "review-attestation-shape", "review-boundary-policy",
     "review-doc-frontmatter",

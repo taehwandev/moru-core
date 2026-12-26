@@ -100,26 +100,19 @@ class NativeVerificationCommandTests(unittest.TestCase):
                     root, target, preflight=preflight, target_relative="doc.md")
             with patch.object(cmd_mod, "run_verification_command", return_value={"returncode": 1}), \
                     patch.object(NativeProbe, "available", return_value=True), \
-                    patch.object(NativeProbe, "request") as probe:
+                    patch.object(NativeProbe, "request", side_effect=AssertionError):
                 self.assertFalse(changed())
-                probe.assert_not_called()
                 preflight["git_status"] = {"review_only": True}
-                for reply in ({"changed": True}, {"changed": True, "timestamp": timestamp, "modified_ns": 0},
-                              {"changed": True, "timestamp": "old", "modified_ns": target.stat().st_mtime_ns}):
-                    probe.return_value = reply
-                    self.assertFalse(changed())
                 for stamp, expected in ((timestamp, False), ("1970-01-01T00:00:00Z", True),
+                                        ("1970-01-01T09:00:00+09:00", True),
+                                        ("2024-02-29T00:00:00Z", True),
+                                        ("2025-02-29T00:00:00Z", False),
+                                        ("2026-04-31T00:00:00Z", False),
+                                        ("2026-01-01T00:00:00+24:00", False),
                                         ("0001-01-01T00:00:00+01:00", False),
                                         ("9999-12-31T23:59:59-01:00", False)):
                     preflight["timestamp"] = stamp
-                    probe.return_value = {"changed": not expected, "timestamp": stamp,
-                                          "modified_ns": target.stat().st_mtime_ns}
                     self.assertEqual(expected, changed())
-                    probe.return_value = None
-                    self.assertEqual(expected, changed())
-                preflight["timestamp"] = "2025-02-29T00:00:00Z"
-                probe.return_value = None
-                self.assertFalse(changed())
 
     def test_skill_bundle_new_target_and_target_changed_probe_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
