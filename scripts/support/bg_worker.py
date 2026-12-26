@@ -119,6 +119,19 @@ def is_bg_run(run_id: str, environ: dict[str, str] | None = None) -> bool:
     return run_id.startswith(BG_PREFIX) or (run_dir(run_id, environ) / "status.json").is_file()
 
 
+def _runner_failure(event: str, state: str) -> dict:
+    if event == "launch_failed" and state == "starting":
+        summary, step = "Unable to start background worker runner", "Failed to start"
+    elif event == "process_exited" and state in ACTIVE_STATES:
+        summary, step = "Background worker process exited unexpectedly", "Process exited unexpectedly"
+    else:
+        return {}
+    return _exact_bg_policy(
+        "bg-worker-runner-failure", {"event": event, "state": state},
+        {"state": "failed", "summary": summary, "lastStep": step},
+    )
+
+
 def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, starting: dict | None = None) -> None:
     env = dict(os.environ if environ is None else environ)
     env["MORU_LAB_WORKER_HOME"] = str(worker_home(env))
@@ -137,11 +150,11 @@ def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, startin
         path = run_dir(run_id, env) / "status.json"
         if (starting is not None and starting.get("runId") == run_id
                 and starting.get("state") == "starting" and starting.get("pid") is None
+                and (failure := _runner_failure("launch_failed", starting["state"]))
                 and _read_json(path) == starting):
             finished = _now_iso()
             _write_json_atomic(path, {
-                **starting, "state": "failed", "summary": "Unable to start background worker runner",
-                "lastStep": "Failed to start", "updatedAt": finished, "finishedAt": finished,
+                **starting, **failure, "updatedAt": finished, "finishedAt": finished,
             })
         raise
     # Keep the handle alive and reap this child without delaying CLI exit.
@@ -252,12 +265,17 @@ def status(run_id: str, *, environ: dict[str, str] | None = None) -> dict | None
     if doc is None:
         return None
     if doc.get("state") in ACTIVE_STATES and doc.get("pid") and not _pid_alive(doc.get("pid")):
-        now = _now_iso()
-        doc = {
-            **doc, "state": "failed", "summary": "Background worker process exited unexpectedly",
-            "lastStep": "Process exited unexpectedly", "updatedAt": now, "finishedAt": now,
-        }
-        _write_json_atomic(folder_path / "status.json", doc)
+        failure = _runner_failure("process_exited", doc["state"])
+        # A newer turn may have replaced this receipt while the probe ran.
+        current = _read_json(folder_path / "status.json")
+        if current is None:
+            return None
+        if current == doc:
+            now = _now_iso()
+            doc = {**doc, **failure, "updatedAt": now, "finishedAt": now}
+            _write_json_atomic(folder_path / "status.json", doc)
+        else:
+            doc = current
     final = _read_json(folder_path / "final.json")
     if final and isinstance(final.get("answer"), str):
         doc = {**doc, "reply": final["answer"]}
