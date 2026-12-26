@@ -26,6 +26,18 @@ if str(SCRIPTS) not in sys.path:
 
 import live_web_checks  # noqa: E402
 import path_claims  # noqa: E402
+from native_launcher_support import require_launcher_binary
+from native_pretool_support import environment
+
+
+def native_home(project: Path) -> Path:
+    binary = require_launcher_binary()
+    home = project / "home"
+    state = home / ".moru"
+    (state / "bin").mkdir(parents=True)
+    (state / "moru-root").write_text(str(ROOT), encoding="utf-8")
+    (state / "bin/moru-hook-native").symlink_to(binary)
+    return home
 
 
 class PathClaimsTests(unittest.TestCase):
@@ -74,14 +86,7 @@ class PathClaimsTests(unittest.TestCase):
         self.assertEqual(self.status()[0]["path"], "src/x.tsx")
 
     def test_native_claim_arguments_sort_deduplicate_and_resolve_missing_paths(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         scope = self.project / "scope"
         (scope / "nested" / "child").mkdir(parents=True)
         (scope / "alias").symlink_to("nested/child")
@@ -151,14 +156,7 @@ class PathClaimsTests(unittest.TestCase):
         self.assertEqual([(c["path"], c["holder"]) for c in self.status()], [("lib", "b")])
 
     def test_native_release_preserves_foreign_and_replaced_claims(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         with mock.patch.dict(os.environ, environment(self.project, ROOT), clear=True):
             self.assertEqual(self.claim("a", "mine", "replace", "uncertain")[0], 0)
             self.assertEqual(self.claim("b", "foreign")[0], 0)
@@ -229,14 +227,7 @@ class PathClaimsTests(unittest.TestCase):
             self.assertEqual([claim["path"] for claim in self.status()], ["foreign", "replace"])
 
     def test_native_release_selection_matches_reference_and_rechecks_expiry(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         oracle = self.project / "oracle"
         oracle.mkdir()
         for project in (self.project, oracle):
@@ -291,14 +282,7 @@ class PathClaimsTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_native_claim_scan_preserves_values_and_rechecks_cleanup_candidates(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         oracle = self.project / "oracle"
         expiry = path_claims._iso(self.clock)
         later = path_claims._iso(self.clock + 60)
@@ -370,14 +354,7 @@ class PathClaimsTests(unittest.TestCase):
             self.assertFalse(candidate.exists())
 
     def test_native_expiry_batch_resumes_only_suffix_and_never_replays_lost_response(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         directory = path_claims.claims_dir(self.project)
         directory.mkdir(parents=True)
         names = ["expired.json", "legacy.json", "last.json"]
@@ -412,24 +389,24 @@ class PathClaimsTests(unittest.TestCase):
             self.assertEqual(list(directory.iterdir()), [])
 
     def test_native_modern_iso_expiry_matches_python_at_the_boundary(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file() or not path_claims.MODERN_ISO_EXPIRY:
-            self.skipTest("native artifact and Python 3.11 ISO support required")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         target = path_claims._claim_file(self.project, "src")
         target.parent.mkdir(parents=True)
         utc = path_claims._iso(self.clock).removesuffix("+00:00")
         request = path_claims.NativeProbe.request
-        with mock.patch.dict(os.environ, environment(self.project, ROOT), clear=True):
-            for suffix in (",1Z", ".1234569Z", ".0000019+00:00", "Z"):
+        # On older interpreters use the equivalent microsecond UTC value
+        # as the oracle while still exercising the modern native parser.
+        modern = path_claims.MODERN_ISO_EXPIRY
+        with (
+            mock.patch.dict(os.environ, environment(self.project, ROOT), clear=True),
+            mock.patch.object(path_claims, "MODERN_ISO_EXPIRY", True),
+        ):
+            for suffix, micros in ((",1Z", "100000"), (".1234569Z", "123456"),
+                                   (".0000019+00:00", "000001"), ("Z", "000000")):
                 with self.subTest(suffix=suffix):
                     claim = {"path": "src", "expires": utc + suffix}
                     target.write_text(json.dumps(claim), encoding="utf-8")
-                    expiry = path_claims._epoch(claim["expires"])
+                    expiry = path_claims._epoch(claim["expires"] if modern else f"{utc}.{micros}+00:00")
                     scan = path_claims._scan_claims(self.project, target.parent)
                     self.assertEqual(scan["rows"][0][1], expiry)
                     with mock.patch.object(path_claims, "_read_active", side_effect=AssertionError("Python parsed expiry")):
@@ -462,14 +439,7 @@ class PathClaimsTests(unittest.TestCase):
         self.assertEqual(len(self.status()), 1, "renewal must outlive the original expiry")
 
     def test_native_claim_create_and_renew_match_python_and_do_not_replay(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         oracle = self.project / "oracle"
         oracle.mkdir()
         write = path_claims._write_claim
@@ -525,14 +495,7 @@ class PathClaimsTests(unittest.TestCase):
             self.assertTrue(all(not target.exists() for target in targets))
 
     def test_native_claim_ttl_matches_python_at_timestamp_boundaries(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         vectors = [
             (-62135596800.0, 1), (-1.0000006, 1), (-0.9999995, 0),
             (-0.0000005, 0), (0.9999995, -1), (172800.99999949, 0),
@@ -563,14 +526,7 @@ class PathClaimsTests(unittest.TestCase):
             self.assertEqual(target.read_text(), json.dumps(old))
 
     def test_native_status_matches_python_and_refreshes_expiry_at_output(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         directory = path_claims.claims_dir(self.project)
         directory.mkdir(parents=True)
         expiry = path_claims._iso(self.clock + 1)
@@ -604,14 +560,7 @@ class PathClaimsTests(unittest.TestCase):
                 self.assertEqual((0, "no active claims\n"), self.run_cli(*args))
 
     def test_native_conflict_selection_preserves_path_boundaries_and_expiry(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         directory = path_claims.claims_dir(self.project)
         directory.mkdir(parents=True)
         for name, path, holder in (
@@ -652,14 +601,7 @@ class PathClaimsTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in directory.iterdir()), ["a.json", "b.json", "c.json", "d.json"])
 
     def test_native_post_write_arbitration_rolls_back_only_owned_writes(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         paths = ["src", "lib"]
         holder = "middle"
         started = path_claims._iso(self.clock)
@@ -699,14 +641,7 @@ class PathClaimsTests(unittest.TestCase):
                 self.assertEqual(path_claims._find_conflicts(self.project, paths, holder, started=started), [earlier, tie])
 
     def test_native_batch_resumes_partial_prefix_and_does_not_replay_lost_reply(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         directory = path_claims.claims_dir(self.project)
         directory.mkdir(parents=True)
         paths = ["one", "broken", "untouched"]
@@ -766,14 +701,7 @@ class PathClaimsTests(unittest.TestCase):
     def test_native_wait_polls_until_deadline_or_release(self) -> None:
         from threading import Timer
 
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         request = path_claims.NativeProbe.request
         wait_results = []
         release = False
@@ -857,14 +785,7 @@ class PathClaimsTests(unittest.TestCase):
         self.assertEqual(set(edits[0]), {"session", "files", "time"})
 
     def test_native_record_matches_python_and_does_not_replay_after_lost_reply(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         oracle = self.project / "oracle"
         oracle.mkdir()
         args = ("--holder", "세션😀", "--files", "src/편집.tsx")
@@ -952,14 +873,7 @@ class PathClaimsTests(unittest.TestCase):
         self.assertEqual(self.read_edits()[1]["files"], ["n.ipynb"])
 
     def test_native_direct_record_resolves_all_files_before_append(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         scope = self.project / "scope"
         scope.mkdir()
         actual = scope / "한글.ts"
@@ -1005,14 +919,7 @@ class PathClaimsTests(unittest.TestCase):
             self.assertEqual(log.read_bytes(), before)
 
     def test_native_hook_binds_project_and_handles_missing_targets(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         scope = self.project / "scope"
         scope.mkdir()
         notebook = scope / "한글.ipynb"
@@ -1184,14 +1091,7 @@ class PathClaimsCheckTests(unittest.TestCase):
     def test_native_read_checks_preserves_byte_boundaries_and_history_order(self) -> None:
         import math
 
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        native_home(self.project)
         log = live_web_checks.checks_log(self.project)
         log.parent.mkdir(parents=True)
         first = b'{"id":1}\n'
@@ -1216,14 +1116,7 @@ class PathClaimsCheckTests(unittest.TestCase):
                 self.assertEqual(live_web_checks.read_checks(self.project, live_web_checks.CHECK_TAIL_BYTES + 1), expected[-1])
 
     def test_native_check_matches_python_tail_timestamp_and_path_selection(self) -> None:
-        from native_launcher_support import NATIVE, install
-        from native_pretool_support import environment
-
-        if not NATIVE.is_file():
-            self.skipTest("native test artifact unavailable")
-        home = self.project / "home"
-        home.mkdir()
-        install(home, ROOT)
+        home = native_home(self.project)
         log = live_web_checks.checks_log(self.project)
         log.parent.mkdir(parents=True)
         old = b'{"files":["cut.tsx"],"time":"2026-10-15T09:16:12Z"}\n'
