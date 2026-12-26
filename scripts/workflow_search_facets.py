@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Iterable
 
 
@@ -129,8 +130,7 @@ def query_terms(query: str) -> tuple[list[str], list[str], list[str], dict[str, 
 
 def query_groups(query: str) -> tuple[list[str], list[str], list[str], list[tuple[int, set[str]]]]:
     normalized = " ".join(query.strip().split())
-    raw_terms = tokenize(normalized)
-    expanded_terms: list[str] = []
+    expansions: list[str] = []
     matched_facets: list[str] = []
 
     for facet in QUERY_FACETS:
@@ -139,9 +139,39 @@ def query_groups(query: str) -> tuple[list[str], list[str], list[str], list[tupl
             continue
         name = str(facet["name"])
         matched_facets.append(name)
-        expanded_terms.extend(tokenize(" ".join(str(term) for term in facet.get("terms", ()))))
+        expansions.extend(str(term) for term in facet.get("terms", ()))
+    expanded = " ".join(expansions)
+    terms = _native_terms(normalized, expanded)
+    raw_terms, expanded_terms = terms if terms is not None else (tokenize(normalized), tokenize(expanded))
     groups = [(FACET_BOOST, facet_docs(name)) for name in matched_facets]
-    return raw_terms, dedupe(expanded_terms), matched_facets, groups
+    return raw_terms, expanded_terms, matched_facets, groups
+
+
+_SEPARATORS = str.maketrans(",/|()", "     ")
+
+
+def _native_terms(raw: str, expanded: str) -> tuple[list[str], list[str]] | None:
+    """Keep raw and expanded order independent: the scorer weights them differently."""
+    if not (raw or expanded) or len(raw) + len(expanded) > 32768:
+        return None
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available() or len(raw.encode()) + len(expanded.encode()) > 32768:
+            return None
+        reply = NativeProbe.request("--workflow-query-probe", "normalize-query-terms", {
+            "raw": raw, "expanded": expanded, "unicode_version": unicodedata.unidata_version})
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+        return None
+    if type(reply) is not dict or set(reply) != {"raw", "expanded"}:
+        return None
+    for key, source in (("raw", raw), ("expanded", expanded)):
+        # Replay first occurrences, including contextual lowercase, without trusting
+        # a reordered, truncated or cross-group reply to change result scores.
+        words = source.translate(_SEPARATORS).split()
+        if type(reply[key]) is not list or reply[key] != list(dict.fromkeys(map(str.lower, words))):
+            return None
+    return reply["raw"], reply["expanded"]
 
 
 def facet_boosts(groups: Iterable[tuple[int, set[str]]]) -> dict[str, int]:

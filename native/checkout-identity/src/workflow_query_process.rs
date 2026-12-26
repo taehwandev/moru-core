@@ -18,6 +18,8 @@ use std::{
 mod candidates;
 #[path = "workflow_query_offline.rs"]
 mod offline;
+#[path = "workflow_query_terms.rs"]
+mod terms;
 
 #[path = "workflow_query_metadata.rs"]
 mod metadata;
@@ -143,6 +145,7 @@ impl WorkflowQueryProcess {
         match operation {
             "render-text" => Self::format(&payload()?).map(|text| json!({"text": text})),
             "rank-wikimap" => WikimapRank::rank(&payload()?),
+            "normalize-query-terms" => terms::normalize(&payload()?),
             "score-offline" => {
                 OfflineScore::batch(&payload()?).map(|scores| json!({"scores": scores}))
             }
