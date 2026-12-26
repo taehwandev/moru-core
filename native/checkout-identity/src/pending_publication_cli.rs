@@ -83,7 +83,7 @@ impl PendingPublicationCli {
         if !(60..=10000).contains(&columns) {
             return None;
         }
-        let usage = ArgparseHelp::usage(
+        let usage = ArgparseHelp::usage_with_positionals(
             "agent_pending_publication.py",
             &[
                 "[-h]",
@@ -93,8 +93,8 @@ impl PendingPublicationCli {
                 "[--checkpoint CHECKPOINT]",
                 "[--observation-file OBSERVATION_FILE]",
                 "[--keep-reason KEEP_REASON]",
-                "{settle,status,closeout}",
             ],
+            &["{settle,status,closeout}"],
             columns - 2,
         );
         let options_title = env!("MORU_ARGPARSE_OPTIONS_TITLE");
