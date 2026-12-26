@@ -15,6 +15,13 @@ use std::{
 
 pub(crate) struct StopState;
 
+struct Claim {
+    raw: String,
+    evidence: Value,
+    packet_text: String,
+    packet: Value,
+}
+
 impl StopState {
     // stop_signal_ready reads only top-level JSON records. Leave expiry
     // decisions to Python, including pending records with a stale clock.
@@ -58,7 +65,7 @@ impl StopState {
         allow_running: bool,
     ) -> Option<()> {
         let registry = read_registry(root)?;
-        check_history(root, &registry, identity, allow_running)
+        check_history(root, &registry, identity, allow_running, &mut None)
     }
 
     // Reject unsupported layouts before the source scan and Git identity lookup.
@@ -86,7 +93,11 @@ impl StopState {
         Checkouts::entries(&git).map(|_| ())
     }
 
-    fn locked_history(root: &Path, runtime: &str, session: &str) -> Option<(Vec<fs::File>, Value)> {
+    fn locked_history(
+        root: &Path,
+        runtime: &str,
+        session: &str,
+    ) -> Option<(Vec<fs::File>, Value, Option<Claim>)> {
         let peers = Checkouts::registered(root)?;
         let mut locks = Vec::new();
         for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
@@ -100,9 +111,10 @@ impl StopState {
             }
         }
         let registry = read_registry(root)?;
-        check_history(root, &registry, Some((runtime, session)), true)?;
+        let mut claim = None;
+        check_history(root, &registry, Some((runtime, session)), true, &mut claim)?;
         // A newly registered checkout or a newly created registry can add debt.
-        (peers == Checkouts::registered(root)?).then_some((locks, registry))
+        (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
 
     pub(crate) fn quiet(
@@ -156,7 +168,7 @@ impl StopState {
         }
         let single = roots.len() == 1;
         for root in roots {
-            let (_locks, registry) = Self::locked_history(&root, runtime, session)?;
+            let (_locks, registry, claim) = Self::locked_history(&root, runtime, session)?;
             let running = registry["runs"]
                 .as_array()?
                 .iter()
@@ -174,7 +186,7 @@ impl StopState {
                 if !single {
                     return None;
                 }
-                return active::interrupt(&root, core, runtime, session, registry);
+                return active::interrupt(&root, core, runtime, session, registry, claim?);
             }
         }
         Some(())
@@ -196,6 +208,7 @@ fn check_history(
     registry: &Value,
     identity: Option<(&str, &str)>,
     allow_running: bool,
+    claim: &mut Option<Claim>,
 ) -> Option<()> {
     let mut remaining = 1024 * 1024;
     let mut checked = 0;
@@ -211,7 +224,7 @@ fn check_history(
             if checked > 64 {
                 return None;
             }
-            quiet_claim(root, run, runtime, session, &mut remaining)?;
+            quiet_claim(root, run, runtime, session, &mut remaining, claim)?;
         }
     }
     Some(())
@@ -224,6 +237,7 @@ fn quiet_claim(
     runtime: &str,
     session: &str,
     remaining: &mut u64,
+    claim: &mut Option<Claim>,
 ) -> Option<()> {
     let id = run.get("run_id")?.as_str()?;
     let name = run.get("evidence_name")?.as_str()?;
@@ -239,14 +253,15 @@ fn quiet_claim(
         .into_iter()
         .find(|path| format!("{:x}", Sha256::digest(path.as_bytes())) == key)?;
     let path = root.join(relative);
-    State::safe_path(root, &path)?;
-    if missing(&path)? {
-        return (run["state"] == "completed" && path.parent()? == root.join(".moru")).then_some(());
+    // Legacy completed rows can refer to an already removed shared file.
+    // Always check the full ancestor chain before accepting that absence.
+    if path.parent()? == root.join(".moru") {
+        State::safe_path(root, &path)?;
+        if missing(&path)? {
+            return (run["state"] == "completed").then_some(());
+        }
     }
-    if !fs::symlink_metadata(&path).ok()?.is_file() {
-        return None;
-    }
-    let raw = State::read(&path, *remaining)?;
+    let raw = Checkouts::read_claim(root, &path, *remaining)?;
     *remaining -= raw.len() as u64;
     let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = evidence.get("runtime_session")?;
@@ -275,9 +290,18 @@ fn quiet_claim(
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
         return None;
     }
-    let packet = State::read(&checkpoint, 24 * 1024)?;
-    let packet: Value = serde_json::from_str(&packet).ok()?;
-    settled_packet(&packet, id, &raw, run["state"] == "completed")
+    let packet_text = State::read(&checkpoint, 24 * 1024)?;
+    let packet: Value = serde_json::from_str(&packet_text).ok()?;
+    settled_packet(&packet, id, &raw, run["state"] == "completed")?;
+    if run["state"] == "running" {
+        *claim = Some(Claim {
+            raw,
+            evidence,
+            packet_text,
+            packet,
+        });
+    }
+    Some(())
 }
 
 fn settled_packet(packet: &Value, id: &str, raw: &str, completed: bool) -> Option<()> {

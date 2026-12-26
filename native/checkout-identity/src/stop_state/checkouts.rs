@@ -1,4 +1,4 @@
-//! owner: registered checkout discovery for Stop; allowed imports: std and callback state;
+//! owner: registered checkout discovery for Stop; allowed imports: std, libc and callback state;
 //! forbidden imports: subprocesses, writes and policy transitions;
 //! callers/tests: StopState and test_native_stop; verification: linked checkout parity and malformed backlinks.
 use super::{missing, State};
@@ -8,6 +8,57 @@ use std::{
 };
 
 pub(super) struct Checkouts;
+
+impl Checkouts {
+    // The caller has already validated the evidence key and every path component.
+    // Keep the regular-file check before opening (including for FIFOs and devices).
+    pub(super) fn read_claim(root: &Path, path: &Path, limit: u64) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        if let Some(regular) = regular_without_links(path) {
+            use std::{io::Read, os::unix::fs::OpenOptionsExt};
+            regular.then_some(())?;
+            let file = fs::File::options()
+                .read(true)
+                // Darwin rejects combining O_NOFOLLOW_ANY (including the
+                // leaf) with the leaf-only O_NOFOLLOW.
+                .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+                .open(path)
+                .ok()?;
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut raw = String::new();
+            file.take(limit + 1).read_to_string(&mut raw).ok()?;
+            return (raw.len() as u64 <= limit).then_some(raw);
+        }
+        State::safe_path(root, path.parent()?)?;
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        State::read(path, limit)
+    }
+}
+
+// Darwin can reject symlinks in the entire path in one kernel lookup. A
+// kernel without that flag uses the portable component walk.
+// A successful lookup still requires an independent check at open time.
+#[cfg(target_os = "macos")]
+fn regular_without_links(path: &Path) -> Option<bool> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    // Darwin sys/fcntl.h. The pinned libc exposes only the open(2) equivalent.
+    const AT_SYMLINK_NOFOLLOW_ANY: libc::c_int = 0x0800;
+    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut meta = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let flags = libc::AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY;
+    // SAFETY: name is NUL terminated and a successful fstatat initializes meta.
+    if unsafe { libc::fstatat(libc::AT_FDCWD, name.as_ptr(), meta.as_mut_ptr(), flags) } != 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EINVAL | libc::ENOTSUP) => None,
+            _ => Some(false),
+        };
+    }
+    Some(unsafe { meta.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFREG)
+}
 
 impl Checkouts {
     // Match agent_repository_checkouts._fast_worktree_roots only on the
