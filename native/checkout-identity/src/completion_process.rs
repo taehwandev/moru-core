@@ -88,6 +88,8 @@ mod grok_refresh_session;
 mod live_device_active;
 #[path = "live_device_ready_selection.rs"]
 mod live_device_ready_selection;
+#[path = "loop_activity.rs"]
+mod loop_activity;
 #[path = "loop_attempt_totals.rs"]
 mod loop_attempt_totals;
 #[path = "mailbox_hook_json.rs"]
@@ -1793,6 +1795,7 @@ impl CompletionProcess {
                 | "hq-report-overwrite-guard"
                 | "hq-report-validate-envelope"),
             ) => hq_report_policy::HqReportPolicy::probe(operation, &payload),
+            Some("loop-activity") => loop_activity::project(&payload),
             Some("loop-attempt-totals") => loop_attempt_totals::project(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),

@@ -32,7 +32,7 @@ class LoopLifecyclePolicyNativeTests(unittest.TestCase):
     def test_new_loop_lifecycle_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
-            for op in ("loop-cli-policy", "loop-state-transition", "loop-binding-admission", "loop-attempt-totals"):
+            for op in ("loop-cli-policy", "loop-state-transition", "loop-binding-admission", "loop-attempt-totals", "loop-activity"):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))

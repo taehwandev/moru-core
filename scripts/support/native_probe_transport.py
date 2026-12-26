@@ -261,6 +261,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "live-device-ready-selection",
     "live-device-arm-policy", "live-device-check-selection", "live-device-cli-parse",
     "live-device-describe-policy", "live-device-outcome-policy", "live-device-status-snapshot",
+    "loop-activity",
     "loop-attempt-totals",
     "loop-binding-admission",
     "loop-cli-policy", "loop-double-scan-consistency", "loop-enrollment-config",

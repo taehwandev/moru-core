@@ -24,6 +24,39 @@ def valid_state():
 
 
 class LoopContractTests(unittest.TestCase):
+    def test_activity_replay_and_error_precedence(self):
+        for status, inflight, expected in (
+            ("ready", None, "ok"), ("checking", {"owner": 1, "groups": []}, "ok"),
+            ("checking", None, "process"), ("attempting", {"owner": 1, "groups": []}, "process"),
+            ("evaluated", None, "attempt"), ("attempting", None, "attempt"),
+        ):
+            state = dict(valid_state(), status=status, inflight=inflight)
+
+            def check():
+                if expected == "ok":
+                    validate_state(state, state["run_id"])
+                else:
+                    error = "invalid verification process state" if expected == "process" else "missing its attempt"
+                    with self.assertRaisesRegex(ValueError, error):
+                        validate_state(state, state["run_id"])
+
+            with patch.object(NativeProbe, "request") as request:
+                with patch.object(NativeProbe, "available", return_value=False):
+                    check()
+                    request.assert_not_called()
+                with patch.object(NativeProbe, "available", return_value=True):
+                    for reply in ({"outcome": expected}, None, [], {}, {"outcome": True},
+                                  {"outcome": "ok"}, {"outcome": "attempt"}, {"outcome": "process", "extra": 1}):
+                        with self.subTest(status=status, reply=reply):
+                            request.reset_mock()
+                            request.return_value = reply
+                            check()
+                            request.assert_called_once_with("--completion-probe", "loop-activity", {
+                                "status": status, "inflight": inflight is not None, "attempt": False,
+                            })
+                    request.side_effect = FileNotFoundError
+                    check()
+
     def test_attempt_totals_exact_reply_and_fallback(self):
         rows = [{"id": "a" * 32, "calls": 1, "hypothesis": "private"}]
         expected = {"iterations": 1, "calls": 1, "distinct": 1}
@@ -53,9 +86,10 @@ class LoopContractTests(unittest.TestCase):
         with (patch.object(NativeProbe, "available", return_value=True),
               patch.object(NativeProbe, "request", return_value=totals) as req):
             validate_state(state, state["run_id"])
-            req.assert_called_once_with("--completion-probe", "loop-attempt-totals", {
+            self.assertEqual(req.call_count, 2)
+            self.assertEqual(req.call_args_list[0].args, ("--completion-probe", "loop-attempt-totals", {
                 "attempts": [["a" * 32, 2], ["b" * 32, 3]],
-            })
+            }))
             for change in ({"id": row["id"]}, {"calls": 4}):
                 corrupt = dict(state, attempt={**state["attempt"], **change})
                 with self.assertRaisesRegex(ValueError, "attempt history"):

@@ -84,6 +84,25 @@ def _attempt_totals(rows: list[dict]) -> dict[str, int]:
     return expected
 
 
+def _activity_outcome(status: str, inflight: bool, attempt: bool) -> str:
+    expected = "ok"
+    if (status == "checking") != inflight:
+        expected = "process"
+    elif status in {"attempting", "evaluated"} and not attempt:
+        expected = "attempt"
+    try:
+        if type(status) is str and NativeProbe.available():
+            reply = NativeProbe.request("--completion-probe", "loop-activity", {
+                "status": status, "inflight": inflight, "attempt": attempt,
+            })
+            if (type(reply) is dict and type(reply.get("outcome")) is str
+                    and reply == {"outcome": expected}):
+                return reply["outcome"]
+    except (OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return expected
+
+
 def validate_state(state: dict, run_id: str) -> None:
     if (not isinstance(state, dict) or set(state) != STATE_FIELDS
             or type(state["schema_version"]) is not int or state["schema_version"] != 1
@@ -124,9 +143,10 @@ def validate_state(state: dict, run_id: str) -> None:
         positive_count(inflight["owner"], 2 ** 31)
         for group in inflight["groups"]:
             positive_count(group, 2 ** 31)
-    if (state["status"] == "checking") != (state["inflight"] is not None):
+    outcome = _activity_outcome(state["status"], state["inflight"] is not None, state["attempt"] is not None)
+    if outcome == "process":
         raise ValueError("invalid verification process state")
-    if state["status"] in {"attempting", "evaluated"} and state["attempt"] is None:
+    if outcome == "attempt":
         raise ValueError("active loop is missing its attempt")
     if state["baseline_result"] is not None:
         _result(state["baseline_result"], candidate=False)
