@@ -102,6 +102,8 @@ mod react_rn_manifest_inventory;
 mod retire_archive_batches;
 #[path = "retire_archive_discard.rs"]
 mod retire_archive_discard;
+#[path = "runs_prune_finished_order.rs"]
+mod runs_prune_finished_order;
 #[path = "runs_prune_report_reads.rs"]
 mod runs_prune_report_reads;
 #[path = "setup_hook_retention.rs"]
@@ -1576,6 +1578,7 @@ impl CompletionProcess {
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),
             Some("maintenance-protected-runs") => maintenance_retention::MaintenanceRetention::protected_runs(&payload),
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),
+            Some("runs-prune-finished-order") => runs_prune_finished_order::rank(&payload),
             Some("runs-prune-report-reads") => runs_prune_report_reads::plan(&payload),
             Some(
                 operation @ ("runs-prune-cli-parse"

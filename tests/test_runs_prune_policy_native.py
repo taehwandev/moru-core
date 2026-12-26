@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
+import agent_run_evidence as retention  # noqa: E402
 from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS, _process_environment  # noqa: E402
 
 
@@ -35,6 +36,7 @@ def _run_id(n: int) -> str:
 class RunsPrunePolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "runs-prune-finished-order",
             "runs-prune-cli-parse",
             "runs-prune-report-format",
             "runs-prune-report-reads",
@@ -42,6 +44,33 @@ class RunsPrunePolicyNativeTests(unittest.TestCase):
             "runs-prune-apply-guard",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_finished_order_is_exact_stable_and_path_free(self):
+        op = "runs-prune-finished-order"
+        mod = _load_runs_prune()
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        times = [-0.0, 2.5, 0.0, 2.5]
+        expected = [1, 3, 0, 2]
+        with (patch.object(mod.NativeProbe, "available", return_value=True) as available,
+              patch.object(mod.NativeProbe, "request", return_value={"order": expected}) as probe):
+            self.assertIs(retention._finished_order(times), expected)
+            probe.assert_called_once_with("--completion-probe", op, {"mtimes": times})
+            for reply in (None, {}, {"order": expected, "extra": True}, {"order": [1, 3]},
+                          {"order": [True, 3, 0, 2]}, {"order": [3, 1, 0, 2]},
+                          {"order": [1, 3, 0, 0]}, {"order": [1, 3, 0, 4]},
+                          {"order": [0, 1, 2, 3]}):
+                probe.return_value = reply
+                actual = retention._finished_order(times)
+                self.assertEqual(actual, expected)
+                self.assertTrue(all(type(i) is int for i in actual))
+                self.assertIsNot(actual, expected)
+            probe.reset_mock()
+            self.assertEqual(retention._finished_order([0.0, float("inf")]), [1, 0])
+            available.return_value = False
+            self.assertEqual(retention._finished_order(times), expected)
+            probe.assert_not_called()
 
     def test_cli_parse_native_dispatch_ambiguity_and_forged_rejection(self) -> None:
         mod = _load_runs_prune()
