@@ -129,20 +129,46 @@ def emit_event(
     return event
 
 
+_WORKER_ROUTES = {
+    "heartbeat": ["worker.heartbeat", "running"],
+    "result": ["worker.result", "completed"],
+    "failure": ["worker.failure", "failed"],
+    "partial": ["worker.partial", "paused"],
+}
+_verified_routes: dict[str, tuple[str, str]] = {}
+
+
+def _worker_route(action: str) -> tuple[str, str]:
+    if action in _verified_routes:
+        return _verified_routes[action]
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "watchdog-worker-routes",
+                                    {"actions": list(_WORKER_ROUTES)})
+        if _same_json(reply, {"routes": _WORKER_ROUTES}):
+            _verified_routes.update({key: (event, state) for key, (event, state) in reply["routes"].items()})
+            return _verified_routes[action]
+    event, state = _WORKER_ROUTES[action]
+    return event, state
+
+
 def emit_heartbeat(project: Path, *, run_id: str, task_id: str, worker_id: str, attempt: int = 1) -> dict[str, Any]:
-    return emit_event(project, "worker.heartbeat", run_id=run_id, task_id=task_id, state="running", worker_id=worker_id, attempt=attempt)
+    event, state = _worker_route("heartbeat")
+    return emit_event(project, event, run_id=run_id, task_id=task_id, state=state, worker_id=worker_id, attempt=attempt)
 
 
 def emit_worker_result(project: Path, *, run_id: str, task_id: str, worker_id: str, result_id: str, attempt: int = 1) -> dict[str, Any]:
-    return emit_event(project, "worker.result", run_id=run_id, task_id=task_id, state="completed", worker_id=worker_id, result_id=result_id, attempt=attempt)
+    event, state = _worker_route("result")
+    return emit_event(project, event, run_id=run_id, task_id=task_id, state=state, worker_id=worker_id, result_id=result_id, attempt=attempt)
 
 
 def emit_worker_failure(project: Path, *, run_id: str, task_id: str, worker_id: str, attempt: int = 1) -> dict[str, Any]:
-    return emit_event(project, "worker.failure", run_id=run_id, task_id=task_id, state="failed", worker_id=worker_id, attempt=attempt)
+    event, state = _worker_route("failure")
+    return emit_event(project, event, run_id=run_id, task_id=task_id, state=state, worker_id=worker_id, attempt=attempt)
 
 
 def emit_partial_result(project: Path, *, run_id: str, task_id: str, worker_id: str, result_id: str, attempt: int = 1) -> dict[str, Any]:
-    return emit_event(project, "worker.partial", run_id=run_id, task_id=task_id, state="paused", worker_id=worker_id, result_id=result_id, attempt=attempt)
+    event, state = _worker_route("partial")
+    return emit_event(project, event, run_id=run_id, task_id=task_id, state=state, worker_id=worker_id, result_id=result_id, attempt=attempt)
 
 
 def read_events(project: Path, *, event_type: str | None = None) -> list[dict[str, Any]]:
