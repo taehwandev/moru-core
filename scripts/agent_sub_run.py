@@ -316,7 +316,8 @@ def _followup_runtime(status: dict, original: dict, runtime: str | None, last: s
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
                      wait_seconds: float = 10.0, poll: float = 0.2, requested_effect: str | None = None,
                      approved_effect: str | None = None, usage_budget: dict | None = None,
-                     runtime: str | None = None, approved_main_integration: bool = False) -> dict[str, Any]:
+                     runtime: str | None = None, approved_main_integration: bool = False,
+                     warm_inbox: str | None = None) -> dict[str, Any]:
     """Continue one chain. An explicit runtime requests a fresh worker in the same worktree."""
     environ = dict(os.environ) if environ is None else environ
     if not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
@@ -342,6 +343,23 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
     selection = _followup_runtime(status, original, runtime, last)
+    from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage
+    if warm_inbox is not None:
+        if (runtime is not None or not _id_or_none(warm_inbox) or original.get("inboxId") != warm_inbox
+                or original.get("isolation") != "worktree" or original.get("runId") != lineage[0]):
+            raise ValueError("warm followup requires the original inbox and worktree session")
+        if len(prompt.encode("utf-8")) > BRIEF_BYTES:
+            raise ValueError("send only the delta within the inline brief budget")
+        target = _checkout_target(project, original)
+        work = Path(str(original.get("workDir") or "")).resolve()
+        branch = str(original.get("branch") or "")
+        if (work.parent != (target / ".moru/worktrees").resolve()
+                or not _hq_checkout_matches(target, work, branch, original)
+                or any(r.get("inboxId", warm_inbox) != warm_inbox or r.get("branch", branch) != branch
+                       or r.get("workDir", original["workDir"]) != original["workDir"]
+                       or r.get("targetRepo", original.get("targetRepo")) != original.get("targetRepo")
+                       for r in records)):
+            raise ValueError("warm followup checkout or branch drifted")
     if inbox_id := _id_or_none(original.get("inboxId")):
         _sub_runs_for(project, inbox_id)
     req_eff, app_eff = _validate_request_effects(original.get("isolation") or "worktree", requested_effect,
@@ -350,7 +368,6 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         _require_main_delivery_approval(inbox_id, app_eff)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
-    from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage
     prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, **selection, "prompt": prompt,
@@ -2091,6 +2108,7 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="bind an owner-approved per-request raw-agent CLI grant to this sub run's evidence")
     pref.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     follow = sub.add_parser("followup", help="continue a sub run or hand its worktree to a fresh worker")
+    follow.add_argument("--warm-inbox", help="require this inbox and its attached original branch for a delta")
     follow.add_argument("--runtime", choices=RUNTIMES, help="start a fresh session in the retained worktree")
     follow.add_argument("--run", "--run-id", dest="run_id", required=True)
     follow.add_argument("--brief-file", required=True, help="brief file, or - for stdin; only what is new")
@@ -2273,7 +2291,7 @@ def main(argv: list[str] | None = None) -> int:
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait),
                                       requested_effect=args.requested_effect, approved_effect=args.approved_effect,
                                       approved_main_integration=args.approved_main_integration,
-                                      usage_budget=args.budget, runtime=args.runtime)
+                                      usage_budget=args.budget, runtime=args.runtime, warm_inbox=args.warm_inbox)
         elif args.action == "unstick":
             from agent_sub_run_recovery import unstick_request
 

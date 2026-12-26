@@ -585,6 +585,48 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual("changed", payload["source_status"])
         self.assertEqual(["src/queue.py", "src/worker.py"], payload["unverified_sources"])
 
+    def test_role_domain_recall_is_exact_bounded_and_checks_current_bytes(self):
+        source = self.tracked_source()
+        cli = ["--project", str(self.project)]
+        scope = ["--role", "reviewer", "--domain", "queue"]
+
+        def invoke(*args, body="Queue guidance"):
+            output = io.StringIO()
+            with redirect_stdout(output), mock.patch("sys.stdin", io.StringIO(body)):
+                self.assertEqual(0, main([*cli, *args]))
+            return output.getvalue()
+
+        capture_args = ["capture", "--source", "tests", "--review-on", self.review_on,
+                        "--source-path", "src/queue.py"]
+        for n in range(5):
+            record = json.loads(invoke(*capture_args, *scope, body=f"Queue {n}"))
+        self.assertEqual(record, json.loads(invoke(*capture_args, *scope, body="Queue 4")))
+        self.assertEqual("rd_reviewer_queue", record["scope"])
+        self.assertEqual("project: tests", record["source"])
+        invoke(*capture_args, "--scope", "all", body="Unrelated")
+        for n in range(3):
+            invoke(*capture_args, *scope[:-1], "long", body=str(n) + "x" * 499)
+        self.assertEqual(2, len(json.loads(invoke("recall", *scope[:-1], "long"))))
+        result = invoke("recall", *scope)
+        self.assertEqual(3, len(json.loads(result)))
+        self.assertLessEqual(len(result.strip()), 1200)
+        self.assertNotIn("source_files", result)
+        for args in (["--role", "dev", "--domain", "queue"], [*scope[:-1], "other"],
+                     [*scope, "--request", "nohits"]):
+            self.assertEqual([], json.loads(invoke("recall", *args)))
+        with redirect_stderr(io.StringIO()):
+            for args in (scope[:2], [*scope, "--scope", "all"], [*scope, "--analysis-question", "why"]):
+                with self.assertRaises(SystemExit):
+                    invoke("recall", *args)
+            for args in (capture_args[:-2], [*capture_args, "--source", "Claude Auto-Memory"],
+                         [*capture_args, "--source", "~/.claude/projects/demo/memory/MEMORY.md"]):
+                with self.assertRaises(SystemExit):
+                    invoke(*args, *scope)
+            with self.assertRaises(SystemExit):
+                invoke(*capture_args, *scope[:-1], "other", "--replaces", record["id"])
+        source.write_text("changed")
+        self.assertEqual([], json.loads(invoke("recall", *scope)))
+
     def test_cli_capture_and_recall_pass_context_and_source_options(self) -> None:
         self.tracked_source()
         self.candidate("Unrelated advice")

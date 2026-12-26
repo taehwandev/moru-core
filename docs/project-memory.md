@@ -99,6 +99,32 @@ including lexical misses and limits of the synthetic comparison.
 The [startup ablation](experiments/project-memory-start-references-2026-10-24.md)
 records measured removal costs, raw samples and behavior-verification limits.
 
+### Role and domain lookup
+
+Keep personal feedback and private references in Claude Auto-Memory. Keep
+verified project decisions in Moru once. Never mirror provider notes or read
+a provider store to populate Moru. Capture rejects explicit Auto-Memory source
+labels and Claude project-store paths. This checks attribution only. Check
+existing records before capture and replace stale advice by ID. Repeating an
+identical scoped capture reuses the current record by digest unless replacing.
+
+For a missing team-specific fact, use the same pair on capture and recall.
+For example, pass the verified conclusion on stdin to the first command.
+
+```text
+<MORU_LAUNCHER> project-memory --project <repo> capture --role reviewer --domain queue --source "retry tests" --source-path tests/queue.py --review-on <future-date>
+<MORU_LAUNCHER> project-memory --project <repo> recall --role reviewer --domain queue --request "retry"
+```
+
+Each slug starts with a lowercase ASCII letter and accepts lowercase letters,
+digits and hyphens up to 18 characters. The existing digest covers the scope
+`rd_reviewer_queue` and the source prefixed with `project: ` (200 characters
+including the prefix). Use this pair separately from workflow `--scope` and
+analysis lookup. Only the paired lookup excludes global, pending, analysis
+and missing or changed evidence records. It returns IDs, facts, sources and
+conditions within three entries and 1,200 JSON characters. Unchanged bytes
+still require an applicability check. Use ordinary recall for full details.
+
 ### Reuse before retrieval
 
 Reuse a complete skill reading or analysis while it remains available in the
