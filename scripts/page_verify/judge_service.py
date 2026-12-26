@@ -189,17 +189,7 @@ def _archive_fields(row, quote):
     return tuple(fields)
 
 
-def _native_archive(rows, ensure_ascii):
-    if type(rows) is not list or not 1024 <= len(rows) <= 4096 or not verify.NativeProbe.available():
-        return None
-    shape = _archive_shape(rows[0])
-    if not shape or any(_archive_shape(row) != shape for row in rows):
-        return None
-    reply = verify.NativeProbe.request("--completion-probe", "page-verify-output",
-                                       {"mode": "archive_row", "shape": shape})
-    if type(reply) is not dict or set(reply) != {"row"}:
-        return None
-    layout = reply["row"]
+def _archive_template(shape, layout):
     # Only punctuation and anonymous slots are allowed. Prove exact indentation
     # and field order once with a tiny local sample before formatting real rows.
     if type(layout) is not str or len(layout) > 4096 or set(layout) - set(" \n{}[]:,\0"):
@@ -209,10 +199,48 @@ def _native_archive(rows, ensure_ascii):
     template = layout.replace("\0", "%s")
     if layout.count("\0") != len(fields) or template % fields != json.dumps([sample], indent=2)[2:-2]:
         return None
+    return template
+
+
+def _archive_layouts(shapes):
+    if len(shapes) == 1:
+        reply = verify.NativeProbe.request("--completion-probe", "page-verify-output",
+                                           {"mode": "archive_row", "shape": shapes[0]})
+        return [reply["row"]] if type(reply) is dict and set(reply) == {"row"} else None
+    reply = verify.NativeProbe.request("--completion-probe", "judge-archive-layouts", {"shapes": shapes})
+    if type(reply) is dict and set(reply) == {"layouts"} and type(reply["layouts"]) is list:
+        return reply["layouts"]
+    return None
+
+
+def _native_archive(rows, ensure_ascii):
+    if type(rows) is not list or not 1024 <= len(rows) <= 4096 or not verify.NativeProbe.available():
+        return None
+    counts = {}
+    order = []
+    for row in rows:
+        shape = tuple(_archive_shape(row) or ())
+        if not shape:
+            return None
+        counts[shape] = counts.get(shape, 0) + 1
+        if len(counts) > 8:
+            return None
+        order.append(shape)
+    if min(counts.values()) < 2:
+        return None
+    try:
+        layouts = _archive_layouts([list(shape) for shape in counts])
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not layouts or len(layouts) != len(counts):
+        return None
+    templates = {shape: _archive_template(shape, layout) for shape, layout in zip(counts, layouts)}
+    if None in templates.values():
+        return None
     quote = json.encoder.encode_basestring_ascii if ensure_ascii else json.encoder.encode_basestring
     chunks = ["[\n"]
-    for row in rows:
-        chunks.append(template % _archive_fields(row, quote))
+    for row, shape in zip(rows, order):
+        chunks.append(templates[shape] % _archive_fields(row, quote))
         chunks.append(",\n")
     chunks[-1] = "\n]"
     return "".join(chunks)
