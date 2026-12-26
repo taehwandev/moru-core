@@ -6,26 +6,11 @@ agent_required_doc_delivery; native source/stream/fallback and delivery tests.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 import sys
 from uuid import uuid4
 
 from support.native_probe_transport import NativeProbe
-
-
-_LOCAL_AGY_DISCOVERY = ContextVar("local_agy_discovery", default=False)
-
-
-@contextmanager
-def local_agy_discovery():
-    """Use the existing Python request and ancestor readers, never suppress marker transactions."""
-    token = _LOCAL_AGY_DISCOVERY.set(True)
-    try:
-        yield
-    finally:
-        _LOCAL_AGY_DISCOVERY.reset(token)
 
 
 def _integer(value):
@@ -223,9 +208,6 @@ def _agy_delivery(operation, payload) -> str | None:
 
 
 def agy_delivery_request(*, payload=None, raw=None) -> tuple[str, list[str], str] | None:
-    if raw is None and _LOCAL_AGY_DISCOVERY.get():
-        # PreInvocation already has the decoded fields. Keep standalone raw decoding.
-        return None
     try:
         if raw is not None:
             if len(raw) > 128 * 1024:
@@ -281,9 +263,6 @@ def agy_delivery_stdout(text: str) -> str | None:
 
 
 def nearest_registry_project(edited: Path) -> tuple[Path, ...] | None:
-    if _LOCAL_AGY_DISCOVERY.get():
-        # The owner walks the same lexical parents and follows is_file() at each.
-        return None
     try:
         value = _value(NativeProbe.request("--doc-transcript-probe", "nearest-registry-project",
                                            {"path": str(edited)}))

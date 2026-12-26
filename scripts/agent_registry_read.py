@@ -7,42 +7,12 @@ test_native_registry_read and registry/session regressions verify parity.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
-import os
 from pathlib import Path
 import sys
 
 from agent_run_states import ACTIVE_RUN_STATES
 from agent_state_read import evidence_binding_key, registry_path
 from support.native_probe_transport import NativeProbe
-
-
-_LOCAL_BINDINGS = ContextVar("callback_local_bindings", default=False)
-
-
-@contextmanager
-def callback_bindings():
-    """Keep only latest-binding reads with the replayed Python owner."""
-    token = _LOCAL_BINDINGS.set(True)
-    try:
-        yield
-    finally:
-        _LOCAL_BINDINGS.reset(token)
-
-
-def _local_bindings(project: Path) -> bool:
-    if not _LOCAL_BINDINGS.get():
-        return False
-    # The reference opens existing locks for append, the native reader can
-    # also lock read-only files. Preserve that distinction. Missing locks
-    # already decline natively and are initialized by the reference.
-    state = registry_path(project).parent
-    for name in (".state.lock.lock", ".run-registry.json.lock"):
-        path = state / name
-        if path.exists() and not os.access(path, os.R_OK | os.W_OK):
-            return False
-    return True
 
 
 def _registry_fields(project: Path) -> dict:
@@ -67,7 +37,7 @@ def active_runs(project: Path) -> list[dict]:
 
 
 def active_run_bindings(project: Path, states: frozenset[str] = ACTIVE_RUN_STATES) -> dict[str, dict]:
-    if not _local_bindings(project) and all(isinstance(s, str) for s in states):
+    if all(isinstance(s, str) for s in states):
         result = _request(project, "bindings", states=sorted(states))
         if result is not None:
             return {key: run for key, run in result["value"]}

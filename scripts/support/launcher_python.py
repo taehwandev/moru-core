@@ -1,5 +1,7 @@
 """Self-contained Python launcher compatibility body; single alias owner."""
 
+from support.native_probe_transport import CHECKED_CALLBACKS
+
 LAUNCHER_SCRIPT = r'''#!/usr/bin/env python3
 import os
 import sys
@@ -90,12 +92,7 @@ HOOK_ALIASES = {
 # never the normal agent path. Require an explicit opt-in so an agent cannot
 # casually use it to dodge the wrapped `finish` hook's guardrails.
 DIRECT_FINISH_CHECK_ENV = "MORU_ALLOW_DIRECT_FINISH_CHECK"
-CHECKED_CALLBACKS = {
-    "claude_pretool_gate.py", "codex_pretool_gate.py", "claude_stop_gate.py", "codex_stop_gate.py",
-    "claude_continuation_hook.py", "claude_prompt_hook.py", "agent_mailbox_hook.py",
-    "agy_hook_adapter.py", "grok_hook_adapter.py",
-    "claude_statusline.py", "agy_statusline.py", "grok_statusline.py",
-}
+CHECKED_CALLBACKS = ''' + repr(CHECKED_CALLBACKS) + r'''
 
 def main():
     if len(sys.argv) < 2:
@@ -207,32 +204,15 @@ def _checked_gate_imports(directory):
         if path == directory or path.startswith(directory + os.sep):
             del sys.path_importer_cache[path]
 
-def _callback_backend(name, args):
-    # Scope reads to this interpreter. Exporting MORU_LAUNCHER_BACKEND
-    # here would also override unrelated commands started by the gate.
-    from contextlib import contextmanager, nullcontext
-    try:
-        if name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
-            from support.native_probe_transport import NativeProbe
-            return NativeProbe.python_only()
-        if name == "agy_hook_adapter.py" and args == ["pre-invocation"]:
-            from agent_registry_read import callback_bindings
-            from support.native_doc_transcript import local_agy_discovery
-
-            @contextmanager
-            def pre_invocation():
-                with callback_bindings(), local_agy_discovery():
-                    yield
-
-            return pre_invocation()
-        if (name in ("claude_continuation_hook.py", "claude_stop_gate.py", "codex_stop_gate.py")
-                or (name in ("agy_hook_adapter.py", "grok_hook_adapter.py")
-                    and args in (["pre-tool"], ["stop"]))):
-            from agent_registry_read import callback_bindings
-            return callback_bindings()
-    except ImportError:
-        # Older checkouts and incomplete installs retain their own handling.
-        pass
+def _callback_backend(name):
+    from contextlib import nullcontext
+    if name in CHECKED_CALLBACKS:
+        try:
+            from support.native_probe_transport import callback_scope
+        except ImportError:
+            # Older checkouts keep their own transport policy.
+            return nullcontext()
+        return callback_scope()
     return nullcontext()
 
 def _run_in_process(script, passthrough_args, explicit_main=False, main_options=None):
@@ -261,7 +241,7 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
         if script.name in CHECKED_CALLBACKS:
             _checked_gate_imports(scripts_directory)
 
-        with _callback_backend(script.name, passthrough_args):
+        with _callback_backend(script.name):
             if script.stem.isidentifier():
                 module = importlib.import_module(script.stem)
                 main_fn = getattr(module, "main", None)

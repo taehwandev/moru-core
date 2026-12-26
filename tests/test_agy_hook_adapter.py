@@ -217,7 +217,7 @@ class PreToolTranslationTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), patch.object(claude_pretool_gate, "main", gate):
             verdict = adapter.pre_tool(self.call("run_command", {"CommandLine": "touch notes"}))
             self.assertEqual({"decision": "deny", "reason": "test denial"}, verdict)
-            self.assertEqual([(True, "python")], seen)
+            self.assertEqual([(True, "auto")], seen)
             self.assertFalse(NativeProbe.suppressed())
             self.assertEqual(env, dict(os.environ))
 

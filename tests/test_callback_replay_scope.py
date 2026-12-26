@@ -1,5 +1,6 @@
 """Synthetic replay boundaries with a real launcher and registry reader."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from agent_registry_read import active_run_bindings, callback_bindings
+from agent_registry_read import active_run_bindings
+from support.native_probe_transport import NativeProbe, callback_scope
 from agent_state_read import evidence_binding_key
 from native_pretool_support import PROJECT, environment, encode, request, result
 from support.native_source_inputs import pretool_contract
@@ -66,7 +68,7 @@ class CallbackScope(unittest.TestCase):
                 raw = subprocess.run([self.binary, self.entry, "--registry-read-probe", "bindings"],
                                      env=self.env, cwd=self.project, input=encode(data), capture_output=True)
                 self.assertEqual((0, b""), (raw.returncode, raw.stderr))
-                with callback_bindings():
+                with callback_scope():
                     snapshot = active_run_bindings(self.project, states)
                     self.assertEqual(json.loads(raw.stdout)["result"]["value"],
                                      [[k, v] for k, v in snapshot.items()])
@@ -76,18 +78,56 @@ class CallbackScope(unittest.TestCase):
             self.assertEqual(snapshot, active_run_bindings(self.project, states))
             self.assertEqual(["bindings"], self.log.read_text().splitlines())
 
-    def test_read_only_lock_keeps_native_reader_eligible(self):
+    def test_unreadable_lock_does_not_fall_through_to_a_native_read(self):
         self.registry.write_text('{"schema_version":1,"runs":[]}')
-        with patch.dict(os.environ, self.env, clear=True), callback_bindings(), \
-                patch("agent_registry_read.os.access", return_value=False):
-            self.assertEqual({}, active_run_bindings(self.project))
-        self.assertEqual(["bindings"], self.log.read_text().splitlines())
+        original = Path.open
+
+        def open_lock(path, mode="r", *args, **kwargs):
+            if path in self.locks and mode == "a+b":
+                raise PermissionError
+            return original(path, mode, *args, **kwargs)
+
+        with patch.dict(os.environ, self.env, clear=True), callback_scope(), patch.object(Path, "open", open_lock):
+            with self.assertRaises(PermissionError):
+                active_run_bindings(self.project)
+        self.assertFalse(self.log.exists())
+
+    def test_stop_checkout_pool_and_adapter_scripts_share_scope_but_children_do_not(self):
+        import agent_pending_publication as publication
+        import agy_hook_adapter
+        import grok_hook_adapter
+        import threading
+
+        def checkout(root, identity):
+            self.assertNotEqual(threading.main_thread(), threading.current_thread())
+            self.assertTrue(NativeProbe.suppressed())
+            self.assertFalse(NativeProbe.available())
+            self.assertIsNone(NativeProbe.request("--registry-read-probe", "bindings", {}))
+            return root.name
+
+        env = dict(self.env, MORU_ADAPTER_SUBPROCESS="0")
+        nested = self.base / "callback_target.py"
+        nested.write_text(
+            "import subprocess, os\nfrom pathlib import Path\n"
+            "from support.native_probe_transport import NativeProbe\n"
+            "def main():\n"
+            "    print(NativeProbe.suppressed(), os.environ['MORU_LAUNCHER_BACKEND'])\n"
+            "    subprocess.run([Path.home()/'.moru/bin/moru-hook','checkout-identity'], check=True)\n")
+        with patch.dict(os.environ, env, clear=True), callback_scope():
+            with patch("agent_repository_checkouts.checkouts_with_run_state", return_value=[self.base / "peer"]), \
+                    patch.object(publication, "_pending_checkout_reason", checkout):
+                self.assertEqual("project\npeer", publication.pending_session_reason(self.project, {}))
+            for adapter in (agy_hook_adapter, grok_hook_adapter):
+                with patch.object(adapter, "SCRIPTS", self.base):
+                    self.assertEqual("True auto\n", adapter.run_script(nested.name, [], {}, str(self.project)))
+            self.assertEqual(["child:auto", "child:auto"], self.log.read_text().splitlines())
+        self.assertFalse(NativeProbe.suppressed())
 
     def test_contended_local_read_never_bypasses_either_lock(self):
         from agent_state_lock import nonblocking_state_locks
 
         self.registry.write_text('{"schema_version":1,"runs":[]}')
-        with patch.dict(os.environ, self.env, clear=True), callback_bindings(), nonblocking_state_locks():
+        with patch.dict(os.environ, self.env, clear=True), callback_scope(), nonblocking_state_locks():
             for path in self.locks:
                 with path.open("rb") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -95,7 +135,54 @@ class CallbackScope(unittest.TestCase):
                         active_run_bindings(self.project)
         self.assertFalse(self.log.exists())
 
-    def test_children_keep_original_backend_and_nonbinding_reads_stay_native(self):
+    def test_stop_keeps_the_only_coverage_decision_and_progress_record(self):
+        from agent_continuation_checkpoint import write_continuation_checkpoint
+        from agent_gate_evidence import record_gate_evidence
+        from test_agent_run_interruption import Run
+        from test_native_completion import contract
+
+        for runtime in ("claude", "codex"):
+            base = self.base / runtime
+            base.mkdir()
+            with patch.dict(os.environ, self.env, clear=True):
+                run = Run(str(base), runtime, packet=True, writable=True)
+                run.checkpoint()
+                write_continuation_checkpoint(
+                    project=run.project, rules=run.project, run_id=run.run["run_id"],
+                    binding_path=run.evidence, phase="acting", kind="decision",
+                    work={"requirements": contract(gate="verify"), "remaining_work": []})
+                record_gate_evidence(evidence_path=run.evidence, preflight=run.binding,
+                                     gate="verify", status="SUCCESS", evidence="Observed fixture check")
+            raw = encode(dict(hook_event_name="Stop", session_id="bound-session", cwd=str(run.project)))
+            for command in ([self.entry, runtime + "-stop-gate"],
+                            [sys.executable, PROJECT / "scripts" / (runtime + "_stop_gate.py")]):
+                self.log.write_bytes(b"")
+                p = subprocess.run(command, env=self.env, cwd=run.project, input=raw,
+                                   capture_output=True, timeout=20)
+                self.assertEqual((0, b""), (p.returncode, p.stderr))
+                self.assertEqual("block", json.loads(p.stdout)["decision"])
+                self.assertIn(b"requirement r1", p.stdout)
+                self.assertEqual(["coverage", "progress"], self.log.read_text().splitlines())
+                self.assertEqual(1, len(list(run.evidence.parent.glob("completion-progress-*.json"))))
+            (run.project / "plan.md").write_text("Synthetic result\n")
+            self.log.write_bytes(b"")
+            p = subprocess.run([self.entry, runtime + "-stop-gate"], env=self.env, cwd=run.project,
+                               input=raw, capture_output=True, timeout=20)
+            self.assertEqual((0, b"", b""), result(p))
+            self.assertEqual(["coverage"], self.log.read_text().splitlines())
+
+    def test_sole_owner_scope_cannot_reenable_optional_probes_or_override_python(self):
+        with patch.dict(os.environ, self.env, clear=True), callback_scope():
+            self.assertIsNone(NativeProbe.request("--completion-probe", "progress", {}))
+            with NativeProbe.sole_owner():
+                self.assertIsNone(NativeProbe.request("--registry-read-probe", "bindings", {}))
+                self.assertIsNone(NativeProbe.request("--completion-probe", "capsule-directory", {}))
+                with patch.dict(os.environ, MORU_LAUNCHER_BACKEND="python"):
+                    self.assertFalse(NativeProbe.available())
+                    self.assertIsNone(NativeProbe.request("--completion-probe", "coverage", {}))
+        self.assertFalse(self.log.exists())
+
+    def test_all_checked_callbacks_keep_probes_local_and_child_commands_native(self):
         src = self.base / "source"
         files, dirs = pretool_contract(PROJECT)
         for name in dirs:
@@ -118,6 +205,13 @@ class CallbackScope(unittest.TestCase):
             (["grok-hook", "pre-tool"], "grok_hook_adapter"),
             (["grok-hook", "stop"], "grok_hook_adapter"),
             (["mailbox-hook", "deliver", "--runtime", "codex"], "agent_mailbox_hook"),
+            (["mailbox-hook", "ack", "--runtime", "claude"], "agent_mailbox_hook"),
+            (["claude-prompt-hook"], "claude_prompt_hook"),
+            (["grok-hook", "stop-failure"], "grok_hook_adapter"),
+            (["grok-hook", "user-prompt-submit"], "grok_hook_adapter"),
+            (["claude-statusline"], "claude_statusline"),
+            (["agy-statusline"], "agy_statusline"),
+            (["grok-statusline"], "grok_statusline"),
         ]:
             with self.subTest(args=args):
                 self.log.write_bytes(b"")
@@ -129,20 +223,22 @@ class CallbackScope(unittest.TestCase):
                     "    active_runs(Path.cwd())\n"
                     "    subprocess.run([Path.home()/'.moru/bin/moru-hook','checkout-identity'], check=True)\n"
                     "    sys.stdout.buffer.write(sys.stdin.buffer.read())\n"
-                    "    return 73\n")
+                    "    return 73\n"
+                    "if __name__ == '__main__': raise SystemExit(main())\n")
                 raw = b" \t" + encode(request(self.project, "printf x > file")) + b"\r\n"
                 p = subprocess.run([self.entry, *args], env=env, cwd=self.project, input=raw,
                                    capture_output=True, timeout=15)
                 self.assertEqual((73, raw, b""), result(p))
-                calls = [] if args[0].endswith("pretool-gate") else ["active"]
-                if args[0] == "mailbox-hook":
-                    calls.insert(0, "bindings")
-                self.assertEqual([*calls, "child:auto"], self.log.read_text().splitlines())
+                self.assertEqual(["child:auto"], self.log.read_text().splitlines())
+                self.log.write_bytes(b"")
+                direct = subprocess.run([sys.executable, src / "scripts" / (module + ".py"), *args[1:]],
+                                        env=env, cwd=self.project, input=raw, capture_output=True, timeout=15)
+                self.assertEqual((73, raw, b""), result(direct))
+                self.assertEqual(["child:auto"], self.log.read_text().splitlines())
 
     def test_pre_invocation_keeps_session_matching_and_delivery_transactions(self):
         from contextlib import ExitStack
         import agy_required_docs_hook as docs
-        from support.native_doc_transcript import local_agy_discovery
         from test_agy_required_docs_hook import AgyHookTests
 
         fixture = AgyHookTests()
@@ -163,16 +259,17 @@ class CallbackScope(unittest.TestCase):
         initial = self.base / "initial"
         shutil.copytree(state, initial)
         outcomes = []
-        for local in (False, True):
-            if local:
+        for mode in ("native", "python", "callback"):
+            if outcomes:
                 shutil.rmtree(state)
                 shutil.copytree(initial, state)
             self.log.write_bytes(b"")
             outputs = []
             with patch.dict(os.environ, self.env, clear=True), ExitStack() as stack:
-                if local:
-                    stack.enter_context(callback_bindings())
-                    stack.enter_context(local_agy_discovery())
+                if mode == "python":
+                    os.environ["MORU_LAUNCHER_BACKEND"] = "python"
+                elif mode == "callback":
+                    stack.enter_context(callback_scope())
                 for sid in ("other", "registered", "registered"):
                     outputs.append(docs.respond(dict(
                         conversationId=sid, workspacePaths=[str(nested)],
@@ -181,18 +278,30 @@ class CallbackScope(unittest.TestCase):
             self.assertIn("Keep state immutable.", fixture._text(outputs[1]))
             self.assertTrue(evidence.with_name("required-docs-delivered.json").is_file())
             calls = self.log.read_text().splitlines()
-            for operation in ("agy-delivery-request", "nearest-registry-project", "bindings"):
-                self.assertEqual(not local, operation in calls, operation)
-            self.assertIn("evidence-session-matches", calls)
-            self.assertIn("agy-redelivery", calls)
+            if mode == "native":
+                for operation in ("agy-delivery-request", "nearest-registry-project", "bindings",
+                                  "evidence-session-matches", "agy-redelivery"):
+                    self.assertIn(operation, calls)
+            else:
+                self.assertEqual([], calls)
+                digest = hashlib.sha256(fixture._text(outputs[1]).encode()).hexdigest()
+                self.assertEqual({"payload_sha256": digest},
+                                 json.loads(evidence.with_name("required-docs-payload-hash.json").read_bytes()))
             outcomes.append((outputs, {p.relative_to(state): (p.stat().st_mode, p.read_bytes())
                                         for p in state.rglob("*") if p.is_file()}))
-        self.assertEqual(*outcomes)
+        native, python, callback = outcomes
+        self.assertEqual(python, callback)
+        # The private native first-delivery writer can omit Python's dedupe
+        # receipt. Compare the complete delivery and every other file as well.
+        self.assertEqual(native[0], callback[0])
+        for _, files in (native, callback):
+            files.pop(evidence.with_name("required-docs-payload-hash.json").relative_to(state), None)
+        self.assertEqual(native[1], callback[1])
 
     def test_pre_invocation_discovery_preserves_defaults_and_lexical_ancestors(self):
         import agy_required_docs_hook as docs
         from agent_required_doc_delivery import _session_run
-        from support.native_doc_transcript import agy_delivery_request, local_agy_discovery, nearest_registry_project
+        from support.native_doc_transcript import agy_delivery_request, nearest_registry_project
 
         self.registry.write_text('{"schema_version":1,"runs":[]}')
         nested = self.project / "nested"
@@ -213,13 +322,13 @@ class CallbackScope(unittest.TestCase):
                             dict(conversationId="x", workspacePaths=[1, None]),
                             dict(conversationId="x", workspacePaths=paths, transcriptPath=1)):
                 expected = observe(payload)
-                with local_agy_discovery():
+                with callback_scope():
                     self.assertIsNone(agy_delivery_request(payload=payload))
                     self.assertEqual(expected, observe(payload))
             for ancestor in (nested, self.project):
                 path = nested / "file"
                 self.assertEqual((ancestor,), nearest_registry_project(path))
-                with local_agy_discovery():
+                with callback_scope():
                     self.assertIsNone(nearest_registry_project(path))
                     self.assertEqual(ancestor, _session_run({"tool_input": {"path": str(path)}}, lambda p: p))
                 link.unlink(missing_ok=True)

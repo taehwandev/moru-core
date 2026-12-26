@@ -15,8 +15,13 @@ use std::{
 const MAX_INPUT: usize = 128 * 1024;
 
 pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-    let (adapter, check): (&str, fn(&[u8]) -> Option<bool>) = match args {
-        [name, event] if name == "muse-hook" && event == "pre-tool" => ("muse-hook", known_read),
+    type Check = fn(&[u8], &dyn Fn() -> bool) -> Option<bool>;
+    let (adapter, check): (&str, Check) = match args {
+        [name, event] if name == "muse-hook" && event == "pre-tool" => {
+            ("muse-hook", |raw, current| {
+                Some(known_read(raw)? && current())
+            })
+        }
         [name, event] if name == "grok-hook" && event == "pre-tool" => ("grok-hook", grok_read),
         [name, event] if name == "grok-hook" && event == "stop" => ("grok-hook", observe_only),
         [name] if name == "claude-continuation-hook" => {
@@ -26,14 +31,16 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
             });
         }
         [name, event] if name == "claude-continuation-hook" && event == "session-start" => {
-            ("claude-continuation-hook", compact_start)
+            ("claude-continuation-hook", |raw, current| {
+                Some(compact_start(raw)? && current())
+            })
         }
         _ => crate::exec_python(launcher, args),
     };
-    if CallbackGuard::root(launcher, adapter).is_none() {
-        crate::exec_python(launcher, args)
-    }
-    bounded_callback(launcher, args, adapter, check)
+    // Decline on input before hashing. Check mutable state only after hashing.
+    bounded_callback(launcher, args, adapter, |raw| {
+        check(raw, &|| CallbackGuard::root(launcher, adapter).is_some())
+    })
 }
 
 fn bounded_callback(
@@ -130,7 +137,7 @@ fn absent(path: &std::path::Path) -> Option<()> {
     matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound).then_some(())
 }
 
-fn grok_read(raw: &[u8]) -> Option<bool> {
+fn grok_read(raw: &[u8], sources_current: &dyn Fn() -> bool) -> Option<bool> {
     use crate::{callback_state::LocalState, runtime_identity::RuntimeIdentity};
     let payload = grok_payload(raw, "pre_tool_use", "PreToolUse")?;
     for (primary, alias) in [("toolName", "tool_name"), ("sessionId", "session_id")] {
@@ -147,7 +154,8 @@ fn grok_read(raw: &[u8]) -> Option<bool> {
     if !matches!(
         tool,
         "read_file" | "list_dir" | "grep" | "glob" | "Read" | "Grep" | "Glob"
-    ) {
+    ) || !sources_current()
+    {
         return None;
     }
     let state = grok_state_without_quota()?;
@@ -180,7 +188,7 @@ fn grok_read(raw: &[u8]) -> Option<bool> {
     Some(true)
 }
 
-fn observe_only(raw: &[u8]) -> Option<bool> {
+fn observe_only(raw: &[u8], sources_current: &dyn Fn() -> bool) -> Option<bool> {
     let payload = grok_payload(raw, "stop", "Stop")?;
     let subagent = match payload.get("subagentType") {
         Some(value) => !value.as_str()?.is_empty(),
@@ -191,9 +199,12 @@ fn observe_only(raw: &[u8]) -> Option<bool> {
         Some(reason) => reason.as_str()?,
     };
     match reason {
-        "shutdown" | "channel_closed" => Some(true),
-        "end_turn" if subagent => Some(true),
+        "shutdown" | "channel_closed" => Some(sources_current()),
+        "end_turn" if subagent => Some(sources_current()),
         "end_turn" if !payload.get("backgroundTasks")?.as_array()?.is_empty() => {
+            if !sources_current() {
+                return None;
+            }
             grok_state_without_quota()?;
             Some(true)
         }
@@ -203,7 +214,23 @@ fn observe_only(raw: &[u8]) -> Option<bool> {
 
 #[cfg(test)]
 mod grok_tests {
-    use super::grok_read;
+    use super::{grok_read, observe_only};
+
+    #[test]
+    fn early_replay_never_hashes_and_positive_candidates_still_need_sources() {
+        let unexpected = || panic!("hashed sources");
+        assert_eq!(
+            grok_read(br#"{"toolName":"write_file"}"#, &unexpected),
+            None
+        );
+        assert_eq!(grok_read(br#"{"tool_name":"Bash"}"#, &unexpected), None);
+        assert_eq!(observe_only(br#"{"reason":"end_turn"}"#, &unexpected), None);
+        assert_eq!(grok_read(br#"{"toolName":"read_file"}"#, &|| false), None);
+        assert_ne!(
+            observe_only(br#"{"reason":"shutdown"}"#, &|| false),
+            Some(true)
+        );
+    }
 
     #[test]
     fn conflicting_names_never_hide_a_governed_call() {
@@ -215,7 +242,7 @@ mod grok_tests {
             r#"{"toolName":"read_file","sessionId":"","session_id":"other"}"#,
             r#"{"toolName":"unknown"}"#,
         ] {
-            assert_eq!(grok_read(raw.as_bytes()), None);
+            assert_eq!(grok_read(raw.as_bytes(), &|| true), None);
         }
     }
 }

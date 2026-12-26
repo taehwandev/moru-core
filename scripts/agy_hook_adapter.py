@@ -66,10 +66,6 @@ TIMEOUT_SECONDS = 25
 
 def run_script(name: str, args: list[str], stdin: dict | str, cwd: str, env: dict | None = None) -> str:
     text = stdin if isinstance(stdin, str) else json.dumps(stdin)
-    if NativeProbe.suppressed():
-        # Stop's checkout threads and the subprocess fallback don't inherit
-        # context variables. The in-process runner restores env under its lock.
-        env = {**(env or {}), "MORU_LAUNCHER_BACKEND": "python"}
     if os.environ.get("MORU_ADAPTER_SUBPROCESS", "").strip() != "1":
         try:
             from agent_inprocess import run_hook_script_inprocess

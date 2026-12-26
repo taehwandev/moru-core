@@ -118,106 +118,148 @@ fn record(path: &Path, temp: &Path, quoted: &str) -> Option<()> {
     Some(())
 }
 
-pub(super) fn finish(
-    core: &Path,
-    project: &Path,
-    runtime: &str,
-    session: &str,
-    data: &Value,
-) -> Option<i32> {
-    let claude = runtime == "claude";
-    let fields = [
-        "cwd",
-        "session_id",
-        "hook_event_name",
-        "prompt",
-        "transcript_path",
-        "permission_mode",
-        "turn_id",
-    ];
-    if data["hook_event_name"] != "UserPromptSubmit"
-        || data["session_id"] != session
-        || data["cwd"] != project.to_str()?
-        || !session
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        || data
-            .as_object()?
+pub(super) struct Submission<'a> {
+    project: &'a Path,
+    session: &'a str,
+    claude: bool,
+    data: &'a Value,
+    prompt: &'a str,
+    preserve: bool,
+    answer: bool,
+}
+
+impl<'a> Submission<'a> {
+    pub(super) fn guidance_store_exists() -> Option<bool> {
+        Some(state_root()?.join("agent-mailbox").is_dir())
+    }
+
+    // Only parse the request here. Reading history and recording the prompt
+    // require the verified source root and the mailbox locks in finish.
+    pub(super) fn candidate(
+        project: &'a Path,
+        runtime: &str,
+        session: &'a str,
+        data: &'a Value,
+    ) -> Option<Self> {
+        let claude = runtime == "claude";
+        let fields = [
+            "cwd",
+            "session_id",
+            "hook_event_name",
+            "prompt",
+            "transcript_path",
+            "permission_mode",
+            "turn_id",
+        ];
+        if data["hook_event_name"] != "UserPromptSubmit"
+            || data["session_id"] != session
+            || data["cwd"] != project.to_str()?
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || data
+                .as_object()?
+                .iter()
+                .any(|(k, v)| !v.is_string() || !fields.contains(&k.as_str()))
+            || [
+                "MORU_SUB_RUN_EVIDENCE",
+                "MORU_WORKER_EVIDENCE",
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+            ]
             .iter()
-            .any(|(k, v)| !v.is_string() || !fields.contains(&k.as_str()))
-        || [
-            "MORU_SUB_RUN_EVIDENCE",
-            "MORU_WORKER_EVIDENCE",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-        ]
-        .iter()
-        .any(|k| env::var_os(k).is_some())
-    {
-        return None;
-    }
-    let prompt = Renderer::strip(data["prompt"].as_str()?);
-    if prompt.contains("[moru:lead") {
-        return None;
-    }
-    let preserve = super::preserves_request(prompt);
-    if !preserve {
-        // Python checks the age of an earlier request for short confirmations.
-        let lower = prompt.to_lowercase();
-        if "y yes ok okay go continue 1 2 응 네 예 해줘 다해줘 진행 계속 전부"
-            .split_ascii_whitespace()
-            .any(|s| s == lower)
+            .any(|k| env::var_os(k).is_some())
         {
             return None;
         }
-    }
-    let answer = claude && questions::answer_first(prompt)?;
-    // Keep nonquiet advisories for long or marked-up prompts in Python.
-    if answer && (preserve || prompt.starts_with('<')) {
-        return None;
-    }
-    let state = state_root()?;
-    let _locks =
-        crate::stop_state::StopState::prompt_history(project, &state, session, claude && !answer)?;
-    let notice = if claude {
-        no_rejection(data, session)?;
-        let digest = route_seen(core, project, session)?;
-        answer.then(|| format!(
-            "Moru workflow route `triage`: read-only answer_first (unchanged; digest {}). No lifecycle needed unless editing.\n",
-            &digest[..12]
-        ))
-    } else {
-        None
-    };
-    if prompt.is_empty() || preserve {
-        return Some(0);
-    }
-    let directory = state.join("session-requests");
-    let key = format!("{:x}", Sha256::digest(session.as_bytes()));
-    let path = directory.join(format!("{}.json", &key[..32]));
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    State::safe_path(&state, &path)?;
-    if !absent(&path) {
-        let old: Value = serde_json::from_str(&State::read(&path, 65536)?).ok()?;
-        if old.as_object()?.len() != 2
-            || !old["prompt"].is_string()
-            || !old["recorded_at"].is_number()
-        {
+        let prompt = Renderer::strip(data["prompt"].as_str()?);
+        if prompt.contains("[moru:lead") {
             return None;
         }
+        let preserve = super::preserves_request(prompt);
+        if !preserve {
+            // Python checks the age of an earlier request for short confirmations.
+            let lower = prompt.to_lowercase();
+            if "y yes ok okay go continue 1 2 응 네 예 해줘 다해줘 진행 계속 전부"
+                .split_ascii_whitespace()
+                .any(|s| s == lower)
+            {
+                return None;
+            }
+        }
+        let answer = claude && questions::answer_first(prompt)?;
+        // Keep nonquiet advisories for long or marked-up prompts in Python.
+        if answer && (preserve || prompt.starts_with('<')) {
+            return None;
+        }
+        Some(Submission {
+            project,
+            session,
+            claude,
+            data,
+            prompt,
+            preserve,
+            answer,
+        })
     }
-    let quoted = serde_json::to_string(prompt).ok()?;
-    // record_request uses no lock. The unified entry records first in the
-    // advisory and again in deliver. Never replay after the first creation.
-    record(&path, &temp, &quoted)?;
-    if claude {
-        let _ = record(&path, &temp, &quoted);
+
+    pub(super) fn finish(self, core: &Path) -> Option<i32> {
+        let Submission {
+            project,
+            session,
+            claude,
+            data,
+            prompt,
+            preserve,
+            answer,
+        } = self;
+        let state = state_root()?;
+        let _locks = crate::stop_state::StopState::prompt_history(
+            project,
+            &state,
+            session,
+            claude && !answer,
+        )?;
+        let notice = if claude {
+            no_rejection(data, session)?;
+            let digest = route_seen(core, project, session)?;
+            answer.then(|| format!(
+                "Moru workflow route `triage`: read-only answer_first (unchanged; digest {}). No lifecycle needed unless editing.\n",
+                &digest[..12]
+            ))
+        } else {
+            None
+        };
+        if prompt.is_empty() || preserve {
+            return Some(0);
+        }
+        let directory = state.join("session-requests");
+        let key = format!("{:x}", Sha256::digest(session.as_bytes()));
+        let path = directory.join(format!("{}.json", &key[..32]));
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        State::safe_path(&state, &path)?;
+        if !absent(&path) {
+            let old: Value = serde_json::from_str(&State::read(&path, 65536)?).ok()?;
+            if old.as_object()?.len() != 2
+                || !old["prompt"].is_string()
+                || !old["recorded_at"].is_number()
+            {
+                return None;
+            }
+        }
+        let quoted = serde_json::to_string(prompt).ok()?;
+        // record_request uses no lock. The unified entry records first in the
+        // advisory and again in deliver. Never replay after the first creation.
+        record(&path, &temp, &quoted)?;
+        if claude {
+            let _ = record(&path, &temp, &quoted);
+        }
+        if let Some(line) = notice {
+            let mut out = io::stdout().lock();
+            let result = out.write_all(line.as_bytes()).and_then(|_| out.flush());
+            return Some(i32::from(result.is_err()));
+        }
+        Some(0)
     }
-    if let Some(line) = notice {
-        let mut out = io::stdout().lock();
-        let result = out.write_all(line.as_bytes()).and_then(|_| out.flush());
-        return Some(i32::from(result.is_err()));
-    }
-    Some(0)
 }

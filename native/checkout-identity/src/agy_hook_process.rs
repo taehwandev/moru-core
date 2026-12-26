@@ -39,9 +39,6 @@ impl AgyHookProcess {
         let Some(event @ ("pre-tool" | "pre-invocation" | "stop")) = event.to_str() else {
             crate::exec_python(launcher, args)
         };
-        if event != "stop" && CallbackGuard::root(launcher, "agy-hook").is_none() {
-            crate::exec_python(launcher, args)
-        }
         let mut stdin = io::stdin().lock();
         let mut prefix = Vec::new();
         let failed = (&mut stdin)
@@ -56,7 +53,9 @@ impl AgyHookProcess {
         } else if event == "stop" {
             wait::quiet(launcher, &prefix).map(|_| EMPTY)
         } else {
-            verdict(event, &prefix)
+            verdict(event, &prefix, || {
+                CallbackGuard::root(launcher, "agy-hook").is_some()
+            })
         };
         match output {
             Some(output) => {
@@ -73,11 +72,21 @@ impl AgyHookProcess {
     }
 }
 
-fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
+fn verdict(
+    event: &str,
+    raw: &[u8],
+    sources_current: impl FnOnce() -> bool,
+) -> Option<&'static [u8]> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     let (expected, output) = match event {
-        "pre-tool" if quiet_tool(&payload)? => ("PreToolUse", ALLOW),
+        "pre-tool" => {
+            let name = payload.get("toolCall")?.get("name")?.as_str()?;
+            if !matches!(name, "read_file" | "view_file") && !quiet_tool(&payload)? {
+                return None;
+            }
+            ("PreToolUse", ALLOW)
+        }
         "pre-invocation" => ("PreInvocation", EMPTY),
         _ => return None,
     };
@@ -89,7 +98,11 @@ fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
             return None;
         }
     }
-    session::complete(&payload, event == "pre-invocation")?;
+    // Recheck command shadowing and leader state after hashing. Read media
+    // and skill files only here, before session::complete can refresh a mark.
+    session::complete(&payload, event == "pre-invocation", || {
+        sources_current() && (event != "pre-tool" || quiet_tool(&payload) == Some(true))
+    })?;
     Some(output)
 }
 
@@ -219,13 +232,25 @@ mod tests {
                 (r#"{"Path":"dir.zip/.png"}"#, Some(ALLOW)),
             ] {
                 let raw = format!(r#"{{"toolCall":{{"name":"{tool}","args":{args}}}}}"#);
-                assert_eq!(verdict("pre-tool", raw.as_bytes()), expected, "{raw}");
+                assert_eq!(
+                    verdict("pre-tool", raw.as_bytes(), || true),
+                    expected,
+                    "{raw}"
+                );
             }
         }
     }
 
     #[test]
     fn native_subagents_reach_the_python_hidden_worker_rule() {
+        assert_eq!(
+            verdict(
+                "pre-invocation",
+                br#"{"conversationId":"invalid/","lastUserInput":"one"}"#,
+                || panic!("hashed sources")
+            ),
+            None
+        );
         for name in [
             "invoke_subagent",
             "run_subagent",
@@ -233,14 +258,21 @@ mod tests {
             "browser_subagent",
             "unknown",
         ] {
-            assert_eq!(verdict("pre-tool", call(name).as_bytes()), None, "{name}");
+            assert_eq!(
+                verdict("pre-tool", call(name).as_bytes(), || panic!(
+                    "hashed sources"
+                )),
+                None,
+                "{name}"
+            );
         }
         for name in ["list_dir", "grep_search", "find_by_name"] {
             assert_eq!(
-                verdict("pre-tool", call(name).as_bytes()),
+                verdict("pre-tool", call(name).as_bytes(), || true),
                 Some(ALLOW),
                 "{name}"
             );
+            assert_eq!(verdict("pre-tool", call(name).as_bytes(), || false), None);
         }
     }
 }
