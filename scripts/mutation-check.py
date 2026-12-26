@@ -141,18 +141,28 @@ def _is_safe_target(file: str, root: str) -> bool:
     return all(part not in ("", "..") for part in parts) and any(part != "." for part in parts)
 
 
+def _schema_error(spec: Any, rows: list | None = None) -> str | None:
+    if not isinstance(spec, list):
+        return "spec must be a list of mutants"
+    fields = ("label", "file", "old", "new")
+    for index, item in enumerate(spec):
+        if not isinstance(item, dict):
+            if rows is not None:
+                rows.append(None)
+            return f"mutant {index} is not an object"
+        flags = [isinstance(item.get(key), str) and bool(item[key]) for key in fields]
+        if rows is not None:
+            rows.append(flags)
+        if False in flags:
+            return f"mutant {index} is missing {fields[flags.index(False)]}"
+    return None
+
+
 def _validate_spec_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
     if mode == "schema":
         spec = payload.get("spec")
-        if not isinstance(spec, list):
-            return {"valid": False, "error": "spec must be a list of mutants", "mutant_count": 0}
-        for index, item in enumerate(spec):
-            if not isinstance(item, dict):
-                return {"valid": False, "error": f"mutant {index} is not an object", "mutant_count": 0}
-            for field in ("label", "file", "old", "new"):
-                if not isinstance(item.get(field), str) or not item[field]:
-                    return {"valid": False, "error": f"mutant {index} is missing {field}", "mutant_count": 0}
-        return {"valid": True, "error": None, "mutant_count": len(spec)}
+        error = _schema_error(spec)
+        return {"valid": error is None, "error": error, "mutant_count": 0 if error else len(spec)}
     if mode == "target_safety":
         root = payload["root"]
         unsafe_paths, noop_indices, duplicate_labels = [], [], []
@@ -194,6 +204,20 @@ def _plan_apply_policy(source: str, old: str, new: str) -> dict[str, Any]:
                                   _plan_apply_policy_python(source, old, new))
 
 
+def _summary_python(killed: int, survived: int, unapplied: int) -> dict[str, Any]:
+    lines = [f"{killed}/{killed + survived + unapplied} killed"]
+    if unapplied:
+        lines.append(f"{unapplied} mutant(s) never applied: the `old` text was not found exactly once")
+    return {"exit_code": 1 if survived or unapplied else 0, "lines": lines}
+
+
+def _summary(killed: int, survived: int, unapplied: int) -> dict[str, Any]:
+    return _exact_mutation_policy(
+        "mutation-check-summary", {"killed": killed, "survived": survived, "unapplied": unapplied},
+        _summary_python(killed, survived, unapplied),
+    )
+
+
 def _classify_report_policy_python(display_command: list[str], results: list[dict[str, Any]]) -> dict[str, Any]:
     verdicts: list[str] = []
     lines = [f"check: {' '.join(display_command)}"]
@@ -210,10 +234,9 @@ def _classify_report_policy_python(display_command: list[str], results: list[dic
             survived += 1
         verdicts.append(verdict)
         lines.append(f"{verdict:>11}  {row['label']}")
-    lines.append(f"{killed}/{len(results)} killed")
-    if unapplied:
-        lines.append(f"{unapplied} mutant(s) never applied: the `old` text was not found exactly once")
-    return {"exit_code": 1 if survived or unapplied else 0, "killed": killed, "survived": survived,
+    summary = _summary_python(killed, survived, unapplied)
+    lines.extend(summary["lines"])
+    return {"exit_code": summary["exit_code"], "killed": killed, "survived": survived,
             "unapplied": unapplied, "total": len(results), "verdicts": verdicts, "lines": lines}
 
 
@@ -223,18 +246,26 @@ def _classify_report_policy(display_command: list[str], results: list[dict[str, 
                                   _classify_report_policy_python(display_command, results))
 
 
+def _spec_error(payload: Any) -> str | None:
+    if not isinstance(payload, list) or not 1 <= len(payload) <= 4096:
+        return _schema_error(payload)
+    # Never send replacement text, file paths or labels to the validation probe.
+    rows = []
+    expected = _schema_error(payload, rows)
+    try:
+        plan = _exact_mutation_policy("mutation-check-spec-fields", {"rows": rows}, {"error": expected})
+    except (OSError, RuntimeError, ValueError):
+        return expected
+    return plan["error"]
+
+
 def load_spec(path: Path) -> list[dict[str, Any]]:
     """Read a mutant list, refusing anything that is not one."""
 
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, list):
-        raise ValueError("spec must be a list of mutants")
-    for index, mutant in enumerate(payload):
-        if not isinstance(mutant, dict):
-            raise ValueError(f"mutant {index} is not an object")
-        for field in ("label", "file", "old", "new"):
-            if not isinstance(mutant.get(field), str) or not mutant[field]:
-                raise ValueError(f"mutant {index} is missing {field}")
+    error = _spec_error(payload)
+    if error is not None:
+        raise ValueError(error)
     return payload
 
 
@@ -341,18 +372,14 @@ def main(argv: list[str] | None = None, *, display_python: str | None = None) ->
     command = check_command(args.test)
     shown = [display_python, *command[1:]] if display_python is not None else command
     print(f"check: {' '.join(shown)}")
-    results: list[dict[str, Any]] = []
+    counts = {KILLED: 0, SURVIVED: 0, UNAPPLIED: 0}
     for mutant in mutants:
         verdict = judge(mutant, command, args.root)
-        results.append({
-            "label": mutant["label"],
-            "applied": verdict != UNAPPLIED,
-            "returncode": None if verdict == UNAPPLIED else (1 if verdict == KILLED else 0),
-        })
+        counts[verdict] += 1
         print(f"{verdict:>11}  {mutant['label']}")
 
-    report = _classify_report_policy(shown, results)
-    for line in report["lines"][1 + len(results):]:
+    report = _summary(counts[KILLED], counts[SURVIVED], counts[UNAPPLIED])
+    for line in report["lines"]:
         print(line)
     return report["exit_code"]
 

@@ -22,6 +22,7 @@ from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path
 
 NEW_OPERATIONS = (
+    "pretool-start-read-only",
     "pretool-finish-readiness-policy",
     "pretool-publication-policy",
     "pretool-worktree-policy-eval",
@@ -294,6 +295,37 @@ def _dispatch_reference(protocol: str, operation: str, payload: dict, **_kwargs)
 
 
 class ClaudePretoolGatePolicyNativeTests(unittest.TestCase):
+    def test_read_only_start_exact_private_and_fail_closed(self):
+        import claude_pretool_gate as gate
+
+        op = "pretool-start-read-only"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        check = gate._read_only_workflow_start
+        for args, expected in (
+            (["--command=analysis"], True),
+            (["--command", "feature", "--read-only", "--approved-effect=read"], True),
+            (["--command=unknown"], False),
+            (["--read-only"], False),
+            (["--command=analysis", "--command", "analysis", "--read-only"], False),
+            (["--command=analysis", "--requested-effect"], False),
+            (["--command=analysis", "--approved-effect=read", "--approved-effect=git_write"], False),
+            (["--command=feature", "--read-only", "--requested-effect", "local_write"], False),
+        ):
+            with self.subTest(args=args), patch.object(gate, "NativeProbe", None):
+                self.assertIs(check(args), expected)
+            for reply in (None, {}, {"read_only": expected}, {"read_only": not expected},
+                          {"read_only": int(expected)}, {"read_only": True, "extra": 1}):
+                with patch.object(NativeProbe, "request", return_value=reply):
+                    self.assertIs(check(args), expected)
+        with patch.object(NativeProbe, "request", side_effect=OSError) as request:
+            self.assertFalse(check(["--request", "private", "--command=analysis",
+                                    "--requested-effect=read", "--approved-effect", "git_write"]))
+            request.assert_called_once_with("--completion-probe", op, {
+                "routes": 1, "explicit": False, "read_floor": True, "read_effects": [True, False],
+            })
+
     def test_operations_registered_and_wired_in_rust_sources(self):
         isolated = native_probe_transport._ISOLATED_COMPLETION_OPERATIONS
         for op in NEW_OPERATIONS:

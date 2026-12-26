@@ -349,7 +349,23 @@ def by_device(entries: list[dict]) -> dict[str, list[dict]]:
 
 def live_devices(entries: list[dict]) -> dict[str, list[dict]]:
     """Devices whose last event is not ``stopped``, with their events."""
-    return {name: items for name, items in by_device(entries).items() if _kind(items[-1]) != "stopped"}
+    groups = by_device(entries)
+    if not 1 < len(groups) <= MAX_PROBE_ROWS:
+        return {name: items for name, items in groups.items() if _kind(items[-1]) != "stopped"}
+    stopped = [_kind(items[-1]) == "stopped" for items in groups.values()]
+    if not any(stopped):
+        return groups
+    if all(stopped):
+        return {}
+    expected = [i for i, ended in enumerate(stopped) if not ended]
+    try:
+        indices = _exact_live_device_policy(
+            "live-device-active", {"stopped": stopped}, {"indices": expected},
+        )["indices"]
+    except OSError:
+        indices = expected
+    names = list(groups)
+    return {names[i]: groups[names[i]] for i in indices}
 
 
 def _preparation_result(items: list[dict]) -> Optional[dict]:
@@ -408,18 +424,41 @@ def describe(name: str, entry: Optional[dict], items: list[dict]) -> str:
     return f"{name}: {_format_entry_body_python(row, outcome)}"
 
 
+def _ready_index(events: list[list[Any]]) -> Optional[int]:
+    selected = None
+    for index in reversed(range(len(events))):
+        kind, current = events[index]
+        if kind == "preparing" or (kind == "ready" and not current):
+            break
+        if current:
+            selected = index
+            break
+    if not events or len(events) > MAX_PROBE_ROWS:
+        return selected
+    return _exact_live_device_policy(
+        "live-device-ready-selection", {"events": events}, {"index": selected},
+    )["index"]
+
+
 def ready_line(project: Path, name: str, since: float) -> Optional[str]:
     """How ``name``'s newest start ended at or after ``since``: ready or failed; None while it prepares."""
-    rows = []
+    candidates, events = [], []
     for entry in by_device(read_events(project)).get(name, []):
-        ev = entry["event"]
-        row: dict[str, Any] = {"event": _kind(entry), "moment": _since_epoch(entry.get("time", "")) or 0.0,
-                               "time": entry.get("time", "?"), "files": _strings(ev.get("files"))}
-        for key in ("package", "ms", "reason", "detail"):
-            if key in ev:
-                row[key] = ev[key]
-        rows.append(row)
-    return _evaluate_outcome_policy("ready_line", {"since": since, "entries": rows})["line"]
+        kind = _kind(entry)
+        if kind not in ("ready", "preparing") and not (
+            kind == "failed" and entry["event"].get("reason") == "prepare"
+        ):
+            continue
+        candidates.append(entry)
+        events.append([kind, (_since_epoch(entry.get("time", "")) or 0.0) >= since])
+    index = _ready_index(events)
+    if index is None:
+        return None
+    entry = candidates[index]
+    ev = entry["event"]
+    if _kind(entry) == "ready":
+        return f"ready for {ev.get('package', '?')}"
+    return _format_entry_body_python({**ev, "time": entry.get("time", "?")}, None)
 
 
 def _live_line(name: str, last: dict, ready: Optional[dict], preparation: Optional[dict]) -> str:

@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import workflow  # noqa: E402
+import workflow_route as route  # noqa: E402
 import workflow_intent_dual_run as dual_run  # noqa: E402
 import workflow_request_decision as req_decision  # noqa: E402
 from support import native_probe_transport  # noqa: E402
@@ -85,10 +86,46 @@ def _reference_route_flags(payload: dict) -> dict:
 
 
 class WorkflowRoutingPolicyNativeTests(unittest.TestCase):
+    def test_review_gate_anchor_priority_and_exact_fallback(self):
+        with (
+            mock.patch.object(route, "SCOPE_CHANGE_LIFECYCLE_COMMANDS", set()),
+            mock.patch.object(route, "REVIEW_HOOK_REQUIRED_COMMANDS", {"task"}),
+            mock.patch.object(route, "add_automatic_gates") as automatic,
+            mock.patch.object(route.NativeProbe, "request") as probe,
+        ):
+            for gates, index in [
+                (["report", "handoff", "commit readiness", "retrospective check"], 3),
+                (["handoff", "commit readiness"], 1),
+                (["report", "handoff", "handoff"], 1),
+                (["report"], 0), (["tests"], 1), ([], 0),
+            ]:
+                expected = gates[:index] + ["review hook"] + gates[index:]
+                automatic.side_effect = lambda *_: gates.copy()
+                probe.return_value = {"gates": expected}
+                self.assertIs(route.route_gates("task"), expected)
+                probe.assert_called_with("--completion-probe", "workflow-review-gates", {"gates": gates})
+                for reply in (None, {"gates": gates}, {"gates": False}, {"gates": expected, "extra": True},
+                              {"gates": ["review hook", *gates, "review hook"]}, [expected]):
+                    probe.return_value = reply
+                    result = route.route_gates("task")
+                    self.assertEqual(result, expected)
+                    self.assertIsNot(result, expected)
+            automatic.side_effect = None
+            automatic.return_value = ["tests"]
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(route.route_gates("task"), ["tests", "review hook"])
+            probe.reset_mock()
+            automatic.return_value = ["review hook"]
+            self.assertEqual(route.route_gates("task"), ["review hook"])
+            automatic.return_value = ["report"]
+            self.assertEqual(route.route_gates("analysis"), ["report"])
+            probe.assert_not_called()
+
     def test_new_workflow_probe_operations_drop_ambient_credentials(self) -> None:
         env = {"HOME": "/tmp/home", "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "workflow-review-gates",
                 "workflow-request-decision",
                 "workflow-auto-route",
                 "workflow-route-flags",

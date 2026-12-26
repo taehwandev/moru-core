@@ -35,10 +35,33 @@ class ClaudeContinuationPolicyNativeTests(unittest.TestCase):
                 "continuation-hook-event",
                 "continuation-unresumed-context",
                 "continuation-resume-brief",
+                "continuation-resume-outcome",
             ):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_resume_outcome_requires_exact_reply(self):
+        refusal = {"action": "refuse", "message": (
+            "Moru continuation was not resumed: locked. "
+            "Resolve the named refusal before continuing this run."
+        )}
+        with mock.patch.object(hook.NativeProbe, "request") as probe:
+            for status, expected in (("ready", {"action": "bind"}),
+                                     ("not_found", {"action": "ignore"}), ("locked", refusal)):
+                probe.return_value = expected
+                self.assertIs(hook._resume_outcome(status), expected)
+                probe.assert_called_with("--completion-probe", "continuation-resume-outcome",
+                                         {"result": status})
+                for bad in (None, [], {**expected, "extra": True}, {"action": "bind"},
+                            {"action": "refuse", "message": "forged"}):
+                    probe.return_value = bad
+                    self.assertEqual(hook._resume_outcome(status), expected)
+            probe.reset_mock()
+            for unsupported in (None, "한", "x" * 129):
+                self.assertEqual(hook._resume_outcome(unsupported)["action"], "refuse")
+            probe.assert_not_called()
+
 
     def test_edit_identity_dispatches_only_binding_fields(self):
         for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):

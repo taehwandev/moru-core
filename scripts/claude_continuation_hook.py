@@ -192,13 +192,11 @@ class ClaudeContinuationAdapter:
         if not target:
             return _unresumed_context(listed)
         result = resume_last(root, run_id=target)
-        if result["result"] == "not_found":
+        outcome = _resume_outcome(result["result"])
+        if outcome["action"] == "ignore":
             return None
-        if result["result"] != "ready":
-            return _context(
-                f"Moru continuation was not resumed: {result['result']}. "
-                "Resolve the named refusal before continuing this run."
-            )
+        if outcome["action"] == "refuse":
+            return _context(outcome["message"])
         try:
             bind_resumed_runtime_session(
                 project=root,
@@ -224,6 +222,29 @@ class ClaudeContinuationAdapter:
             reason = ClaudeContinuationAdapter.post_mutation(payload)
             return {"decision": "block", "reason": reason} if reason else None
         return None
+
+
+def _resume_outcome(status: Any) -> dict[str, str]:
+    """Only an exact ready result may proceed to live session binding."""
+    if status == "not_found":
+        expected = {"action": "ignore"}
+    elif status == "ready":
+        expected = {"action": "bind"}
+    else:
+        expected = {
+            "action": "refuse",
+            "message": (
+                f"Moru continuation was not resumed: {status}. "
+                "Resolve the named refusal before continuing this run."
+            ),
+        }
+    if type(status) is str and len(status) <= 128 and status.isascii():
+        reply = NativeProbe.request("--completion-probe", "continuation-resume-outcome", {
+            "result": status,
+        })
+        if type(reply) is dict and reply == expected:
+            return reply
+    return expected
 
 
 def _edit_operation(payload: dict[str, Any], relative: str) -> dict[str, str]:

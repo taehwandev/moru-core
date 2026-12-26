@@ -109,14 +109,25 @@ def _lookup_recovery(payload: dict, reason: str, code: str) -> str:
     if (unmodelled_operator(tokens) or not segments or len(segments) < 2
             or any(token in {"|", "||", "&", "<", ">", ">>", "<<", "<&", ">&"} for token in tokens)):
         return ""
-    if not all(simple_command_kind(command, cwd) == "read_only" or
-               (command[0] == "node" and spill_label_kind(command[1:]) is not None)
-               for command in segments):
-        return ""
-    return (
+    kinds = []
+    for command in segments:
+        if simple_command_kind(command, cwd) == "read_only":
+            kinds.append("read_only")
+        elif command[0] == "node" and spill_label_kind(command[1:]) is not None:
+            kinds.append("spill_label")
+        else:
+            kinds.append("other")
+            break
+    expected = "" if "other" in kinds else (
         "No new operator decision is needed: submit separate, independently gated tool calls. "
         "Follow Codex session lookup recovery; do not retry the rejected bundle."
     )
+    if len(segments) > 256:
+        return expected
+    reply = NativeProbe.request("--completion-probe", "codex-lookup-recovery", {"kinds": kinds})
+    if isinstance(reply, dict) and reply == {"message": expected}:
+        return reply["message"]
+    return expected
 
 
 def _prepare_request(payload: dict, reason: str, code: str) -> tuple[bool, str, str, str]:
@@ -191,6 +202,28 @@ def _evaluate_record(
     })
     return (native if isinstance(native, dict) and native == expected and native["approved"] is expected["approved"]
             and native["check_lookup_recovery"] is expected["check_lookup_recovery"] else expected)
+
+
+def _operator_input(request_id: str, decision: str, session: str) -> dict:
+    """Validate answer syntax only. The locked record still determines authority."""
+    valid_id = _is_hex64(request_id)
+    recognized = decision in {"approve", "always", "reject", "revoke"}
+    if not recognized or not session:
+        error = "explicit decision and current Codex session required"
+    elif not valid_id:
+        error = "invalid operator request id"
+    else:
+        error = ""
+    expected = {"error": error}
+    if type(decision) is not str or not recognized:
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "codex-operator-input", {
+            "decision": decision, "has_session": bool(session), "valid_id": valid_id,
+        })
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    return reply if type(reply) is dict and reply == expected else expected
 
 
 def _evaluate_resolve(request_id: str, decision: str, session: str, record: dict, now: float) -> dict:
@@ -273,8 +306,9 @@ class OperatorReview:
 
     @classmethod
     def resolve(cls, request_id: str, decision: str, session: str) -> None:
-        if decision not in {"approve", "always", "reject", "revoke"} or not session:
-            raise ValueError("explicit decision and current Codex session required")
+        error = _operator_input(request_id, decision, session)["error"]
+        if error:
+            raise ValueError(error)
         path = cls._path(request_id)
         with state_lock(path):
             plan = _evaluate_resolve(request_id, decision, session, cls._read(path), time.time())

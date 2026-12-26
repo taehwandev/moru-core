@@ -438,6 +438,26 @@ def _wait_record(path):
     return record if isinstance(record, dict) else None
 
 
+def _wait_outcome(status, gone):
+    state = status.get("state")
+    active = state in ("starting", "running")
+    if active and not gone:
+        return None
+    code = status.get("exitCode")
+    if type(code) is not int:
+        code = None
+    # A recorded terminal result outranks a vanished owner.
+    exit_code = code if code is not None else int(state != "done")
+    expected = {"lost": active, "code": 1 if active else exit_code}
+    try:
+        return _exact_shell_policy("shell-wait-outcome", {
+            "state": "active" if active else "done" if state == "done" else "other",
+            "gone": gone, "code": code,
+        }, expected)
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def wait_run(project, shell_id, timeout=WAIT_SECONDS):
     """Block until a tracked run ends, so an agent spends one call instead of re-reading its status.
 
@@ -461,13 +481,12 @@ def wait_run(project, shell_id, timeout=WAIT_SECONDS):
             raise ValueError("tracked shell run status is missing or unreadable")
         summary = {key: status.get(key) for key in ("name", "state", "exitCode", "phase", "failureReason")
                    if status.get(key) is not None}
-        if status.get("state") not in ("starting", "running"):
-            code = status.get("exitCode")
-            if type(code) is not int:
-                code = 0 if status.get("state") == "done" else 1
-            return {**summary, "outputTail": _log_tail(folder / "output.log")}, code
-        if gone:
-            return {**summary, "state": "lost", "outputTail": _log_tail(folder / "output.log")}, 1
+        if status.get("state") not in ("starting", "running") or gone:
+            summary["outputTail"] = _log_tail(folder / "output.log")
+            outcome = _wait_outcome(status, gone)
+            if outcome["lost"]:
+                summary["state"] = "lost"
+            return summary, outcome["code"]
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {**summary, "next": "still going; run the same wait again"}, 124

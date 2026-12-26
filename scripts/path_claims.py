@@ -430,6 +430,21 @@ def conflicts(project: Path, paths: Iterable[str], holder: str) -> list[dict]:
     return _find_conflicts(project, paths, holder)
 
 
+def _active_blockers(active: list[dict], wanted: list[str], holder: str) -> list[dict]:
+    foreign = [claim for claim in active if claim.get("holder") != holder]
+    if not foreign or not wanted:
+        return []
+    paths = [claim["path"] for claim in foreign]
+    indices = [i for i, path in enumerate(paths) if any(overlaps(path, p) for p in wanted)]
+    if (len(paths) <= 2048 and len(wanted) <= 2048
+            and all(type(p) is str for p in paths + wanted)):
+        plan = _exact_path_claim_policy(
+            "path-claim-blockers", {"paths": paths, "wanted": wanted}, {"indices": indices},
+        )
+        indices = plan["indices"]
+    return [foreign[i] for i in indices]
+
+
 def _find_conflicts(
     project: Path, paths: Iterable[str], holder: str, *, started: Optional[str] = None,
 ) -> list[dict]:
@@ -451,11 +466,7 @@ def _find_conflicts(
             "arbitrate", {"claims": active, "wanted": wanted, "holder": holder, "started": started},
         )
         return [active[idx] for idx in arb["lost_indices"]]
-    blocking = [
-        claim
-        for claim in active
-        if claim.get("holder") != holder and any(overlaps(claim["path"], p) for p in wanted)
-    ]
+    blocking = _active_blockers(active, wanted, holder)
     if started is None:
         return blocking
     return [claim for claim in blocking if (claim.get("since", ""), claim.get("holder", "")) < (started, holder)]
@@ -650,6 +661,29 @@ def _record(project: Path, files: Iterable[str], holder: str, *, resolve_paths: 
     return entry, line
 
 
+def _edit_target(payload: Any) -> Any:
+    """Select a field without passing paths or edit content to the policy probe."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input"), dict):
+        return None
+    tool = payload.get("tool_name")
+    if type(tool) is not str or len(tool) > 64:
+        return None
+    inputs = payload["tool_input"]
+    file = bool(inputs.get("file_path"))
+    notebook = bool(inputs.get("notebook_path"))
+    field = None
+    if tool in HOOK_EDIT_TOOLS:
+        field = "file_path" if file else "notebook_path" if notebook else None
+    try:
+        plan = _exact_path_claim_policy("path-claim-edit-target", {
+            "tool": tool, "file": file, "notebook": notebook,
+        }, {"field": field})
+        field = plan["field"]
+    except (OSError, RuntimeError):
+        pass
+    return inputs[field] if field else None
+
+
 def record_from_hook(stream, project: Optional[Path], holder: str) -> None:
     """Record one Claude Code PostToolUse edit; never raise, so a hook never blocks."""
     try:
@@ -661,13 +695,10 @@ def record_from_hook(stream, project: Optional[Path], holder: str) -> None:
         if result is not None:
             return
         payload = json.loads(raw_payload)
-        if not isinstance(payload, dict) or payload.get("tool_name") not in HOOK_EDIT_TOOLS:
-            return
-        tool_input = payload.get("tool_input") or {}
-        raw = tool_input.get("file_path") or tool_input.get("notebook_path")
-        root = project or Path(payload.get("cwd") or os.getcwd())
+        raw = _edit_target(payload)
         if not raw:
             return
+        root = project or Path(payload.get("cwd") or os.getcwd())
         root = root.resolve()
         record(root, [normalize(root, raw)], holder)
     except Exception:  # noqa: BLE001 -- the hook must stay non-blocking

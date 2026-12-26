@@ -35,6 +35,27 @@ def _held_elsewhere(store, runtime: str):
     )
 
 
+_STATUS_FIELDS = ("pending", "expired", "acked", "rejected")
+
+
+def _status_totals(local: list[int], reference: list[int]) -> list[int]:
+    expected = [a + b for a, b in zip(local, reference)]
+    # No merge probe for the common empty or single-store inbox.
+    if not any(local) or not any(reference) or any(n >= 2**64 for n in expected):
+        return expected
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return expected
+    reply = NativeProbe.request("--completion-probe", "mailbox-status-totals", {
+        "local": local, "reference": reference,
+    })
+    if (type(reply) is dict and reply == {"totals": expected}
+            and all(type(n) is int for n in reply["totals"])):
+        return reply["totals"]
+    return expected
+
+
 class AgentMailbox:
     """Exchange references, or explicitly bind a handoff to execution evidence."""
 
@@ -87,8 +108,9 @@ class AgentMailbox:
     def status(self, runtime: str) -> dict[str, int | str]:
         result = MailboxStore(self.project).status(runtime)
         reference = ReferenceMailboxStore(self.project).status(runtime)
-        for key in ("pending", "expired", "acked", "rejected"):
-            result[key] += reference[key]
+        totals = _status_totals([result[key] for key in _STATUS_FIELDS],
+                                [reference[key] for key in _STATUS_FIELDS])
+        result.update(zip(_STATUS_FIELDS, totals))
         return result
 
     def _validate_source(self, evidence: Path) -> None:

@@ -591,6 +591,19 @@ def _has_run_state(path: Path) -> bool:
     return (state / "run-registry.json").is_file() or (state / "runs").is_dir()
 
 
+def _scan_child_indexes(names: list[str]) -> list[int]:
+    indexes = [i for i, name in enumerate(names)
+               if not name.startswith(".") and name not in SKIPPED_SCAN_NAMES]
+    if not names or len(names) > 4096:
+        return indexes
+    try:
+        return _exact_maintenance_policy(
+            "maintenance-scan-children", {"names": names}, {"indexes": indexes},
+        )["indexes"]
+    except (OSError, ValueError, RuntimeError):
+        return indexes
+
+
 def _projects_under(root: Path) -> list[Path]:
     """The root itself and its direct children that hold Moru run state."""
 
@@ -603,9 +616,8 @@ def _projects_under(root: Path) -> list[Path]:
         children = ordered_paths(root)
     except OSError:
         return found
-    for child in children:
-        if child.name.startswith(".") or child.name in SKIPPED_SCAN_NAMES:
-            continue
+    for index in _scan_child_indexes([child.name for child in children]):
+        child = children[index]
         try:
             if child.is_dir() and _has_run_state(child):
                 found.append(child)

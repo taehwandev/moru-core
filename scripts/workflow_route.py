@@ -51,6 +51,7 @@ from org_layer import organization_route, prespent as organization_prespent
 from workflow_parallel import parallel_execution_plan
 from workflow_search import SearchOutcome, search_docs_outcome
 from workflow_skill_paths import canonical_doc_path
+from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path
 from support.stage_timing import stage
 
@@ -1473,11 +1474,19 @@ def route_gates(command: str) -> list[str]:
     if command not in REVIEW_HOOK_REQUIRED_COMMANDS or "review hook" in gates:
         return gates
 
+    original = gates.copy()
     for anchor in (RETROSPECTIVE_CHECK_GATE, "commit readiness", "handoff", "report"):
         if anchor in gates:
             gates.insert(gates.index(anchor), "review hook")
-            return gates
-    gates.append("review hook")
+            break
+    else:
+        gates.append("review hook")
+    try:
+        reply = NativeProbe.request("--completion-probe", "workflow-review-gates", {"gates": original})
+    except (OSError, ValueError, RuntimeError):
+        return gates
+    if type(reply) is dict and type(reply.get("gates")) is list and reply == {"gates": gates}:
+        return reply["gates"]
     return gates
 
 

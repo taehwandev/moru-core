@@ -163,7 +163,7 @@ def session_segment(payload: dict) -> str:
     return _session_text(facts, result)
 
 
-def _session_snapshot(payload: dict) -> tuple[dict, bool]:
+def _payload_totals(payload: dict) -> tuple[float | None, float]:
     cost = payload.get("cost")
     total = _number(cost.get("total_cost_usd")) if isinstance(cost, dict) else None
     window = payload.get("context_window")
@@ -171,6 +171,11 @@ def _session_snapshot(payload: dict) -> tuple[dict, bool]:
     if isinstance(window, dict):
         tokens = sum(n for n in (_number(window.get("session_input_tokens")),
                                  _number(window.get("session_output_tokens"))) if n is not None)
+    return total, tokens
+
+
+def _session_snapshot(payload: dict) -> tuple[dict, bool]:
+    total, tokens = _payload_totals(payload)
     usage = session_usage_file(payload) if total is None or not tokens else {}
     return {
         "total": total, "tokens": tokens, "ticks": _number(usage.get("costUsdTicks")),
@@ -281,7 +286,8 @@ def _overlay_segments(payload: dict, color: bool) -> tuple[str, str, str]:
 
 def render(payload_text: str, *, color: bool = False, binary: str | None = None) -> str:
     payload = parse(payload_text)
-    if payload.get("trigger") == "refresh_interval":
+    refresh = payload.get("trigger") == "refresh_interval"
+    if refresh:
         grok_plan_usage.refresh_cache(binary)
     location = location_segment(payload)
     if color and location:
@@ -292,7 +298,20 @@ def render(payload_text: str, *, color: bool = False, binary: str | None = None)
         context_segment(payload, color=color),
         *_overlay_segments(payload, color),
     )
-    return SEPARATOR.join(segment for segment in segments if segment)
+    line = SEPARATOR.join(segment for segment in segments if segment)
+    # Keep ordinary state updates on their existing overlay probe budget.
+    if not refresh:
+        return line
+    total, tokens = _payload_totals(payload)
+    if _finite_number(total) and _finite_number(tokens) and tokens > 0:
+        return _exact_statusline_policy(
+            "grok-refresh-session",
+            {"segments": list(segments[:3] + segments[4:]), "total": total, "tokens": tokens},
+            {"line": line},
+        )["line"]
+    return _exact_statusline_policy(
+        "grok-refresh-line", {"segments": list(segments)}, {"line": line},
+    )["line"]
 
 
 def main() -> int:

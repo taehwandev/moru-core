@@ -29,6 +29,7 @@ class DispatchLaunchPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "dispatch-launch-evidence",
                 "dispatch-launch-admit",
                 "dispatch-launch-outputs",
                 "dispatch-worker-env",
@@ -38,6 +39,47 @@ class DispatchLaunchPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_evidence_action_exact_reply_and_fallback(self) -> None:
+        with mock.patch.object(launch.NativeProbe, "request") as probe:
+            for reusable, reserved, token, expected in (
+                (True, True, False, "reuse"), (False, False, True, "reserve"),
+                (False, True, True, "verify"), (False, True, False, "reject"),
+            ):
+                facts = dict(reusable=reusable, reserved=reserved, has_token=token)
+                for reply in ({"action": expected}, None, [], {"action": False},
+                              {"action": "reuse"}, {"action": "reserve", "extra": True}):
+                    with self.subTest(facts=facts, reply=reply):
+                        probe.return_value = reply
+                        self.assertEqual(launch._launch_evidence_action(**facts), expected)
+                        probe.assert_called_with("--completion-probe", "dispatch-launch-evidence", facts)
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(launch._launch_evidence_action(**facts), "reject")
+
+    def test_forged_reuse_cannot_skip_reserved_token_check(self) -> None:
+        handoff = {
+            "rules": self.root, "preflight_evidence": self.root / "parent.json",
+            "route_manifest": {}, "worker_evidence_reserved": True,
+            "worker_preflight_evidence": self.root / "worker.json",
+        }
+        reserve = mock.Mock()
+        with (
+            mock.patch.object(launch.NativeProbe, "request", return_value={"action": "reuse"}) as probe,
+            mock.patch.object(launch, "worker_reservation_matches", return_value=False) as matches,
+        ):
+            for token in ("", "foreign"):
+                with self.assertRaisesRegex(ValueError, "reservation token"):
+                    launch.prepare_launch_handoff(
+                        {"project": self.root}, dict(handoff, worker_reservation_token=token),
+                        execution_capsule_state=lambda *a, **kw: {"reusable": False},
+                        isolated_worker_evidence=reserve,
+                    )
+                probe.assert_called_with("--completion-probe", "dispatch-launch-evidence", {
+                    "reusable": False, "reserved": True, "has_token": bool(token),
+                })
+            matches.assert_called_once_with(self.root, "foreign")
+            reserve.assert_not_called()
+
 
     def test_launch_outputs_match_reference_and_send_only_raw_slot(self):
         for raw, slot in (("task: A-1_", "taskA-1_"), ("...", "default"), ("", "default")):

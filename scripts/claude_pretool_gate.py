@@ -3058,12 +3058,21 @@ def _read_only_workflow_start(tokens: list[str]) -> bool:
     from workflow_effect_policy import route_minimum_effect
 
     routes = _start_option_values(tokens, "--command")
-    if len(routes) != 1:
-        return False
-    for option in ("--requested-effect", "--approved-effect"):
-        if any(value != "read" for value in _start_option_values(tokens, option)):
-            return False
-    return "--read-only" in tokens or route_minimum_effect(routes[0]) == "read"
+    effects = [value == "read" for option in ("--requested-effect", "--approved-effect")
+               for value in _start_option_values(tokens, option)]
+    explicit = "--read-only" in tokens
+    read_floor = len(routes) == 1 and route_minimum_effect(routes[0]) == "read"
+    expected = len(routes) == 1 and all(effects) and (explicit or read_floor)
+    if NativeProbe is not None:
+        try:
+            reply = NativeProbe.request("--completion-probe", "pretool-start-read-only", {
+                "routes": len(routes), "explicit": explicit, "read_floor": read_floor, "read_effects": effects,
+            })
+        except (OSError, ValueError, RuntimeError, ImportError):
+            return expected
+        if type(reply) is dict and set(reply) == {"read_only"} and reply["read_only"] is expected:
+            return reply["read_only"]
+    return expected
 
 
 def _workflow_start_verdict(

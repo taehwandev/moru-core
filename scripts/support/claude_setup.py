@@ -14,7 +14,7 @@ from support.claude_agent_setup import install_claude_agents
 from support.claude_ask_override_notice import notice_claude_ask_overrides
 from support.claude_continuation_setup import configure_claude_continuation
 from support.global_state import global_state_dir
-from support.setup_config_files import merge_permissions_allow, quote, read_json, write_json
+from support.setup_config_files import merge_permissions_allow, quote, read_json, retain_user_hooks, write_json
 from support.statusline import _exact_statusline_policy
 
 # Identify the managed hook by the command it runs, not by the launcher's
@@ -406,28 +406,7 @@ def _remove_managed_hook_objects(
     predicate: Callable[[str], bool],
 ) -> list:
     """Remove managed command objects without deleting neighboring user hooks."""
-    cleaned: list = []
-    for group in groups:
-        if not isinstance(group, dict):
-            cleaned.append(group)
-            continue
-        group_hooks = group.get("hooks")
-        if not isinstance(group_hooks, list):
-            cleaned.append(group)
-            continue
-        remaining = [
-            hook
-            for hook in group_hooks
-            if not (
-                isinstance(hook, dict)
-                and predicate(str(hook.get("command", "")))
-            )
-        ]
-        if remaining:
-            updated = dict(group)
-            updated["hooks"] = remaining
-            cleaned.append(updated)
-    return cleaned
+    return retain_user_hooks(groups, lambda hook: predicate(str(hook.get("command", ""))))
 
 
 def _remove_claude_user_prompt_submit(target: Path, dry_run: bool) -> str:

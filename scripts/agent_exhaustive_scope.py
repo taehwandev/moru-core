@@ -109,7 +109,7 @@ def _native_merged_branches(stdout: str, *, marked: bool = False) -> list[str] |
     # Older readers strip names and split on Unicode separators. Let them
     # decline both exact Git formats instead of returning incomplete lists.
     key = "branch_lines" if marked else "merged_z" if "\0" in stdout else "stdout"
-    return _native_string_list("exhaustive-merged-branches", {key: stdout}, "branches")
+    return _native_string_list("exhaustive-branch-candidates", {key: stdout}, "branches")
 
 
 def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
@@ -198,19 +198,19 @@ def enumerate_merged_branches(project: Path) -> list[str]:
     if proc.returncode != 0:
         return []
     protected = {"main", "master"}
-    native = _native_merged_branches(proc.stdout, marked=marked)
-    if native is not None:
-        return [branch for branch in native if branch not in protected]
     if marked:
         # Only the first two columns identify an inactive branch. A plus
         # anywhere after those columns is part of its name.
         names = (line[2:] for line in proc.stdout.split("\n") if line.startswith("  "))
-        return sorted(set(names) - protected - {""})
-    if "\0" in proc.stdout:
-        return sorted(set(proc.stdout.split("\0\n")) - protected - {""})
-    # Compatibility for unmarked text from legacy ref providers.
-    names = (line.strip() for line in proc.stdout.splitlines())
-    return sorted({name for name in names if name and not name.startswith(("*", "+"))} - protected)
+    elif "\0" in proc.stdout:
+        names = proc.stdout.split("\0\n")
+    else:
+        # Compatibility for unmarked text from legacy ref providers.
+        stripped = (line.strip() for line in proc.stdout.splitlines())
+        names = (name for name in stripped if not name.startswith(("*", "+")))
+    expected = sorted(set(names) - protected - {""})
+    native = _native_merged_branches(proc.stdout, marked=marked)
+    return native if native == expected else expected
 
 
 def enumerate_route_pages(project: Path) -> list[str]:

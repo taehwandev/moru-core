@@ -390,9 +390,9 @@ class OpenRouterDecisionTests(unittest.TestCase):
             observed = []
             def observe(protocol, action, payload):
                 result = original(protocol, action, payload)
-                if protocol == "--decision-cache-probe":
+                if protocol == "--decision-cache-probe" or action == "triage-source-ranking":
                     observed.append((action, result is not None))
-                return {"order": [0, 0], "unscored": 1} if reject and action == "summarize" else result
+                return {"order": [0, 0], "unscored": 1} if reject and action == "triage-source-ranking" else result
             with self.subTest(reject=reject), patch.dict(os.environ, env, clear=True), \
                     patch.object(adapter.NativeProbe, "request", side_effect=observe), \
                     patch.object(adapter, "send_request", side_effect=scenarios) as provider:
@@ -402,7 +402,7 @@ class OpenRouterDecisionTests(unittest.TestCase):
             self.assertEqual(observed, [("read-only-cli", False), ("read-prepare-input", True)]
                              + [("validate-response", True), ("cache-write-support", True),
                                 ("write-cached-file", True)] * 4
-                             + [("summarize", True)])
+                             + [("triage-source-ranking", True)])
             self.assertEqual(result["ranked_ids"], decisions)
             self.assertEqual(result["unscored"], 2)
             self.assertEqual([row["id"] for row in result["results"]],

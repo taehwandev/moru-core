@@ -89,6 +89,10 @@ def _coverage_metrics_policy(payload: dict[str, Any], *, native: bool = True) ->
 
 
 def format_report(problems: list[str], coverage: dict[str, Any]) -> str:
+    return validation_output(problems, coverage, native=False)[0]
+
+
+def validation_output(problems: list[str], coverage: dict[str, Any], *, native: bool = True) -> tuple[str, int]:
     if type(problems) is list and type(coverage) is dict:
         rows = bundle_projection("validation-report", [problems, coverage], __file__)
         if (
@@ -99,7 +103,7 @@ def format_report(problems: list[str], coverage: dict[str, Any]) -> str:
             and "\n\n## Fidelity Coverage\n" in rows[0]
             and rows[0].endswith("\n")
         ):
-            return rows[0]
+            return rows[0], int(bool(problems))
     classified = _classify_problems_policy(problems, native=False)
     lines = ["# Figma Handoff Validation Report", "", classified["section_header"], *classified["bullet_lines"]]
     assets = coverage["assets"]
@@ -116,8 +120,7 @@ def format_report(problems: list[str], coverage: dict[str, Any]) -> str:
         "variables_metadata_available": bool(coverage["variables"]["metadataAvailable"]),
         "warnings_other": int(warnings["other"]),
     }, native=False)
-    lines.extend([
-        "", "## Fidelity Coverage",
+    coverage_lines = [
         f"- Screens: {coverage['screens']}",
         f"- Components: {components['total']} (instances {components['instances']} / variants {components['withVariant']} / blueprints {components['blueprints']})",
         f"- layoutNodes: {layout['total']} (opacity {layout['withOpacity']} / stroke {layout['withStrokeWeight']} / rotation {layout['withRotation']} / renderBounds {layout['withRenderBounds']})",
@@ -127,5 +130,18 @@ def format_report(problems: list[str], coverage: dict[str, Any]) -> str:
         f"- Unique icons: {coverage['iconInventory']['unique']} (name unclear {coverage['iconInventory']['nameUnclear']} / named by component {coverage['iconInventory']['namedByComponent']}), assets linked to components {assets['withNearestComponent']}",
         f"- Variables: {coverage['variables']['count']} (metadata {metrics['variables_status']})",
         f"- Warnings: {warnings['total']} (asset not renderable {warnings['assetNotRenderable']} / variables {warnings['variables']} / other {warnings['other']})",
-    ])
-    return "\n".join(lines) + "\n"
+    ]
+    lines.extend(["", "## Fidelity Coverage", *coverage_lines])
+    recovery = [assets[key] for key in ("imageFillWithPath", "imageFillTotal", "withPath", "total", "withFallbackChain")]
+    operation = "figma-validation-output"
+    payload = {"problems": problems, "coverage_lines": coverage_lines}
+    if all(type(count) is int and 0 <= count < 2**64 for count in recovery):
+        operation = "figma-recovery-report"
+        payload = {"problems": problems, "coverage_lines": coverage_lines[:4] + coverage_lines[6:],
+                   "recovery": recovery}
+    output = _exact_figma_policy(
+        operation, payload,
+        {"report": "\n".join(lines) + "\n", "exit_code": classified["exit_code"]},
+        native=native,
+    )
+    return output["report"], output["exit_code"]

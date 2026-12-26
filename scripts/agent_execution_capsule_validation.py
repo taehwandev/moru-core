@@ -16,6 +16,7 @@ from agent_execution_capsule_state import (
     PREFLIGHT_SNAPSHOT_SCHEMA_VERSION,
     REUSE_POLICY,
     SCHEMA_VERSION,
+    exact_capsule_policy,
     git_states_for_paths,
     is_sha256,
     native_capsule_probe,
@@ -34,6 +35,29 @@ _TOP_LEVEL_FIELDS = {
 _FILE_HASH_FIELDS = {"filename", "sha256"}
 _GIT_FIELDS = {"head", "worktree_fingerprint", "worktree_signature"}
 _DOC_FIELDS = {"path", "size_bytes", "sha256"}
+
+
+def _identity_drift(mode: str, record: dict, observed_route: str, observed_request: str) -> list[str]:
+    phase = mode != "snapshot" and record["phase"] != "ready"
+    route = record["route_fingerprint"] != observed_route
+    request = record["request_fingerprint"] != observed_request
+    if not (phase or route or request):
+        return []
+    subject = "preflight snapshot" if mode == "snapshot" else "execution capsule"
+    suffix = "" if mode == "execution" else " source docs"
+    failures = []
+    if phase:
+        failures.append("execution capsule phase is not ready" + (" for source docs" if mode == "docs" else ""))
+    if route:
+        failures.append(f"{subject} route fingerprint does not match{suffix}")
+    if request:
+        failures.append(f"{subject} request fingerprint does not match{suffix}")
+    try:
+        return exact_capsule_policy("capsule-identity-drift", {
+            "mode": mode, "phase": phase, "route": route, "request": request,
+        }, {"failures": failures})["failures"]
+    except (OSError, ValueError, RuntimeError):
+        return failures
 
 
 def validate_execution_capsule(
@@ -88,13 +112,7 @@ def validate_execution_capsule(
         if native is not None:
             return native
 
-    failures: list[str] = []
-    if capsule["phase"] != "ready":
-        failures.append("execution capsule phase is not ready")
-    if capsule["route_fingerprint"] != route_fingerprint(route):
-        failures.append("execution capsule route fingerprint does not match")
-    if capsule["request_fingerprint"] != request_fingerprint(_request_intake(evidence_path)):
-        failures.append("execution capsule request fingerprint does not match")
+    failures = _identity_drift("execution", capsule, route_fingerprint(route), request_fingerprint(_request_intake(evidence_path)))
     failures.extend(
         file_binding_failures(
             capsule["preflight_evidence"], evidence_path, "preflight evidence"
@@ -176,13 +194,7 @@ def validate_source_docs_binding(
     shape_failures = _shape_failures(capsule)
     if shape_failures:
         return shape_failures
-    failures: list[str] = []
-    if capsule["phase"] != "ready":
-        failures.append("execution capsule phase is not ready for source docs")
-    if capsule["route_fingerprint"] != route_fingerprint(route):
-        failures.append("execution capsule route fingerprint does not match source docs")
-    if capsule["request_fingerprint"] != request_fingerprint(_request_intake(evidence_path)):
-        failures.append("execution capsule request fingerprint does not match source docs")
+    failures = _identity_drift("docs", capsule, route_fingerprint(route), request_fingerprint(_request_intake(evidence_path)))
     failures.extend(
         file_binding_failures(
             capsule["preflight_evidence"], evidence_path, "source-docs preflight evidence"
@@ -234,10 +246,7 @@ def validate_preflight_snapshot(
     failures = _preflight_snapshot_shape_failures(snapshot)
     if failures:
         return failures
-    if snapshot["route_fingerprint"] != route_fingerprint(route):
-        failures.append("preflight snapshot route fingerprint does not match source docs")
-    if snapshot["request_fingerprint"] != request_fingerprint(_request_intake(evidence_path)):
-        failures.append("preflight snapshot request fingerprint does not match source docs")
+    failures = _identity_drift("snapshot", snapshot, route_fingerprint(route), request_fingerprint(_request_intake(evidence_path)))
     failures.extend(preflight_identity_failures(evidence_path, project, rules))
     failures.extend(
         required_doc_failures(

@@ -226,6 +226,16 @@ def _evaluate_apply_guard(
     }, fallback)
 
 
+def _report_reads(report: dict[str, Any]) -> dict[str, Any]:
+    """Plan display reads only. The original candidates remain authoritative for apply."""
+    counts = {key: len(report[key]) for key in ("unfinished", "unclassified", "removable")}
+    return _exact_runs_prune_policy("runs-prune-report-reads", counts, {
+        "preview_count": min(5, counts["unfinished"]),
+        "measure_unclassified": bool(counts["unclassified"]),
+        "measure_removable": bool(counts["removable"]),
+    })
+
+
 def _format_missing_report(directory: str) -> dict[str, Any]:
     fallback = {"lines": [f"no run directory at {directory}"], "exit_code": 0}
     return _exact_runs_prune_policy("runs-prune-report-format", {"mode": "missing", "directory": directory}, fallback)
@@ -306,12 +316,13 @@ def main(argv: list[str] | None = None) -> int:
         return missing["exit_code"]
 
     report = plan(project, keep=keep, abandoned_after_seconds=abandoned, orphan_after_seconds=orphan)
-    unclassified_bytes = directory_bytes(report["unclassified"]) if report["unclassified"] else 0
-    unfinished_preview = (
-        [{"name": path.name, "phase": phase_of(path)} for path in report["unfinished"][:5]]
-        if report["unfinished"] else []
-    )
-    freed = directory_bytes(report["removable"]) if report["removable"] else None
+    reads = _report_reads(report)
+    unclassified_bytes = directory_bytes(report["unclassified"]) if reads["measure_unclassified"] else 0
+    unfinished_preview = [
+        {"name": path.name, "phase": phase_of(path)}
+        for path in report["unfinished"][:reads["preview_count"]]
+    ]
+    freed = directory_bytes(report["removable"]) if reads["measure_removable"] else None
     removed = apply_plan(report["removable"]) if (apply and report["removable"]) else None
     rendered = _format_prune_report(
         str(directory), report, unclassified_bytes=unclassified_bytes, unfinished_preview=unfinished_preview,

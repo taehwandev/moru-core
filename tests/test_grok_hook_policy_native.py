@@ -63,6 +63,7 @@ class GrokHookPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.home), "OPENROUTER_API_KEY": "secret", "XAI_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "grok-pretool-response",
                 "grok-pretool-fields",
                 "grok-hook-tool-map",
                 "grok-hook-event-classify",
@@ -95,6 +96,32 @@ class GrokHookPolicyNativeTests(unittest.TestCase):
                 ("Write", {"file_path": "/w/x.py", "content": "x"}),
                 adapter.claude_tool("write", {"file_path": "/w/x.py", "content": "x"}),
             )
+
+    def test_pretool_exact_envelopes_and_fallback(self):
+        with mock.patch.object(adapter.NativeProbe, "request") as probe:
+            for decision, reason, guidance, expected in (
+                ("deny", "blocked", "", {"decision": "deny", "reason": "blocked"}),
+                ("ask", "confirm", "", {"decision": "ask", "reason": "confirm"}),
+                ("allow", "note", "안내", {"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "additionalContext": "안내\n\nnote",
+                }}),
+            ):
+                probe.return_value = expected
+                self.assertIs(adapter._pretool_response(decision, reason, guidance), expected)
+                probe.assert_called_with("--completion-probe", "grok-pretool-response", {
+                    "decision": decision, "reason": reason, "guidance": guidance,
+                })
+                for bad in (None, [], {}, {"decision": "allow"}, {**expected, "extra": True},
+                            {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                    "additionalContext": "forged"}}):
+                    probe.return_value = bad
+                    self.assertEqual(adapter._pretool_response(decision, reason, guidance), expected)
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(adapter._pretool_response("deny", "x"), {"decision": "deny", "reason": "x"})
+            probe.reset_mock()
+            self.assertEqual(adapter._pretool_response("allow", ""), {})
+            self.assertNotIn("decision", adapter._pretool_response("allow", "x" * 16385))
+            probe.assert_not_called()
 
     def test_verdict_policy_dispatches_native_and_blocks_forged_allow_or_headless_ask(self) -> None:
         calls = []

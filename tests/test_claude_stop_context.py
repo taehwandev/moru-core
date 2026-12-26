@@ -62,6 +62,44 @@ def reference(payload):
     return {**approvals, "projects": rows}
 
 
+class StopProjectSelectionTests(unittest.TestCase):
+    def test_order_and_exact_fallback(self):
+        here = Path("/z")
+        expected = [here, Path("/a"), Path("/a/../z")]
+        with (
+            patch.object(gate, "global_state_dir", return_value=Path("/fixture")),
+            patch.object(Path, "read_text", return_value=" /a/./ \n\n/z\n/a/../z\n/a"),
+            patch.object(NativeProbe, "available", return_value=True) as available,
+            patch.object(NativeProbe, "request") as request,
+        ):
+            request.return_value = {"indexes": [0, 1, 3]}
+            self.assertEqual(gate.session_projects(SESSION, here), expected)
+            request.assert_called_once_with("--completion-probe", "claude-stop-projects", {
+                "projects": ["/z", "/a", "/z", "/a/../z", "/a"],
+            })
+            for reply in (None, [], {"indexes": [0]}, {"indexes": [1, 0, 3]},
+                          {"indexes": [0, 1.0, 3]}, {"indexes": [-1, 99]},
+                          {"indexes": [0, 1, 3], "extra": True}):
+                with self.subTest(reply=reply):
+                    request.return_value = reply
+                    self.assertEqual(gate.session_projects(SESSION, here), expected)
+            request.side_effect = FileNotFoundError
+            self.assertEqual(gate.session_projects(SESSION, here), expected)
+            available.return_value = False
+            request.reset_mock()
+            self.assertEqual(gate.session_projects(SESSION, None), [Path('/a'), here, Path('/a/../z')])
+            request.assert_not_called()
+
+    def test_single_project_and_isolated_environment(self):
+        with (patch.object(Path, "read_text", return_value="/z\n/z"),
+              patch.object(NativeProbe, "available") as available):
+            self.assertEqual(gate.session_projects(SESSION, Path("/z")), [Path("/z")])
+            available.assert_not_called()
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            env = transport._process_environment("--completion-probe", "claude-stop-projects")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
+
 class ClaudeStopContextTests(unittest.TestCase):
     setUp = codex.CodexStopContextTests.setUp
     review = codex.CodexStopContextTests.review

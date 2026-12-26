@@ -13,7 +13,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from codex_exec_workdir import exec_workdir
+from codex_exec_workdir import _select_workdir, exec_workdir
+from support.native_probe_transport import NativeProbe
 
 
 def _code_call(code: str) -> dict:
@@ -22,6 +23,35 @@ def _code_call(code: str) -> dict:
 
 
 class ExecWorkdirTests(unittest.TestCase):
+    def test_batch_selection_sends_only_groups_and_preserves_local_checks(self):
+        call = f'tools.exec_command({{cmd:"pwd", workdir:"{self.worktree}"}});'
+        code = 'tools.exec_command({cmd:"other"});' + call * 2
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            req.return_value = {"group": 2}
+            self.assertEqual(exec_workdir(self._payload("pwd", _code_call(code))), str(self.worktree))
+            req.assert_called_once_with("--completion-probe", "codex-workdir-selection", {"groups": [None, 2, 2]})
+            relative = code.replace(str(self.worktree), "relative")
+            self.assertIsNone(exec_workdir(self._payload("pwd", _code_call(relative))))
+
+    def test_forged_group_cannot_redirect_or_resolve_ambiguity(self):
+        calls = [("pwd", "/a"), ("other", "/b")]
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(_select_workdir("pwd", calls), "/a")
+            req.assert_not_called()
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(_select_workdir("pwd", calls[:1]), "/a")
+            self.assertEqual(_select_workdir("pwd", calls * 2049), "/a")
+            req.assert_not_called()
+            for reply in (None, [], {}, {"group": 1}, {"group": 2}, {"group": 1.0},
+                          {"group": None}, {"group": -1}, {"group": 99}, {"group": 2, "extra": True}):
+                with self.subTest(reply=reply):
+                    req.return_value = reply
+                    self.assertEqual(_select_workdir("pwd", calls), "/a")
+                    for other in (None, "", "/b", "/a/"):
+                        self.assertIsNone(_select_workdir("pwd", calls + [("pwd", other)]))
+            req.side_effect = FileNotFoundError
+            self.assertEqual(_select_workdir("pwd", calls), "/a")
+
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

@@ -1484,6 +1484,77 @@ class SubRunTests(unittest.TestCase):
         self.assertIn("running", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
         self.assertTrue(work.exists())
 
+    def test_retire_nested_helper_requires_settled_local_owner_and_no_residual_data(self):
+        from agent_aux_worktrees import record_owner
+
+        work = self.retire_setup()
+        helper = work / ".moru/worktrees/baseline"
+        self.git(work, "worktree", "add", "-q", "--detach", str(helper), "main")
+        registry = work / ".moru/run-registry.json"
+        registry.write_text(json.dumps({"runs": [{"run_id": "owner", "state": "completed"}]}))
+        retire = lambda: sub.retire_finished_checkout(self.project, "hqrun-9")
+        with patch("agent_aux_worktrees._cwd_paths", return_value=[]), patch(
+                "agent_aux_worktrees._recent", return_value=False):
+            self.assertIn("missing or foreign", retire()["kept"])
+            (self.project / ".moru/run-registry.json").write_text(registry.read_text())
+            record_owner(helper, self.project, "owner")
+            self.assertIn("missing or foreign", retire()["kept"])
+            record_owner(helper, work, "owner")
+            sub.retire_finished_checkout(self.project, "hqrun-9", inspect_only=True)
+            self.assertTrue(helper.exists())
+            self.git(work, "worktree", "lock", str(helper))
+            self.assertIn("locked", retire()["kept"])
+            self.git(work, "worktree", "unlock", str(helper))
+            (helper / "notes").write_text("unpublished")
+            self.assertIn("dirty", retire()["kept"])
+            self.assertEqual("unpublished", (helper / "notes").read_text())
+            (helper / "notes").unlink()
+            extra = helper.parent / "private"
+            extra.write_text("keep")
+            self.assertIn("still in use", retire()["kept"])
+            self.assertNotIn(str(helper), self.git(self.project, "worktree", "list", "--porcelain"))
+            self.assertEqual("keep", extra.read_text())
+            extra.unlink()
+            self.assertTrue(retire()["worktreeRemoved"])
+        self.assertFalse(work.exists())
+
+    def test_retire_nested_helper_preserves_running_owner_and_unique_tip(self):
+        from agent_aux_worktrees import record_owner
+
+        work = self.retire_setup()
+        helper = work / ".moru/worktrees/baseline"
+        self.git(work, "worktree", "add", "-q", "--detach", str(helper), "main")
+        registry = work / ".moru/run-registry.json"
+        record_owner(helper, work, "owner")
+        registry.write_text(json.dumps({"runs": [{"run_id": "owner", "state": "running"}]}))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertTrue(helper.exists())
+        registry.write_text(json.dumps({"runs": [{"run_id": "owner", "state": "completed"}]}))
+        (helper / "unique").write_text("mine")
+        self.git(helper, "add", "unique")
+        self.git(helper, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "unique")
+        self.assertIn("not merged", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
+        self.assertEqual("mine", (helper / "unique").read_text())
+
+    def test_retire_archives_valid_timing_records_but_protects_unrecognized_data(self):
+        work = self.retire_setup()
+        timings = work / ".moru/timings.jsonl"
+        timings.write_text('{"notes":"private"}\n')
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        timings.unlink()
+        row = json.dumps({"hook": "checkpoint", "status": "SUCCESS", "timings": {"hook_total": 12},
+                          "recorded_at": "2026-12-26T09:30:00+00:00"}) + "\n"
+        source = self.project / "private"
+        source.write_text(row)
+        timings.symlink_to(source)
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        timings.unlink()
+        timings.write_text(row)
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertEqual(row, source.read_text())
+        archived, = (self.project / ".moru/cleanup-archives").glob("*/timings.jsonl")
+        self.assertEqual(row, archived.read_text())
+
     def test_retire_tolerates_ignored_tool_caches_but_not_other_ignored_files(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(state="stopped", branch=branch)

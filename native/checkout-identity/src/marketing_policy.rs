@@ -1,4 +1,4 @@
-//! owner: MarketingPolicy; allowed imports: serde_json, crate::python_text::PythonText, and child marketing_cli_policy, marketing_allocation_policy;
+//! owner: MarketingPolicy; allowed imports: serde_json, crate::python_text::PythonText, marketing_cli_policy, marketing_allocation_policy, marketing_keyword_table;
 //! forbidden imports: filesystem, providers, subprocesses, environment, or clocks;
 //! callers/tests: scripts/marketing-optimizer.py, marketing_policy_tests.rs, test_marketing_policy_native.py;
 //! verification: rustfmt --check and python3 -m unittest tests.test_marketing_optimizer tests.test_marketing_policy_native.
@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 mod allocation;
 #[path = "marketing_cli_policy.rs"]
 mod cli;
+#[path = "marketing_keyword_table.rs"]
+mod keyword_table;
+use self::keyword_table::KeywordTable;
 
 const MAX_EXACT_INT: i64 = 1i64 << 53;
 
@@ -23,6 +26,7 @@ impl MarketingPolicy {
             "marketing-allocation-policy" => {
                 allocation::MarketingAllocationPolicy::evaluate(payload)
             }
+            "marketing-keyword-table" => KeywordTable::render(payload),
             "marketing-report-policy" => evaluate_report(payload),
             _ => None,
         }
@@ -174,17 +178,11 @@ fn evaluate_report(payload: &Value) -> Option<Value> {
             for item in rows {
                 let row = item.as_object()?;
                 let arch = row.get("archetype")?.as_str()?;
-                if !arch.is_ascii() {
-                    return None;
-                }
                 let tier = row.get("tier")?.as_str()?;
                 let lang = row.get("lang")?.as_str()?;
                 let kw = row.get("keyword")?.as_str()?;
                 let utm = row.get("utm_url")?.as_str()?;
-                lines.push(format!(
-                    "[{}|{tier}|{lang}] {kw} -> {utm}",
-                    arch.to_ascii_uppercase()
-                ));
+                lines.push(KeywordTable::line(arch, tier, lang, kw, utm)?);
             }
             Some(json!({"lines": lines}))
         }

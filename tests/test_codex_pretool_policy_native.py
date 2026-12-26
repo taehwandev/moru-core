@@ -32,6 +32,7 @@ class CodexPretoolPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "OPENAI_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "codex-workdir-selection",
                 "codex-pretool-auto-start",
                 "codex-pretool-verdict-shape",
                 "codex-pretool-git-hazard",
