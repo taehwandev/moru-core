@@ -21,6 +21,34 @@ from support import native_probe_transport
 
 
 class AppWorkerPolicyNativeTests(unittest.TestCase):
+    def test_start_result_one_isolated_probe_with_filtered_aliases(self):
+        op = "app-worker-start-result"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(native_probe_transport._process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        run = {"runId": "shadowed", "resolved": {"runId": {"private": "x"}, "brief": "private"},
+               "moruRunId": " r1 ", "id": "later", "prompt": "private"}
+        result = dict(projectId="p", taskId="t", runId="r1", runtime="agy")
+        valid = dict(valid=True, error=None, result=result)
+        for reply in (valid, None, OSError(), dict(valid, valid=1), dict(valid, extra=True),
+                      dict(valid, result=dict(result, runId="later"))):
+            with mock.patch.object(worker.NativeProbe, "request", side_effect=[reply]) as probe:
+                actual = worker._start_result(run, "p", "t", "agy")
+                self.assertEqual(json.dumps(actual), json.dumps(result))
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "project_id": "p", "task_id": "t", "runtime": "agy",
+                    "run": {"runId": "shadowed", "resolved": {"runId": True},
+                            "moruRunId": " r1 ", "id": "later"}})
+
+    def test_missing_run_id_cannot_be_forged_or_retried(self):
+        forged = dict(valid=True, error=None, result=dict(projectId="p", taskId="t", runId="r", runtime="agy"))
+        with (mock.patch.object(worker.NativeProbe, "request", return_value=forged),
+              mock.patch.object(worker, "_call", side_effect=[{"projectId": "p"}, {"taskId": "t"},
+                                                              {"run_id": "bad id"}]) as call):
+            with self.assertRaisesRegex(RuntimeError, "moru-ade task run returned no run id"):
+                worker.start_worker(Path("/fixture"), ROOT, "agy", "brief")
+            self.assertEqual(call.call_count, 3)
+
     def test_cli_response_exact_text_stream_and_exit_fallback(self):
         for action, result in (
             ("start", {"projectId": "한", "taskId": "t", "runId": "r", "runtime": "codex"}),

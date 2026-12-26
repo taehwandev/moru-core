@@ -135,7 +135,7 @@ def _call(binary: Path, args: list[str], stdin: str | None = None) -> dict[str, 
     return decision["parsed"]
 
 
-def _pick(parsed: dict[str, Any], *keys: str) -> str:
+def _pick_reference(parsed: dict[str, Any], *keys: str) -> str:
     resolved = parsed.get("resolved") if isinstance(parsed.get("resolved"), dict) else {}
     matched = ""
     for key in keys:
@@ -143,6 +143,11 @@ def _pick(parsed: dict[str, Any], *keys: str) -> str:
         if isinstance(value, str) and _ID_RE.fullmatch(value.strip()):
             matched = value.strip()
             break
+    return matched
+
+
+def _pick(parsed: dict[str, Any], *keys: str) -> str:
+    matched = _pick_reference(parsed, *keys)
     decision = _exact_app_worker_policy(
         "app-worker-pick-id",
         {"kind": "pick", "parsed": parsed, "keys": list(keys)},
@@ -162,15 +167,33 @@ def start_worker(binary: Path, project: Path, runtime: str, prompt: str) -> dict
         raise RuntimeError("moru-ade task create returned no task id")
     run_argv = _plan_command("task_run", project_id=project_id, task_id=task_id, runtime=runtime)
     run = _call(binary, run_argv, stdin=prompt)
-    run_id = _pick(run, "runId", "moruRunId", "run_id", "id")
-    if not run_id:
-        raise RuntimeError("moru-ade task run returned no run id")
+    return _start_result(run, project_id, task_id, runtime)
+
+
+def _start_result(run: dict[str, Any], project_id: str, task_id: str, runtime: str) -> dict[str, str]:
+    keys = ("runId", "moruRunId", "run_id", "id")
+    run_id = _pick_reference(run, *keys)
+    result = {"projectId": project_id, "taskId": task_id, "runId": run_id, "runtime": runtime}
     expected = {
-        "valid": True, "error": None,
-        "result": {"projectId": project_id, "taskId": task_id, "runId": run_id, "runtime": runtime},
+        "valid": bool(run_id), "error": None if run_id else "moru-ade task run returned no run id",
+        "result": result if run_id else None,
     }
-    payload = {"kind": "start_result", "project_id": project_id, "task_id": task_id, "run_id": run_id, "runtime": runtime}
-    return _exact_app_worker_policy("app-worker-pick-id", payload, expected)["result"]
+    def aliases(record):
+        # Non-string IDs only affect resolved-versus-top-level truthiness.
+        return {key: value if isinstance(value, str) else bool(value)
+                for key, value in record.items() if key in keys}
+
+    fields = aliases(run)
+    if isinstance(run.get("resolved"), dict):
+        fields["resolved"] = aliases(run["resolved"])
+    payload = {"run": fields, "project_id": project_id, "task_id": task_id, "runtime": runtime}
+    try:
+        decision = _exact_app_worker_policy("app-worker-start-result", payload, expected)
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.TimeoutExpired):
+        decision = expected
+    if not decision["valid"]:
+        raise RuntimeError(decision["error"])
+    return {key: decision["result"][key] for key in result}
 
 
 def stop_worker(binary: Path, project_id: str, task_id: str, run_id: str) -> dict[str, Any]:
