@@ -45,7 +45,7 @@ from agent_hook_gate_records import (
     gate_template_hook,
     preflight_evidence_path,
 )
-from agent_hook_resume import add_resume_arguments, resume_hook
+from agent_hook_resume import add_resume_arguments, add_runtime_arguments, resume_hook
 from agent_hook_runtime import (
     REVIEW_CHANGED_PATH_LIMIT,
     directory_or_new_child,
@@ -2415,11 +2415,11 @@ class _HookArgumentParser(argparse.ArgumentParser):
 
 
 _HOOK_HELP_GROUPS = {
-    "start": (_add_start_arguments,),
+    "start": (_add_start_arguments, add_runtime_arguments),
     "fingerprint": (_add_start_arguments,),
     "handoff": (_add_start_arguments,),
     "cancel": (_add_cancel_arguments,),
-    "resume": (add_resume_arguments,),
+    "resume": (add_resume_arguments, add_runtime_arguments),
     "checkpoint": (add_checkpoint_arguments, _add_review_arguments),
     "gate": (_add_gate_arguments,),
     "gate-batch": (_add_gate_arguments,),
@@ -2455,6 +2455,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_arguments(parser)
     _add_start_arguments(parser)
     add_resume_arguments(parser)
+    add_runtime_arguments(parser)
     add_checkpoint_arguments(parser)
     _add_review_arguments(parser)
     _add_finish_arguments(parser)

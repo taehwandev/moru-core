@@ -274,7 +274,8 @@ class RenderedAdvertisement(unittest.TestCase):
 
     def _line_for(self, gate):
         rendered = self.lines([gate])
-        body = [line for line in rendered[1:] if line.strip().startswith(f"{gate}:")]
+        # Nested value-pair hints repeat the gate name below its field list.
+        body = [line for line in rendered[1:] if line.startswith(f"  {gate}: ")]
         self.assertEqual(len(body), 1)
         return body[0]
 
