@@ -19,7 +19,7 @@ from agent_mailbox_store import (
     _parse_time, _require_local_path, _runtime, _sender, _validate_content,
     quarantine_packet, _preserve_delivery,
 )
-from agent_project_memory import repository_key
+from agent_repository_key import repository_key
 from agent_state_lock import state_lock
 from support.global_state import global_state_dir, user_store_write_error
 
