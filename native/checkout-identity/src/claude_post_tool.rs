@@ -5,7 +5,7 @@
 use crate::{
     atomic_sibling::AtomicSibling, callback_state::LocalState, discovery_fs::DiscoveryFs,
     pending_publication_receipt::PendingPublicationReceipt as Artifact, python_json::PythonJson,
-    registry_read::RegistryRead,
+    python_text::PythonText, registry_read::RegistryRead,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -20,20 +20,28 @@ use std::{
 pub(super) fn observe(raw: &[u8]) -> Option<bool> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
+    let tool = payload.get("tool_name")?.as_str()?;
     match payload.get("hook_event_name")?.as_str()? {
         "PostToolUse" => {}
         "PostToolUseFailure" => {
-            // The reference parses a decimal exit code before recording. Defer
-            // errors that could exceed Python's integer conversion limit.
+            // Only the decimal run following "exit code" can overflow Python's
+            // integer conversion. Bound every possible run, including Unicode
+            // digits, without interpreting the diagnostic as a test result.
             if let Some(error) = payload.get("error") {
-                if error.as_str()?.len() > 640 {
+                let error = error.as_str()?;
+                if error.len() > 640
+                    && (tool != "Bash"
+                        || error
+                            .split(|c| !PythonText::decimal(c))
+                            .any(|digits| digits.chars().count() > 640))
+                {
                     return None;
                 }
             }
         }
         _ => return None,
     }
-    match payload.get("tool_name")?.as_str()? {
+    match tool {
         "Read" | "Grep" | "Glob" => return Some(true),
         "Bash" => {}
         _ => return None,
