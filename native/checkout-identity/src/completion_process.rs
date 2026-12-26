@@ -80,6 +80,8 @@ mod mailbox_pending_results;
 mod maintenance_scan_children;
 #[path = "muse_gate_failure.rs"]
 mod muse_gate_failure;
+#[path = "mutation_spec_fields.rs"]
+mod mutation_spec_fields;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 #[path = "page_verify_round_outcomes.rs"]
@@ -1660,6 +1662,7 @@ impl CompletionProcess {
                 | "behavior-eval-grade-trace"
                 | "behavior-eval-project-report"),
             ) => behavior_eval_policy::BehaviorEvalPolicy::probe(operation, &payload),
+            Some("mutation-check-spec-fields") => mutation_spec_fields::validate(&payload),
             Some("behavior-eval-matrix") => behavior_eval_matrix::grade(&payload),
             Some("behavior-eval-output") => behavior_eval_output::render(&payload),
             Some(

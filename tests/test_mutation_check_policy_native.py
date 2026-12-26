@@ -40,6 +40,7 @@ class MutationCheckPolicyNativeTests(unittest.TestCase):
             "mutation-check-plan-apply",
             "mutation-check-classify-report",
             "mutation-check-summary",
+            "mutation-check-spec-fields",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
 
@@ -124,6 +125,32 @@ class MutationCheckPolicyNativeTests(unittest.TestCase):
                          {"applied": False, "match_count": 0, "reason": "not_found", "mutated": None})
         self.assertEqual(self.mod._plan_apply_policy("a = 1\n", "", "x"),
                          {"applied": False, "match_count": 0, "reason": "empty_old", "mutated": None})
+
+    def test_spec_fields_preserve_first_error_and_hide_contents(self):
+        op = "mutation-check-spec-fields"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        item = dict(label="private", file="secret.py", old="before", new="after")
+        invalid = [item, dict(item, file="", old=1), None]
+        error = "mutant 1 is missing file"
+        with (mock.patch.object(NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(NativeProbe, "request") as request):
+            for reply in ({"error": error}, None, {}, {"error": None}, {"error": "wrong"},
+                          {"error": None, "extra": True}):
+                request.return_value = reply
+                self.assertEqual(self.mod._spec_error(invalid), error)
+                request.assert_called_with("--completion-probe", op, {
+                    "rows": [[True] * 4, [True, False, False, True]],
+                })
+            request.return_value = {"error": "forged"}
+            self.assertIsNone(self.mod._spec_error([item]))
+            self.assertEqual(self.mod._spec_error([None]), "mutant 0 is not an object")
+            request.reset_mock()
+            self.assertIsNone(self.mod._spec_error([item] * 4097))
+            available.return_value = False
+            self.assertEqual(self.mod._spec_error(invalid), error)
+            request.assert_not_called()
 
     def test_summary_isolated_exact_and_absent(self):
         op = "mutation-check-summary"

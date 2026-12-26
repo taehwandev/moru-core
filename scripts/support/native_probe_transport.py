@@ -240,6 +240,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "retire-delivery-registered-checkout", "retire-delivery-validate-target",
     "muse-hook-gate-failure",
     "muse-hook-pretool-plan", "muse-hook-pretool-verdict", "muse-hook-stop-verdict",
+    "mutation-check-spec-fields",
     "mutation-check-summary",
     "mutation-check-classify-report", "mutation-check-cli-parse",
     "mutation-check-plan-apply", "mutation-check-validate-spec",

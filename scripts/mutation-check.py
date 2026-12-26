@@ -141,18 +141,28 @@ def _is_safe_target(file: str, root: str) -> bool:
     return all(part not in ("", "..") for part in parts) and any(part != "." for part in parts)
 
 
+def _schema_error(spec: Any, rows: list | None = None) -> str | None:
+    if not isinstance(spec, list):
+        return "spec must be a list of mutants"
+    fields = ("label", "file", "old", "new")
+    for index, item in enumerate(spec):
+        if not isinstance(item, dict):
+            if rows is not None:
+                rows.append(None)
+            return f"mutant {index} is not an object"
+        flags = [isinstance(item.get(key), str) and bool(item[key]) for key in fields]
+        if rows is not None:
+            rows.append(flags)
+        if False in flags:
+            return f"mutant {index} is missing {fields[flags.index(False)]}"
+    return None
+
+
 def _validate_spec_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
     if mode == "schema":
         spec = payload.get("spec")
-        if not isinstance(spec, list):
-            return {"valid": False, "error": "spec must be a list of mutants", "mutant_count": 0}
-        for index, item in enumerate(spec):
-            if not isinstance(item, dict):
-                return {"valid": False, "error": f"mutant {index} is not an object", "mutant_count": 0}
-            for field in ("label", "file", "old", "new"):
-                if not isinstance(item.get(field), str) or not item[field]:
-                    return {"valid": False, "error": f"mutant {index} is missing {field}", "mutant_count": 0}
-        return {"valid": True, "error": None, "mutant_count": len(spec)}
+        error = _schema_error(spec)
+        return {"valid": error is None, "error": error, "mutant_count": 0 if error else len(spec)}
     if mode == "target_safety":
         root = payload["root"]
         unsafe_paths, noop_indices, duplicate_labels = [], [], []
@@ -236,18 +246,26 @@ def _classify_report_policy(display_command: list[str], results: list[dict[str, 
                                   _classify_report_policy_python(display_command, results))
 
 
+def _spec_error(payload: Any) -> str | None:
+    if not isinstance(payload, list) or not 1 <= len(payload) <= 4096:
+        return _schema_error(payload)
+    # Never send replacement text, file paths or labels to the validation probe.
+    rows = []
+    expected = _schema_error(payload, rows)
+    try:
+        plan = _exact_mutation_policy("mutation-check-spec-fields", {"rows": rows}, {"error": expected})
+    except (OSError, RuntimeError, ValueError):
+        return expected
+    return plan["error"]
+
+
 def load_spec(path: Path) -> list[dict[str, Any]]:
     """Read a mutant list, refusing anything that is not one."""
 
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, list):
-        raise ValueError("spec must be a list of mutants")
-    for index, mutant in enumerate(payload):
-        if not isinstance(mutant, dict):
-            raise ValueError(f"mutant {index} is not an object")
-        for field in ("label", "file", "old", "new"):
-            if not isinstance(mutant.get(field), str) or not mutant[field]:
-                raise ValueError(f"mutant {index} is missing {field}")
+    error = _spec_error(payload)
+    if error is not None:
+        raise ValueError(error)
     return payload
 
 
