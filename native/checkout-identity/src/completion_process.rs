@@ -499,6 +499,8 @@ mod scheduler_recovery;
 mod watchdog_policy_probe;
 #[path = "grok_hook_policy.rs"]
 mod grok_hook_policy;
+#[path = "grok_pretool_fields.rs"]
+mod grok_pretool_fields;
 #[path = "grok_statusline_policy.rs"]
 mod grok_statusline_policy;
 #[path = "grok_statusline_setup_policy.rs"]
@@ -1050,6 +1052,7 @@ impl CompletionProcess {
                 | "watchdog-scheduler-policy"
                 | "watchdog-maintenance-roots"),
             ) => watchdog_policy_probe::WatchdogPolicyProbe::probe(operation, &payload),
+            Some("grok-pretool-fields") => grok_pretool_fields::select(&payload),
             Some(
                 operation @ ("grok-hook-tool-map"
                 | "grok-hook-event-classify"

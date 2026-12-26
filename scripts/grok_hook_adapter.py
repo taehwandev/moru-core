@@ -249,14 +249,33 @@ def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
     return decision, reason
 
 
+def _pretool_fields(payload: dict) -> tuple[str, dict]:
+    # Names use truthiness, but an empty input object still wins over its alias.
+    flags = {
+        "toolName": bool(payload.get("toolName")),
+        "tool_name": bool(payload.get("tool_name")),
+        "toolInput": isinstance(payload.get("toolInput"), dict),
+        "tool_input": isinstance(payload.get("tool_input"), dict),
+    }
+    expected = {
+        "name": "toolName" if flags["toolName"] else "tool_name" if flags["tool_name"] else "",
+        "input": "toolInput" if flags["toolInput"] else "tool_input" if flags["tool_input"] else "",
+    }
+    try:
+        reply = NativeProbe.request("--completion-probe", "grok-pretool-fields", flags)
+    except Exception:  # noqa: BLE001 - probe failure must not skip the gate
+        reply = None
+    keys = reply if type(reply) is dict and reply == expected else expected
+    name = str(payload[keys["name"]]) if keys["name"] else ""
+    return name, payload[keys["input"]] if keys["input"] else {}
+
+
 def pre_tool(payload: dict) -> dict:
     sid = session_id(payload)
     record_process_session(sid)
     # A tool call is a model reply, so the plan is usable again.
     clear_rate_limit()
-    name = str(payload.get("toolName") or payload.get("tool_name") or "")
-    raw_input = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else payload.get("tool_input")
-    tool_input = raw_input if isinstance(raw_input, dict) else {}
+    name, tool_input = _pretool_fields(payload)
     # An HQ project leader only delegates; enforced even when the rest of the gate only advises.
     mapped = claude_tool(name, tool_input)
     if mapped is not None:

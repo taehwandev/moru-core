@@ -1047,7 +1047,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "grok-hook; direct Python hook",
-      "remaining": "Rust handles guarded observe-only Grok Stop events, and grok_hook_policy.rs now also owns Grok-to-Claude tool mapping (grok-hook-tool-map), stop/stop-failure/rate-limit-clear/gate-output/prompt-assembly classification (grok-hook-event-classify), and adapter verdict enforcement policy (grok-hook-verdict-policy) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and replay verification, and porting in-process/subprocess gate execution, guidance queue persistence, and process-session state writes.",
+      "remaining": "Rust handles guarded observe-only Grok Stop events, and grok_hook_policy.rs now also owns Grok-to-Claude tool mapping (grok-hook-tool-map), stop/stop-failure/rate-limit-clear/gate-output/prompt-assembly classification (grok-hook-event-classify), and adapter verdict enforcement policy (grok-hook-verdict-policy). grok_pretool_fields.rs selects PreToolUse name and input aliases (grok-pretool-fields) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and replay verification, and porting in-process/subprocess gate execution, guidance queue persistence, and process-session state writes.",
       "verification": {
         "policy_probe": "Source-level Rust grok_hook_policy.rs wired into grok_hook_adapter.py, adapter_gate_policy.py, and grok_hook_state.py with focused Python parity/security fallback tests; native compilation, replay parity, and installed acceptance remain pending."
       }

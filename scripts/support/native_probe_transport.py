@@ -170,7 +170,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "grok-hook-verdict-policy", "grok-limit-marker", "grok-session-totals",
     "grok-setup-keep-statusline", "grok-setup-table-conflict", "grok-statusline-batch",
     "grok-statusline-render-policy", "grok-statusline-segment-policy", "grok-statusline-setup-plan",
-    "grok-window-display",
+    "grok-pretool-fields", "grok-window-display",
     "gate-record-template", "hook-compact-start-effects", "hook-failure-policy",
     "hook-gate-records", "hook-validate-args", "hook-worker-boundary",
     "handoff-timing-count", "hq-archive-classify-eligibility", "hq-archive-cli-validate",

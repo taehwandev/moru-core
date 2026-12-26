@@ -33,10 +33,37 @@ class GrokHookPolicyNativeTests(unittest.TestCase):
         self.addCleanup(owner_patch.stop)
         self.addCleanup(env_patch.stop)
 
+    def test_pretool_fields_dispatch_only_presence_flags(self) -> None:
+        payload = {"toolName": "", "tool_name": "shell", "toolInput": {},
+                   "tool_input": {"command": "private"}}
+        reply = {"name": "tool_name", "input": "toolInput"}
+        with mock.patch.object(adapter.NativeProbe, "request", return_value=reply) as request:
+            name, args = adapter._pretool_fields(payload)
+        self.assertEqual("shell", name)
+        self.assertIs(payload["toolInput"], args)
+        request.assert_called_once_with("--completion-probe", "grok-pretool-fields", {
+            "toolName": False, "tool_name": True, "toolInput": True, "tool_input": True,
+        })
+
+    def test_pretool_fields_preserve_python_selection_on_invalid_or_missing_probe(self) -> None:
+        for payload in (
+            {"toolName": "shell", "tool_name": "read", "toolInput": [], "tool_input": {"cmd": "x"}},
+            {"toolName": 42, "toolInput": {"value": True}, "tool_input": {}},
+            {"": "invalid", "tool_name": False, "tool_input": "invalid"},
+        ):
+            name = str(payload.get("toolName") or payload.get("tool_name") or "")
+            raw = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else payload.get("tool_input")
+            expected = name, raw if isinstance(raw, dict) else {}
+            for reply in (None, OSError(), [], {"name": "tool_name", "input": "toolInput"},
+                          {"name": "", "input": "", "decision": "allow"}, {"name": 1}):
+                with mock.patch.object(adapter.NativeProbe, "request", side_effect=[reply]):
+                    self.assertEqual(expected, adapter._pretool_fields(payload))
+
     def test_new_grok_hook_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.home), "OPENROUTER_API_KEY": "secret", "XAI_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "grok-pretool-fields",
                 "grok-hook-tool-map",
                 "grok-hook-event-classify",
                 "grok-hook-verdict-policy",
