@@ -19,6 +19,7 @@ from pathlib import Path
 
 from agent_exhaustive_scope import (
     VALID_STATUSES,
+    _NATIVE_MAX_ENTRIES,
     _exact_exhaustive_policy,
     load_manifest,
     record_item_status,
@@ -62,6 +63,19 @@ def _plan_record_updates(
     return _exact_exhaustive_policy("exhaustive-record-policy", payload, expected)
 
 
+def _remaining_plan(manifest: dict, items: list[str], remaining: str, status: str | None) -> dict:
+    # Keep reasons and other manifest metadata out of the completion request.
+    entries = [[key, entry["status"]] for key, entry in manifest.items()
+               if isinstance(entry, dict) and isinstance(entry.get("status"), str)]
+    pending = [key for key, state in entries if state == "unexamined"]
+    expected = _plan_record_updates(items, remaining, status, pending, use_probe=False)
+    if not entries or len(manifest) > _NATIVE_MAX_ENTRIES or len(items) > _NATIVE_MAX_ENTRIES:
+        return expected
+    return _exact_exhaustive_policy("exhaustive-remaining-plan", {
+        "entries": entries, "explicit_items": items, "remaining": remaining, "status": status,
+    }, expected)
+
+
 def _count_manifest_statuses(items: dict, *, use_probe: bool = True) -> dict[str, int]:
     statuses = [entry.get("status") if isinstance(entry, dict) and isinstance(entry.get("status"), str) else None
                 for entry in items.values()]
@@ -89,9 +103,12 @@ def record(evidence: Path, *, items: list[str], remaining: str | None, status: s
     data = load_manifest(evidence)
     if data is None:
         raise FileNotFoundError(f"no exhaustive manifest beside {evidence}")
-    pending = unexamined_batch(data["items"]) if remaining else []
     large = len(data["items"]) > 16
-    planned = _plan_record_updates(items, remaining, status, pending, use_probe=large or (not items and not remaining))
+    if large and remaining:
+        planned = _remaining_plan(data["items"], items, remaining, status)
+    else:
+        pending = unexamined_batch(data["items"]) if remaining else []
+        planned = _plan_record_updates(items, remaining, status, pending, use_probe=large or (not items and not remaining))
     if not planned["valid"]:
         raise ValueError(planned["error"])
     for item, target_status in planned["updates"]:

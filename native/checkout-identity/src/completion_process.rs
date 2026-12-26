@@ -28,6 +28,8 @@ mod doctor_state_policy;
 mod doctor_remediation_policy;
 #[path = "doctor_validation_policy.rs"]
 mod doctor_validation_policy;
+#[path = "exhaustive_remaining_plan.rs"]
+mod exhaustive_remaining_plan;
 #[path = "mailbox_hook_json.rs"]
 mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
@@ -953,6 +955,7 @@ impl CompletionProcess {
                 | "exhaustive-completion-report"
                 | "exhaustive-record-policy"),
             ) => exhaustive_record_policy::ExhaustiveRecordPolicy::probe(operation, &payload),
+            Some("exhaustive-remaining-plan") => exhaustive_remaining_plan::plan(&payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some(
                 operation @ ("app-worker-validate-start"
