@@ -147,7 +147,14 @@ class RequiredDocDriftReceiptTests(unittest.TestCase):
                   reason="rewrote the readme"),
             _gate("retrospective check",
                   skills_checked="agent_operating_skill, documentation_update",
-                  outcome="no_reusable_gap", observation="not_needed"),
+                  outcome="no_reusable_gap", observation="not_needed",
+                  alignment_evidence="The requested README.md rewrite changed only the fixture readme.",
+                  causal_assessment="The change stayed aligned with the README.md scope and the documentation gate.",
+                  learning_decision="Keep the existing required-doc drift receipt check for README.md.",
+                  memory_decision="not_needed",
+                  memory_reason="The fixture readme edit adds no reusable project decision.",
+                  efficiency="no_waste",
+                  efficiency_evidence="One gate batch covers the single README.md change."),
         ]))
         self.assertIn("Remaining route gates: ['review hook']", recorded.stdout)
         return docs

@@ -334,7 +334,8 @@ class RetrospectiveMemoryCloseoutTests(unittest.TestCase):
         fields = dict(skills_checked="retrospective_learning", outcome="no_reusable_gap", observation="not_needed",
                       alignment_evidence="Synthetic retry fixture request and observed outcome agree",
                       causal_assessment="Closeout must preserve a verified retry lesson",
-                      learning_decision="Use the existing project memory store and test its actual CLI delivery")
+                      learning_decision="Use the existing project memory store and test its actual CLI delivery",
+                      efficiency="no_waste", efficiency_evidence="Reused one retry fixture for capture and recall")
         rejected = cli("gate-batch", *context, "--gate-record", json.dumps([
             dict(gate="retrospective check", status="SUCCESS", fields=fields)]), success=False)
         self.assertIn("memory decision", rejected)
