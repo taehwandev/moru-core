@@ -112,35 +112,13 @@ class ReviewPacketTest(unittest.TestCase):
             self.assertEqual(packet_module._source_lines("", "\r"), [[], [""]])
         self.assertEqual(actual, expected)
 
-    def test_finding_context_transport_preserves_packet(self):
-        findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the second line",
-                     "state": "failed"}]
+    def test_packet_marks_failed_finding_open(self):
+        findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check line", "state": "failed"}]
         with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
-            expected = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
-        result = {"counts": [1, 0, 0, 0], "unresolved_ids": [0],
-                  "reopened_ids": [], "stale_ids": [], "changed_paths": [0]}
-        for mode in ("accepted", "deferred", "malformed"):
-            with self.subTest(mode=mode):
-                calls = []
-
-                def invoke(protocol, operation, payload, *_args, **_kwargs):
-                    if operation != "finding-context":
-                        return None
-                    calls.append((protocol, payload))
-                    if mode == "deferred":
-                        return subprocess.CompletedProcess([], 125, b"", b"")
-                    reply = result if mode == "accepted" else {"counts": [0, 0, 0, 1]}
-                    raw = json.dumps({"schema_version": 1, "result": reply}).encode()
-                    return subprocess.CompletedProcess([], 0, raw, b"")
-
-                with contextlib.ExitStack() as stack:
-                    stack.enter_context(patch.object(NativeProbe, "_invoke", side_effect=invoke))
-                    if mode == "accepted":
-                        stack.enter_context(patch("agent_review_findings.build_re_review_summary",
-                                                  side_effect=AssertionError("unexpected fallback")))
-                    actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
-                self.assertEqual(actual, expected)
-                self.assertEqual(calls, [("--review-packet-probe", {"rows": [["open", False, 0]]})])
+            packet = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+        self.assertEqual(packet["re_review"]["changed_paths"], ["notes.txt"])
+        self.assertEqual(packet["re_review"]["unresolved_ids"], ["review-1"])
+        self.assertEqual(packet["re_review"]["counts"]["open"], 1)
 
     def test_diff_adapter_preserve_packet_bytes(self):
         findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the second line"}]
@@ -1327,7 +1305,7 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertEqual(len(expected["findings"]), 50)
         self.assertIn({"kind": "finding", "path": "", "reason": "finding_count_budget", "count": 300},
                       expected["omissions"])
-        complete = {"findings": expected["findings"], "summary": expected["re_review"]}
+        complete = {"findings": expected["findings"]}
         for reply in (complete, None, dict(complete, findings=expected["findings"][:-1])):
             requests = []
             def respond(_, action, payload):
@@ -1337,16 +1315,13 @@ class ReviewPacketTest(unittest.TestCase):
 
             with (patch.object(NativeProbe, "available", return_value=True),
                   patch.object(NativeProbe, "request", side_effect=respond),
-                  patch.object(review, "_normalize", wraps=review._normalize) as replay,
-                  patch.object(review, "_project_packet_context", wraps=review._project_packet_context) as context):
+                  patch.object(review, "_normalize", wraps=review._normalize) as replay):
                 actual = ReviewPacket.build(self.root, ["app.py"], findings=raw, max_bytes=128000)
             self.assertEqual(actual, expected)
             self.assertEqual(len(requests), 1)
             self.assertEqual(requests[0]["raw_findings"], prefix)
-            self.assertEqual(requests[0]["packet_changed_paths"], ["app.py"])
             self.assertNotIn("outside.py", requests[0]["source_snapshots"])
             self.assertEqual(replay.call_count, 0 if reply is complete else 50)
-            self.assertEqual(context.called, reply is not complete)
 
     def test_findings_resolution_source_binding_and_cli_findings_file(self):
         app_head = git(self.root, "rev-parse", "HEAD:app.py")

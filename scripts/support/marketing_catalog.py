@@ -76,96 +76,10 @@ ARCHETYPES: Dict[str, Dict[str, Any]] = {
 
 
 def keyword_template_indices(tags: Sequence[tuple[str, str]], tier: str, lang: str) -> List[int]:
-    if (0 < len(tags) <= 512 and type(tier) is str and type(lang) is str
-            and all(type(pair) in (tuple, list) and len(pair) == 2
-                    and all(type(part) is str for part in pair) for pair in tags)):
-        standard = [(kind, locale) for kind in ("pain_point", "workflow", "comparison", "activation")
-                    for locale in ("en", "ko")]
-        if len(tags) <= 32 and all(tag.isascii() and len(tag) <= 32
-                                   for tag in (tier, lang, *(part for pair in tags for part in pair))):
-            catalog = {"catalog": 1} if list(tags) == standard else {"tags": tags}
-            payload = {**catalog, "filters": [tier, lang]}
-        else:
-            # Equality is case-sensitive. Reserve zero for the literal wildcard.
-            ids = {"all": 0}
-            pairs = [[ids.setdefault(part, len(ids)) for part in pair] for pair in tags]
-            payload = {"pairs": pairs, "match": [ids.setdefault(part, len(ids)) for part in (tier, lang)]}
-        reply = NativeProbe.request("--completion-probe", "marketing-keyword-templates", payload)
-        if type(reply) is dict and set(reply) == {"selected"}:
-            indices = reply["selected"]
-            if (
-                type(indices) is list
-                and all(type(i) is int and 0 <= i < len(tags) for i in indices)
-                and indices == sorted(set(indices))
-                and len(indices) == sum((tier == "all" or kind == tier) and (lang == "all" or locale == lang)
-                                        for kind, locale in tags)
-                and all((tier == "all" or tags[i][0] == tier) and (lang == "all" or tags[i][1] == lang)
-                        for i in indices)
-            ):
-                return indices
     return [
         i for i, (row_tier, row_lang) in enumerate(tags)
         if not ((tier != "all" and row_tier != tier) or (lang != "all" and row_lang != lang))
     ]
-
-
-def _campaign_order(keys, order, count):
-    """Check every original key, its last value and the appended UTM slots."""
-    if type(order) is not list or len(order) != count:
-        return False
-    positions = {}
-    for pos, ref in enumerate(order):
-        if type(ref) is not int or not 0 <= ref < len(keys) + 4:
-            return False
-        key = ref if ref < 4 else keys[ref - 4]
-        if key in positions or (key < 4 and key != ref):
-            return False
-        positions[key] = pos
-    seen = 0
-    for i, key in enumerate(keys):
-        pos = positions[key]
-        if pos > seen or (key >= 4 and order[pos] < 4 + i):
-            return False
-        seen += pos == seen
-    return order[seen:] == [k for k in range(4) if positions[k] >= seen]
-
-
-def _campaign_links(url, arch, slug, templates, tier, lang):
-    if (type(url) is not str or type(arch) is not str or type(tier) is not str or type(lang) is not str
-            or tier not in ("all", "pain_point", "workflow", "comparison", "activation")
-            or lang not in ("all", "en", "ko") or "all" not in (tier, lang) or not NativeProbe.available()):
-        return None
-    parsed = urllib.parse.urlsplit(url)
-    pairs = urllib.parse.parse_qsl(parsed.query)
-    if len(pairs) > 512:
-        return None
-    fields = ("utm_source", "utm_medium", "utm_campaign", "utm_term")
-    ids = {name: i for i, name in enumerate(fields)}
-    keys = [ids.setdefault(name, len(ids)) for name, _ in pairs]
-    reply = NativeProbe.request("--completion-probe", "marketing-keyword-templates",
-                                {"campaign": keys, "filters": [tier, lang]})
-    if type(reply) is not dict or set(reply) != {"order", "selected"}:
-        return None
-    order, selected = reply["order"], reply["selected"]
-    if (type(selected) is not list or any(type(i) is not int for i in selected)
-            or selected != [i for i, (kind, locale, *_) in enumerate(templates)
-                            if tier in ("all", kind) and lang in ("all", locale)]
-            or not _campaign_order(keys, order, len(ids))):
-        return None
-    # No landing URL, query text or product copy leaves Python. Encode the
-    # surviving original pairs once, then bind the four generated fields.
-    parts = [urllib.parse.urlencode([pairs[ref - 4]]) if ref >= 4 else "" for ref in order]
-    slots = [(i, ref) for i, ref in enumerate(order) if ref < 4]
-    links = {}
-    for index in selected:
-        kind, _, keyword, channel, _ = templates[index]
-        values = (channel.split("/")[0].strip().lower(), f"organic_{arch}", f"{slug}_{kind}",
-                  keyword.lower().replace(" ", "_"))
-        for pos, ref in slots:
-            parts[pos] = fields[ref] + "=" + urllib.parse.quote_plus(values[ref])
-        links[index] = urllib.parse.urlunsplit(
-            (parsed.scheme, parsed.netloc, parsed.path, "&".join(parts), parsed.fragment))
-    return links
 
 
 def build_utm_url(base_url: str, source: str, medium: str, campaign: str, term: str) -> str:
@@ -530,10 +444,7 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults=None):
     combined = hints is not None and (mixed or table_only) and project_layout and use_layout
     archetype = None
     if hints and not combined:
-        choice = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 2, "signals": hints,
-        }) if mixed else None
-        archetype = _content_archetype(hints, choice)
+        archetype = _content_archetype(hints, None)
         defaults = ARCHETYPES[archetype]["defaults"]
     base = None if combined else defaults["verified_numbers"]
     if project_layout and not use_layout and plain_runs and _needs_ranking(base, plain_runs):

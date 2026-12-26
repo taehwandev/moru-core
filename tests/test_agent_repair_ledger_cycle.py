@@ -931,12 +931,8 @@ class RepairLedgerCycleTests(unittest.TestCase):
         gates = ["tests", "Review", "unused"]
         errors = ["TESTS review", "TESTS review", "Review"]
         expected = [("tests", errors[:2]), ("Review", errors)]
-        with patch("agent_repair_ledger.NativeProbe") as probe:
-            for rows in ([[0, 1], [0, 1, 2], []], [[0], [], []], [[False, 1], [1], []], None):
-                probe.request.return_value = {"rows": rows}
-                self.assertEqual(finish_policy_groups(gates, errors), expected)
-            self.assertEqual(probe.request.call_count, 4)
-            self.assertEqual(probe.request.call_args.args[2]["kind"], "finish_checkpoint_plan")
+        self.assertEqual(finish_policy_groups(gates, errors), expected)
+        self.assertEqual(finish_policy_groups(gates, []), [])
 
     def test_finish_records_checkpoint_specific_failure_signatures(self) -> None:
         from agent_repair_ledger import (

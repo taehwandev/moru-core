@@ -384,7 +384,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-pretool-gate",
-      "remaining": "Rust completes read queries, simple Bash compounds, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
+      "remaining": "Rust completes read queries, simple Bash compounds and pipelines with bounded read-only reader options, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. In a replay of 7 days of calls whose working directory still exists, 17 percent of Claude and 24 percent of Codex Bash calls finished natively. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
       "verification": {
         "diff_queries": "PASS:34 Python pretool/query cases,4 Rust grammar tests and199 transported macOS ARM64 checks. Plain/cached/literal-path diff classification matches Python without Python/Git on PATH; unsafe syntax, shadows and exceptional contexts retain replay. One bounded follow-up only; see native-pretool-diff.md. Full pretool migration remains open.",
         "staged_diff_queries": "Python pretool/query cases and Rust grammar tests cover --staged and cache/display selector reordering; the original Python policy is matched without Python/Git on PATH. Duplicate/conflicting selectors, unsafe options, shadows and invalid Codex transcript binding retain replay. Unit20 stays partial and no installed/Linux/performance claim is made. See native-pretool-diff.md.",
@@ -409,7 +409,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including linked-checkout scans. Port active-run continuation, interruption, close markers and mailbox acknowledgement.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
       "verification": {}
     },
     {
@@ -441,7 +441,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust completes quiet and settled Stop callbacks and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
       "verification": {}
     },
     {
@@ -977,7 +977,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "grok-statusline; direct Python status line",
-      "remaining": "Rust renders ordinary Grok status lines and reads bounded local session usage, cached plan windows and rate-limit markers. Python retains refresh, exceptional inputs and compatibility paths. Verify native fallback, cache expiry and installed behavior on both hosts.",
+      "remaining": "Rust renders ordinary Grok status lines, including the refresh timer when no Grok binary exists, and reads bounded local session usage, cached plan windows and rate-limit markers. Python retains the usage refresh, exceptional inputs and compatibility paths. Verify native fallback, cache expiry and installed behavior on both hosts.",
       "verification": {
         "local": "Synthetic Grok statusline fixtures match the Python entrypoint with an empty PATH, including color and short-line output. Refresh, session-file lookup and local overlay fixtures confirm compatibility fallback."
       }
@@ -1172,6 +1172,7 @@
     "scripts/agent_lead_delegate.py",
     "scripts/agent_lead_keyword.py",
     "scripts/agent_leader_process.py",
+    "scripts/agent_live_verification.py",
     "scripts/agent_shared_memory_bridge.py",
     "scripts/claude_bash_plain_readers.py",
     "scripts/claude_prompt_hook.py",

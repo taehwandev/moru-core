@@ -51,8 +51,6 @@ mod page_verify_fingerprint;
 mod page_verify_output;
 #[path = "page_verify_scope.rs"]
 mod page_verify_scope;
-#[path = "stage_timing_json.rs"]
-mod stage_timing_json;
 #[path = "handoff_timing_read.rs"]
 mod handoff_timing_read;
 #[path = "dispatch_verification_spec.rs"]
@@ -77,12 +75,8 @@ mod finish_gate_policy_batch;
 mod finish_retrospective_default_policy;
 #[path = "finish_status_read_probe.rs"]
 mod finish_status_read_probe;
-#[path = "next_verify_advice_policy.rs"]
-mod next_verify_advice_policy;
 #[path = "observed_test_policy.rs"]
 mod observed_test_policy;
-#[path = "repair_verification_policy.rs"]
-mod repair_verification_policy;
 #[path = "finish_gate_evidence.rs"]
 mod finish_gate_evidence;
 #[path = "finish_doc_gate_validator.rs"]
@@ -116,8 +110,6 @@ mod hq_decision_cli;
 mod hq_report_replace;
 #[path = "hq_lead_wait_observe.rs"]
 mod hq_lead_wait_observe;
-#[path = "hq_delegation_status.rs"]
-mod hq_delegation_status;
 #[path = "skill_backlog.rs"]
 mod skill_backlog;
 #[path = "lab_continuation_task.rs"]
@@ -152,12 +144,10 @@ mod skill_bundle_target;
 mod skill_bundle_render;
 #[path = "skill_bundle_sources.rs"]
 mod skill_bundle_sources;
-#[path = "admitted_gate_fold.rs"]
-mod admitted_gate_fold;
 #[path = "capsule_artifact.rs"]
 mod capsule_artifact;
 #[path = "capsule_binding.rs"]
-mod capsule_binding;
+pub(crate) mod capsule_binding;
 #[path = "capsule_check_cli.rs"]
 pub(crate) mod capsule_check_cli;
 #[path = "capsule_cli_args.rs"]
@@ -351,14 +341,8 @@ mod repair_command_eligibility;
 mod observed_test_history;
 #[path = "observed_test_shell_chain.rs"]
 mod observed_test_shell_chain;
-#[path = "repair_target_owner.rs"]
-mod repair_target_owner;
-#[path = "active_verify_batch.rs"]
-mod active_verify_batch;
 #[path = "evidence_reference_freshness.rs"]
 mod evidence_reference_freshness;
-#[path = "loop_unittest_observation.rs"]
-mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
 mod loop_verdict;
 #[path = "maintenance_report.rs"]
@@ -411,8 +395,6 @@ mod exhaustive_scope;
 mod review_attestation_policy;
 #[path = "review_findings_normalize.rs"]
 mod review_findings_normalize;
-#[path = "review_commit_range_policy.rs"]
-mod review_commit_range_policy;
 #[path = "review_generated_attrs.rs"]
 mod review_generated_attrs;
 #[path = "review_integration_reuse.rs"]
@@ -423,8 +405,6 @@ mod review_doc_reference_scan;
 mod review_boundary_policy;
 #[path = "review_journal_state.rs"]
 mod review_journal_state;
-#[path = "review_acp_protocol.rs"]
-mod review_acp_protocol;
 #[path = "review_hook_policy.rs"]
 mod review_hook_policy;
 #[path = "review_hook_details.rs"]
@@ -625,20 +605,15 @@ impl CompletionProcess {
                 operation @ ("page-verify-basic-results"
                 | "page-verify-basic-round"
                 | "page-verify-floor-results"
-                | "page-verify-normalize-verdicts"
-                | "page-verify-settle-input-items"
                 | "page-verify-combine-verdicts"
                 | "page-verify-citation-flags"
-                | "page-verify-blocking-flags"
                 | "page-verify-screenshot-sample"
                 | "page-verify-evidence-view"
                 | "page-verify-timeline-text"
                 | "page-verify-code-citation-flags"
                 | "page-verify-checklist-items"
-                | "page-verify-observer-error"
                 | "page-verify-failure-lines"
                 | "page-verify-menu-coverage"
-                | "page-verify-pointer-occlusion"
                 | "page-verify-unverified-plan"
                 | "page-verify-effect-summary"
                 | "page-verify-source-packet"
@@ -662,13 +637,11 @@ impl CompletionProcess {
                 operation @ ("marketing-funnel-stage"
                 | "marketing-bot-score"
                 | "marketing-copy-claims"
-                | "marketing-profile-ledger"
-                | "marketing-keyword-templates"),
+                | "marketing-profile-ledger"),
             ) => marketing_decisions::probe(operation, &payload),
             Some(
                 operation @ ("exhaustive-worktree-porcelain"
-                | "exhaustive-merged-branches"
-                | "exhaustive-manifest-batch"),
+                | "exhaustive-merged-branches"),
             ) => exhaustive_scope::decide(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("managed-worker-launcher") => managed_worker_launch::launcher(&payload),
@@ -682,8 +655,8 @@ impl CompletionProcess {
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
-            Some(operation @ ("dispatch-verification-plan" | "dispatch-verification-verdict")) => {
-                dispatch_verification_assess::evaluate(operation, &payload)
+            Some("dispatch-verification-plan") => {
+                dispatch_verification_assess::evaluate(&payload)
             }
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
             Some("route-policy-batch") => route_policy_batch::validate(&payload),
@@ -701,8 +674,8 @@ impl CompletionProcess {
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
             Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
-            Some(operation @ ("finish-doc-target-check" | "finish-doc-required-updates")) => {
-                finish_documentation::FinishDocumentation::probe(operation, &payload)
+            Some("finish-doc-target-check") => {
+                finish_documentation::FinishDocumentation::target_failures(&payload)
             }
             Some("finish-context-nudge") => {
                 finish_context_nudge::FinishContextNudge::evaluate(&payload)
@@ -718,7 +691,6 @@ impl CompletionProcess {
             }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
-            Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
                 skill_curator_probe::project(operation, &payload)
@@ -790,7 +762,6 @@ impl CompletionProcess {
             }
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
-            Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
             Some(
                 operation @ ("finish-console-report"
                 | "finish-friction-report"
@@ -804,7 +775,6 @@ impl CompletionProcess {
             Some("hq-report-encode") => hq_report_encoding::encode(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
-            Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
             Some("loop-verify-scope") => loop_input_verification::verify(&payload, false),
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
             Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
@@ -822,11 +792,7 @@ impl CompletionProcess {
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
             Some("observed-test-claude-record") => observed_test_policy::ObservedTestPolicy::claude_record(&payload),
             Some("observed-test-enforce-plan") => observed_test_policy::ObservedTestPolicy::enforce_plan(&payload),
-            Some("repair-target-owner") => repair_target_owner::select(&payload),
-            Some("repair-verification-plan") => repair_verification_policy::RepairVerificationPolicy::evaluate(&payload),
-            Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),
-            Some("next-verification-advice") => next_verify_advice_policy::NextVerifyAdvicePolicy::evaluate(&payload),
             Some("evidence-reference-freshness") => evidence_reference_freshness::check(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-report") => maintenance_report::render(&payload),
@@ -890,12 +856,7 @@ impl CompletionProcess {
             Some(operation @ ("review-attestation-shape" | "review-attestation-inputs")) => {
                 review_attestation_policy::evaluate(operation, &payload)
             }
-            Some(operation @ ("review-findings-normalize" | "review-findings-summary")) => {
-                review_findings_normalize::evaluate(operation, &payload)
-            }
-            Some(operation @ ("review-commit-range-parse" | "review-commit-range-classify")) => {
-                review_commit_range_policy::evaluate(operation, &payload)
-            }
+            Some("review-findings-normalize") => review_findings_normalize::normalize_batch(&payload),
             Some("review-generated-attrs-eval") => review_generated_attrs::evaluate(&payload),
             Some("review-integration-reuse-match") => review_integration_reuse::evaluate(&payload),
             Some(operation @ ("review-doc-link-scan" | "review-doc-orphan-scan")) => {
@@ -903,9 +864,6 @@ impl CompletionProcess {
             }
             Some("review-boundary-policy") => review_boundary_policy::evaluate(&payload),
             Some("review-journal-binding") => review_journal_state::ReviewJournalState::binding(&payload),
-            Some(operation @ ("review-acp-setup-validate" | "review-acp-turn-verdict")) => {
-                review_acp_protocol::evaluate(operation, &payload)
-            }
             Some(operation @ ("review-hook-input-policy" | "review-hook-scope-policy")) => {
                 review_hook_policy::evaluate(operation, &payload)
             }
@@ -948,7 +906,6 @@ impl CompletionProcess {
             }
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
-            Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
             Some("verification-receipt-fact") => verification_coverage::VerificationCoverage::project_fact(&payload),
@@ -967,7 +924,6 @@ impl CompletionProcess {
             Some("dispatch-ready-capsule") => {
                 capsule_artifact::CapsuleArtifact::observe_dispatch_ready(&payload)
             }
-            Some("admitted-gate-fold") => admitted_gate_fold::fold(&payload),
             Some("capsule-snapshot") => CapsuleDocDrift::snapshot(&bytes, &payload),
             Some("capsule-doc-drift") => CapsuleDocDrift::compare(&payload),
             Some("capsule-directory") => capsule_directory::CapsuleDirectory::capture(&payload),

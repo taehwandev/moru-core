@@ -73,7 +73,7 @@ class NativeVerificationReceiptBindingTests(unittest.TestCase):
 
 
 class NativeDispatchVerificationAssessTests(unittest.TestCase):
-    def test_assess_uses_native_plan_and_verdict_with_retry_command(self) -> None:
+    def test_retry_command_uses_observed_missing_selectors(self) -> None:
         prepared = {
             "rules": "/rules",
             "worker_preflight_evidence": "/work/.moru/runs/a/preflight.json",
@@ -90,19 +90,6 @@ class NativeDispatchVerificationAssessTests(unittest.TestCase):
                 return {"classification": "process_completion"}
             if operation == "dispatch-verification-spec":
                 return {"required": True, "spec": {"selectors": ["test_a.Case.test_ok"], "test_directory": "tests"}}
-            if operation == "dispatch-verification-plan":
-                return {"evidence_paths": ["/work/.moru/runs/a/preflight.json"]}
-            if operation == "dispatch-verification-verdict":
-                return {
-                    "verdict": {
-                        "verification_required": True,
-                        "satisfied": False,
-                        "classification": "process_completion",
-                        "reason": "missing_required_selector",
-                        "missing_selectors": ["test_a.Case.test_ok"],
-                    },
-                    "retry_evidence_path": "/work/.moru/runs/a/preflight.json",
-                }
             return None
 
         with patch.object(NativeProbe, "available", return_value=True), \
@@ -117,26 +104,11 @@ class NativeDispatchVerificationAssessTests(unittest.TestCase):
             self.assertEqual("missing_required_selector", verdict["reason"])
             self.assertIn("retry_command", verdict)
 
-    def test_assess_early_verdict_and_fallback_when_native_declines(self) -> None:
-        with patch.object(NativeProbe, "available", return_value=True), \
-                patch.object(
-                    NativeProbe,
-                    "request",
-                    return_value={
-                        "early_verdict": {
-                            "verification_required": False,
-                            "satisfied": True,
-                            "classification": "missing",
-                            "reason": "verification_not_required",
-                        }
-                    },
-                ) as probe:
+    def test_optional_verification_requires_no_evidence_plan(self) -> None:
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
             verdict = dispatch_mod.assess_completion_verification({}, required_verification=False)
-            self.assertTrue(verdict["satisfied"])
-            self.assertEqual("dispatch-verification-plan", probe.call_args.args[1])
-            probe.return_value = None
-            fallback = dispatch_mod.assess_completion_verification({}, required_verification=False)
-            self.assertEqual(verdict, fallback)
+        self.assertEqual(verdict, {"verification_required": False, "satisfied": True,
+                                   "classification": "missing", "reason": "verification_not_required"})
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from native_launcher_support import NATIVE
 from native_pretool_support import PROJECT, encode, invoke, prepare, request, result
 from support.native_source_inputs import pretool_contract
@@ -41,12 +42,15 @@ class ImportContractTests(unittest.TestCase):
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_text(content)
             sources, _ = pretool_contract(root)
-            self.assertEqual(set(sources) - {"scripts/unrelated.py"}, contract._closure(root, sources, "claude", {}))
+            self.assertEqual(set(sources) - {"scripts/unrelated.py"},
+                             contract._closure(root, sources, "scripts/claude_pretool_gate.py", {}))
             (root / "scripts/policy/lazy.py").write_text("__import__(target)")
-            (root / "scripts/codex_pretool_gate.py").write_text("import claude_pretool_gate")
+            for script in ("codex_pretool_gate", "support/codex_statusline_setup",
+                           "claude_statusline", "agy_statusline", "grok_statusline"):
+                (root / "scripts" / f"{script}.py").write_text("import claude_pretool_gate")
             rows = []
             contract.emit_membership(root, pretool_contract(root)[0], rows)
-            self.assertEqual(2, len(rows))
+            self.assertEqual(6, len(rows))
             self.assertTrue(all(row.endswith("= SOURCES;") for row in rows))
 
 

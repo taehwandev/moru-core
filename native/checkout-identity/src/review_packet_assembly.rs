@@ -4,8 +4,8 @@
 //! callers/tests: ReviewAssembly and native packet parity fixtures.
 //! verification: exact bytes, whole sections and omissions in priority order.
 use crate::{
-    doc_reference_summary, pretool_guard::CallbackGuard, review_commit_range_paths,
-    review_finding_context, review_packet_diff, review_packet_output::ReviewPacketOutput,
+    doc_reference_summary, pretool_guard::CallbackGuard,
+    review_packet_diff, review_packet_output::ReviewPacketOutput,
     review_packet_snapshot::ReviewPacketSnapshot, route_advisory_markdown, scoped_review_digest,
 };
 use serde::Serialize;
@@ -66,9 +66,7 @@ impl ReviewPacketAssembly {
                         | "doc-reference-read-batch"
                         | "route-advisory-markdown"
                         | "scoped-input-digest"
-                        | "commit-range-paths"
                         | "unified-diff"
-                        | "finding-context"
                         | "contract-groups"
                 )
             )
@@ -97,16 +95,10 @@ impl ReviewPacketAssembly {
             Some("scoped-input-digest") => {
                 Self::read_json().and_then(scoped_review_digest::project)
             }
-            Some("commit-range-paths") => {
-                Self::read_json().and_then(review_commit_range_paths::project)
-            }
             Some("unified-diff") => Self::read_json()
                 .as_ref()
                 .and_then(review_packet_diff::render),
             Some("contract-groups") => Self::read_json().as_ref().and_then(ContractGroups::project),
-            Some("finding-context") => Self::read_json()
-                .as_ref()
-                .and_then(review_finding_context::project),
             Some("render-packet") => Self::read_json()
                 .filter(integral_json)
                 .and_then(render)

@@ -182,38 +182,15 @@ class PacketProjectionTests(unittest.TestCase):
         def observe(*args, **kwargs):
             return before if kwargs.get("before") else after
 
-        with (patch.object(subject.NativeProbe, "available", return_value=False),
-              patch.object(subject.NativeProbe, "request", return_value=None),
-              patch.object(subject, "_observe", side_effect=observe)):
-            expected = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
-        findings, summary = expected
+        with (patch.object(subject.NativeProbe, "available", return_value=True),
+              patch.object(subject.NativeProbe, "request", side_effect=AssertionError),
+              patch.object(subject, "_observe", side_effect=observe) as reader):
+            findings, summary = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
+        self.assertEqual(reader.call_count, 40)
         self.assertEqual(summary["counts"]["resolved"], 19)
         self.assertEqual(findings[1]["reopen_reason"], "skip_only_or_zero_executed")
         self.assertEqual(findings[0]["resolution_evidence"]["tests_run"], len(names))
-        decisions = [[row["state"], row.get("reopen_reason")] for row in findings]
-        valid = {"decisions": decisions, "summary": summary}
-        for reply in (valid, dict(valid, decisions=[decisions[0]] * len(raw)), None):
-            calls = []
-
-            def respond(_, action, payload):
-                if payload.get("mode") == "observed_packet":
-                    calls.append(payload)
-                    return reply
-
-            with (patch.object(subject.NativeProbe, "available", return_value=True),
-                  patch.object(subject.NativeProbe, "request", side_effect=respond),
-                  patch.object(subject, "_observe", side_effect=observe) as reader,
-                  patch.object(subject, "normalize_findings", wraps=subject.normalize_findings) as replay):
-                actual = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
-            self.assertEqual(actual, expected)
-            self.assertEqual(reader.call_count, 40)
-            self.assertEqual(replay.called, reply is not valid)
-            self.assertEqual(len(calls), 1)
-            self.assertLess(len(json.dumps(calls[0])), 1024 * 1024)
-            for observation in calls[0]["observations"].values():
-                for stage, original in (("before_fail", before), ("after_pass", after)):
-                    self.assertEqual(observation[stage], {key: original[key] for key in ("ok", "id", "successful")})
-            self.assertIs(after["passed_ids"], names)
+        self.assertIs(after["passed_ids"], names)
 
     def test_open_packet_batches_grouping_without_sending_unrelated_paths(self):
         from unittest.mock import patch
@@ -229,20 +206,14 @@ class PacketProjectionTests(unittest.TestCase):
         entries, summary = expected
         self.assertEqual(summary["changed_paths"], ["app.py", "gone.py"])
         self.assertEqual(summary["stale_ids"], ["F3"])
-        for candidate in (summary, None, dict(summary, changed_paths=["gone.py"]),
-                          dict(summary, counts=dict(summary["counts"], stale=True)),
-                          dict(summary, unresolved_ids=["F1"])):
-            reply = {"findings": entries, "summary": candidate}
-            with (patch.object(subject.NativeProbe, "available", return_value=True),
-                  patch.object(subject.NativeProbe, "request", return_value=reply) as probe,
-                  patch.object(subject, "_normalize", side_effect=AssertionError),
-                  patch.object(subject, "_project_packet_context", return_value=summary) as fallback):
-                self.assertEqual(subject.collect_packet_findings(*args, **kwargs), expected)
-            self.assertEqual(fallback.call_count, int(candidate is not summary))
-            self.assertEqual(probe.call_count, 1)
-            self.assertEqual(probe.call_args.args[2]["packet_changed_paths"], ["app.py"])
+        with (patch.object(subject.NativeProbe, "available", return_value=True),
+              patch.object(subject.NativeProbe, "request", return_value={"findings": entries}) as probe,
+              patch.object(subject, "_normalize", side_effect=AssertionError)):
+            self.assertEqual(subject.collect_packet_findings(*args, **kwargs), expected)
+        self.assertEqual(probe.call_count, 1)
+        self.assertNotIn("unrelated.py", str(probe.call_args))
 
-    def test_failed_receipts_reuse_one_summary_after_all_observations(self):
+    def test_failed_receipts_keep_observation_order(self):
         from unittest.mock import patch
         import agent_review_findings as subject
 
@@ -259,7 +230,7 @@ class PacketProjectionTests(unittest.TestCase):
         self.assertEqual(summary["changed_paths"], ["app.py"])
         self.assertEqual(entries[0]["reopen_reason"], "unobserved_verification")
         self.assertEqual(entries[2]["reopen_reason"], "missing_source_binding")
-        reply = {"findings": entries, "summary": summary}
+        reply = {"findings": entries}
         with (patch.object(subject.NativeProbe, "available", return_value=True),
               patch.object(subject.NativeProbe, "request", side_effect=[reply]) as probe,
               patch.object(subject, "_observe", wraps=subject._observe) as observe):
@@ -269,48 +240,26 @@ class PacketProjectionTests(unittest.TestCase):
         self.assertEqual(probe.call_count, 1)
         self.assertEqual(probe.call_args.args[1], "review-findings-normalize")
 
-    def test_ambiguous_or_mixed_receipts_and_wrong_summary_require_observed_pass(self):
+    def test_before_failure_and_successful_after_pass_are_both_required(self):
         from unittest.mock import patch
         import agent_review_findings as subject
 
         raw = [{"id": "F", "file": "app.py", "state": "fixed",
                 "verification": {"before_fail": {}, "after_pass": {}}}]
-        with patch.object(subject.NativeProbe, "available", return_value=False):
-            first = subject.normalize_findings(raw, source_snapshots=SNAPSHOTS)
-        summary = subject._local_summary(first, "registered_observations_and_caller_claims", set())
-        observed = {"decisions": [["reopened", "unobserved_verification"]], "summary": summary}
-        for after, candidate in (({"ok": True, "successful": True}, summary), ({"ok": 0}, summary),
-                                 ({}, summary), ({"ok": False}, dict(summary, reopened_ids=[])),
-                                 ({"ok": False}, None)):
-            reply = {"findings": first}
-            if candidate is not None:
-                reply["summary"] = candidate
-            with (self.subTest(after=after, candidate=candidate),
-                  patch.object(subject.NativeProbe, "available", return_value=True),
-                  patch.object(subject.NativeProbe, "request", side_effect=[reply, observed]) as probe,
-                  patch.object(subject, "_observe", side_effect=[after, {"ok": False}]) as observe):
-                self.assertEqual(subject.collect_packet_findings(".", raw, SNAPSHOTS.get), (first, summary))
-                self.assertEqual(observe.call_count, 2)
-                self.assertEqual(probe.call_count, 2)
-                self.assertEqual(probe.call_args.args[2]["mode"], "observed_packet")
-
-    def test_premature_summary_cannot_skip_receipt_observation(self):
-        from unittest.mock import patch
-        import agent_review_findings as subject
-
-        raw = [{"id": "F", "file": "app.py", "state": "fixed"}]
-        with patch.object(subject.NativeProbe, "available", return_value=False):
-            first = subject.normalize_findings(raw, source_snapshots=SNAPSHOTS)
-        summary = subject._local_summary(first, "registered_observations_and_caller_claims", set())
-        reply = {"findings": first, "summary": summary}
-        with (patch.object(subject.NativeProbe, "available", return_value=True),
-              patch.object(subject.NativeProbe, "request", side_effect=[reply, None, None, None, None]) as probe,
-              patch.object(subject, "_observe", return_value={"ok": True, "successful": True}) as observe):
-            items, result = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
-        self.assertEqual(observe.call_count, 1)
-        self.assertEqual(probe.call_args_list[1].args[2]["mode"], "observed_packet")
-        self.assertEqual(items[0]["state"], "resolved")
-        self.assertEqual(result["counts"]["resolved"], 1)
+        passed = {"ok": True, "successful": True}
+        failed = {"ok": True, "successful": False}
+        for after, before, state in ((passed, failed, "resolved"), (passed, passed, "reopened"),
+                                     (passed, {}, "reopened"), ({"ok": 0}, failed, "reopened"),
+                                     ({}, failed, "reopened"), (failed, failed, "reopened")):
+            with (self.subTest(after=after, before=before),
+                  patch.object(subject.NativeProbe, "request", side_effect=AssertionError),
+                  patch.object(subject, "_observe", side_effect=[after, before]) as observe):
+                items, summary = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
+            self.assertEqual(observe.call_count, 2)
+            self.assertEqual(items[0]["state"], state)
+            self.assertEqual(summary["counts"][state], 1)
+            self.assertEqual("reopen_reason" in items[0], state == "reopened")
+            self.assertEqual("resolution_evidence" in items[0], state == "resolved")
 
     def test_unobserved_packet_rejects_missing_fields_and_false_closure(self):
         from unittest.mock import patch
@@ -330,7 +279,7 @@ class PacketProjectionTests(unittest.TestCase):
             ):
                 self.assertEqual(expected, collect_packet_findings(*args))
 
-    def test_summary_projects_opaque_groups_and_rejects_swapped_states(self):
+    def test_summary_preserves_overlapping_groups_and_unresolved_order(self):
         from unittest.mock import patch
         import agent_review_findings as subject
 
@@ -338,72 +287,13 @@ class PacketProjectionTests(unittest.TestCase):
                     {"state": "reopened", "id": "retry", "file": "private",
                      "source_binding": {"status": "missing_source"}},
                     {"state": "open", "id": "todo", "file": "elsewhere"}]
-        reply = {"counts": [1, 1, 0, 1], "unresolved_ids": [1, 2],
-                 "stale_ids": [1], "reopened_ids": [1], "changed_paths": [1]}
-        for changes in ({}, {"reopened_ids": [2]}, {"stale_ids": []}, {"changed_paths": []},
-                        {"unresolved_ids": [0, 1]}, {"counts": [0, 1, 1, 1]}):
-            with (patch.object(subject.NativeProbe, "available", return_value=True),
-                  patch.object(subject.NativeProbe, "request", return_value=dict(reply, **changes)) as probe):
-                result = subject._native_build_re_review_summary(
-                    findings, provenance="review", changed_repo_paths={"private"})
-            self.assertEqual(probe.call_args.args[2], {"summary_rows": [
-                ["resolved", "", 0, True], ["reopened", "missing_source", 0, True], ["open", "", 2, False]]})
-            if changes:
-                self.assertIsNone(result)
-            else:
-                self.assertEqual(result["reopened_ids"], ["retry"])
-                self.assertEqual(result["changed_paths"], ["private"])
-
-    def test_observed_batch_binds_summary_and_skips_repeat_normalization(self):
-        from unittest.mock import patch
-        from agent_review_findings import NativeProbe, collect_packet_findings
-
-        raw = [{"id": "F", "file": "a", "claim": "private", "state": "closed"}]
-        args = (".", raw, lambda _: {})
-        with patch.object(NativeProbe, "available", return_value=False):
-            expected = collect_packet_findings(*args)
-        reply = {"decisions": [["reopened", "missing_source_binding"]], "summary": expected[1]}
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request", side_effect=[None, reply]
-        ) as probe:
-            self.assertEqual(expected, collect_packet_findings(*args))
-            payload = probe.call_args.args[2]
-            self.assertEqual("observed_packet", payload["mode"])
-            self.assertNotIn("claim", payload["findings"][0])
-        for bad in (dict(reply, decisions=[["resolved", None]]),
-                    dict(reply, summary=dict(expected[1], unresolved_ids=[]))):
-            with patch.object(NativeProbe, "available", return_value=True), patch.object(
-                NativeProbe, "request", side_effect=lambda *a: bad if "mode" in a[2] else None
-            ):
-                self.assertEqual(expected, collect_packet_findings(*args))
-
-    def test_projection_and_invalid_reply_fallback(self):
-        from unittest.mock import patch
-        from agent_review_findings import NativeProbe, collect_packet_findings
-
-        raw = [
-            {'id': 'F-1', 'file': 'app.py', 'claim': 'first'},
-            {'id': 'F-2', 'file': 'app.py', 'claim': 'second', 'state': 'resolved'},
-        ]
-        args = ('.', raw, lambda _file: {})
-        options = {'changed_repo_paths': {'app.py'}}
-        valid = {'counts': [1, 1, 0, 0], 'unresolved_ids': [0, 1],
-                 'reopened_ids': [1], 'stale_ids': [], 'changed_paths': [0]}
-        with patch.object(NativeProbe, 'request', return_value=None):
-            expected = collect_packet_findings(*args, **options)
-        with patch.object(NativeProbe, 'request', return_value=valid), patch(
-                'agent_review_findings.build_re_review_summary', side_effect=AssertionError):
-            self.assertEqual(expected, collect_packet_findings(*args, **options))
-        for reply in ({**valid, 'unresolved_ids': [0]},
-                      {**valid, 'reopened_ids': [True]},
-                      {**valid, 'stale_ids': [2]},
-                      {**valid, 'changed_paths': [0, 1]},
-                      {**valid, 'counts': [0, 0, 0, 2]}):
-            with self.subTest(reply=reply), patch.object(NativeProbe, 'request', return_value=reply) as probe:
-                self.assertEqual(expected, collect_packet_findings(*args, **options))
-                probe.assert_any_call('--review-packet-probe', 'finding-context', {
-                    'rows': [['open', False, 0], ['reopened', False, 0]],
-                })
+        with patch.object(subject.NativeProbe, "request", side_effect=AssertionError):
+            result = build_re_review_summary(findings, provenance="review", changed_repo_paths={"private"})
+        self.assertEqual(result["counts"], {"resolved": 1, "open": 1, "stale": 0, "reopened": 1})
+        self.assertEqual(result["unresolved_ids"], ["retry", "todo"])
+        self.assertEqual(result["stale_ids"], ["retry"])
+        self.assertEqual(result["reopened_ids"], ["retry"])
+        self.assertEqual(result["changed_paths"], ["private"])
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-//! owner: pure exhaustive-scope worktree porcelain parsing, merged-branch projection, and pending manifest batch selection.
+//! owner: pure exhaustive-scope worktree porcelain parsing and merged-branch projection.
 //! allowed imports: PythonText, serde_json and std::collections::BTreeSet.
 //! forbidden imports: filesystem, git/process execution, network, protected-branch or cleanup policy, and manifest persistence.
 //! callers/tests: scripts/agent_exhaustive_scope.py and tests/test_exhaustive_scope_native_callers.py.
@@ -10,14 +10,11 @@ use std::collections::BTreeSet;
 const MAX_STDOUT_BYTES: usize = 262_144;
 const MAX_LINES: usize = 4_096;
 const MAX_ENTRIES: usize = 4_096;
-const MAX_ITEM_ID_BYTES: usize = 1_024;
-const MAX_STATUS_BYTES: usize = 32;
 
 pub(crate) fn decide(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
         "exhaustive-worktree-porcelain" => worktrees(payload),
         "exhaustive-merged-branches" => merged_branches(payload),
-        "exhaustive-manifest-batch" => manifest_batch(payload),
         _ => None,
     }
 }
@@ -116,34 +113,6 @@ fn merged_branches(payload: &Value) -> Option<Value> {
         branches.insert(line);
     }
     Some(json!({ "branches": branches.into_iter().collect::<Vec<_>>() }))
-}
-
-fn manifest_batch(payload: &Value) -> Option<Value> {
-    let map = payload.as_object()?;
-    if map.len() != 2 {
-        return None;
-    }
-    let entries = map.get("entries")?.as_array()?;
-    let limit = usize::try_from(map.get("limit")?.as_u64()?).ok()?;
-    if entries.len() > MAX_ENTRIES || limit == 0 || limit > MAX_ENTRIES {
-        return None;
-    }
-    let mut batch = Vec::new();
-    for entry in entries {
-        let pair = entry.as_array()?;
-        if pair.len() != 2 {
-            return None;
-        }
-        let item_id = pair[0].as_str()?;
-        let status = pair[1].as_str()?;
-        if item_id.len() > MAX_ITEM_ID_BYTES || status.len() > MAX_STATUS_BYTES {
-            return None;
-        }
-        if status == "unexamined" && batch.len() < limit {
-            batch.push(item_id);
-        }
-    }
-    Some(json!({ "batch": batch }))
 }
 
 fn bounded_stdout(payload: &Value) -> Option<&str> {
@@ -314,45 +283,5 @@ mod tests {
         let full = "a\u{85}".repeat(super::MAX_LINES);
         assert!(decide("exhaustive-merged-branches", &json!({"stdout":full})).is_some());
         assert!(decide("exhaustive-merged-branches", &json!({"stdout":full + "b"})).is_none());
-    }
-
-    #[test]
-    fn manifest_batch_preserves_order_and_enforces_bounds() {
-        let entries = json!([
-            ["wt-1", "verified_done"],
-            ["wt-2", "blocked"],
-            ["wt-3", "unexamined"],
-            ["wt-4", "preserved"],
-            ["wt-5", "unexamined"],
-            ["wt-6", "unexamined"]
-        ]);
-        assert_eq!(
-            decide(
-                "exhaustive-manifest-batch",
-                &json!({ "entries": entries, "limit": 2 })
-            ),
-            Some(json!({ "batch": ["wt-3", "wt-5"] }))
-        );
-        assert_eq!(
-            decide(
-                "exhaustive-manifest-batch",
-                &json!({ "entries": [["wt-1", "blocked"]], "limit": 4 })
-            ),
-            Some(json!({ "batch": [] }))
-        );
-        assert_eq!(
-            decide(
-                "exhaustive-manifest-batch",
-                &json!({ "entries": [["wt-1", "unexamined"]], "limit": 0 })
-            ),
-            None
-        );
-        assert_eq!(
-            decide(
-                "exhaustive-manifest-batch",
-                &json!({ "entries": [["wt-1"]], "limit": 1 })
-            ),
-            None
-        );
     }
 }

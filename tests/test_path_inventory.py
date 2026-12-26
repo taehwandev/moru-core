@@ -133,10 +133,15 @@ class RecursiveInventoryTests(unittest.TestCase):
         with patch.object(NativeProbe, "available", return_value=False):
             expected = project_fingerprint(self.root)
         with patch.object(NativeProbe, "request", side_effect=[
+            None,  # Decline the fused fingerprint so both inventory passes run.
             {"paths": ["index.html", "src/a.js"], "count": 2}, {"paths": ["a.js"], "count": 1},
         ]) as query:
             self.assertEqual(project_fingerprint(self.root), expected)
-            self.assertEqual([call.args[2]["root"] for call in query.call_args_list],
+            fingerprint, *inventory = query.call_args_list
+            self.assertEqual(fingerprint.args, ("--completion-probe", "page-verify-project-fingerprint",
+                                                {"project": str(self.root), "build_root": "auto"}))
+            self.assertEqual([call.args[1] for call in inventory], ["path-inventory"] * 2)
+            self.assertEqual([call.args[2]["root"] for call in inventory],
                              [str(self.root), str(self.root / "src")])
 
     def test_relative_path_and_small_flat_directory_do_not_spawn(self):
