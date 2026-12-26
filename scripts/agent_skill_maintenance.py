@@ -7,6 +7,7 @@ from typing import Any
 
 from agent_execution_capsule_state import sha256_file
 from agent_skill_draft import draft_binding
+from agent_skill_delivery import delivery_binding
 from agent_state_lock import state_lock
 from support.bounded_git import run_git
 from agent_verification_command import (
@@ -123,6 +124,7 @@ def complete_verified_skill_maintenance(
     }
     if not _valid_maintenance_receipt(receipt, candidate_id, verification_kind):
         return {"updated": False, "reason": "internal_maintenance_receipt_invalid"}
+    delivery = delivery_binding(target_root, target_relative, target_sha256)
     staged_path = root / _staged_path(candidate_id)
     with state_lock(root / _candidate_lock_path(candidate_id)):
         staged, staged_error = _load_staged_candidate(root, candidate_id)
@@ -139,6 +141,7 @@ def complete_verified_skill_maintenance(
             **staged,
             "status": "applied",
             "maintenance_outcome": "applied",
+            "delivery": delivery,
             "completed_at": _now(),
             "verification_kind": verification_kind,
             "next_action": "none",

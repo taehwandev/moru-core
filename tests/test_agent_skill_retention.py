@@ -21,6 +21,7 @@ from agent_skill_learning import (
 )
 from agent_skill_maintenance import complete_verified_skill_maintenance
 from agent_skill_draft import record_draft
+from agent_skill_delivery import report
 from agent_skill_retention import prune_skill_learning_state
 
 
@@ -147,6 +148,7 @@ class AgentSkillRetentionTests(unittest.TestCase):
             target.write_text("x = 2\n", encoding="utf-8")
 
             candidate_id = self._ready_candidate(root, signal="missing_rule")
+            self.assertEqual("review_ready", report(root, rules, "main")[0]["state"])
             review_candidate(
                 root,
                 candidate_id,
@@ -168,12 +170,55 @@ class AgentSkillRetentionTests(unittest.TestCase):
 
             self.assertTrue(result["updated"])
             self.assertEqual("applied", result["status"])
+            self._assert_delivery(root, rules, target, candidate_id)
             self.assertTrue(
                 (root / "skill-learning" / "completed" / f"{candidate_id}.json").exists()
             )
             self.assertFalse(
                 (root / "skill-learning" / "staged" / f"{candidate_id}.json").exists()
             )
+
+    def _assert_delivery(self, root, rules, target, candidate_id):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=rules, text=True).strip()
+
+        def current():
+            return report(root, rules, "integration")[0]
+
+        git("branch", "integration")
+        self.assertEqual("unconfirmed", current()["state"])
+        git("commit", "-qam", "verified")
+        verified = git("rev-parse", "HEAD")
+        self.assertEqual("committed_here", current()["state"])
+        self.assertEqual("unknown", report(root, rules, "missing")[0]["state"])
+        git("checkout", "-q", "integration")
+        git("merge", "--no-ff", "-qm", "land", verified)
+        self.assertEqual("integrated", current()["state"])
+        self.assertEqual(git("rev-parse", "HEAD"), current()["commit"])
+        target.write_text("x = 1\n", encoding="utf-8")
+        git("commit", "-qam", "rollback")
+        self.assertEqual("changed_since", current()["state"])
+        other = root / "other"
+        subprocess.check_call(["git", "init", "-q", str(other)])
+        self.assertEqual("other_repository", report(root, other, "integration")[0]["state"])
+        path = root / "skill-learning" / "completed" / f"{candidate_id}.json"
+        record = json.loads(path.read_text())
+        record["gap_types"] = ["missing_guard"]
+        path.write_text(json.dumps(record))
+        self.assertFalse(current()["same_gap_observed_after_verification"])
+        observation = next((root / "skill-learning" / "observations").glob("*.json"))
+        item = json.loads(observation.read_text())
+        item.update(created_at="2099-01-01T00:00:00+00:00", gap_type="another_guard")
+        observation.write_text(json.dumps(item))
+        self.assertFalse(current()["same_gap_observed_after_verification"])
+        item.update(gap_type="missing_guard")
+        observation.write_text(json.dumps(item))
+        self.assertTrue(current()["same_gap_observed_after_verification"])
+        binding = record.pop("delivery")
+        self.assertNotIn("helper.py", json.dumps(binding))
+        self.assertNotIn(str(rules), json.dumps(binding))
+        path.write_text(json.dumps(record))
+        self.assertEqual("unknown", current()["state"])
 
     def test_maintenance_rejects_target_changed_during_verification(self) -> None:
         # Regression coverage for a TOCTOU window: the target's hash is
