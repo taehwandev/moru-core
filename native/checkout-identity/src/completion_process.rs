@@ -455,6 +455,8 @@ mod mutation_check_policy;
 mod behavior_eval_policy;
 #[path = "behavior_trace_policy.rs"]
 mod behavior_trace_policy;
+#[path = "smoke_suite_outcome.rs"]
+mod smoke_suite_outcome;
 #[path = "smoke_checks_policy.rs"]
 mod smoke_checks_policy;
 #[path = "experience_eval_totals.rs"]
@@ -1643,6 +1645,9 @@ impl CompletionProcess {
                 | "behavior-trace-normalize-export"
                 | "behavior-trace-privacy-guard"),
             ) => behavior_trace_policy::BehaviorTracePolicy::probe(operation, &payload),
+            Some("smoke-checks-suite-outcome") => {
+                smoke_suite_outcome::SmokeSuiteOutcome::project(&payload)
+            }
             Some(
                 operation @ ("smoke-checks-cli-parse"
                 | "smoke-checks-eval-assertion"

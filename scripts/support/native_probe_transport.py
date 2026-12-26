@@ -300,6 +300,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "skill-history-curate", "skill-history-current", "skill-history-expired", "skill-history-first",
     "skill-history-newest", "skill-history-order", "skill-history-retained",
     "smoke-checks-cli-parse", "smoke-checks-eval-assertion",
+    "smoke-checks-suite-outcome",
     "smoke-checks-project-report", "smoke-checks-validate-fixture",
     "stable-launcher-alias-policy", "stable-launcher-install-plan", "stable-launcher-root-guard",
     "stage-timing-json",

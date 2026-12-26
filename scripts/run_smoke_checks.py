@@ -327,6 +327,21 @@ def test_workflow_query(temp_dir: str) -> None:
     print("SUCCESS: Search query returned results correctly.")
 
 
+def _suite_outcome(payload: dict) -> dict:
+    if "returncode" in payload:
+        code = payload["returncode"]
+        fallback = {"exit_code": None if code == 125 else (code if code >= 0 else 1)}
+    elif payload["assertion_failed"]:
+        fallback = {"exit_code": 1, "prefix": "\n❌ Smoke check failed: "}
+    else:
+        fallback = {"exit_code": 0, "prefix": "\n" + "=" * 50 +
+                    "\n✅ All E2E smoke checks passed successfully!\n" + "=" * 50}
+    try:
+        return _exact_smoke_policy("smoke-checks-suite-outcome", payload, fallback)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return fallback
+
+
 def _native_suite() -> int | None:
     if not NativeProbe.available():
         return None
@@ -342,14 +357,14 @@ def _native_suite() -> int | None:
         )
     except FileNotFoundError:
         return None
-    return None if result.returncode == 125 else result.returncode
+    return _suite_outcome({"returncode": result.returncode})["exit_code"]
 
 
 def main(argv: list[str] | None = None) -> int:
     if not argv:
         native = _native_suite()
         if native is not None:
-            return native if native >= 0 else 1
+            return native
     elif argv:
         parsed = _parse_cli_args(argv)
         if parsed["stdout"] is not None:
@@ -382,13 +397,13 @@ def main(argv: list[str] | None = None) -> int:
             test_gate_validation_success(temp_dir)
             test_finish_hook(temp_dir)
             test_workflow_query(temp_dir)
-            print("\n==================================================")
-            print("✅ All E2E smoke checks passed successfully!")
-            print("==================================================")
-            return 0
         except AssertionError as err:
-            print(f"\n❌ Smoke check failed: {err}")
-            return 1
+            outcome = _suite_outcome({"assertion_failed": True})
+            print(f"{outcome['prefix']}{err}")
+        else:
+            outcome = _suite_outcome({"assertion_failed": False})
+            print(outcome["prefix"])
+        return outcome["exit_code"]
 
 
 if __name__ == "__main__":

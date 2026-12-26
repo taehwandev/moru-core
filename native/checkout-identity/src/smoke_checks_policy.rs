@@ -32,6 +32,17 @@ const BANNER_LINE: &str = "==================================================";
 pub(super) struct SmokeChecksPolicy;
 
 impl SmokeChecksPolicy {
+    pub(super) fn closing_lines(failure: Option<&str>) -> Vec<String> {
+        match failure {
+            Some(error) => vec![format!("❌ Smoke check failed: {error}")],
+            None => vec![
+                BANNER_LINE.to_string(),
+                "✅ All E2E smoke checks passed successfully!".to_string(),
+                BANNER_LINE.to_string(),
+            ],
+        }
+    }
+
     pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         match operation {
             "smoke-checks-cli-parse" => parse_cli(payload),
@@ -267,18 +278,9 @@ fn project_report(payload: &Value) -> Option<Value> {
             } else {
                 1
             };
-            let closing_lines = if exit_code == 0 {
-                vec![
-                    BANNER_LINE.to_string(),
-                    "✅ All E2E smoke checks passed successfully!".to_string(),
-                    BANNER_LINE.to_string(),
-                ]
-            } else {
-                vec![format!(
-                    "❌ Smoke check failed: {}",
-                    first_failure.unwrap_or("no smoke checks executed")
-                )]
-            };
+            let closing_lines = SmokeChecksPolicy::closing_lines(
+                (exit_code != 0).then(|| first_failure.unwrap_or("no smoke checks executed")),
+            );
             Some(json!({
                 "total": steps.len(),
                 "passed": passed,
