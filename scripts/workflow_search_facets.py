@@ -123,28 +123,85 @@ QUERY_FACETS: tuple[dict[str, object], ...] = (
 )
 
 
+_BUILTIN_FACETS = QUERY_FACETS
+_COMPOUND = {"web_service_rn_python": "stack", "react_rn_external_skill_source_coverage": "coverage"}
+
+
 def query_terms(query: str) -> tuple[list[str], list[str], list[str], dict[str, int]]:
-    raw, expanded, names, groups = query_groups(query)
-    return raw, expanded, names, facet_boosts(groups)
+    raw, expanded, names, groups, scores = _query_plan(query)
+    return raw, expanded, names, facet_boosts(groups) if scores is None else scores
 
 
 def query_groups(query: str) -> tuple[list[str], list[str], list[str], list[tuple[int, set[str]]]]:
+    return _query_plan(query)[:4]
+
+
+def _query_plan(query: str):
     normalized = " ".join(query.strip().split())
+    compound = (QUERY_FACETS is _BUILTIN_FACETS and normalized.isascii() and len(normalized) <= 8192
+                and re.search(r"\b(react|rn|expo)\b", normalized, re.I))
     expansions: list[str] = []
     matched_facets: list[str] = []
+    rows = []
+    candidates = []
+    slots = {}
+    groups = []
 
     for facet in QUERY_FACETS:
         patterns = tuple(str(pattern) for pattern in facet.get("patterns", ()))
-        if not any(re.search(pattern, normalized, re.IGNORECASE) for pattern in patterns):
+        matched = any(re.search(pattern, normalized, re.IGNORECASE) for pattern in patterns)
+        if not matched and not (compound and facet["name"] in _COMPOUND):
             continue
         name = str(facet["name"])
-        matched_facets.append(name)
-        expansions.extend(str(term) for term in facet.get("terms", ()))
+        docs = facet_docs(name)
+        terms = [str(term) for term in facet.get("terms", ())]
+        if compound:
+            members = [slots.setdefault(doc, len(slots)) for doc in docs]
+            rows.append([_COMPOUND.get(name, "matched"), " ".join(terms), members])
+            candidates.append((name, docs, matched))
+        if matched:
+            matched_facets.append(name)
+            groups.append((FACET_BOOST, docs))
+            expansions.extend(terms)
     expanded = " ".join(expansions)
-    terms = _native_terms(normalized, expanded)
+    if compound:
+        plan = _native_facets(normalized, expanded, rows, candidates)
+        if plan is not None:
+            return plan
+        terms = None
+    else:
+        terms = _native_terms(normalized, expanded)
     raw_terms, expanded_terms = terms if terms is not None else (tokenize(normalized), tokenize(expanded))
-    groups = [(FACET_BOOST, facet_docs(name)) for name in matched_facets]
-    return raw_terms, expanded_terms, matched_facets, groups
+    return raw_terms, expanded_terms, matched_facets, groups, None
+
+
+def _native_facets(raw, expanded, rows, candidates):
+    """Verify ordinals, weights and both term groups together before using any projection."""
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available():
+            return None
+        reply = NativeProbe.request("--workflow-query-probe", "match-query-facets", {
+            "raw": raw, "rows": rows, "weight": FACET_BOOST})
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+        return None
+    if type(reply) is not dict or set(reply) != {"matched", "scores", "terms"}:
+        return None
+    for key in ("matched", "scores"):
+        if type(reply[key]) is not list or any(type(i) is not int for i in reply[key]):
+            return None
+    if reply["matched"] != [i for i, (_, _, hit) in enumerate(candidates) if hit]:
+        return None
+    names = [candidates[i][0] for i in reply["matched"]]
+    groups = [(FACET_BOOST, candidates[i][1]) for i in reply["matched"]]
+    expected = facet_boosts(groups)
+    if reply["scores"] != list(expected.values()):
+        return None
+    terms = _checked_terms(raw, expanded, reply["terms"])
+    if terms is not None:
+        return (*terms, names, groups, dict(zip(expected, reply["scores"])))
+    return None
 
 
 _SEPARATORS = str.maketrans(",/|()", "     ")
@@ -163,6 +220,10 @@ def _native_terms(raw: str, expanded: str) -> tuple[list[str], list[str]] | None
             "raw": raw, "expanded": expanded, "unicode_version": unicodedata.unidata_version})
     except (ImportError, OSError, RuntimeError, ValueError, TypeError):
         return None
+    return _checked_terms(raw, expanded, reply)
+
+
+def _checked_terms(raw, expanded, reply):
     if type(reply) is not dict or set(reply) != {"raw", "expanded"}:
         return None
     for key, source in (("raw", raw), ("expanded", expanded)):

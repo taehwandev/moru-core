@@ -294,7 +294,7 @@ def _process_environment(protocol, operation):
         "managed-marker-decision", "workflow-profile-diff", "scheduler-health",
     }
     isolated_workflow_query = protocol == "--workflow-query-probe" and operation in {
-        "normalize-query-terms",
+        "normalize-query-terms", "match-query-facets",
         "markdown-validation-batch", "surface-rules-schema",
         "raw-document-refs",
         "doc-graph-required-walk",

@@ -28,6 +28,59 @@ COVERAGE_DOC = "common/skills/react-rn-external-skill-source-coverage/SKILL.md"
 
 
 class WorkflowSearchFacetTests(unittest.TestCase):
+    def test_compound_facets_share_one_probe_and_preserve_overlapping_scores(self):
+        cases = (
+            ("RN Python API source manifest", [0, 1]),
+            ("react native FastAPI webservice", [0]),
+            ("Expo external skill", [1]),
+            ("RN Python api_key", []),
+            ("React Python API", []),
+            ("React Native external skillset", []),
+            ("React Native Python API source manifest refactor", [0, 1, 2]),
+        )
+        for query, matched in cases:
+            with self.subTest(query=query), patch.object(NativeProbe, "available", return_value=False):
+                raw, expanded, names, boosts = query_terms(query)
+                reference = facets.query_groups(query)
+            reply = {"matched": matched, "scores": list(boosts.values()),
+                     "terms": {"raw": raw, "expanded": expanded}}
+            with self.subTest(query=query), patch.object(NativeProbe, "available", return_value=True), patch.object(
+                    NativeProbe, "request", return_value=reply) as probe, patch.object(
+                    facets, "tokenize", side_effect=AssertionError("unexpected fallback")):
+                self.assertEqual(query_terms(query), (raw, expanded, names, boosts))
+                probe.assert_called_once()
+                protocol, operation, body = probe.call_args.args
+                self.assertEqual((protocol, operation), ("--workflow-query-probe", "match-query-facets"))
+                self.assertEqual(body["weight"], 30)
+                self.assertEqual(body["raw"], query)
+                self.assertTrue(all(type(slot) is int for _, _, row in body["rows"] for slot in row))
+                self.assertEqual(facets.query_groups(query), reference)
+                if COMBINED_FACET in names and COVERAGE_FACET in names:
+                    self.assertEqual(boosts[REACT_NATIVE_DOC], 60)
+
+    def test_compound_decline_or_bad_scores_restore_the_whole_query(self):
+        query = "RN Python API source manifest"
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = query_terms(query)
+        valid = {"matched": [0, 1], "scores": list(expected[3].values()),
+                 "terms": {"raw": expected[0], "expanded": expected[1]}}
+        for reply in (None, OSError("missing"), {}, dict(valid, matched=[False, 1]),
+                      dict(valid, matched=[1, 0]), dict(valid, matched=[0]), dict(valid, terms={}),
+                      dict(valid, scores=[True] + valid["scores"][1:]),
+                      dict(valid, scores=[999] + valid["scores"][1:])):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True), patch.object(
+                    NativeProbe, "request", side_effect=[reply]) as probe, patch.object(
+                    facets, "tokenize", wraps=facets.tokenize) as fallback:
+                self.assertEqual(expected, query_terms(query))
+                probe.assert_called_once()
+                self.assertEqual(2, fallback.call_count)
+
+    def test_unicode_stack_keeps_python_patterns(self):
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=None) as probe:
+            self.assertIn(COMBINED_FACET, query_terms("RN 파이썬 웹 서비스")[2])
+            self.assertEqual(probe.call_args.args[1], "normalize-query-terms")
+
     def test_native_terms_preserve_order_and_independent_facet_weights(self):
         catalog = (
             {"name": "one", "patterns": ("alpha",), "terms": ("ALPHA/B", "İ"), "docs": ("a.md",)},

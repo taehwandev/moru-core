@@ -16,6 +16,8 @@ use std::{
 
 #[path = "workflow_query_candidates.rs"]
 mod candidates;
+#[path = "workflow_query_facets.rs"]
+mod facets;
 #[path = "workflow_query_offline.rs"]
 mod offline;
 #[path = "workflow_query_terms.rs"]
@@ -146,6 +148,7 @@ impl WorkflowQueryProcess {
             "render-text" => Self::format(&payload()?).map(|text| json!({"text": text})),
             "rank-wikimap" => WikimapRank::rank(&payload()?),
             "normalize-query-terms" => terms::normalize(&payload()?),
+            "match-query-facets" => facets::project(&payload()?),
             "score-offline" => {
                 OfflineScore::batch(&payload()?).map(|scores| json!({"scores": scores}))
             }
