@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_state_read import evidence_binding_key
 from native_launcher_support import NATIVE
 from native_pretool_support import encode, environment, prepare, request, result

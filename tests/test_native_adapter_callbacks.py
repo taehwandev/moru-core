@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from native_launcher_support import NATIVE
 from native_pretool_support import PROJECT, encode, environment, result
 from support.stable_launcher import _launcher_script_text
