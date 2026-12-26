@@ -393,6 +393,8 @@ mod review_packet_guard_load;
 mod review_packet_contracts_plan;
 #[path = "review_packet_context_plan.rs"]
 mod review_packet_context_plan;
+#[path = "structure_deletion_selection.rs"]
+mod structure_deletion_selection;
 #[path = "structure_check_preview.rs"]
 mod structure_check_preview;
 #[path = "structure_report.rs"]
@@ -1920,6 +1922,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("structure-deletion-selection") => structure_deletion_selection::select(&payload),
             Some("structure-check-preview") => structure_check_preview::project(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some(

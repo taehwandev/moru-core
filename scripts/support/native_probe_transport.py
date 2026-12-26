@@ -316,6 +316,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "stable-launcher-status",
     "stage-timing-json",
     "status-trend-metadata", "status-trend-snapshot",
+    "structure-deletion-selection",
     "structure-check-preview",
     "structure-check-cli-parse", "structure-config-guard", "structure-declaration-batch",
     "structure-glob-policy", "structure-limits-validate",

@@ -60,6 +60,38 @@ def _init_repo(root: Path, rules_text: str | None = None) -> None:
 
 
 class StructureCheckPolicyNativeTests(unittest.TestCase):
+    def test_deletion_selection_preserves_exclusions_order_and_inclusive_limit(self):
+        import agent_review_structure as review
+
+        op = "structure-deletion-selection"
+        with patch.dict(os.environ, {"HOME": "/tmp", "GH_TOKEN": "private"}, clear=True):
+            self.assertNotIn("GH_TOKEN", native_probe_transport._process_environment("--completion-probe", op))
+        data = {name: {"additions": 1, "deletions": n} for name, n in
+                (("z.py", 52), ("a.py", 51), ("b.md", 100), ("c.py", 50), ("d.py", None))}
+        with patch.object(review.NativeProbe, "available", return_value=False):
+            expected = review.net_deletion_findings(data, exclude_paths=["b.md", "a.py"])
+        self.assertEqual([("a.py", 50), ("z.py", 51)], [(r["path"], r["net"]) for r in expected])
+        for reply in (None, {}, {"indices": [0, 4]}, {"indices": [0]}, {"indices": [4, 0]},
+                      {"indices": [False, 4]}, {"indices": [0, 1, 4]}, {"indices": [], "extra": True}):
+            with patch.object(review.NativeProbe, "available", return_value=True), patch.object(
+                review.NativeProbe, "request", return_value=reply,
+            ) as probe:
+                self.assertEqual(expected, review.net_deletion_findings(data, exclude_paths=["b.md", "a.py"]))
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "limit": 50, "rows": [[False, 1, 51], [True, None, None], [False, 1, 50],
+                                           [False, None, None], [False, 1, 52]]})
+
+    def test_unsupported_deletion_counts_stay_local(self):
+        import agent_review_structure as review
+
+        with patch.object(review.NativeProbe, "available", return_value=True), patch.object(
+            review.NativeProbe, "request",
+        ) as probe:
+            for added in (True, -1, 2**65):
+                result = review.net_deletion_findings({"x.py": {"additions": added, "deletions": added + 50}})
+                self.assertEqual(50, result[0]["net"])
+            probe.assert_not_called()
+
     def test_preview_isolated_and_exact_even_for_matching_exit_code(self):
         cli = _load_structure_check_module()
         operation = "structure-check-preview"
