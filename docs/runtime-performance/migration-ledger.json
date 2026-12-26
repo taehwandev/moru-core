@@ -859,7 +859,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Rust owns bounded bundle manifest validation, host platform normalization, checkout source and binary artifact digest verification, canonical manifest projection/size checks, and install receipt projection behind --completion-probe. native_bundle_cli.rs selects the command and paths for ordinary arguments (native-bundle-cli-plan) with exact argparse validation. Python retains CLI errors and exceptional forms, gzip/tar archive parsing and writing, symlink/path safety checks, atomic staging/publication, and fail-closed fallback. Native compilation, parity, portable and installed acceptance remain pending.",
+      "remaining": "Rust owns bounded bundle manifest validation, host platform normalization, checkout source and binary artifact digest verification, canonical manifest projection/size checks, and install receipt projection behind --completion-probe. native_bundle_cli.rs selects the command and paths for ordinary arguments (native-bundle-cli-plan) with exact argparse validation. native_bundle_member.rs checks archive member names, duplicates, regular file types and size limits before reads (native-bundle-member) with exact Python validation. Python retains CLI errors and exceptional forms, gzip/tar archive parsing and writing, symlink/path safety checks, atomic staging/publication, and fail-closed fallback. Native compilation, parity, portable and installed acceptance remain pending.",
       "verification": {}
     },
     {

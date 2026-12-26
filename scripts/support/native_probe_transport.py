@@ -262,6 +262,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "mutation-check-classify-report", "mutation-check-cli-parse",
     "mutation-check-plan-apply", "mutation-check-validate-spec",
     "native-bundle-cli-plan", "native-bundle-install-plan",
+    "native-bundle-member",
     "native-bundle-pack-plan", "native-bundle-validate-manifest",
     "next-action-cli-gate-policy", "next-action-no-active", "next-action-porcelain-paths",
     "next-action-render-markdown", "next-action-step-decision",

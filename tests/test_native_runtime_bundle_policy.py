@@ -4,16 +4,64 @@ import io
 import os
 from pathlib import Path
 import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from support import native_bundle as bundle
 from support.native_probe_transport import NativeProbe, _process_environment
 
 spec = importlib.util.spec_from_file_location("bundle_cli", ROOT / "scripts/native-runtime-bundle.py")
 cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cli)
+
+
+class BundleMemberTests(unittest.TestCase):
+    def test_isolated_transport(self):
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "hidden"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "native-bundle-member"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+            os.environ["PYTHONPATH"] = "/unexpected"
+            self.assertIsNone(_process_environment("--completion-probe", "native-bundle-member"))
+
+    def test_regular_header_exact_totals_and_declines(self):
+        member = tarfile.TarInfo(bundle._MANIFEST)
+        member.size = 1
+        for kind in (tarfile.REGTYPE, tarfile.AREGTYPE):
+            member.type = kind
+            for reply in (None, OSError(), {}, dict(error=None, total=1), dict(error=None, total=True),
+                          dict(error="wrong", total=None), dict(error=None, total=2, extra=True)):
+                with patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                    total = bundle._member_total(member, False, 0)
+                self.assertIs(type(total), int)
+                self.assertEqual(total, 1)
+                probe.assert_called_once_with("--completion-probe", "native-bundle-member", {
+                    "name": "manifest.json", "duplicate": False, "type": kind.hex(), "size": 1, "total": 0,
+                })
+
+    def test_forged_approval_cannot_override_limits_or_precedence(self):
+        limit, cap = bundle._MAX_BYTES, bundle._MAX_MANIFEST
+        manifest = bundle._MANIFEST
+        cases = [
+            ("../manifest.json", b"0", 1, False, 0, "unexpected"),
+            (manifest, b"2", 1, False, 0, "unexpected"),
+            (manifest, b"0", cap + 1, True, 0, "unexpected"),
+            (manifest, b"0", -1, False, 0, "unexpected"),
+            (manifest, b"0", limit, False, 0, "unexpected"),
+            (manifest, b"0", cap + 1, False, limit - cap, "bundle manifest"),
+            (bundle._BINARIES[0], b"0", 1, False, limit - 1, "bundle exceeds expanded"),
+        ]
+        with patch.object(NativeProbe, "request", return_value={"error": None, "total": 1}):
+            for name, kind, size, duplicate, prior, message in cases:
+                member = tarfile.TarInfo(name)
+                member.type, member.size = kind, size
+                with self.subTest(name=name, size=size), self.assertRaisesRegex(ValueError, message):
+                    bundle._member_total(member, duplicate, prior)
+            member = tarfile.TarInfo(manifest)
+            member.size = cap
+            self.assertEqual(bundle._member_total(member, False, limit - cap - 1), limit - 1)
 
 
 class BundleCliTests(unittest.TestCase):

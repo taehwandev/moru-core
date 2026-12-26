@@ -30,6 +30,8 @@ mod doctor_validation_policy;
 mod native_bundle_cli;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "native_bundle_member.rs"]
+mod native_bundle_member;
 #[path = "preflight_gate_outcome.rs"]
 mod preflight_gate_outcome;
 #[path = "preflight_policy.rs"]
@@ -1503,6 +1505,7 @@ impl CompletionProcess {
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
             Some("native-bundle-cli-plan") => native_bundle_cli::plan(&payload),
+            Some("native-bundle-member") => native_bundle_member::plan(&payload),
             Some(
                 operation @ ("native-bundle-validate-manifest"
                 | "native-bundle-pack-plan"

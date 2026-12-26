@@ -7,7 +7,7 @@
 use crate::python_json::{Object as PyObject, PythonJson as Py, Value as PyValue};
 use serde_json::{json, Map, Value};
 
-const BINARIES: [&str; 2] = ["moru-checkout-identity", "moru-native-launcher"];
+pub(super) const BINARIES: [&str; 2] = ["moru-checkout-identity", "moru-native-launcher"];
 const MANIFEST_FIELDS: [&str; 5] = [
     "schema_version",
     "platform",
