@@ -73,19 +73,6 @@ fn classify_invocation(map: &Map<String, Value>) -> Option<Value> {
     }))
 }
 
-fn vibeguard_success_detail(overall: &str, accepted_reason: &str) -> String {
-    if accepted_reason.is_empty() {
-        if !overall.is_empty() && overall != "Ready" {
-            format!("VibeGuard overall is {overall}")
-        } else {
-            "VibeGuard audit passed".to_string()
-        }
-    } else {
-        let state = if overall.is_empty() { "not Ready" } else { overall };
-        format!("VibeGuard overall is {state}, accepted under the reason you passed")
-    }
-}
-
 fn render_verdict_details(map: &Map<String, Value>) -> Option<Value> {
     let kind = map.get("kind")?.as_str()?;
     let review_scope = map.get("review_scope")?.as_str()?;
@@ -98,41 +85,6 @@ fn render_verdict_details(map: &Map<String, Value>) -> Option<Value> {
         .collect::<Option<_>>()?;
     if net_deletions.len() > MAX_ITEMS {
         return None;
-    }
-    if kind == "success" {
-        if map.len() != 9 {
-            return None;
-        }
-        let checked_count = map.get("checked_path_count")?.as_u64()?;
-        let vg_overall = map.get("vibeguard_overall")?.as_str()?;
-        let accepted = map.get("accepted_vibeguard_reason")?.as_str()?;
-        let warnings: Vec<&str> = map.get("warnings")?.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
-        let mut details = vec![
-            "code review evidence recorded".to_string(),
-            "docs freshness evidence recorded".to_string(),
-            format!("review scope: {review_scope}"),
-            format!("structure review passed for {checked_count} development source/style file(s)"),
-            format!("structure scope: {structure_scope}"),
-            "review scope guard passed".to_string(),
-            "review hook left worktree unchanged".to_string(),
-            "diff whitespace check passed".to_string(),
-            "documentation reference check passed".to_string(),
-            "workflow validation passed".to_string(),
-            vibeguard_success_detail(vg_overall, accepted),
-            "next required checkpoint: record every remaining route gate and run finish before commit, push, release, or handoff; changing the worktree first invalidates this review attestation".to_string(),
-        ];
-        if !accepted.is_empty() {
-            details.push(
-                "finish judges the same VibeGuard state and does not read this review's reason: pass --allow-vibeguard-review to finish as well".to_string(),
-            );
-        }
-        for w in warnings {
-            if w.starts_with("structure rules:") {
-                details.push(format!("warning: {w}"));
-            }
-        }
-        details.extend(net_deletions.into_iter().map(ToString::to_string));
-        return Some(json!({"details": details}));
     }
     if map.len() != 8 {
         return None;
@@ -205,22 +157,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_invocation_failures_and_renders_success() {
+    fn classifies_invocation_failures() {
         let cls = evaluate(&json!({
             "mode": "invocation-classify",
             "failures": ["VibeGuard overall is Needs review"],
         }))
         .unwrap();
         assert_eq!(cls["invocation_failure"], json!(true));
-        let ok = evaluate(&json!({
-            "mode": "verdict-details", "kind": "success", "review_scope": "working-tree",
-            "structure_scope": "changed files", "checked_path_count": 2,
-            "vibeguard_overall": "Needs review", "accepted_vibeguard_reason": "reviewed",
-            "warnings": ["structure rules: info"], "net_deletions": [],
-        }))
-        .unwrap();
-        let lines = ok["details"].as_array().unwrap();
-        assert!(lines.iter().any(|v| v.as_str().unwrap().contains("accepted under the reason")));
-        assert!(lines.iter().any(|v| v.as_str().unwrap().contains("pass --allow-vibeguard-review")));
     }
 }

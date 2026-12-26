@@ -1195,10 +1195,17 @@ def _apply_unstaged_plan(
         return False
     added = [path for path, metadata in path_metadata.items()
              if metadata.get("status") == "A" and metadata.get("untracked") is True]
-    result = NativeProbe.request("--completion-probe", "structure-unstaged-plan", {
-        "project": str(project), "added": added,
-        "deleted": deleted["stdout"], "tracked": tracked["stdout"],
-    })
+    if not added:
+        for observation in (deleted, tracked):
+            listing = observation["stdout"]
+            if not isinstance(listing, str) or (listing and not listing.endswith("\0")):
+                return False
+        result = {"moves": [], "copies": []}
+    else:
+        result = NativeProbe.request("--completion-probe", "structure-unstaged-plan", {
+            "project": str(project), "added": added,
+            "deleted": deleted["stdout"], "tracked": tracked["stdout"],
+        })
     if result is None:
         return False
     unmatched = set(added)

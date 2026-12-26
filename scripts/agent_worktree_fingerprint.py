@@ -19,7 +19,6 @@ from agent_worktree_scan import (
     visit_git_null_records,
 )
 from support.bounded_git import run_git
-from support.native_probe_transport import NativeProbe
 
 
 MAX_UNTRACKED_FILES = 5_000
@@ -118,9 +117,6 @@ def _capture_worktree_state_once(
     """Capture one bounded snapshot; the public wrapper verifies its stability."""
 
     scoped = _normalize_pathspecs(paths)
-    native = _native_worktree(path, strong=True, paths=scoped)
-    if native is not None and _sha256(native.get("fingerprint")) and _sha256(native.get("signature")):
-        return WorktreeSnapshot(native["fingerprint"], native["signature"])
     return _python_snapshot(path, scoped, with_head=False)[1]
 
 
@@ -175,10 +171,6 @@ def worktree_fingerprint(path: Path, *, paths: Sequence[str] | None = None) -> s
 def worktree_fingerprint_excluding_path(path: Path, excluded_relative: str) -> str:
     """Compute worktree_fingerprint as if excluded_relative were untouched at HEAD."""
 
-    if type(excluded_relative) is str:
-        native = _native_worktree(path, strong=True, excluded=excluded_relative)
-        if native is not None and _sha256(native.get("fingerprint")):
-            return native["fingerprint"]
     fingerprint = hashlib.sha256()
     signature = hashlib.sha256()
     budget = _new_budget()
@@ -217,10 +209,6 @@ def worktree_signature(path: Path, *, paths: Sequence[str] | None = None) -> str
     """
 
     scoped = _normalize_pathspecs(paths)
-    native = _native_worktree(path, paths=scoped)
-    observed = native.get("signature") if native is not None else None
-    if _sha256(observed):
-        return observed
     signature = hashlib.sha256()
     _capture_status(
         path,
@@ -230,32 +218,6 @@ def worktree_signature(path: Path, *, paths: Sequence[str] | None = None) -> str
         paths=scoped,
     )
     return signature.hexdigest()
-
-
-def _native_worktree(
-    path: Path,
-    *,
-    strong: bool = False,
-    excluded: str | None = None,
-    paths: Sequence[str] | None = None,
-) -> dict | None:
-    payload: dict[str, Any] = {
-        "path": str(path.absolute()),
-        "max_files": MAX_UNTRACKED_FILES,
-        "max_bytes": MAX_UNTRACKED_BYTES,
-        "strong": strong,
-        "excluded": excluded,
-    }
-    if paths:
-        payload["paths"] = list(paths)
-    result = NativeProbe.request("--completion-probe", "capsule-worktree-signature", payload)
-    if paths and (result is None or result.get("scoped") is not True):
-        return None
-    return result
-
-
-def _sha256(value: Any) -> bool:
-    return type(value) is str and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
 def _capture_status(

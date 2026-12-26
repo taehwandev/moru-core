@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from native_mailbox_support import invoke, prepare, reference, restore, snapshot, stable, warm
-from native_pretool_support import environment, result
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_mailbox_support import invoke, reference, restore, snapshot, stable, warm
+from native_pretool_support import environment, prepare_bash, result
 
 
 class NativeMailboxTests(unittest.TestCase):
@@ -19,7 +21,7 @@ class NativeMailboxTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="native-mailbox-")
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
-        self.launcher, self.project = prepare(self.base)
+        self.launcher, self.project = prepare_bash(self.base)
         scoped = patch.dict(os.environ, environment(self.base), clear=True)
         scoped.start()
         self.addCleanup(scoped.stop)

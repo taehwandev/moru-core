@@ -91,8 +91,6 @@ mod finish_context_nudge;
 mod finish_final_checks;
 #[path = "finish_check_steps.rs"]
 mod finish_check_steps;
-#[path = "gate_record_template.rs"]
-mod gate_record_template;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
 
@@ -147,7 +145,7 @@ mod skill_bundle_sources;
 #[path = "capsule_artifact.rs"]
 mod capsule_artifact;
 #[path = "capsule_binding.rs"]
-mod capsule_binding;
+pub(crate) mod capsule_binding;
 #[path = "capsule_check_cli.rs"]
 pub(crate) mod capsule_check_cli;
 #[path = "capsule_cli_args.rs"]
@@ -329,8 +327,6 @@ mod loop_input_verification;
 mod loop_candidate_acceptance;
 #[path = "loop_frozen_selection.rs"]
 mod loop_frozen_selection;
-#[path = "unittest_discovery_validation.rs"]
-mod unittest_discovery_validation;
 #[path = "unittest_named_validation.rs"]
 mod unittest_named_validation;
 #[path = "loop_scan_consistency.rs"]
@@ -597,10 +593,9 @@ impl CompletionProcess {
             };
         }
         let result = match args[1].to_str() {
-            Some(
-                operation @ ("input-normalizer-intent-slug"
-                | "input-normalizer-decision-source-alias"),
-            ) => agent_input_normalizer::probe(operation, &payload),
+            Some(operation @ "input-normalizer-decision-source-alias") => {
+                agent_input_normalizer::probe(operation, &payload)
+            }
             Some(
                 operation @ ("page-verify-basic-results"
                 | "page-verify-basic-round"
@@ -686,9 +681,6 @@ impl CompletionProcess {
                 | "finish-review-validation-record"),
             ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
             Some("finish-readonly-and-vibeguard") => finish_check_steps::FinishCheckSteps::probe(&payload),
-            Some("gate-record-template") => {
-                gate_record_template::GateRecordTemplate::probe(&payload)
-            }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
@@ -713,7 +705,6 @@ impl CompletionProcess {
             }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
-            Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(
                 operation @ ("hq-sub-run-status"
                 | "hq-sub-run-keep-exclusions"
@@ -762,11 +753,7 @@ impl CompletionProcess {
             }
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
-            Some(
-                operation @ ("finish-console-report"
-                | "finish-friction-report"
-                | "hq-finish-from-signals"),
-            ) => finish_report_output::probe(operation, &payload),
+            Some(operation @ "hq-finish-from-signals") => finish_report_output::probe(operation, &payload),
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
             Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
             Some("skill-bundle-links") => skill_bundle_links::payload(&payload),
@@ -779,7 +766,6 @@ impl CompletionProcess {
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
             Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
             Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
-            Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
             Some("verification-target-resolve") => verification_target_resolve::resolve(&payload),
@@ -849,8 +835,7 @@ impl CompletionProcess {
             Some("review-packet-contracts-plan") => review_packet_contracts_plan::ReviewPacketContractsPlan::plan(&payload),
             Some("review-packet-context-plan") => review_packet_context_plan::ReviewPacketContextPlan::plan(&payload),
             Some(
-                operation @ ("review-doc-path-roles"
-                | "review-doc-frontmatter"
+                operation @ ("review-doc-frontmatter"
                 | "review-doc-frontmatter-batch"),
             ) => review_doc_metadata::classify(operation, &payload),
             Some(operation @ ("review-attestation-shape" | "review-attestation-inputs")) => {
@@ -916,7 +901,6 @@ impl CompletionProcess {
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
             Some("verification-receipt-binding") => verification_receipt_binding::evaluate(&payload),
             Some("repair-receipt-validate") => repair_receipt_validation::evaluate(&payload),
-            Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),
             Some("capsule-check") => capsule_check_cli::CapsuleCheck::probe(launcher, &payload),
@@ -927,9 +911,6 @@ impl CompletionProcess {
             Some("capsule-snapshot") => CapsuleDocDrift::snapshot(&bytes, &payload),
             Some("capsule-doc-drift") => CapsuleDocDrift::compare(&payload),
             Some("capsule-directory") => capsule_directory::CapsuleDirectory::capture(&payload),
-            Some("capsule-worktree-signature") => {
-                capsule_worktree_signature::WorktreeSignature::capture(&payload)
-            }
             Some("capsule-ledger") => capsule_ledger::CapsuleLedger::check(&payload),
             Some("capsule-shape") => capsule_shape::CapsuleShape::validate(&payload),
             Some("capsule-validate-full") => {

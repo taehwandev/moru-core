@@ -1,4 +1,4 @@
-//! Native Stop only proves a silent no-op; current Python owns every transition.
+//! Silent Stop or exact replay. Python owns every reminder and delivery.
 use crate::{
     callback_replay::CallbackReplay, discovery_fs::DiscoveryFs, mailbox_state::Mailboxes,
     pretool_guard::CallbackGuard, stop_state::StopState,
@@ -90,8 +90,8 @@ impl StopProcess {
             // Reject only. Each root is checked again under both locks before admission.
             StopState::checkout_candidate(project)?;
         }
-        StopState::candidate(project, None, false)?;
-        CallbackGuard::root(launcher, "git")?;
+        StopState::candidate(project, None, !disabled)?;
+        let core = CallbackGuard::root(launcher, "git")?;
         let state = env::var("MORU_STATE_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -110,6 +110,13 @@ impl StopProcess {
         let repeated_claude_stop = runtime == "claude"
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
             && payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
-        StopState::quiet(project, &state, runtime, session, repeated_claude_stop)
+        StopState::quiet(
+            project,
+            &state,
+            &core,
+            runtime,
+            session,
+            repeated_claude_stop,
+        )
     }
 }

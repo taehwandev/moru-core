@@ -1,4 +1,4 @@
-"""Native quiet proof never replaces active Stop authority or state transitions."""
+"""Native quiet Stop parity, including the exact active turn boundary."""
 import fcntl
 import json
 import os
@@ -8,10 +8,12 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from native_pretool_support import environment, result
 from native_mailbox_support import reference, restore, snapshot, warm
 from native_stop_support import invoke, markers, prepare_stop, stable_state
@@ -579,7 +581,7 @@ class NativeStopTests(unittest.TestCase):
     def test_active_v2_boundary_and_legacy_closeout_never_become_native_noops(self):
         for runtime in ("claude", "codex"):
             run = self.fixture(runtime, remaining=False)
-            self.fallback(runtime, run.project, payload={"cwd": str(run.project), "session_id": "bound-session"})
+            self.parity(runtime, run.project, payload={"cwd": str(run.project), "session_id": "bound-session"})
             self.assertEqual("interrupted", run.state())
             run = self.fixture(runtime, version=1)
             markers(run.project, "bound-session", closed=False)
