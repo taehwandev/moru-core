@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -15,18 +16,93 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import agent_behavior_trace as trace_mod  # noqa: E402
+from support import native_probe_transport  # noqa: E402
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 
 class AgentBehaviorTracePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_behavior_trace_policy_ops(self) -> None:
         expected = {
+            "behavior-trace-render",
+            "behavior-trace-outcome",
             "behavior-trace-cli-parse",
             "behavior-trace-validate-journal",
             "behavior-trace-normalize-export",
             "behavior-trace-privacy-guard",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_export_outcomes_are_content_free_and_exact(self):
+        op = "behavior-trace-outcome"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OTHER": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        known = b"review_receipt_mismatch"
+        with (mock.patch.object(NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(NativeProbe, "request") as probe):
+            for api, code, out, err, expected in (
+                (False, 78, b"", b"", "fallback"),
+                (False, 78, b"private", b"", "reject"),
+                (False, 78, b"", b"warning", "reject"),
+                (False, 0, b"x" * (trace_mod.MAX_BYTES + 1), b"", "reject"),
+                (True, 65, known, b"", "raise"),
+                (True, 65, known, b"warning", "fallback"),
+                (True, 65, b"unknown", b"", "fallback"),
+            ):
+                done = trace_mod.subprocess.CompletedProcess([], code, out, err)
+                for reply in ({"action": expected}, None, {}, {"action": "accept"},
+                              {"action": "accept", "extra": True}):
+                    probe.return_value = reply
+                    self.assertEqual(trace_mod._export_outcome(done, api=api), expected)
+                    probe.assert_called_with("--completion-probe", op, {
+                        "api": api, "code": code, "size": len(out),
+                        "has_stderr": bool(err), "known_error": expected == "raise",
+                    })
+            probe.reset_mock()
+            success = trace_mod.subprocess.CompletedProcess([], 0, b"x" * trace_mod.MAX_BYTES, b"")
+            self.assertEqual(trace_mod._export_outcome(success, api=False), "accept")
+            available.return_value = False
+            self.assertEqual(trace_mod._export_outcome(done, api=True), "fallback")
+            probe.assert_not_called()
+
+    def test_render_exact_bytes_and_isolation(self):
+        events = [{"kind": "worker_started"}] * 2047 + [{"kind": "final", "status": "blocked"}]
+        run = {"provider": "agy", "case_id": "c1", "events": events}
+        result = {"schema_version": 1, "runs": [run]}
+        text = json.dumps(result)
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OPENROUTER_API_KEY": "drop", "OTHER": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "behavior-trace-render")
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        with mock.patch.object(NativeProbe, "available", return_value=True), \
+                mock.patch.object(NativeProbe, "request", return_value={"text": text}) as probe:
+            self.assertIs(trace_mod._render_trace(result, "agy", "c1"), text)
+            probe.assert_called_once_with("--completion-probe", "behavior-trace-render", {
+                "provider": "agy", "case_id": "c1", "kinds": ["worker_started"] * 2047, "status": "blocked",
+            })
+            for reply in (None, {}, {"text": True}, {"text": text + "\n"}, {"text": "{}", "extra": True},
+                          {"text": text.replace("blocked", "ok")}, {"text": json.dumps(result, sort_keys=True)}):
+                probe.return_value = reply
+                self.assertEqual(trace_mod._render_trace(result, "agy", "c1"), text)
+
+    def test_render_keeps_custom_results_local_and_cli_prints_one_newline(self):
+        final = {"kind": "final", "status": "ok"}
+        run = {"provider": "agy", "case_id": "c1", "events": [final]}
+        result = {"schema_version": 1, "runs": [run]}
+        with mock.patch.object(NativeProbe, "available", return_value=True) as available, \
+                mock.patch.object(NativeProbe, "request") as probe:
+            for custom in (dict(run, session_id="private"), dict(run, case_id="other"),
+                           dict(run, events=[{"kind": "private"}, final]), dict(run, events=[final, final]),
+                           dict(run, events=[dict(final, content="private")]), dict(run, events=[final] * 2049)):
+                doc = dict(result, runs=[custom])
+                self.assertEqual(trace_mod._render_trace(doc, "agy", "c1"), json.dumps(doc))
+            available.return_value = False
+            with mock.patch.object(trace_mod, "_native_export", return_value=False), \
+                    mock.patch.object(trace_mod, "_export_review_python", return_value=result), \
+                    mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                trace_mod.main(["--review-record", "r", "--provider", "agy", "--case-id", "c1",
+                                "--native-executable", "candidate"])
+                self.assertEqual(out.getvalue(), json.dumps(result) + "\n")
+            probe.assert_not_called()
 
     def test_cli_parse_covers_required_flags_choices_forgeries_and_declines(self) -> None:
         cases = [

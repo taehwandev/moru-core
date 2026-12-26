@@ -422,6 +422,29 @@ def resolve_followup_evidence(
     return (verdict["status"], None)
 
 
+def _binding_coverage(bindings, parent, isolated):
+    """An incomplete scan is sufficient only if every active key was seen."""
+    from support.native_probe_transport import NativeProbe
+
+    expected = {"covered": parent | isolated == set(bindings)}
+    if not 1 <= len(bindings) <= 1024:
+        return expected["covered"]
+    try:
+        if NativeProbe.available():
+            # Both sets are already restricted to registered keys.
+            payload = {
+                "count": len(bindings),
+                "parent": [i for i, key in enumerate(bindings) if key in parent],
+                "isolated": [i for i, key in enumerate(bindings) if key in isolated],
+            }
+            reply = NativeProbe.request("--completion-probe", "next-binding-coverage", payload)
+            if _same_json(reply, expected):
+                return reply["covered"]
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return expected["covered"]
+
+
 def _compatible_session_matches(
     project: Path, bindings: dict[str, dict], runtime: str, session_id: str,
     worker_scope: bool, worker_evidence: Path | None,
@@ -453,17 +476,17 @@ def _compatible_session_matches(
     # scope, but its claim is still accounted for here. Otherwise an active
     # worker binding could never be resolved, and the completeness rule below
     # would deny the parent for every incomplete scan.
-    resolved_keys.update(
+    isolated_keys = {
         key
         for key in (evidence_binding_key(project, path) for path in out_of_scope)
         if key in bindings
-    )
+    }
     # A file the scan missed can only add a match through an active binding
     # key. Once every active key already has its file, no unseen file can
     # change the decision; until then an incomplete scan must fail closed so a
     # skipped subtree cannot hide the second claim the single-match rule exists
     # to catch.
-    if not complete and resolved_keys != set(bindings):
+    if not complete and not _binding_coverage(bindings, resolved_keys, isolated_keys):
         return ()
     return tuple(matches)
 

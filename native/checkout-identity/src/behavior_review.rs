@@ -27,12 +27,19 @@ enum Failure {
 }
 
 impl BehaviorReview {
+    pub(crate) fn python_spacing(value: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
+        let mut output = Vec::new();
+        let mut serializer = serde_json::Serializer::with_formatter(&mut output, TraceFormatter);
+        value.serialize(&mut serializer)?;
+        Ok(output)
+    }
+
     pub(crate) fn run(args: &[OsString]) -> i32 {
         let api = args.len() == 6 && args[5] == "--api-errors";
         let args = if api { &args[..5] } else { args };
         match Self::export(args) {
             Ok(value) => {
-                let Ok(mut output) = python_spacing(&value) else {
+                let Ok(mut output) = Self::python_spacing(&value) else {
                     return Self::failed();
                 };
                 output.push(b'\n');
@@ -263,13 +270,6 @@ impl serde_json::ser::Formatter for TraceFormatter {
     fn begin_object_value<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
         writer.write_all(b": ")
     }
-}
-
-fn python_spacing(value: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
-    let mut output = Vec::new();
-    let mut serializer = serde_json::Serializer::with_formatter(&mut output, TraceFormatter);
-    value.serialize(&mut serializer)?;
-    Ok(output)
 }
 
 #[cfg(test)]

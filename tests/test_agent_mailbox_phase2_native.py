@@ -32,6 +32,50 @@ from support.global_state import project_state_dir_target  # noqa: E402
 from test_agent_continuation_checkpoint import initialize_git  # noqa: E402
 
 
+class PendingResultTests(unittest.TestCase):
+    def test_targeted_batch_runs_once_after_unlock(self):
+        mailbox = mock.Mock()
+        mailbox.lease_dir.return_value = mailbox.dedupe_dir.return_value = Path(".")
+        mailbox.pending.return_value = [
+            (None, None, {"sender": "hq", "moru_session_id": target, "message_id": suffix,
+                          "dedupe_key": "hq:run:" + suffix, "body": "private"})
+            for target, suffix in [("S1", "z"), ("other", "x"), ("s1", "a")]
+        ]
+        lock = mock.MagicMock()
+
+        def probe(protocol, operation, payload):
+            lock.__exit__.assert_called_once()
+            self.assertEqual(payload, {"rows": [[1, False, False], [0, False, False]]})
+            return {"pending": [0, 1]}
+
+        with (
+            mock.patch.object(delivery, "_stores", return_value=[mailbox]),
+            mock.patch.object(delivery, "state_lock", return_value=lock),
+            mock.patch.object(delivery, "_read_lease", return_value={}),
+            mock.patch.object(delivery, "check_dedupe_record", return_value=None),
+            mock.patch.object(delivery.NativeProbe, "request", side_effect=probe) as request,
+        ):
+            result = delivery.pending_hq_results(Path("."), "claude", "s1")
+        self.assertEqual(result, ["hq:run:a", "hq:run:z"])
+        request.assert_called_once_with("--completion-probe", "mailbox-pending-results", mock.ANY)
+
+    def test_filter_before_dedupe_and_reject_forged_ranks(self):
+        rows = [("b", True, False), ("a", False, False), ("c", False, True),
+                ("b", False, False), ("a", False, False)]
+        with mock.patch.object(delivery.NativeProbe, "request") as request:
+            self.assertEqual(delivery._pending_result_keys([]), [])
+            self.assertEqual(delivery._pending_result_keys(rows * 820), ["a", "b"])
+            request.assert_not_called()
+            for reply in (None, [], {"pending": [0, 1]}, {"pending": [False, True]},
+                          {"pending": [1, 0]}, {"pending": [2]}, {"pending": [-1, 99]},
+                          {"pending": []}, {"pending": [0, 1], "extra": True}):
+                with self.subTest(reply=reply):
+                    request.return_value = reply
+                    self.assertEqual(delivery._pending_result_keys(rows), ["a", "b"])
+            request.side_effect = FileNotFoundError
+            self.assertEqual(delivery._pending_result_keys(rows), ["a", "b"])
+
+
 class MailboxPhase2NativeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -82,6 +126,7 @@ class MailboxPhase2NativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "mailbox-pending-results",
                 "mailbox-task-binding-policy",
                 "mailbox-store-packet-validate",
                 "mailbox-delivery-claim-policy",
@@ -224,9 +269,13 @@ class MailboxPhase2NativeTests(unittest.TestCase):
         self.assertIn(("mailbox-task-binding-policy", "awaits_review"), calls)
         self.assertIn(("mailbox-task-binding-policy", "stop_readiness"), calls)
 
-        # Pre-batched StopContext path must emit ZERO extra NativeProbe.request calls.
+        # Isolate continuation storage so its workspace probes cannot mask a StopContext regression.
         ctx = binding.StopContext(self.evidence, False)
-        with mock.patch.object(binding.NativeProbe, "request") as probe_mock:
+        with (
+            mock.patch("agent_continuation_store.continuation_path", return_value=self.root / "packet.json"),
+            mock.patch("agent_continuation_store.read_continuation_packet", return_value={}),
+            mock.patch.object(binding.NativeProbe, "request") as probe_mock,
+        ):
             self.assertTrue(binding.stop_signal_ready({}, self.identity, context=ctx))
             self.assertTrue(binding.stop_ready({}, self.identity, self.project, context=ctx))
         probe_mock.assert_not_called()
@@ -299,7 +348,9 @@ class MailboxPhase2NativeTests(unittest.TestCase):
             calls.append((operation, payload.get("kind")))
             return {"digest": exp_digest, "record": exp_record}
 
-        with mock.patch.object(dedupe.NativeProbe, "request", side_effect=fake_probe):
+        # Patch only this module's binding. Atomic writes have their own capsule policy.
+        with mock.patch.object(dedupe, "NativeProbe") as policy:
+            policy.request.side_effect = fake_probe
             dedupe.write_dedupe_record(ddir, "HQ", "AGY", "S1", "hq:run:1", "a" * 32, now, exp_record["expires_at"], state="queued")
         self.assertEqual([("mailbox-store-packet-validate", "dedupe_record_project")], calls)
         self.assertEqual(exp_record, json.loads((ddir / f"{exp_digest}.json").read_text(encoding="utf-8")))

@@ -614,29 +614,28 @@ def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> lis
 
 
 _ROUND_BUCKETS = ("pass", "contradicted", "unverified", "unchecked")
+_ROUND_CODES = {None: "P", "contradicted": "C", "unverified": "U", "unchecked": "X"}
 _TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 
 
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
     if not 0 < len(results) <= 4096 or not NativeProbe.available():
         return None
-    compact = len(results) > 1024 or sum(
-        len(row["id"]) for row in results if row.get("verdict") == "fail" and type(row.get("id")) is str
-    ) > 16_384
     rows = []
     for result in results:
         if result.get("verdict") == "pass":
-            rows.append(None if compact else [None, None])
+            rows.append(None)
         else:
             basis = result.get("basis", "contradicted")
             item_id = result.get("id")
-            if result.get("verdict") != "fail" or type(basis) is not str or type(item_id) is not str:
+            if (result.get("verdict") != "fail" or type(basis) is not str
+                    or basis not in _ROUND_CODES or type(item_id) is not str):
                 return None
-            rows.append(basis if compact else [basis, item_id])
-    reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
-    if compact:
-        return _positional_summary(reply, rows, results)
-    return _round_summary_fields(reply, len(results))
+            rows.append(basis)
+    reply = NativeProbe.request("--completion-probe", "page-verify-round-outcomes", {
+        "outcomes": "".join(_ROUND_CODES[basis] for basis in rows),
+    })
+    return _positional_summary(reply, rows, results)
 
 
 def _positional_summary(reply, rows, results):
@@ -815,7 +814,31 @@ def _local_table(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _large_round_plan(results):
+    # Neutral rows include unchecked failures. Observer errors only block
+    # when attached to an unverified failure.
+    codes = []
+    unknown = []
+    for i, row in enumerate(results):
+        if row.get("verdict") == "fail" and row.get("basis") == "unverified":
+            unknown.append(i)
+            codes.append("O" if "observer failed:" in row["reason"] else "U")
+        else:
+            codes.append("B" if _blocks_feedback(row) else "-")
+    failed = len(unknown) == len(results) or "B" in codes or "O" in codes
+    reply = NativeProbe.request("--completion-probe", "page-verify-large-round", {"codes": "".join(codes)})
+    if (type(reply) is dict and set(reply) == {"indices", "failed"} and reply["failed"] is failed
+            and type(reply["indices"]) is list and reply["indices"] == unknown
+            and all(type(i) is int for i in reply["indices"])):
+        return reply["indices"], reply["failed"]
+    return unknown, failed
+
+
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
+    if (4096 < len(results) <= 16_384 and NativeProbe.available()
+            and all(type(row.get("reason")) is str for row in results)):
+        indices, failed = _large_round_plan(results)
+        return _local_table(results), _format_unverified_items([results[i] for i in indices]), int(failed)
     available = 0 < len(results) <= 4096 and NativeProbe.available()
     if available and all(type(row.get("reason")) is str for row in results):
         # Keep report literals local even for short rounds.

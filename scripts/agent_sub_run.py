@@ -759,10 +759,10 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
         if reason in SYSTEM_WAIT_REASONS:
             result["state"] = "stalled"
         return result
-    return _queue_health(result, request.get("requestedAt"))
+    return _queue_health(result, request.get("requestedAt"), probe=True)
 
 
-def _queue_health(result: dict[str, Any], requested_at: object) -> dict[str, Any]:
+def _queue_health(result: dict[str, Any], requested_at: object, *, probe: bool = False) -> dict[str, Any]:
     """Evaluate live dispatcher health only after resolving request precedence."""
     try:
         limit = float(os.environ.get("MORU_HQ_SUB_RUN_STALL_MINUTES", "3")) * 60
@@ -777,10 +777,21 @@ def _queue_health(result: dict[str, Any], requested_at: object) -> dict[str, Any
     heartbeat_age = _timestamp_age(heartbeat.get("at"), now)
     # Give a newly queued request time to see the first heartbeat.
     if (request_age if heartbeat_age is None else heartbeat_age) >= limit:
-        return {**result, "state": "stalled", "reason": "dispatcher_unresponsive",
-                "detail": "The dispatcher heartbeat has stopped updating."}
-    return {**result, "state": "queued", "waitingSeconds": int(request_age),
-            "detail": "배정기가 앞 작업을 처리 중이에요"}
+        fields = {"state": "stalled", "reason": "dispatcher_unresponsive",
+                  "detail": "The dispatcher heartbeat has stopped updating."}
+    else:
+        fields = {"state": "queued", "waitingSeconds": int(request_age),
+                  "detail": "배정기가 앞 작업을 처리 중이에요"}
+    # A checked CLI snapshot already used its one probe. Preserve Python key order.
+    if probe:
+        try:
+            selected = _exact_sub_run_policy("sub-run-queue-health", {
+                "request_age": request_age, "heartbeat_age": heartbeat_age, "limit": limit,
+            }, fields)
+            fields = {key: selected[key] for key in fields}
+        except Exception:  # Transport failure cannot hide the local heartbeat verdict.
+            pass
+    return {**result, **fields}
 
 
 def _queued_status(folder: Path, req_id: str, *, wait: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1472,13 +1483,7 @@ def _retire_replaced_draft(project, root, work, branch, head, record, stopped, c
 
 def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool = False,
                              replacement_commit: str | None = None) -> dict[str, Any]:
-    """Remove a finished sub run's worktree and branch when nothing in them would be lost.
-
-    Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
-    checkout once the HQ attempt has settled. A stale inner run in an untouched
-    checkout is abandoned and archived before retirement.
-    A dirty stopped checkout requires verified publication of its replacement.
-    """
+    """Retire only integrated, inactive checkouts. Dirty stopped drafts require a verified replacement."""
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
         ordered_chain, status = _status_record(project, run_id)
@@ -1529,8 +1534,13 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             return {"runId": run_id, "worktreeRemoved": removed, **details}
         if inspect_only:
             return kept(reason or "retirement deferred")
+        from agent_aux_worktrees import nested_retention_reason
+        if nested := nested_retention_reason(work_dir):
+            return kept(nested)
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
         _sweep_archives(target_root)
+        if not removed and work_dir.is_dir() and _checkout_leftovers(work_dir):
+            return kept("local changes or ignored files lack safe retirement proof")
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except _OutsideLeaderProject:
         return kept("checkout verification failed: outside the leader project. "

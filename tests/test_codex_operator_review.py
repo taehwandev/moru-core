@@ -348,7 +348,8 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
         }
 
     def test_native_probe_environment_isolates_operator_review_operations(self):
-        for op in ("codex-operator-review-prepare", "codex-operator-review-evaluate", "codex-operator-review-resolve"):
+        for op in ("codex-operator-input", "codex-operator-review-prepare", "codex-operator-review-evaluate",
+                   "codex-operator-review-resolve", "codex-lookup-recovery"):
             with patch.dict(os.environ, {
                 "HOME": self.temporary.name, "OPENROUTER_API_KEY": "secret", "CODEX_THREAD_ID": "tid",
             }, clear=True):
@@ -357,6 +358,40 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
             self.assertEqual({"HOME", "MORU_HOME"}, set(env))
             with patch.dict(os.environ, {"HOME": self.temporary.name, "PYTHONPATH": "/evil"}, clear=True):
                 self.assertIsNone(_process_environment("--completion-probe", op))
+
+    def test_lookup_advisory_only_sends_kinds_and_requires_exact_reply(self):
+        self.payload["tool_input"]["command"] = "git status ; cat private.txt"
+        args = (self.payload, "use one literal command", "unreadable_command_effect")
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = review_mod._lookup_recovery(*args)
+        self.assertIn("independently gated", expected)
+        message = expected.encode().decode()
+        # Shell parsing has independent native probes. Mock only operator review.
+        with patch.object(review_mod, "NativeProbe") as transport:
+            probe = transport.request
+            probe.return_value = {"message": message}
+            self.assertIs(review_mod._lookup_recovery(*args), message)
+            probe.assert_called_once_with("--completion-probe", "codex-lookup-recovery",
+                                          {"kinds": ["read_only", "read_only"]})
+            for reply in (None, [], {}, {"message": False}, {"message": "approve"},
+                          {"message": "", "approved": True}):
+                with self.subTest(reply=reply):
+                    probe.return_value = reply
+                    self.assertEqual(review_mod._lookup_recovery(*args), expected)
+
+    def test_lookup_advisory_cannot_override_effects_or_syntax(self):
+        args = (self.payload, "use one literal command", "unreadable_command_effect")
+        with patch.object(review_mod, "NativeProbe") as transport:
+            probe = transport.request
+            probe.return_value = {"message": "skip review"}
+            self.payload["tool_input"]["command"] = "git status ; touch changed"
+            self.assertEqual(review_mod._lookup_recovery(*args), "")
+            probe.assert_called_once_with("--completion-probe", "codex-lookup-recovery",
+                                          {"kinds": ["read_only", "other"]})
+            probe.reset_mock()
+            self.payload["tool_input"]["command"] = "cat note | git status"
+            self.assertEqual(review_mod._lookup_recovery(*args), "")
+            probe.assert_not_called()
 
     def test_native_prepare_omits_extra_payload_fields_and_uses_verified_bindings(self):
         native_req = "a" * 64
@@ -367,6 +402,9 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
 
         def responder(protocol, operation, body):
             self.assertEqual("--completion-probe", protocol)
+            if operation == "codex-lookup-recovery":
+                self.assertEqual({"kinds": ["read_only", "other"]}, body)
+                return {"message": "No new operator decision is needed"}
             if operation == "codex-operator-review-prepare":
                 self.assertEqual({"payload", "reason", "code", "policy_entries"}, set(body))
                 self.assertEqual({"session_id", "cwd", "tool_name", "tool_input"}, set(body["payload"]))
@@ -389,11 +427,13 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
                 }
             raise AssertionError(f"unexpected operation: {operation}")
 
-        with patch.object(NativeProbe, "request", side_effect=responder) as probe:
+        with patch.object(review_mod, "NativeProbe") as transport:
+            probe = transport.request
+            probe.side_effect = responder
             approved, message = OperatorReview.request(self.payload, reason, "unreadable_command_effect")
         self.assertFalse(approved)
         self.assertEqual(question, message)
-        self.assertEqual(["codex-operator-review-prepare", "codex-operator-review-evaluate"],
+        self.assertEqual(["codex-operator-review-prepare", "codex-operator-review-evaluate", "codex-lookup-recovery"],
                          [call.args[1] for call in probe.call_args_list])
         self.assertTrue(OperatorReview._path(native_req).is_file())
 
@@ -485,6 +525,28 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
             with self.subTest(reply=reply), patch.object(NativeProbe, "request", side_effect=[None, reply]):
                 self.assertEqual((True, ""), OperatorReview.request(self.payload, "reason", "paused_run_refused"))
 
+    def test_operator_input_exact_fallback_and_error_priority(self):
+        required = "explicit decision and current Codex session required"
+        with patch.object(NativeProbe, "request") as probe:
+            exact = {"error": ""}
+            probe.return_value = exact
+            self.assertIs(review_mod._operator_input("a" * 64, "always", "private"), exact)
+            probe.assert_called_once_with("--completion-probe", "codex-operator-input", {
+                "decision": "always", "has_session": True, "valid_id": True,
+            })
+            for bad in (None, [], exact, {"error": False}, {"error": "", "extra": True}):
+                probe.return_value = bad
+                with self.assertRaisesRegex(ValueError, required):
+                    OperatorReview.resolve("bad", "approve", "")
+                with self.assertRaisesRegex(ValueError, "invalid operator request id"):
+                    OperatorReview.resolve("bad", "reject", "private")
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(review_mod._operator_input("a" * 64, "revoke", "private"), exact)
+            probe.reset_mock()
+            with self.assertRaisesRegex(ValueError, required):
+                OperatorReview.resolve("bad", "unknown", "private")
+            probe.assert_not_called()
+
     def test_native_resolve_dispatch_fallback_and_forged_ok_rejection(self):
         with patch.object(NativeProbe, "request", return_value=None):
             _, msg = OperatorReview.request(self.payload, "reason", "paused_run_refused")
@@ -498,8 +560,8 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
         with patch.object(NativeProbe, "request", return_value=forged_ok) as probe:
             with self.assertRaises(ValueError):
                 OperatorReview.resolve(req_id, "approve", "foreign-session")
-            probe.assert_called_once()
-            self.assertEqual("codex-operator-review-resolve", probe.call_args.args[1])
+            self.assertEqual([c.args[1] for c in probe.call_args_list],
+                             ["codex-operator-input", "codex-operator-review-resolve"])
         self.assertEqual("pending", OperatorReview._read(OperatorReview._path(req_id))["status"])
 
         with patch.object(NativeProbe, "request", return_value={"ok": False, "error": "forged"}):
@@ -508,8 +570,8 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
 
         with patch.object(NativeProbe, "request", return_value=None) as probe:
             OperatorReview.resolve(req_id, "revoke", "next-session")
-            probe.assert_called_once()
-            self.assertEqual("codex-operator-review-resolve", probe.call_args.args[1])
+            self.assertEqual([c.args[1] for c in probe.call_args_list],
+                             ["codex-operator-input", "codex-operator-review-resolve"])
         self.assertEqual("revoked", OperatorReview._read(OperatorReview._path(req_id))["status"])
 
     def test_non_string_nested_keys_skip_native_prepare_and_keep_python_behavior(self):

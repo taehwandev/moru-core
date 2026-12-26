@@ -79,7 +79,7 @@ class WatchdogPhase2NativeTests(unittest.TestCase):
             "AWS_SECRET_ACCESS_KEY": "aws-secret",
             "GH_TOKEN": "ghp_secret",
         }
-        for op in (*PHASE2_OPS, "watchdog-worker-routes"):
+        for op in (*PHASE2_OPS, "watchdog-worker-routes", "watchdog-requeue-target"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):
@@ -89,6 +89,26 @@ class WatchdogPhase2NativeTests(unittest.TestCase):
                 self.assertNotIn("AWS_SECRET_ACCESS_KEY", isolated)
                 self.assertNotIn("GH_TOKEN", isolated)
                 self.assertEqual("/tmp/home", isolated["HOME"])
+
+    def test_requeue_first_failure_exact_and_private(self):
+        tasks = [{"task_id": "other", "state": "failed"}, {"task_id": "private", "state": "running"},
+                 {"task_id": "private", "state": "failed", "attempt": 3, "partial_result_id": "secret"},
+                 {"task_id": "private", "state": "failed", "attempt": 1}]
+        with patch.object(scheduler.NativeProbe, "available", return_value=True):
+            for reply in ({"index": 2}, None, OSError(), {"index": 3}, {"index": 2.0},
+                          {"index": 1}, {"index": None}, {"index": 0, "extra": True}):
+                with self.subTest(reply=reply), patch.object(scheduler.NativeProbe, "request", side_effect=[reply]) as req:
+                    self.assertIs(scheduler._requeue_target(tasks, "private"), tasks[2])
+                    req.assert_called_once_with("--completion-probe", "watchdog-requeue-target", {
+                        "rows": [[False, "failed"], [True, "running"], [True, "failed"]],
+                    })
+            with patch.object(scheduler.NativeProbe, "request", return_value={"index": 0}):
+                self.assertIsNone(scheduler._requeue_target(tasks, "absent"))
+        with patch.object(scheduler.NativeProbe, "available", return_value=False), patch.object(
+            scheduler.NativeProbe, "request"
+        ) as req:
+            self.assertIs(scheduler._requeue_target(tasks, "private"), tasks[2])
+            req.assert_not_called()
 
     def test_watchdog_cli_and_health_escalation_reject_forged_replies(self) -> None:
         argv = ["--pro", "/tmp/proj", "--int=0.5", "--max-c", "2", "--stale-after-seconds", "120"]

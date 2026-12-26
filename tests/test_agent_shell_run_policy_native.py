@@ -61,6 +61,7 @@ class ShellRunPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "shell-wait-outcome",
                 "shell-run-stop-admission",
                 "shell-run-label-validate",
                 "shell-run-admission-plan",
@@ -70,6 +71,39 @@ class ShellRunPolicyNativeTests(unittest.TestCase):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_wait_outcome_terminal_precedence_and_private_fields(self):
+        with mock.patch.object(runner.NativeProbe, "request") as probe:
+            for state in ("running", "starting"):
+                self.assertIsNone(runner._wait_outcome({"state": state}, False))
+            probe.assert_not_called()
+            for state, code, gone, lost, expected in (
+                ("running", 0, True, True, 1), ("starting", None, True, True, 1),
+                ("done", None, True, False, 0), ("done", -9, False, False, -9),
+                ("failed", False, False, False, 1), (None, None, False, False, 1),
+                ("private", 7, True, False, 7),
+            ):
+                status = {"state": state, "exitCode": code, "name": "private", "ownerPid": 42}
+                reply = {"lost": lost, "code": expected}
+                probe.return_value = reply
+                self.assertIs(runner._wait_outcome(status, gone), reply)
+            probe.assert_called_with("--completion-probe", "shell-wait-outcome", {
+                "state": "other", "gone": True, "code": 7,
+            })
+
+    def test_wait_outcome_rejects_forged_success_or_loss(self):
+        status = {"state": "failed", "exitCode": 1}
+        expected = {"lost": False, "code": 1}
+        with mock.patch.object(runner.NativeProbe, "request") as probe:
+            for reply in (None, [], {}, dict(expected, code=0), dict(expected, lost=True),
+                          dict(expected, code=True), dict(expected, lost=0), dict(expected, extra=True)):
+                with self.subTest(reply=reply):
+                    probe.return_value = reply
+                    actual = runner._wait_outcome(status, True)
+                    self.assertEqual(actual, expected)
+                    self.assertIsNot(actual, reply)
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(runner._wait_outcome(status, False), expected)
 
     def test_label_validation_rejects_forged_approval_and_falls_back_on_decline(self) -> None:
         seen: list[tuple[str, dict]] = []

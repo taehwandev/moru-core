@@ -318,11 +318,26 @@ def session_projects(session_id: str, cwd_root: Path | None) -> list[Path]:
         recorded = index.read_text(encoding="utf-8").splitlines()
     except OSError:
         recorded = []
-    for line in recorded:
-        candidate = Path(line.strip())
-        if line.strip() and candidate not in roots:
-            roots.append(candidate)
-    return roots
+    roots.extend(Path(name) for line in recorded if (name := line.strip()))
+    first: dict[Path, int] = {}
+    for position, root in enumerate(roots):
+        first.setdefault(root, position)
+    if len(first) < 2 or len(roots) > 4096:
+        return list(first)
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available():
+            return list(first)
+        reply = NativeProbe.request("--completion-probe", "claude-stop-projects", {
+            "projects": [str(root) for root in roots],
+        })
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return list(first)
+    if (type(reply) is dict and reply == {"indexes": list(first.values())}
+            and all(type(index) is int for index in reply["indexes"])):
+        return [roots[index] for index in reply["indexes"]]
+    return list(first)
 
 
 def block_reason(root: Path) -> str:

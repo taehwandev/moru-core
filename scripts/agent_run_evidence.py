@@ -297,6 +297,28 @@ def plan(
                             protected=protected, use_registry=use_registry, now=now, preview=False)
 
 
+def _finished_order(mtimes: list[float]) -> list[int]:
+    """Validate a stable permutation without sorting twice or sharing run IDs."""
+    from support.native_probe_transport import NativeProbe
+
+    count = len(mtimes)
+    if (2 <= count <= 4096 and NativeProbe.available()
+            and all(type(t) is float and math.isfinite(t) for t in mtimes)):
+        try:
+            reply = NativeProbe.request("--completion-probe", "runs-prune-finished-order",
+                                       {"mtimes": mtimes})
+        except (OSError, ValueError, RuntimeError):
+            reply = None
+        order = reply["order"] if type(reply) is dict and reply.keys() == {"order"} else None
+        # Strict ordering by (descending time, ascending index) excludes duplicates.
+        # With count in-range indices this also proves none were omitted.
+        if (type(order) is list and len(order) == count
+                and all(type(i) is int and 0 <= i < count for i in order)
+                and all((-mtimes[a], a) < (-mtimes[b], b) for a, b in zip(order, order[1:]))):
+            return order
+    return sorted(range(count), key=mtimes.__getitem__, reverse=True)
+
+
 def _plan_or_preview(project, *, keep, abandoned_after_seconds, orphan_after_seconds,
                      registry_states, protected, use_registry=True, now=None, preview=True, recheck=False):
     directory = runs_dir(project)
@@ -348,7 +370,11 @@ def _plan_or_preview(project, *, keep, abandoned_after_seconds, orphan_after_sec
         else:
             unfinished.append(path)
 
-    finished.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    if preview or recheck or not 2 <= len(finished) <= 4096:
+        finished.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    else:
+        order = _finished_order([path.stat().st_mtime for path in finished])
+        finished = [finished[i] for i in order]
     keep = max(0, int(keep))
     removable=[*finished[keep:],*abandoned,*removable_orphans]
     if preview and declined:

@@ -236,6 +236,25 @@ def _privacy_guard_policy(mode, payload):
                                         _privacy_guard_policy_python(mode, payload))
 
 
+def _export_outcome(done, *, api):
+    """Keep raw output local and avoid another process on successful exports."""
+    code, size, noisy = done.returncode, len(done.stdout), bool(done.stderr)
+    if code == 0 and not noisy and size <= MAX_BYTES:
+        return 'accept'
+    known = api and code == 65 and not noisy and done.stdout in _API_ERRORS
+    if api:
+        action = 'raise' if known else 'fallback'
+    else:
+        action = 'fallback' if code == 78 and not noisy and not size else 'reject'
+    try:
+        plan = _exact_behavior_trace_policy('behavior-trace-outcome', {
+            'api': api, 'code': code, 'size': size, 'has_stderr': noisy, 'known_error': known,
+        }, {'action': action})
+    except (OSError, ValueError, RuntimeError):
+        return action
+    return plan['action']
+
+
 def export_review(record, *, provider, case_id, native_executable):
     command = None
     # Surrogate-escaped argv bytes may form valid UTF-8 with a different JSON length.
@@ -252,12 +271,13 @@ def export_review(record, *, provider, case_id, native_executable):
     if command is not None:
         try:
             done = _run_native_export([*command, '--api-errors'])
-            if done.returncode == 0 and not done.stderr and len(done.stdout) <= MAX_BYTES:
+            outcome = _export_outcome(done, api=True)
+            if outcome == 'accept':
                 return json.loads(done.stdout)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
         else:
-            if done.returncode == 65 and not done.stderr and done.stdout in _API_ERRORS:
+            if outcome == 'raise':
                 raise ValueError(done.stdout.decode('ascii'))
     # The reference path owns ambiguous failures and custom executable behavior.
     return _export_review_python(record, provider=provider, case_id=case_id,
@@ -323,14 +343,45 @@ def _native_export(args):
     if command is None:
         return False
     done = _run_native_export(command)
-    if done.returncode == 78 and not done.stdout and not done.stderr:
+    outcome = _export_outcome(done, api=False)
+    if outcome == 'fallback':
         # Unsupported JSON encoding/depth/profile: read-only input may use the oracle.
         return False
-    if done.returncode or done.stderr or len(done.stdout) > MAX_BYTES:
+    if outcome == 'reject':
         raise ValueError('native_trace_rejected')
     # Keep Python's stream encoding/print behavior at the public CLI boundary.
     print(done.stdout.decode('ascii').removesuffix('\n'))
     return True
+
+
+def _render_trace(result, provider, case_id):
+    expected = json.dumps(result)
+    # Custom executables may return arbitrary JSON. Only forward known labels
+    # from a single normalized run bound to these CLI arguments.
+    if (not isinstance(result, dict) or set(result) != {'schema_version', 'runs'}
+            or type(result['schema_version']) is not int or result['schema_version'] != 1
+            or not isinstance(result['runs'], list) or len(result['runs']) != 1
+            or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', case_id)):
+        return expected
+    run = result['runs'][0]
+    if (not isinstance(run, dict) or set(run) != {'provider', 'case_id', 'events'}
+            or run['provider'] != provider or run['case_id'] != case_id):
+        return expected
+    events = run['events']
+    if not isinstance(events, list) or not 1 <= len(events) <= 2048:
+        return expected
+    final = events[-1]
+    if (not isinstance(final, dict) or set(final) != {'kind', 'status'} or final['kind'] != 'final'
+            or final['status'] not in ('ok', 'blocked', 'needs_inspection')):
+        return expected
+    kinds = []
+    for event in events[:-1]:
+        if not isinstance(event, dict) or set(event) != {'kind'} or event['kind'] not in _EVENT_KIND_MAP.values():
+            return expected
+        kinds.append(event['kind'])
+    return _exact_behavior_trace_policy('behavior-trace-render', {
+        'provider': provider, 'case_id': case_id, 'kinds': kinds, 'status': final['status'],
+    }, {'text': expected})['text']
 
 
 def main(argv=None):
@@ -357,7 +408,7 @@ def main(argv=None):
                                        native_executable=args.native_executable)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         parser.exit(1, 'Observed trace export failed; inspect the local record and native candidate.\n')
-    print(json.dumps(result))
+    print(_render_trace(result, args.provider, args.case_id))
 
 
 if __name__ == '__main__':

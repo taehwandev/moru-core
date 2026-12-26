@@ -497,6 +497,22 @@ def _retry_failed_worker(project, task, outcome, events_enabled):
     return requeue(project, task_id, expected_attempt=attempt)
 
 
+def _launch_evidence_action(*, reusable: bool, reserved: bool, has_token: bool) -> str:
+    if reusable:
+        expected = "reuse"
+    elif reserved:
+        expected = "verify" if has_token else "reject"
+    else:
+        expected = "reserve"
+    try:
+        reply = NativeProbe.request("--completion-probe", "dispatch-launch-evidence", {
+            "reusable": reusable, "reserved": reserved, "has_token": has_token,
+        })
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    return reply["action"] if type(reply) is dict and reply == {"action": expected} else expected
+
+
 def prepare_launch_handoff(
     manifest: Mapping[str, object],
     handoff: Mapping[str, object],
@@ -537,12 +553,17 @@ def prepare_launch_handoff(
         parent_context_reusable=prepared.get("parent_context_reusable") is True,
     )
     capsule = prepared["execution_capsule"]
-    if isinstance(capsule, Mapping) and capsule.get("reusable"):
+    token = prepared.get("worker_reservation_token")
+    action = _launch_evidence_action(
+        reusable=isinstance(capsule, Mapping) and bool(capsule.get("reusable")),
+        reserved=bool(prepared.get("worker_evidence_reserved")),
+        has_token=bool(token),
+    )
+    if action == "reuse":
         return prepared
     worker_evidence = Path(str(prepared["worker_preflight_evidence"])).resolve()
-    token = prepared.get("worker_reservation_token")
-    if prepared.get("worker_evidence_reserved"):
-        if not token or not worker_reservation_matches(worker_evidence.parent, str(token)):
+    if action != "reserve":
+        if action != "verify" or not worker_reservation_matches(worker_evidence.parent, str(token)):
             raise ValueError("Fallback worker reservation token does not match the reserved evidence path.")
     else:
         worker_evidence = isolated_worker_evidence(

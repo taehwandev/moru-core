@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -14,18 +15,92 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_retire_archives as ra
+from support.native_probe_transport import _process_environment
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class RetireArchivesPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "retire-archives-discard",
+            "retire-archives-preview-batches",
             "retire-archives-cli-validate",
             "retire-archives-classify-item",
             "retire-archives-runtime-proof",
             "retire-archives-project-report",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_discard_requires_exact_owner_scope(self):
+        op = "retire-archives-discard"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        with (patch.object(NativeProbe, "available", return_value=True) as available,
+              patch.object(NativeProbe, "request") as probe):
+            for bulk, approved, named, proof, kept in (
+                (True, False, True, "", "discard-all requires owner approval"),
+                (True, True, False, "owner approved discard-all", ""),
+                (False, False, False, "", "no owner message names this item"),
+                (False, False, True, "owner named discard", ""),
+                (False, True, False, "owner named discard", ""),
+            ):
+                exact = {"proof": proof, "kept": kept}
+                for reply in (exact, None, {}, dict(exact, extra=True),
+                              {"proof": "owner approved discard-all", "kept": ""}):
+                    probe.return_value = reply
+                    self.assertEqual(ra._discard_disposition(bulk, approved, named), (proof, kept))
+                    probe.assert_called_with("--completion-probe", op, {
+                        "all": bulk, "approved": approved, "named": named,
+                    })
+            probe.reset_mock()
+            available.return_value = False
+            self.assertEqual(ra._discard_disposition(True, False, False),
+                             ("", "discard-all requires owner approval"))
+            probe.assert_not_called()
+
+    def test_judge_checks_receipts_before_discard_and_skips_unneeded_lookup(self):
+        item = ROOT / "private"
+        with (patch.object(ra, "_direct_archive_item", return_value=True),
+              patch.object(ra, "_files", return_value=[item / "checkout-replacement.json"]) as files,
+              patch.object(ra, "_request_names_target", return_value=True) as lookup,
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value=None) as probe):
+            args = (ROOT, item, None, 0, {item.name})
+            self.assertEqual(ra._judge(*args, discard_all=True, owner_approved=True),
+                             ("", "holds a deletion receipt"))
+            probe.assert_not_called()
+            files.return_value = []
+            self.assertEqual(ra._judge(*args, discard_all=True), ("", "discard-all requires owner approval"))
+            lookup.assert_not_called()
+            self.assertEqual(ra._judge(*args), ("owner named discard", ""))
+            lookup.assert_called_once()
+
+    def test_preview_batch_contract(self):
+        op = "retire-archives-preview-batches"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        files = ["x" * 65535, "한", "x" * 65536, "z"]
+        expected = {"ends": [1, 2]}
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=expected) as probe:
+            self.assertIs(ra._preview_batch_ends(files), expected["ends"])
+            probe.assert_called_once_with("--completion-probe", op, {"sizes": [65535, 3, 65536, 1]})
+            for reply in (None, {"ends": [True, 2]}, {"ends": [2, 1]}, {"ends": [1]},
+                          {"ends": [1, 2, 4]}, {**expected, "extra": 0}):
+                probe.return_value = reply
+                ends = ra._preview_batch_ends(files)
+                self.assertEqual(ends, [1, 2])
+                if reply:
+                    self.assertIsNot(ends, reply["ends"])
+
+    def test_preview_batches_without_binary(self):
+        with patch.object(NativeProbe, "available", return_value=False), \
+                patch.object(NativeProbe, "request") as probe:
+            self.assertEqual(ra._preview_batch_ends(["x"] * 129), [128, 129])
+            self.assertEqual(ra._preview_batch_ends(["x" * 65536] * 4), [])
+            probe.assert_not_called()
 
     def test_cli_validate_dispatches_native_and_enforces_no_abbrev(self) -> None:
         argv = ["/tmp/repo", "--discard", "item-a", "--discard=item-b", "--minimum-age", "-5", "--dry-run"]

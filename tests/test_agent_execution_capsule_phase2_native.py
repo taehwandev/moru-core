@@ -20,6 +20,7 @@ import agent_directory_fingerprint as dir_fp
 import agent_execution_capsule as cap
 import agent_execution_capsule_docs as cap_docs
 import agent_execution_capsule_state as cap_state
+import agent_execution_capsule_validation as validation
 import agent_workspace_policy as ws_policy
 import agent_worktree_fingerprint as wt_fp
 from support.native_probe_transport import (
@@ -29,6 +30,7 @@ from support.native_probe_transport import (
 )
 
 PHASE2_OPS = (
+    "capsule-identity-drift",
     "capsule-outbound-policy",
     "capsule-state-policy",
     "capsule-worktree-policy",
@@ -37,6 +39,40 @@ PHASE2_OPS = (
 
 
 class CapsulePhase2NativeTests(unittest.TestCase):
+    def test_identity_drift_preserves_failure_order_and_sends_only_flags(self):
+        record = {"phase": "draft", "route_fingerprint": "private", "request_fingerprint": "old"}
+        expected = [
+            "execution capsule phase is not ready for source docs",
+            "execution capsule route fingerprint does not match source docs",
+            "execution capsule request fingerprint does not match source docs",
+        ]
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            req.return_value = {"failures": expected}
+            self.assertIs(validation._identity_drift("docs", record, "new", "new"), expected)
+            req.assert_called_once_with("--completion-probe", "capsule-identity-drift", {
+                "mode": "docs", "phase": True, "route": True, "request": True,
+            })
+            for reply in (None, [], {"failures": []}, {"failures": expected[::-1]},
+                          {"failures": False}, {"failures": expected, "extra": True}):
+                with self.subTest(reply=reply):
+                    req.return_value = reply
+                    result = validation._identity_drift("docs", record, "new", "new")
+                    self.assertEqual(result, expected)
+                    self.assertIsNot(result, expected)
+            req.side_effect = FileNotFoundError
+            self.assertEqual(validation._identity_drift("execution", record, "private", "old"),
+                             ["execution capsule phase is not ready"])
+
+    def test_snapshot_without_phase_and_clean_fast_path(self):
+        record = {"route_fingerprint": "route", "request_fingerprint": "request"}
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(validation._identity_drift("snapshot", record, "route", "new"),
+                             ["preflight snapshot request fingerprint does not match source docs"])
+            req.assert_not_called()
+        with patch.object(NativeProbe, "available") as available:
+            self.assertEqual(validation._identity_drift("snapshot", record, "route", "request"), [])
+            available.assert_not_called()
+
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         with patch.dict(
             os.environ,

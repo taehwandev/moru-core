@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import claude_bash_compile_check as compile_check
 import claude_bash_git as bash_git
 import claude_bash_readonly as bash_readonly
 import claude_bash_syntax as bash_syntax
@@ -17,6 +19,7 @@ from support import native_probe_transport
 from support.native_probe_transport import NativeProbe
 
 NEW_OPERATIONS = (
+    "pretool-compile-paths",
     "pretool-bash-git-policy",
     "pretool-bash-readonly-policy",
     "pretool-bash-syntax-policy",
@@ -124,6 +127,32 @@ def _dispatch_reference(protocol: str, operation: str, payload: dict, **_kwargs)
 
 
 class ClaudeBashPolicyNativeTests(unittest.TestCase):
+    def test_compile_paths_preserve_every_locality_check(self):
+        args = ["-fq", "-dout", "--workers", "2", "src", "--", "-x"]
+        paths = ["out", "src", "-x"]
+        for reply in ({"paths": paths}, None, {"paths": []}, {"paths": paths[::-1]},
+                      {"paths": paths, "extra": True}, {"paths": False}, ["src"]):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(compile_check, "check_target_local", side_effect=[True, True, False]) as local:
+                self.assertEqual(compile_check.compile_check_kind("compileall", args, None), "mutating")
+                probe.assert_called_once_with("--completion-probe", "pretool-compile-paths",
+                                              {"module": "compileall", "arguments": args})
+                self.assertEqual([c.args[0] for c in local.call_args_list], paths)
+
+    def test_compile_unknown_inputs_and_missing_binary(self):
+        with patch.object(NativeProbe, "request", side_effect=FileNotFoundError) as probe:
+            for args in (["-i", "list"], ["-"], ["-p"], ["--unknown"]):
+                self.assertEqual(compile_check.compile_check_kind("compileall", args, None), "mutating")
+            probe.assert_not_called()
+            with patch.object(compile_check, "check_target_local", return_value=True) as local:
+                self.assertEqual(compile_check.compile_check_kind("py_compile", ["-q", "a.py"], None), "read_only")
+                local.assert_called_once_with("a.py", None)
+
+    def test_compile_paths_environment(self):
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "pretool-compile-paths")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
     def test_operations_registered_and_rust_sources_wired(self):
         isolated = native_probe_transport._ISOLATED_COMPLETION_OPERATIONS
         for op in NEW_OPERATIONS:
@@ -138,6 +167,7 @@ class ClaudeBashPolicyNativeTests(unittest.TestCase):
         ):
             self.assertIn(needle, completion)
         for rel in (
+            "native/checkout-identity/src/claude_compile_paths.rs",
             "native/checkout-identity/src/pretool_bash_git_policy.rs",
             "native/checkout-identity/src/pretool_bash_git_rules.rs",
             "native/checkout-identity/src/pretool_bash_syntax_policy.rs",

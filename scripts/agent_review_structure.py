@@ -1947,14 +1947,34 @@ def _block_review_facts(
     }
 
 
+def _block_candidates(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    indices = [
+        i for i, row in enumerate(files)
+        if "block_spans" in row and not row["block_spans"]["initial"] and row["metadata"].get("status") != "A"
+    ]
+    if not indices or len(indices) == len(files) or len(files) > 2048:
+        return [files[i] for i in indices]
+    try:
+        if NativeProbe.available():
+            rows = [
+                None if "block_spans" not in row else
+                [bool(row["block_spans"]["initial"]), row.get("metadata", {}).get("status") == "A"]
+                for row in files
+            ]
+            reply = NativeProbe.request("--completion-probe", "structure-block-candidates", {"rows": rows})
+            if (type(reply) is dict and reply == {"indices": indices}
+                    and all(type(i) is int for i in reply["indices"])):
+                indices = reply["indices"]
+    except Exception:  # Probe failure cannot suppress a baseline comparison.
+        pass
+    return [files[i] for i in indices]
+
+
 def _attach_block_baselines(
     project: Path, files: list[dict[str, Any]], run_command: CommandRunner,
     baselines: dict[Path, str | Literal[False]] | None = None,
 ) -> None:
-    existing = [
-        row for row in files
-        if "block_spans" in row and not row["block_spans"]["initial"] and row["metadata"].get("status") != "A"
-    ]
+    existing = _block_candidates(files)
     if not existing:
         return
     inputs = [row.pop("block_spans") for row in existing]

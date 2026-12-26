@@ -14,6 +14,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import agent_finish_check_steps as steps  # noqa: E402
 from support import native_probe_transport  # noqa: E402
 from workflow_effect_policy import ROUTE_MINIMUM_EFFECT  # noqa: E402
 
@@ -51,6 +52,44 @@ def _ref_worker_boundary(payload: dict) -> dict:
 
 
 class FinishAdmissionPolicyNativeTests(unittest.TestCase):
+    def test_required_signals_exact_replay_and_bounds(self):
+        rows = [["SUCCESS", "executed"], ["FAIL", "missed"]]
+        with mock.patch.object(steps.NativeProbe, "request") as probe:
+            self.assertEqual(steps._required_signals([]), [])
+            self.assertEqual(steps._required_signals([False] * 257), [rows[1]] * 257)
+            probe.assert_not_called()
+            probe.return_value = {"signals": rows}
+            self.assertIs(steps._required_signals([True, False]), rows)
+            for reply in (None, [], {"signals": True}, {"signals": rows[::-1]},
+                          {"signals": rows[:1]}, {"signals": rows, "extra": True}):
+                with self.subTest(reply=reply):
+                    probe.return_value = reply
+                    actual = steps._required_signals([True, False])
+                    self.assertEqual(actual, rows)
+                    self.assertIsNot(actual, rows)
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(steps._required_signals([True, False]), rows)
+
+    def test_forged_success_cannot_hide_missing_or_invalid_evidence(self):
+        def validate(*args, missing, **kwargs):
+            missing.append("review hook")
+            return ["invalid tests"]
+
+        signals, failures = [], []
+        with (
+            mock.patch.object(steps, "validate_gate_evidence", side_effect=validate),
+            mock.patch.object(steps, "validate_delegation_plan_evidence", return_value=[]),
+            mock.patch.object(steps.NativeProbe, "request", return_value={
+                "signals": [["SUCCESS", "executed"]] * 2,
+            }) as probe,
+        ):
+            steps.check_required_gates({"gates": ["tests", "review hook"]},
+                                       {"tests": "private record"}, signals, failures)
+        probe.assert_called_once_with("--completion-probe", "finish-required-signals", {"present": [True, False]})
+        self.assertEqual([s["status"] for s in signals], ["executed", "missed", "failed"])
+        self.assertEqual([s["evidence"] for s in signals], ["private record", "missing evidence", "invalid tests"])
+        self.assertEqual(failures, ["missing required gate evidence: review hook", "invalid tests"])
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -64,6 +103,7 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
                 "finish-failure-plan",
                 "finish-pending-verification",
                 "finish-exempt-route",
+                "finish-required-signals",
                 "finish-worker-boundary",
                 "finish-retrospective-decision",
                 "finish-read-only-mode",
