@@ -1,15 +1,16 @@
 //! One-shot statusline adapter. Owner: input/selection/output; no policy reads.
-//! Imports: std, bounded local usage reader via AtomicSibling, OverheadClock, pure Renderer, Chain.
+//! Imports: std, AtomicSibling, OverheadClock, Renderer, Chain, CallbackGuard and CallbackReplay.
 //! Callers/tests: launcher, native statusline.
 use crate::atomic_sibling::AtomicSibling;
+use crate::callback_replay::CallbackReplay;
+use crate::pretool_guard::CallbackGuard;
 use crate::statusline::{GrokStatusline, Renderer};
 use crate::statusline_chain::Chain;
 use std::borrow::Cow;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
 #[path = "statusline_cli.rs"]
 mod cli;
 
@@ -25,7 +26,9 @@ impl StatuslineProcess {
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
         let encoding = env::var_os("PYTHONIOENCODING");
-        if !Self::same_root(launcher, &home) || env::var("PYTHONUTF8").is_ok_and(|s| s == "0") {
+        if env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
+            || !Self::same_root(launcher, &home, &args[0])
+        {
             crate::exec_python(launcher, args)
         }
         let selection = if grok {
@@ -56,17 +59,19 @@ impl StatuslineProcess {
             raw.clear(); // The Python reader treats read errors as empty input.
         }
         let Some(text) = Self::decode_input(&raw, encoding.as_deref()) else {
-            return Self::python_input(launcher, args, &raw);
+            return CallbackReplay::python(launcher, args, &raw);
         };
         let text = Self::newlines(text);
         let mine = if grok {
-            GrokStatusline::render(&text, &home, color, Self::grok_usage)
-                .and_then(|line| Self::with_grok_overlays(line, &home, color))
+            GrokStatusline::render(&text, &home, color, Self::grok_usage, || {
+                Self::no_grok_binary(&home)
+            })
+            .and_then(|line| Self::with_grok_overlays(line, &home, color))
         } else {
             Renderer::render(&text, &home, color)
         };
         let Some(mut line) = mine else {
-            return Self::python_input(launcher, args, &raw);
+            return CallbackReplay::python(launcher, args, &raw);
         };
         if !Renderer::strip(chain).is_empty() {
             // On Unix sys.stdin preserves CR and CRLF. A nonempty chain
@@ -95,6 +100,21 @@ impl StatuslineProcess {
             Ok(()) => 0,
             Err(_) => 1,
         }
+    }
+
+    fn no_grok_binary(home: &str) -> bool {
+        // grok_plan_usage.grok_binary searches PATH, then the user's bin.
+        // Any candidate or uncertain lookup leaves the entire fetch to Python.
+        let Some(path) = env::var_os("PATH") else {
+            return false;
+        };
+        env::split_paths(&path)
+            .chain(std::iter::once(Path::new(home).join(".grok/bin")))
+            .all(|dir| {
+                dir.is_absolute()
+                    && std::fs::symlink_metadata(dir.join("grok"))
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            })
     }
 
     fn grok_usage(transcript: &str) -> Option<String> {
@@ -288,49 +308,42 @@ impl StatuslineProcess {
         }
     }
 
-    fn same_root(launcher: &OsString, home: &str) -> bool {
+    fn same_root(launcher: &OsStr, home: &str, alias: &OsStr) -> bool {
         let Some(base) = Path::new(launcher).parent().and_then(Path::parent) else {
             return false;
         };
         let Ok(pointer) = std::fs::read_to_string(base.join("moru-root")) else {
             return false;
         };
-        let Ok(root) = Path::new(pointer.trim()).canonicalize() else {
+        let pointer = Path::new(pointer.trim());
+        let Ok(root) = pointer.canonicalize() else {
             return false;
         };
-        if !["AGENTS.md", "index.md", "scripts/workflow.py"]
-            .iter()
-            .all(|p| root.join(p).exists())
+        if !pointer.is_absolute()
+            || !["AGENTS.md", "index.md", "scripts/workflow.py"]
+                .iter()
+                .all(|p| root.join(p).exists())
         {
             return false;
         }
-        match env::var("MORU_HOME") {
-            Ok(value) if !value.trim().is_empty() => Path::new(value.trim())
-                .canonicalize()
-                .is_ok_and(|p| p == root),
+        // The usual root or launcher directory is byte-identical. Avoid a
+        // second realpath walk, but still resolve aliases before comparing.
+        let selected = match env::var("MORU_HOME") {
+            Ok(value) if !value.trim().is_empty() => {
+                let named = Path::new(value.trim());
+                named.as_os_str() == pointer.as_os_str()
+                    || named.canonicalize().is_ok_and(|p| p == root)
+            }
             Err(env::VarError::NotUnicode(_)) => false,
-            _ => base.canonicalize().ok() == Path::new(home).join(".moru").canonicalize().ok(),
-        }
-    }
-
-    fn python_input(launcher: &OsString, args: &[OsString], raw: &[u8]) -> i32 {
-        let Ok(mut child) = Command::new("python3")
-            .arg(launcher)
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn()
-        else {
-            return 127;
+            _ => {
+                let state = Path::new(home).join(".moru");
+                base.as_os_str() == state.as_os_str()
+                    || base.canonicalize().is_ok_and(|resolved| {
+                        state.canonicalize().is_ok_and(|path| path == resolved)
+                    })
+            }
         };
-        // Reading the buffered input is safe: no chain or output ran yet.
-        // Even if the Python parser exits early, reap it and retain its status.
-        if let Some(mut pipe) = child.stdin.take() {
-            let _ = pipe.write_all(raw);
-        }
-        match child.wait() {
-            Ok(status) => status.code().unwrap_or(1),
-            Err(_) => 1,
-        }
+        selected && CallbackGuard::statusline_sources_current(&root, alias)
     }
 
     pub(crate) fn newlines(text: Cow<'_, str>) -> Cow<'_, str> {
@@ -483,9 +496,13 @@ mod encoding_tests {
     #[test]
     fn grok_state_is_local_and_refresh_declines_before_usage_reads() {
         let render = |text: &str| {
-            super::GrokStatusline::render(text, "/home/test", false, |_| {
-                panic!("unexpected usage read")
-            })
+            super::GrokStatusline::render(
+                text,
+                "/home/test",
+                false,
+                |_| panic!("unexpected usage read"),
+                || false,
+            )
         };
         assert_eq!(
             render(r#"{"trigger":"state","model":{"display_name":"한글"}}"#).as_deref(),

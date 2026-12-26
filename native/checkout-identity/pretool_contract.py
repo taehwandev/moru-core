@@ -329,7 +329,7 @@ def _imports(path, tree):
 
 
 def _closure(root, sources, entry, edges):
-    pending = [f"scripts/{entry}_pretool_gate.py", "scripts/support/launcher_python.py"]
+    pending = [entry, "scripts/support/launcher_python.py"]
     owned = set()
     while pending:
         path = pending.pop()
@@ -355,8 +355,14 @@ def _closure(root, sources, entry, edges):
 def emit_membership(root, sources, rows):
     """Emit per-alias references to existing digests without importing gate code."""
     edges = {}
-    for entry in ("claude", "codex"):
-        name = entry.upper() + "_PRETOOL"
+    for name, entry in (
+        ("CLAUDE_PRETOOL", "scripts/claude_pretool_gate.py"),
+        ("CODEX_PRETOOL", "scripts/codex_pretool_gate.py"),
+        ("CODEX_STATUSLINE_SETUP", "scripts/support/codex_statusline_setup.py"),
+        ("CLAUDE_STATUSLINE", "scripts/claude_statusline.py"),
+        ("AGY_STATUSLINE", "scripts/agy_statusline.py"),
+        ("GROK_STATUSLINE", "scripts/grok_statusline.py"),
+    ):
         try:
             owned = _closure(root, sources, entry, edges)
         except (SyntaxError, ValueError):

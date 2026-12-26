@@ -23,6 +23,29 @@ impl CallbackGuard {
         selected
     }
 
+    // Only the standalone alias has this import graph. The shared setup
+    // protocol still validates all sources for its other operations.
+    pub(crate) fn codex_statusline_ready(launcher: &OsStr) -> bool {
+        validate(
+            launcher,
+            "codex-statusline-setup",
+            &mut None,
+            contract::CODEX_STATUSLINE_SETUP,
+        )
+    }
+
+    // Rendering has its own root and stream checks. Validate its Python
+    // owners before running a chain or deciding a timer needs no fetch.
+    pub(crate) fn statusline_sources_current(root: &Path, alias: &OsStr) -> bool {
+        let sources = match alias.to_str() {
+            Some("claude-statusline") => contract::CLAUDE_STATUSLINE,
+            Some("agy-statusline") => contract::AGY_STATUSLINE,
+            Some("grok-statusline") => contract::GROK_STATUSLINE,
+            _ => return false,
+        };
+        sources.iter().all(|(path, _, _)| root.join(path).is_file()) && sources_match(root, sources)
+    }
+
     pub(crate) fn pretool_ready(launcher: &OsStr, alias: &OsStr, executable: &str) -> bool {
         // The executable being classified (e.g. git) is shared by unrelated handlers.
         let sources = match alias.to_str() {
