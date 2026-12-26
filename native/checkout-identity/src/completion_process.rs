@@ -511,6 +511,14 @@ mod maintenance_scheduler_policy;
 mod scheduler_recovery;
 #[path = "watchdog_policy_probe.rs"]
 mod watchdog_policy_probe;
+#[path = "watchdog_cli_health_policy.rs"]
+mod watchdog_cli_health_policy;
+#[path = "watchdog_owner_policy.rs"]
+mod watchdog_owner_policy;
+#[path = "watchdog_ipc_policy.rs"]
+mod watchdog_ipc_policy;
+#[path = "watchdog_scheduler_state_policy.rs"]
+mod watchdog_scheduler_state_policy;
 #[path = "grok_hook_policy.rs"]
 mod grok_hook_policy;
 #[path = "grok_statusline_policy.rs"]
@@ -1117,6 +1125,16 @@ impl CompletionProcess {
                 | "watchdog-scheduler-policy"
                 | "watchdog-maintenance-roots"),
             ) => watchdog_policy_probe::WatchdogPolicyProbe::probe(operation, &payload),
+            Some("watchdog-cli-health-policy") => {
+                watchdog_cli_health_policy::WatchdogCliHealthPolicy::probe(&payload)
+            }
+            Some("watchdog-owner-policy") => {
+                watchdog_owner_policy::WatchdogOwnerPolicy::probe(&payload)
+            }
+            Some("watchdog-ipc-policy") => watchdog_ipc_policy::WatchdogIpcPolicy::probe(&payload),
+            Some("watchdog-scheduler-state-policy") => {
+                watchdog_scheduler_state_policy::WatchdogSchedulerStatePolicy::probe(&payload)
+            }
             Some(
                 operation @ ("grok-hook-tool-map"
                 | "grok-hook-event-classify"

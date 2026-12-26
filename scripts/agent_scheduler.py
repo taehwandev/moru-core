@@ -132,6 +132,15 @@ def _guard_task_action(
     return admit
 
 
+def _exact_scheduler_state(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", "watchdog-scheduler-state-policy", payload)
+    if not isinstance(reply, dict) or reply != fallback:
+        return fallback
+    return reply if all(type(reply[k]) is type(fallback[k]) for k in fallback) else fallback
+
+
 def enqueue_task(
     project: Path,
     run_id: str,
@@ -142,29 +151,43 @@ def enqueue_task(
     max_retries: int = 0,
     partial_result_id: str | None = None,
 ) -> dict[str, Any]:
-    if not run_id or not isinstance(run_id, str):
-        raise ValueError("run_id is required")
     now = datetime.now(timezone.utc).isoformat()
-    task = {
-        "task_id": uuid.uuid4().hex,
-        "run_id": run_id,
-        "project_id": _opaque_project_id(project),
-        "priority": int(priority),
-        "independent_slices": max(0, int(independent_slices)),
-        "requested_workers": max(1, int(requested_workers)),
-        "attempt": 1,
-        "max_attempts": max(1, int(max_retries) + 1),
-        "state": "queued",
-        "queued_at": now,
-        "updated_at": now,
-    }
-    if partial_result_id:
-        task["partial_result_id"] = str(partial_result_id)
     path = scheduler_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_scheduler(path)
-        payload["tasks"].append(task)
-        payload["tasks"] = payload["tasks"][-MAX_TASKS:]
+        valid = bool(run_id) and isinstance(run_id, str)
+        partial = str(partial_result_id) if partial_result_id else None
+        keep_from = max(0, len(payload["tasks"]) + 1 - MAX_TASKS)
+        expected = {
+            "ok": valid, "error": "" if valid else "run_id is required",
+            "record_fields": None if not valid else {
+                "run_id": run_id, "priority": int(priority),
+                "independent_slices": max(0, int(independent_slices)),
+                "requested_workers": max(1, int(requested_workers)),
+                "attempt": 1, "max_attempts": max(1, int(max_retries) + 1),
+                "state": "queued", "partial_result_id": partial,
+            },
+            "keep_from_index": keep_from if valid else 0,
+        }
+        plan = _exact_scheduler_state({
+            "kind": "plan_enqueue", "run_id": run_id if isinstance(run_id, str) else None,
+            "priority": int(priority), "independent_slices": int(independent_slices),
+            "requested_workers": int(requested_workers), "max_retries": int(max_retries),
+            "partial_result_id": partial, "existing_count": len(payload["tasks"]), "max_tasks": MAX_TASKS,
+        }, expected)
+        if not plan["ok"] or plan["record_fields"] is None:
+            raise ValueError(plan["error"])
+        f = plan["record_fields"]
+        task = {
+            "task_id": uuid.uuid4().hex, "run_id": f["run_id"],
+            "project_id": _opaque_project_id(project), "priority": f["priority"],
+            "independent_slices": f["independent_slices"], "requested_workers": f["requested_workers"],
+            "attempt": f["attempt"], "max_attempts": f["max_attempts"], "state": f["state"],
+            "queued_at": now, "updated_at": now,
+        }
+        if f["partial_result_id"]:
+            task["partial_result_id"] = f["partial_result_id"]
+        payload["tasks"] = [*payload["tasks"], task][plan["keep_from_index"]:]
         _write_scheduler(path, payload)
     _safe_event(project, "task.queued", run_id=run_id, task_id=task["task_id"], state="queued")
     return task
@@ -274,21 +297,27 @@ def heartbeat_task(project: Path, task_id: str, *, expected_attempt: int | None 
 def checkpoint_task(project: Path, task_id: str, result_id: str) -> dict[str, Any] | None:
     """Record an opaque partial-result checkpoint for later retry/resume."""
 
-    if not result_id:
-        raise ValueError("result_id is required")
     path = scheduler_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_scheduler(path)
-        for task in payload["tasks"]:
-            if task.get("task_id") != task_id or task.get("state") != "running":
-                continue
-            task["partial_result_id"] = result_id
-            task["partial_updated_at"] = datetime.now(timezone.utc).isoformat()
-            task["updated_at"] = task["partial_updated_at"]
-            _write_scheduler(path, payload)
-            break
-        else:
+        valid = bool(result_id) and isinstance(result_id, str)
+        target_idx = next(
+            (i for i, t in enumerate(payload["tasks"]) if t.get("task_id") == task_id and t.get("state") == "running"),
+            None,
+        ) if valid else None
+        plan = _exact_scheduler_state({
+            "kind": "plan_checkpoint", "task_id": task_id,
+            "result_id": result_id if isinstance(result_id, str) else None,
+            "tasks": [{"task_id": t.get("task_id"), "state": t.get("state")} for t in payload["tasks"]],
+        }, {"ok": valid, "error": "" if valid else "result_id is required", "target_index": target_idx})
+        if not plan["ok"]:
+            raise ValueError(plan["error"])
+        if plan["target_index"] is None:
             return None
+        task = payload["tasks"][plan["target_index"]]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        task.update(partial_result_id=result_id, partial_updated_at=now_iso, updated_at=now_iso)
+        _write_scheduler(path, payload)
     _safe_event(project, "worker.partial", run_id=str(task["run_id"]), task_id=task_id, state="paused", result_id=result_id)
     return task
 
@@ -447,9 +476,15 @@ def _stale_tasks_reference(tasks: list[dict[str, Any]], cutoff: datetime) -> Ite
 
 def _read_scheduler(path: Path) -> dict[str, Any]:
     payload = read_json_object(path)
-    if payload.get("schema_version") != SCHEMA_VERSION or not isinstance(payload.get("tasks"), list):
-        return {"schema_version": SCHEMA_VERSION, "tasks": []}
-    return payload
+    valid = payload.get("schema_version") == SCHEMA_VERSION and isinstance(payload.get("tasks"), list)
+    if payload:
+        res = _exact_scheduler_state(
+            {"kind": "normalize_state", "schema_version": payload.get("schema_version"),
+             "tasks_is_list": isinstance(payload.get("tasks"), list)},
+            {"valid": valid, "reset_empty": not valid},
+        )
+        valid = res["valid"]
+    return payload if valid else {"schema_version": SCHEMA_VERSION, "tasks": []}
 
 
 def _write_scheduler(path: Path, payload: dict[str, Any]) -> None:

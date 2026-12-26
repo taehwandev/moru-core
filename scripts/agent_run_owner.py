@@ -31,11 +31,85 @@ _RUNTIME_PROCESS_NAMES = {
 }
 
 
+def _same_json(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_owner_policy(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", "watchdog-owner-policy", payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
 def _runtime_of(name: str) -> str:
     # Grok installs a platform binary (grok-macos-aarch64) behind its `grok` link.
     runtime = _RUNTIME_PROCESS_NAMES.get(name) or (
         "grok" if name.startswith(("grok-macos", "grok-linux")) else "")
     return runtime or ("muse" if name.startswith("muse-bin-") else "")
+
+
+def _classify_runtime_name_policy(name: str) -> str:
+    return _exact_owner_policy({"kind": "runtime_name", "name": name}, {"runtime": _runtime_of(name)})["runtime"]
+
+
+def _parse_proc_stat_policy(stat_text: str) -> dict[str, Any]:
+    name, sep, tail = stat_text.partition("(")[2].rpartition(")")
+    if not sep:
+        fallback = {"valid": False, "name": "", "ppid": 0, "start_token": ""}
+    else:
+        fields = tail.split()
+        try:
+            ppid = int(fields[1]) if len(fields) > 1 else 0
+            valid = len(fields) > 1
+        except ValueError:
+            ppid, valid = 0, False
+        fallback = {
+            "valid": valid, "name": name, "ppid": ppid,
+            "start_token": fields[19] if len(fields) > 19 else "",
+        }
+    return _exact_owner_policy({"kind": "parse_proc_stat", "stat": stat_text}, fallback)
+
+
+def _evaluate_owner_liveness_policy(
+    owner: Any, *, is_posix: bool, pid_exists: bool, current_start_token: str,
+) -> dict[str, Any]:
+    pid: int | None = None
+    if isinstance(owner, dict):
+        try:
+            parsed = int(owner.get("pid"))
+            if parsed >= 1:
+                pid = parsed
+        except (TypeError, ValueError):
+            pid = None
+    recorded = pid is not None
+    if not is_posix:
+        fallback = {"recorded": recorded, "pid": pid, "gone": True, "death_proven": False, "reason": "non_posix"}
+    elif not recorded:
+        fallback = {"recorded": False, "pid": None, "gone": True, "death_proven": False, "reason": "unrecorded_owner"}
+    elif not pid_exists:
+        fallback = {"recorded": True, "pid": pid, "gone": True, "death_proven": True, "reason": "pid_absent"}
+    else:
+        rec_tok = str(owner.get("start_token") or "")
+        reused = bool(rec_tok and current_start_token and rec_tok != current_start_token)
+        reason = "pid_reused" if reused else ("pid_alive_unverified_token" if not rec_tok or not current_start_token else "pid_alive_matched")
+        fallback = {"recorded": True, "pid": pid, "gone": reused, "death_proven": reused, "reason": reason}
+    safe_owner = owner if isinstance(owner, dict) else None
+    return _exact_owner_policy(
+        {"kind": "evaluate_liveness", "is_posix": bool(is_posix), "owner": safe_owner,
+         "pid_exists": bool(pid_exists), "current_start_token": str(current_start_token)},
+        fallback,
+    )
 
 
 def process_owner(*, current_process: bool = False) -> dict[str, Any]:
@@ -148,26 +222,34 @@ def _owner_pid() -> int:
         leader = int(getsid(0))
     except OSError:
         return 0
-    # HQ's file-backed runner keeps an exit-recording shell as session leader.
-    # Its runtime runs hooks in that session, while tool shells can open new ones.
-    if leader > 1 and _runtime_of(_process_name(leader)):
-        return leader
-    pid = leader if os.getpid() == leader else os.getppid()
-    for _ in range(32):
-        if pid <= 1 or pid == leader:
-            break
-        if _runtime_of(_process_name(pid)):
-            return pid
-        pid = _parent_pid(pid)
-    launcher = _parent_pid(leader)
-    # A launcher of ``init`` means the job was reparented or daemonised, and
-    # init never exits, so the session leader is the narrower honest anchor.
-    if launcher == 1:
-        return leader
-    # Zero means every safe lookup was unavailable. Recording the short-lived
-    # session leader here would make a live agent look dead after the hook exits,
-    # so preserve the timestamp-only contract instead.
-    return launcher if launcher > 1 else 0
+    leader_name = _process_name(leader) if leader > 1 else ""
+    ancestors: list[dict[str, Any]] = []
+    if not (leader > 1 and _runtime_of(leader_name)):
+        pid = leader if os.getpid() == leader else os.getppid()
+        for _ in range(32):
+            if pid <= 1 or pid == leader:
+                break
+            pname = _process_name(pid)
+            ancestors.append({"pid": pid, "name": pname})
+            if _runtime_of(pname):
+                break
+            pid = _parent_pid(pid)
+    launcher = 0 if (leader > 1 and _runtime_of(leader_name)) or (ancestors and _runtime_of(ancestors[-1]["name"])) else _parent_pid(leader)
+    if leader > 1 and _runtime_of(leader_name):
+        expected = {"anchor_pid": leader, "reason": "runtime_leader"}
+    elif ancestors and _runtime_of(ancestors[-1]["name"]):
+        expected = {"anchor_pid": ancestors[-1]["pid"], "reason": "runtime_ancestor"}
+    elif launcher == 1:
+        expected = {"anchor_pid": leader, "reason": "init_reparented_leader"}
+    elif launcher > 1:
+        expected = {"anchor_pid": launcher, "reason": "launcher"}
+    else:
+        expected = {"anchor_pid": 0, "reason": "unavailable"}
+    return _exact_owner_policy(
+        {"kind": "select_anchor", "session_leader": leader, "leader_name": leader_name,
+         "ancestors": ancestors, "launcher_pid": launcher},
+        expected,
+    )["anchor_pid"]
 
 
 def _parent_pid(pid: int) -> int:
@@ -175,8 +257,10 @@ def _parent_pid(pid: int) -> int:
 
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-        return int(stat.rpartition(")")[2].split()[1])
-    except (OSError, IndexError, ValueError):
+        parsed = _parse_proc_stat_policy(stat)
+        if parsed["valid"]:
+            return parsed["ppid"]
+    except OSError:
         pass
     parent = _darwin_parent_pid(pid)
     if parent:
@@ -283,7 +367,7 @@ def runtime_ancestor() -> tuple[str, str]:
                 break
         runtime = _runtime_of(name)
         if runtime:
-            return runtime, f"pid-{pid}-{birth}"
+            return _classify_runtime_name_policy(name), f"pid-{pid}-{birth}"
         pid = parent
     return "", ""
 
