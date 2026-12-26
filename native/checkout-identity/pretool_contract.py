@@ -286,12 +286,33 @@ _LOADERS = {"__import__", "import_module", "run_module", "run_path", "spec_from_
 _CODEX_HANDOFF = ast.dump(ast.parse(
     'runpy.run_path(str(Path(__file__).with_name("claude_pretool_gate.py")), run_name="__main__")',
     mode="eval").body)
+_PROMPT_HANDOFF = ast.dump(ast.parse(
+    'run_hook_script_inprocess(SCRIPTS / "workflow.py", '
+    '["route", "triage", "--advisory", "--hook-stdin"], raw, Path(cwd) if cwd else None, '
+    '{"SPILL_AI_TOOL": "claude"})', mode="eval").body)
+_SCRIPT_DIRECTORY = ast.dump(ast.parse("SCRIPTS = Path(__file__).resolve().parent").body[0])
+
+
+def _prompt_target(tree):
+    """The unified Claude hook has exactly one literal in-process script call."""
+    name = "run_hook_script_inprocess"
+    if not any(ast.dump(node) == _SCRIPT_DIRECTORY for node in tree.body):
+        raise ValueError("unknown prompt directory")
+    if sum(isinstance(node, ast.Name) and node.id == "SCRIPTS" for node in ast.walk(tree)) != 2:
+        raise ValueError("ambiguous prompt directory")
+    refs = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == name]
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.func in refs]
+    if len(refs) != 1 or len(calls) != 1 or ast.dump(calls[0]) != _PROMPT_HANDOFF:
+        raise ValueError("unbounded prompt entry")
+    return "workflow"
 
 
 def _imports(path, tree):
     """Walk lazy and conditional imports too. Unknown loaders require the full receipt."""
-    # agent_inprocess also hosts unrelated CLI loaders. Only named, non-loader
-    # imports from it are eligible for a narrowed receipt (checked below).
+    # Allow the Claude prompt's literal workflow handoff only at this entry.
+    prompt = path == "scripts/claude_prompt_hook.py"
+    if prompt:
+        yield _prompt_target(tree)
     excluded = set()
     if path == "scripts/agent_inprocess.py":
         for fn in tree.body:
@@ -314,7 +335,10 @@ def _imports(path, tree):
                 if base.removeprefix("scripts.") == "agent_inprocess" and alias.name not in {
                     "prompt_receipt", "run_workflow_validate",
                 }:
-                    raise ValueError("unbounded script entry")
+                    if not prompt or alias.asname or alias.name not in {
+                        "capture_prompt_receipts", "run_hook_script_inprocess",
+                    }:
+                        raise ValueError("unbounded script entry")
                 if alias.name == "agent_inprocess" or (alias.name in _LOADERS and node not in excluded):
                     raise ValueError("dynamic loader import")
                 yield f"{base}.{alias.name}"
@@ -358,6 +382,8 @@ def emit_membership(root, sources, rows):
     for name, entry in (
         ("CLAUDE_PRETOOL", "scripts/claude_pretool_gate.py"),
         ("CODEX_PRETOOL", "scripts/codex_pretool_gate.py"),
+        ("CLAUDE_PROMPT", "scripts/claude_prompt_hook.py"),
+        ("CODEX_PROMPT", "scripts/agent_mailbox_hook.py"),
         ("CODEX_STATUSLINE_SETUP", "scripts/support/codex_statusline_setup.py"),
         ("CLAUDE_STATUSLINE", "scripts/claude_statusline.py"),
         ("AGY_STATUSLINE", "scripts/agy_statusline.py"),

@@ -20,7 +20,10 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         [name, event] if name == "grok-hook" && event == "pre-tool" => ("grok-hook", grok_read),
         [name, event] if name == "grok-hook" && event == "stop" => ("grok-hook", observe_only),
         [name] if name == "claude-continuation-hook" => {
-            ("claude-continuation-hook", claude_post_tool::observe)
+            let adapter = "claude-continuation-hook";
+            return bounded_callback(launcher, args, adapter, |raw| {
+                claude_post_tool::observe(raw, || CallbackGuard::root(launcher, adapter).is_some())
+            });
         }
         [name, event] if name == "claude-continuation-hook" && event == "session-start" => {
             ("claude-continuation-hook", compact_start)
@@ -30,6 +33,15 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     if CallbackGuard::root(launcher, adapter).is_none() {
         crate::exec_python(launcher, args)
     }
+    bounded_callback(launcher, args, adapter, check)
+}
+
+fn bounded_callback(
+    launcher: &OsString,
+    args: &[OsString],
+    adapter: &str,
+    check: impl FnOnce(&[u8]) -> Option<bool>,
+) -> i32 {
     let mut stdin = io::stdin().lock();
     let mut prefix = Vec::new();
     if (&mut stdin)

@@ -1,5 +1,5 @@
 //! owner: durable AGY callback input and terminal advisory verdicts;
-//! allowed imports: source guard, Python JSON semantics, AGY session, exact replay and std;
+//! allowed imports: source guard, Python JSON semantics, AGY session, command and wait, exact replay and std;
 //! forbidden imports: tool execution, guidance writes, permission or workflow policy;
 //! callers/tests: stable launcher agy-hook and generated callback conformance;
 //! verification: bytes, no-Python read decisions and complete compatibility replay.
@@ -11,8 +11,12 @@ use crate::{
     python_text::PythonText,
 };
 
+#[path = "agy_hook_command.rs"]
+mod command;
 #[path = "agy_hook_session.rs"]
 mod session;
+#[path = "agy_hook_wait.rs"]
+mod wait;
 use std::{
     ffi::OsString,
     fs,
@@ -32,10 +36,10 @@ impl AgyHookProcess {
         let [_, event] = args else {
             crate::exec_python(launcher, args)
         };
-        let Some(event @ ("pre-tool" | "pre-invocation")) = event.to_str() else {
+        let Some(event @ ("pre-tool" | "pre-invocation" | "stop")) = event.to_str() else {
             crate::exec_python(launcher, args)
         };
-        if CallbackGuard::root(launcher, "agy-hook").is_none() {
+        if event != "stop" && CallbackGuard::root(launcher, "agy-hook").is_none() {
             crate::exec_python(launcher, args)
         }
         let mut stdin = io::stdin().lock();
@@ -47,10 +51,12 @@ impl AgyHookProcess {
         if failed {
             return 1; // An incomplete request cannot be replayed or allowed.
         }
-        let output = if prefix.len() as u64 <= MAX_INPUT {
-            verdict(event, &prefix)
-        } else {
+        let output = if prefix.len() as u64 > MAX_INPUT {
             None
+        } else if event == "stop" {
+            wait::quiet(launcher, &prefix).map(|_| EMPTY)
+        } else {
+            verdict(event, &prefix)
         };
         match output {
             Some(output) => {
@@ -71,7 +77,7 @@ fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     let (expected, output) = match event {
-        "pre-tool" if no_tool_policy(&payload)? => ("PreToolUse", ALLOW),
+        "pre-tool" if quiet_tool(&payload)? => ("PreToolUse", ALLOW),
         "pre-invocation" => ("PreInvocation", EMPTY),
         _ => return None,
     };
@@ -87,9 +93,10 @@ fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
     Some(output)
 }
 
-fn no_tool_policy(payload: &Value) -> Option<bool> {
+fn quiet_tool(payload: &Value) -> Option<bool> {
     let call = payload.get("toolCall")?;
     match call.get("name")?.as_str()? {
+        "run_command" => command::quiet(payload, call.get("args")?),
         "list_dir" | "grep_search" | "find_by_name" => Some(true),
         name @ ("read_file" | "view_file") => {
             let args = call.get("args")?;

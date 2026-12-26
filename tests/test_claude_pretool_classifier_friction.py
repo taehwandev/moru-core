@@ -508,6 +508,21 @@ class AutoStartAndScratchpadFrictionTests(unittest.TestCase):
                 auto.start_run(writing, "w1", "claude", "Edit", "draft.md"),
             )
 
+    def test_scratchpad_search_uses_resolved_components_before_marker_walk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}):
+            home = Path(tmp).resolve()
+            with patch.object(bash_syntax, "_project_ancestors") as markers:
+                self.assertFalse(bash_syntax.is_runtime_scratchpad(home / "src" / "scratchpad.rs"))
+                markers.assert_not_called()
+
+            scratch = home / ".gemini/antigravity-cli/brain/session/scratch"
+            scratch.mkdir(parents=True)
+            link = home / "ordinary"
+            link.symlink_to(scratch)
+            self.assertTrue(bash_syntax.is_runtime_scratchpad(link / "notes.md"))
+            (scratch.parent / "AGENTS.md").touch()
+            self.assertFalse(bash_syntax.is_runtime_scratchpad(link / "notes.md"))
+
     def test_i1_runtime_scratchpad_requires_fixed_root_depth_and_no_project_markers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             os.environ, {"MORU_PRETOOL_RUNTIME": "codex", STATE_HOME_ENV: tmp + "/state"}

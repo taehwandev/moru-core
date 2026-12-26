@@ -45,12 +45,13 @@ class ImportContractTests(unittest.TestCase):
             self.assertEqual(set(sources) - {"scripts/unrelated.py"},
                              contract._closure(root, sources, "scripts/claude_pretool_gate.py", {}))
             (root / "scripts/policy/lazy.py").write_text("__import__(target)")
-            for script in ("codex_pretool_gate", "support/codex_statusline_setup",
+            for script in ("codex_pretool_gate", "claude_prompt_hook", "agent_mailbox_hook",
+                           "support/codex_statusline_setup",
                            "claude_statusline", "agy_statusline", "grok_statusline"):
                 (root / "scripts" / f"{script}.py").write_text("import claude_pretool_gate")
             rows = []
             contract.emit_membership(root, pretool_contract(root)[0], rows)
-            self.assertEqual(6, len(rows))
+            self.assertEqual(8, len(rows))
             self.assertTrue(all(row.endswith("= SOURCES;") for row in rows))
 
 
