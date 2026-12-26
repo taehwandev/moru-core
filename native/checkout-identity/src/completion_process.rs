@@ -36,6 +36,8 @@ mod codex_statusline_insert;
 mod codex_stop_retry;
 #[path = "codex_workdir_selection.rs"]
 mod codex_workdir_selection;
+#[path = "dispatch_packet_decision.rs"]
+mod dispatch_packet_decision;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
 #[path = "doctor_state_policy.rs"]
@@ -1028,6 +1030,7 @@ impl CompletionProcess {
                 | "dispatch-retry-decision"
                 | "dispatch-cli-isolation"),
             ) => dispatch_launch_policy::DispatchLaunchPolicy::probe(operation, &payload),
+            Some("dispatch-packet-decision") => dispatch_packet_decision::decide(&payload),
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some(
                 operation @ ("dispatch-select-work-kind"

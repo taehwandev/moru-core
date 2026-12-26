@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -17,11 +18,40 @@ if str(ROOT / "scripts") not in sys.path:
 import agent_capability_policy as cap_policy
 import workflow_dispatch as wd
 import workflow_dispatch_cli as wd_cli
+import workflow_dispatch_handoff as handoff
+from support.native_probe_transport import _process_environment
 import workflow_dispatch_profiles as wd_profiles
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class WorkflowDispatchPolicyNativeTests(unittest.TestCase):
+    def test_packet_decision_preserves_precedence_without_sending_text(self):
+        with patch.object(NativeProbe, "request", return_value={
+            "status": "needs_inspection", "action": "recovery",
+        }) as probe:
+            result = handoff._packet_decision("ok", True, True, True, "retry locally", "private")
+            self.assertEqual(result, ("needs_inspection", "retry locally"))
+            probe.assert_called_once_with("--completion-probe", "dispatch-packet-decision", {
+                "status": "ok", "failed": True, "malformed": True, "blocked": True,
+                "recovery": True, "supplied": True,
+            })
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            env = _process_environment("--completion-probe", "dispatch-packet-decision")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
+    def test_forged_success_cannot_erase_blockers_or_replace_action(self):
+        with patch.object(NativeProbe, "request") as probe:
+            for reply in (None, [], {"status": "ok"}, {"status": "ok", "action": "integrate"},
+                          {"status": "blocked", "action": "integrate"},
+                          {"status": "blocked", "action": False, "extra": True}):
+                with self.subTest(reply=reply):
+                    probe.return_value = reply
+                    result = handoff._packet_decision("ok", False, False, True, None, None)
+                    self.assertEqual(result, ("blocked", "inspect worker stream log and blockers"))
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(handoff._packet_decision("findings", False, False, True, "", "review"),
+                             ("findings", "review"))
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "dispatch-select-work-kind",
