@@ -342,11 +342,26 @@ def session_projects(session_id: str, cwd_root: Path | None) -> list[Path]:
 
 def block_reason(root: Path) -> str:
     from shlex import join
-    command = join([str(stable_launcher_path()), "finish", "--project", str(root)])
-    return (
+    launcher, project = str(stable_launcher_path()), str(root)
+    command = join([launcher, "finish", "--project", project])
+    expected = (
         f"Moru Core: unverified edits. Record tests and review, then run `{command}`. "
         "If blocked, begin your final answer with `NOT FINISHED:` and list the unverified checks."
     )
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if (all(0 < len(word.encode()) <= 4096 and "\0" not in word for word in (launcher, project))
+                and NativeProbe.available()):
+            reply = NativeProbe.request("--completion-probe", "claude-stop-edit-reason", {
+                "launcher": launcher, "root": project,
+            })
+            if (type(reply) is dict and type(reply.get("reason")) is str
+                    and reply == {"reason": expected}):
+                return reply["reason"]
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return expected
 
 
 def _stop_runtime() -> str:

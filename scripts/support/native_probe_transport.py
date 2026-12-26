@@ -134,6 +134,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "claude-prompt-sibling-index",
     "claude-prompt-delivery",
     "claude-prompt-request-policy", "claude-statusline-cli-policy", "claude-statusline-merge-policy",
+    "claude-stop-edit-reason",
     "claude-stop-projects",
     "claude-statusline-render-policy", "claude-stop-context", "codex-operator-review-evaluate",
     "codex-lookup-recovery",

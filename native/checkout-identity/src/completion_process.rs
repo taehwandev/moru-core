@@ -38,6 +38,8 @@ mod claude_scope_denial;
 mod claude_scope_prefix;
 #[path = "claude_start_read_only.rs"]
 mod claude_start_read_only;
+#[path = "claude_stop_edit_reason.rs"]
+mod claude_stop_edit_reason;
 #[path = "claude_stop_projects.rs"]
 mod claude_stop_projects;
 #[path = "codex_lookup_recovery.rs"]
@@ -2099,6 +2101,7 @@ impl CompletionProcess {
                 agy_invocation_context::AgyInvocationContext::delivery_runs(&payload)
             }
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
+            Some("claude-stop-edit-reason") => claude_stop_edit_reason::project(&payload),
             Some("claude-stop-projects") => claude_stop_projects::select(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
             Some("codex-stop-retry") => codex_stop_retry::decide(&payload),

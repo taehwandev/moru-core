@@ -392,6 +392,35 @@ class ClaudeStopGateTests(unittest.TestCase):
         self.assertEqual([str(launcher), "finish", "--project", str(project)], shlex.split(command))
         self.assertEqual(1, reason.count("team space"))
 
+    def test_edit_reason_native_exact_shell_words_and_fallback(self):
+        import shlex
+        from support.native_probe_transport import NativeProbe, _process_environment
+
+        op = "claude-stop-edit-reason"
+        with patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "drop"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+        launcher = "/tools/owner's hook"
+        root = Path("/work/한 $x; test")
+        with patch.object(gate, "stable_launcher_path", return_value=launcher), patch.object(
+                NativeProbe, "available", return_value=False) as available, patch.object(
+                NativeProbe, "request") as request:
+            expected = gate.block_reason(root)
+            self.assertEqual([launcher, "finish", "--project", str(root)], shlex.split(expected.split("`")[1]))
+            available.return_value = True
+            gate.block_reason(Path("é" * 2049))
+            request.assert_not_called()
+            native = expected.encode().decode()
+            request.return_value = {"reason": native}
+            self.assertIs(gate.block_reason(root), native)
+            request.assert_called_once_with("--completion-probe", op, {"launcher": launcher, "root": str(root)})
+            for reply in (None, [], {}, {"reason": False}, {"reason": "allow"}, {"reason": native, "extra": 1}):
+                request.return_value = reply
+                result = gate.block_reason(root)
+                self.assertEqual(result, expected)
+                self.assertIsNot(result, native)
+            request.side_effect = FileNotFoundError
+            self.assertEqual(gate.block_reason(root), expected)
+
     def test_block_reason_uses_resolved_absolute_launcher_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = _opt_in_project(Path(tmp))
