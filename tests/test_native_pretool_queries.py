@@ -209,6 +209,8 @@ class NativeQueryTests(unittest.TestCase):
                 ("rg -n agent_sub_run.py notes.txt", "silent"),
                 ("git log -1 -- src/agent_sub_run.py", "silent"),
                 ("cat grove/agent_sub_run.py >written", "deny"),
+                ("rg -n fruit ./{src,notes.txt}", "silent"),
+                ("cat grove/{twig,seed} >written", "deny"),
                 ("echo worktree remove", "locks"),
                 ("grep -r worktree remove --include=*.txt", "locks"),
                 ("cat src/*.seed && touch written", "deny"),

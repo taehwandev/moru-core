@@ -52,14 +52,18 @@ impl LiteralArgs {
                 let end = rest.find([' ', '\t']).unwrap_or(rest.len());
                 let value = &rest[..end];
                 let home = value.starts_with("~/");
+                let list = value.contains('{');
                 if (value.starts_with('~') && !home)
-                    || !value
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || "_./-:=%,+@~^*".contains(c))
+                    || (home && list)
+                    || !value.chars().all(|c| {
+                        c.is_alphanumeric()
+                            || "_./-:=%,+@~^*".contains(c)
+                            || (list && matches!(c, '{' | '}'))
+                    })
                 {
                     return None;
                 }
-                if home || value.contains('*') {
+                if home || list || value.contains('*') {
                     patterns.push(words.len());
                 }
                 (value.to_owned(), &rest[end..])

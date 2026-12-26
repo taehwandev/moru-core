@@ -80,6 +80,11 @@ WORKER_NAMES = (
     "rg -n agent_sub_run.py notes", "grep -F agent_sub_run.py notes | head -3",
     "git log -1 -- src/agent_sub_run.py", "cat grove/agent_sub_run.py 2>/dev/null",
 )
+FILE_LISTS = (
+    "cat grove/{twig,seed}", "rg -n fruit ./{src,notes}", "ls -lt ./{notes,src}",
+    "wc -l grove/notes.{md,txt}", "jq -r '.fruit' grove/{leaf,root}/*.json | head -2",
+    "grep -n fruit grove/{a,b}/notes 2>&1 || true", "cat grove/{leaf,root}.txt | sort",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -102,8 +107,16 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES
+) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES + FILE_LISTS
 UNSAFE = (
+    "cat 'grove/{a,b}'", "cat grove/{a,b}{c,d}", "cat grove/{a,{b,c}}", "cat grove/{a,}",
+    "cat grove/{a,b", "cat grove/{1..4}", "cat grove/{a,b}/../notes", "cat grove/{..,src}",
+    "cat ./{notes,missing}", "cat grove/{a,b} >written", "ls grove/{a,b}; touch written",
+    "cat grove/.{env,seed}", "cat grove/{a,$b}", "cat grove/{a,$(touch written)}",
+    "cat grove/{a,b}/**", "ls ~/grove/{a,b}", "git diff -- grove/{a,b}",
+    "rg {--pre=tool,seed} notes", "rg -n fruit {--pre=tool,notes}", "rg -g grove/{a,b} fruit src",
+    "rg -n grove/{a,b} notes", "uniq grove/{a,b}", "jq grove/{a,b} notes",
+    "ls src/{1,2,3,4,5,6,7,8,9,10,11,12,13}", "sed -n grove/{a,b} notes",
     "echo python3 agent_sub_run.py", "ls; echo /usr/bin/python3 agent_sub_run.py retire-worktree",
     "echo 'py'thon3 agent_sub_run.py", r"echo py\thon3 agent_sub_run.py",
     "rg -n agent_sub_run.py notes | python3 agent_sub_run.py", "echo agent_sub_run.py retire-archives",
@@ -334,6 +347,15 @@ class NativeBashTests(unittest.TestCase):
     def test_pattern_readers_require_safe_prefix_arguments_and_environment(self):
         (self.project / "cycle").symlink_to("cycle")
         (self.project / "src/--pre=tool").touch()
+        (self.project / "src/--pre").touch()
+        (self.project / "src/seed").touch()
+        for alias in ALIASES:
+            raw = encode(request(self.project, "rg -n fruit src/{--pre,seed}"))
+            self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+            self.assertTrue(self.native(alias, raw))
+            for command in ("cat ./{notes,cycle}", "rg -n fruit ./{src,cycle}/*.txt",
+                            "cat grove/{a,b} | head -2; touch written"):
+                self.assertFalse(self.native(alias, encode(request(self.project, command))))
         (self.project / "src/fruit.seed").touch()
         (self.project / "src/rg").symlink_to(self.launcher)
         for alias in ALIASES:
@@ -394,7 +416,8 @@ class NativeBashTests(unittest.TestCase):
             for session in (alias, "another-session"):
                 for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
                                 "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD",
-                                "ls -lt ~/.moru", "rg -n agent_sub_run.py notes"):
+                                "ls -lt ~/.moru", "rg -n agent_sub_run.py notes",
+                                "cat grove/{twig,seed}"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))

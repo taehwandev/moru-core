@@ -50,7 +50,7 @@ impl FileQuery {
         query
             .paths
             .iter()
-            .all(|i| !query.tokens[*i].contains('*') || patterns.contains(i))
+            .all(|i| !query.tokens[*i].contains(['*', '{']) || patterns.contains(i))
             .then_some(query)
     }
 
@@ -153,6 +153,14 @@ impl FileQuery {
             .all(|p| resolvable_prefix(&cwd.join(p)))
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
+                if word.contains('{') {
+                    return brace_inputs(word).is_some_and(|inputs| {
+                        inputs.iter().all(|name| {
+                            let path = cwd.join(name);
+                            resolvable_prefix(&path) && (name.contains('*') || read_operand(&path))
+                        })
+                    });
+                }
                 // Python checks the unexpanded token. Its resolvable prefix
                 // above suffices for a reader with zero or more matches.
                 word.contains('*') || read_operand(&cwd.join(word))
@@ -191,6 +199,36 @@ fn home_operand(suffix: &str) -> Option<String> {
 // A fixed directory and slash survive shell expansion. Even a match named
 // like an option is data. No shell qualifiers, parent traversal or globstar.
 fn directory_pattern(word: &str) -> bool {
+    if word.contains('{') {
+        return brace_inputs(word).is_some();
+    }
+    directory_glob(word)
+}
+
+// One literal list in a multi-input file slot. Python sees the unexpanded
+// operand. Check each shell alternative too, including the path formed at
+// either join. A slash before the list prevents option injection.
+fn brace_inputs(word: &str) -> Option<Vec<String>> {
+    let (prefix, tail) = word.split_once('{')?;
+    let (members, suffix) = tail.split_once('}')?;
+    if !prefix.contains('/') || prefix.contains('*') || members.contains("..") {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    for member in members.split(',') {
+        if member.is_empty() || inputs.len() == 12 {
+            return None;
+        }
+        let name = format!("{prefix}{member}{suffix}");
+        if name.contains(".env") || !(FileQuery::literal_path(&name) || directory_glob(&name)) {
+            return None;
+        }
+        inputs.push(name);
+    }
+    (inputs.len() > 1).then_some(inputs)
+}
+
+fn directory_glob(word: &str) -> bool {
     word.split_once('*')
         .is_some_and(|(prefix, _)| prefix.contains('/'))
         && !word.contains("**")
