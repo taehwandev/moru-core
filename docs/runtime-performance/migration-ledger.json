@@ -476,6 +476,7 @@
       "entry_aliases": "project-discover",
       "remaining": "Direct native project-discover handles ordinary CLI discovery, and Rust now also provides completion-probe owners in discovery_policy_probe.rs for Python-path registry normalization (project-discover-normalize-registry), Unicode/slug/request-path matching (project-discover-match-name), candidate rescoring/ranking (project-discover-rank-candidates), and sorted ASCII-JSON/text output formatting with exit codes (project-discover-format-output), reusing discovery_candidates/discovery_paths/discovery_registry with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and portable bundle verification, closing remaining edge-case compatibility gaps (e.g., named-user tilde, legacy JSON quirks), and removing default Python dependence.",
       "verification": {
+        "cli_options": "project-discover-cli-options in discovery_cli_options.rs projects POSIX paths and default-root precedence after direct CLI decline. Python contract tests cover isolation and exact fallback. Rust execution pending.",
         "policy_probe": "Source-level Rust discovery_policy_probe.rs wired into project-discover.py, agent_project_discovery.py, agent_project_search.py, and agent_project_types.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
     },
@@ -1533,6 +1534,7 @@
     "scripts/claude_pretool_worktree_integration.py",
     "scripts/claude_project_bootstrap.py",
     "scripts/claude_scratch_checkout.py",
+    "scripts/claude_stage_advice.py",
     "scripts/claude_statusline.py",
     "scripts/claude_stop_gate.py",
     "scripts/claude_transcript_overhead.py",

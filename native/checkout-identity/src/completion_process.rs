@@ -445,6 +445,8 @@ mod loop_candidate_acceptance;
 mod loop_frozen_selection;
 #[path = "loop_lifecycle_policy.rs"]
 mod loop_lifecycle_policy;
+#[path = "discovery_cli_options.rs"]
+mod discovery_cli_options;
 #[path = "discovery_policy_probe.rs"]
 mod discovery_policy_probe;
 #[path = "unittest_discovery_validation.rs"]
@@ -1225,6 +1227,9 @@ impl CompletionProcess {
                 | "project-discover-rank-candidates"
                 | "project-discover-format-output"),
             ) => discovery_policy_probe::DiscoveryPolicyProbe::probe(operation, &payload),
+            Some("project-discover-cli-options") => {
+                discovery_cli_options::project_options(&payload)
+            }
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),

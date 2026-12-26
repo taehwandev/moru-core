@@ -229,6 +229,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "pending-publication-closeout-policy", "pending-publication-external-block",
     "preflight-read-only-mode", "preflight-route-command", "preflight-worker-env",
     "preflight-worker-evidence",
+    "project-discover-cli-options",
     "project-discover-format-output", "project-discover-match-name",
     "project-discover-normalize-registry", "project-discover-rank-candidates",
     "react-rn-manifest-delegation-policy", "react-rn-manifest-provenance-policy",
