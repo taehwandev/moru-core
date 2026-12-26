@@ -20,7 +20,7 @@ impl Checkouts {
         }
         for entry in fs::read_dir(directory).ok()? {
             let entry = entry.ok()?;
-            if entries.len() >= 64 || !entry.file_type().ok()?.is_dir() {
+            if entries.len() >= 96 || !entry.file_type().ok()?.is_dir() {
                 return None;
             }
             entries.push(entry.path());

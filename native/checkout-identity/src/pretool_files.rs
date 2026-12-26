@@ -10,24 +10,28 @@ pub(crate) struct FileQuery {
 }
 
 impl FileQuery {
+    pub(crate) fn literal_path(word: &str) -> bool {
+        !word.is_empty()
+            && !word.starts_with('-')
+            && word
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_./- ".contains(c))
+            && !Path::new(word)
+                .components()
+                .any(|c| c == Component::ParentDir)
+    }
+
     pub(crate) fn command(command: &str) -> Option<Self> {
         let tokens = crate::literal_args::LiteralArgs::parse(command)?;
         Self::parse(tokens, false)
     }
 
     pub(crate) fn stdin_filter(command: &str) -> Option<Self> {
-        let mut tokens = crate::literal_args::LiteralArgs::parse(command)?;
+        let tokens = crate::literal_args::LiteralArgs::parse(command)?;
         match tokens.first()?.as_str() {
-            "rg" => {
-                if tokens.get(1).is_some_and(|t| t == "--files") {
-                    return None;
-                }
-                // The extra -n is validation metadata only.
-                if !tokens.get(1).is_some_and(|t| t == "-n") {
-                    tokens.insert(1, "-n".to_owned());
-                }
-            }
-            "grep" | "sed" | "head" | "tail" | "wc" => {}
+            "rg" if tokens.get(1).is_some_and(|t| t == "--files") => return None,
+            "rg" | "grep" | "sed" | "head" | "tail" | "wc" | "sort" | "uniq" | "cut" | "tr"
+            | "jq" | "awk" | "nl" => {}
             _ => return None,
         }
         let query = Self::parse(tokens, true)?;
@@ -48,19 +52,41 @@ impl FileQuery {
             ["grep", ..] => grep_operands(&values)?,
             ["cat", "-n", _, ..] => 2,
             ["cat", _, ..] => 1,
+            ["nl", "-ba", ..] => 2,
+            ["head" | "tail", arg, ..] if arg.strip_prefix('-').is_some_and(context_count) => 2,
+            ["head" | "tail", "-c", count] if stdin && context_count(count) => 3,
+            ["head" | "tail", "-c", count, path]
+                if !stdin && context_count(count) && Path::new(path).is_absolute() =>
+            {
+                3
+            }
             ["head" | "tail", "-n", count, ..] if context_count(count) => 3,
             ["head" | "tail", ..] => 1,
             ["wc", "-l" | "-w" | "-c" | "-m", ..] => 2,
             ["wc", ..] => 1,
-            ["sed", "-n", script, ..] if print_range(script) => 3,
+            ["sed", "-n", script, ..] if script.split(';').all(print_range) => 3,
             ["ls", "-l" | "-a" | "-la" | "-al" | "-lh" | "-lah" | "-alh", ..] => 2,
+            ["ls", "-1" | "-A" | "-d" | "-ld" | "-t" | "-lt" | "-lat" | "-alt", ..] => 2,
             ["ls", ..] => 1,
-            _ => return None,
+            ["find", root, args @ ..] if Self::literal_path(root) && find_tests(args) => {
+                return Some(Self {
+                    tokens,
+                    paths: vec![1],
+                });
+            }
+            _ => reader_operands(&values)?,
         };
-        if !stdin && operands == values.len() && !matches!(values[0], "ls" | "echo") {
+        const OPTIONAL: &[&str] = &[
+            "ls", "echo", "date", "df", "du", "printf", "true", "test", "which", "basename",
+            "dirname", "ps", "sleep",
+        ];
+        if !stdin && operands == values.len() && !OPTIONAL.contains(&values[0]) {
             return None;
         }
-        if !values[operands..].iter().all(|word| literal_path(word)) {
+        if !values[operands..]
+            .iter()
+            .all(|word| Self::literal_path(word))
+        {
             return None;
         }
         Some(Self {
@@ -70,18 +96,16 @@ impl FileQuery {
     }
 
     pub(crate) fn executable(&self) -> &'static str {
-        match self.tokens[0].as_str() {
-            "echo" => "echo",
-            "grep" => "grep",
-            "rg" => "rg",
-            "cat" => "cat",
-            "head" => "head",
-            "tail" => "tail",
-            "wc" => "wc",
-            "sed" => "sed",
-            "ls" => "ls",
-            _ => unreachable!(),
-        }
+        const READERS: &[&str] = &[
+            "echo", "grep", "rg", "cat", "head", "tail", "wc", "sed", "ls", "find", "sort", "uniq",
+            "cut", "tr", "jq", "awk", "basename", "dirname", "stat", "file", "du", "df", "date",
+            "which", "test", "true", "printf", "nl", "ps", "sleep",
+        ];
+        READERS
+            .iter()
+            .copied()
+            .find(|name| *name == self.tokens[0])
+            .expect("validated reader")
     }
 
     pub(crate) fn ready(&self, cwd: &Path) -> bool {
@@ -99,7 +123,25 @@ impl FileQuery {
 fn grep_operands(words: &[&str]) -> Option<usize> {
     let mut index = 1;
     while let Some(flags) = words.get(index)?.strip_prefix('-') {
-        if flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcR".contains(c)) {
+        if let Some(number) = flags.strip_prefix(['A', 'B', 'C', 'm']) {
+            let count = if number.is_empty() {
+                index += 1;
+                *words.get(index)?
+            } else {
+                number
+            };
+            if !context_count(count) {
+                return None;
+            }
+        } else if let Some(glob) = flags.strip_prefix("-include=") {
+            if glob.is_empty()
+                || !glob
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "*?._-".contains(c))
+            {
+                return None;
+            }
+        } else if flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcRohH".contains(c)) {
             return None;
         }
         index += 1;
@@ -107,24 +149,177 @@ fn grep_operands(words: &[&str]) -> Option<usize> {
     (!words[index].is_empty() && !words[index].starts_with('=')).then_some(index + 1)
 }
 
-fn literal_path(word: &str) -> bool {
-    !word.is_empty()
-        && !word.starts_with('-')
-        && word
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_./- ".contains(c))
-        && !Path::new(word)
-            .components()
-            .any(|c| c == Component::ParentDir)
+// Return the first file operand. Options with output paths or executable
+// arguments never match, including abbreviations and combined short flags.
+fn reader_operands(words: &[&str]) -> Option<usize> {
+    let end = words.len();
+    let fields =
+        |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || b",-".contains(&c));
+    match words {
+        ["sleep", seconds] if context_count(seconds) => Some(end),
+        ["ps", "-p", pid, "-o", columns] | ["ps", "-o", columns, "-p", pid]
+            if context_count(pid) && ps_columns(columns) =>
+        {
+            Some(end)
+        }
+        ["ps", "-axo" | "-eo" | "-o", columns] | ["ps", "-ax", "-o", columns]
+            if ps_columns(columns) =>
+        {
+            Some(end)
+        }
+        ["true"] | ["date"] | ["date", "-u"] => Some(end),
+        ["date", fmt] | ["date", "-u", fmt] if fmt.starts_with('+') => Some(end),
+        ["printf", fmt, args @ ..]
+            if !fmt.starts_with('-')
+                && !fmt.replace("%s", "").contains('%')
+                && args.iter().all(|s| !s.starts_with(['-', '='])) =>
+        {
+            Some(end)
+        }
+        ["which" | "basename" | "dirname", name]
+        | ["test", "-f" | "-d" | "-e" | "-s" | "-x" | "-r", name]
+            if FileQuery::literal_path(name) =>
+        {
+            Some(end)
+        }
+        ["stat", "-f" | "-c", format, ..] if format.starts_with('%') => Some(3),
+        ["du" | "df", "-h" | "-k", ..]
+        | ["du", "-sh" | "-hs" | "-s", ..]
+        | ["file", "-b" | "-I", ..] => Some(2),
+        ["stat" | "du" | "df" | "file", ..] => Some(1),
+        ["sort", args @ ..] => Some(
+            1 + args
+                .iter()
+                .take_while(|s| {
+                    s.strip_prefix('-')
+                        .is_some_and(|v| !v.is_empty() && v.chars().all(|c| "nruhfV".contains(c)))
+                })
+                .count(),
+        ),
+        // A second uniq operand is its output file.
+        ["uniq", args @ ..] => {
+            let flags = args
+                .iter()
+                .take_while(|s| matches!(**s, "-c" | "-d" | "-u" | "-i"))
+                .count();
+            (args.len() <= flags + 1).then_some(1 + flags)
+        }
+        ["cut", "-f" | "-c" | "-b", list, ..] if fields(list) => Some(3),
+        ["cut", arg, ..]
+            if ["-c", "-b", "-f"].iter().any(|p| {
+                arg.strip_prefix(p)
+                    .is_some_and(|list| list.split(',').all(cut_range))
+            }) =>
+        {
+            Some(2)
+        }
+        ["cut", "-d", sep, "-f", list, ..] if sep.chars().count() == 1 && fields(list) => Some(5),
+        ["tr", first, second]
+            if (*first == "-d" || *first == "-s" || !first.starts_with('-'))
+                && !second.starts_with('-') =>
+        {
+            Some(end)
+        }
+        ["jq", "-r" | "-c" | "-e" | "-rc" | "-cr", filter, ..] if jq_filter(filter) => Some(3),
+        ["jq", filter, ..] if jq_filter(filter) => Some(2),
+        ["awk", script] => {
+            let body = script.strip_prefix('{')?.strip_suffix('}')?;
+            let printed = body.trim_matches(' ').strip_prefix("print ")?;
+            let field = printed.trim_start_matches(' ').strip_prefix('$')?;
+            context_count(field).then_some(end)
+        }
+        _ => None,
+    }
+}
+
+fn ps_columns(columns: &str) -> bool {
+    columns.split(',').all(|s| {
+        matches!(
+            s.strip_suffix('=').unwrap_or(s),
+            "pid"
+                | "ppid"
+                | "pgid"
+                | "stat"
+                | "state"
+                | "etime"
+                | "time"
+                | "rss"
+                | "vsz"
+                | "user"
+                | "comm"
+                | "command"
+                | "args"
+                | "pcpu"
+                | "pmem"
+                | "%cpu"
+                | "%mem"
+        )
+    })
+}
+
+fn jq_filter(filter: &str) -> bool {
+    filter.split('|').all(|item| {
+        let expr = item.trim_matches(' ');
+        if let Some(keys) = expr.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            return keys
+                .split(',')
+                .all(|key| jq_identifier(key.trim_matches(' ')));
+        }
+        if let Some(test) = expr
+            .strip_prefix("select(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let Some((field, value)) = test.split_once("==") else {
+                return false;
+            };
+            let value = value.trim_matches(' ');
+            return field
+                .trim_matches(' ')
+                .strip_prefix('.')
+                .is_some_and(jq_identifier)
+                && (matches!(value, "true" | "false" | "null")
+                    || value
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .is_some_and(jq_identifier));
+        }
+        let path = expr
+            .strip_suffix("// empty")
+            .unwrap_or(expr)
+            .trim_end_matches(' ');
+        matches!(expr, "keys" | "length" | "values")
+            || (path.starts_with('.')
+                && path
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._[]?".contains(c)))
+    })
+}
+
+fn jq_identifier(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn find_tests(mut args: &[&str]) -> bool {
+    while let Some((flag, rest)) = args.split_first() {
+        args = match (*flag, rest) {
+            ("-type", ["f" | "d" | "l", tail @ ..]) => tail,
+            ("-name" | "-iname" | "-path" | "-ipath", [pattern, tail @ ..])
+                if !pattern.is_empty() && !pattern.starts_with('-') =>
+            {
+                tail
+            }
+            ("-maxdepth" | "-mindepth" | "-mtime", [n, tail @ ..]) if context_count(n) => tail,
+            ("-not" | "-o" | "-or" | "-a" | "-print" | "-print0" | "-prune" | "-empty", _) => rest,
+            _ => return false,
+        };
+    }
+    true
 }
 
 fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
-    let files = match tokens.get(1)? {
-        &"--files" => true,
-        &"-n" => false,
-        _ => return None,
-    };
-    let (mut index, mut pattern, mut literal) = (2, files, false);
+    let files = *tokens.get(1)? == "--files";
+    let (mut index, mut pattern, mut literal) = (if files { 2 } else { 1 }, files, false);
     let mut paths = Vec::new();
     while index < tokens.len() {
         let word = tokens[index];
@@ -178,13 +373,18 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             }
         } else if !literal && word == "--" {
             literal = true;
+        } else if !literal && !pattern && word.starts_with('-') {
+            let flags = &word[1..];
+            if flags.is_empty() || !flags.chars().all(|c| "nisSFowlvc".contains(c)) {
+                return None;
+            }
         } else if !pattern {
             if word.is_empty() || word.starts_with('-') {
                 return None;
             }
             pattern = true;
         } else {
-            if !literal_path(word) {
+            if !FileQuery::literal_path(word) {
                 return None;
             }
             paths.push(index);
@@ -200,17 +400,26 @@ fn context_count(word: &str) -> bool {
         && word.parse::<u32>().is_ok_and(|n| n <= 1_000_000)
 }
 
+fn cut_range(text: &str) -> bool {
+    positive_range(text, '-')
+}
+
 fn print_range(script: &str) -> bool {
-    let Some(address) = script.strip_suffix('p') else {
-        return false;
-    };
+    script
+        .trim_matches(' ')
+        .strip_suffix('p')
+        .is_some_and(|s| positive_range(s, ','))
+}
+
+fn positive_range(address: &str, separator: char) -> bool {
     let number = |word: &str| {
         (!word.is_empty() && word.bytes().all(|c| c.is_ascii_digit()))
             .then(|| word.parse::<u32>().ok())
             .flatten()
             .filter(|n| (1..=1_000_000).contains(n))
     };
-    match address.split_once(',') {
+    match address.split_once(separator) {
+        Some(("", n) | (n, "")) if separator == '-' => number(n).is_some(),
         Some((first, last)) => {
             matches!((number(first), number(last)), (Some(a), Some(b)) if a <= b)
         }

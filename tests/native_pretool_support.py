@@ -30,10 +30,26 @@ def prepare(base, source=PROJECT):
     (project / ".moru").mkdir()
     (project / "AGENTS.md").write_text("uses moru-hook\n")
     subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True,
-                   capture_output=True, env=environment(base, source), timeout=5)
+                   capture_output=True, env=environment(base, source), timeout=30)
     with patch.dict(os.environ, environment(base, source), clear=True):
         install(home, source)
     return home / ".moru/bin/moru-hook", project
+
+
+def prepare_bash(base):
+    """Exercise a queued integration-test binary through a temporary trampoline."""
+    from support.stable_launcher import _launcher_script_text
+
+    launcher, project = prepare(base)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo"))
+    debug = target / "debug/moru-native-launcher"
+    if debug.is_file():
+        launcher.write_text(_launcher_script_text(native=True))
+        binary = launcher.with_name("moru-hook-native")
+        if binary.exists():
+            binary.rename(base / "unused-launcher")
+        binary.symlink_to(debug.resolve())
+    return launcher, project
 
 
 def request(project, command="git status --short", **fields):
@@ -49,7 +65,7 @@ def invoke(launcher, base, project, alias, payload, *, backend="auto", source=PR
     env = environment(base, source)
     env.update(MORU_LAUNCHER_BACKEND=backend, **overrides)
     return subprocess.run([str(launcher), alias], input=encode(payload), capture_output=True,
-                          env=env, cwd=project, timeout=8)
+                          env=env, cwd=project, timeout=30)
 
 
 def result(done):

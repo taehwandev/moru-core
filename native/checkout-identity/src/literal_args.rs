@@ -10,9 +10,9 @@ impl LiteralArgs {
             return None;
         }
         let mut rest = command.trim_matches([' ', '\t']);
-        let mut words = Vec::new();
+        let mut words: Vec<String> = Vec::new();
         while !rest.is_empty() {
-            let prefix = ["--format=", "--pretty=", "--glob="]
+            let prefix = ["--format=", "--pretty=", "--glob=", "--include="]
                 .into_iter()
                 .find(|prefix| {
                     rest.strip_prefix(*prefix)
@@ -29,8 +29,13 @@ impl LiteralArgs {
                 let value = &rest[offset + 1..end];
                 if (prefix.is_none() && value.starts_with('-'))
                     || value.chars().any(char::is_control)
-                    || value.contains(['$', '`'])
-                    || (quote == b'"' && value.contains('\\'))
+                    || value.contains('`')
+                    || (value.contains('$') && !(quote == b'\'' && words == ["awk"]))
+                    // Double-quoted regex escapes survive shlex unless the
+                    // backslash itself or the closing quote would be escaped.
+                    || (quote == b'"' && value.contains('\\')
+                        && (!matches!(words[0].as_str(), "grep" | "rg" | "printf" | "tr")
+                            || value.ends_with('\\') || value.contains("\\\\")))
                 {
                     return None;
                 }

@@ -76,8 +76,17 @@ class FigmaCommandTests(unittest.TestCase):
 
     def test_canonical_guidance_uses_bytecode_free_and_copy_only_commands(self):
         guidance = (ROOT / "common/skills/figma-handoff/references/current-guidance.md").read_text()
-        self.assertEqual(2, guidance.count('python3 -B "$HANDOFF_CLI"'))
-        self.assertIn('python3 -B "$REPO_ROOT/scripts/figma-handoff/figma_validate.py"', guidance)
+        dry_run, extraction = [
+            shlex.split(block.split("```", 1)[0].replace("\\\n", ""))
+            for block in guidance.split("```bash\n")[1:]
+        ]
+        self.assertEqual(["python3", "-B", "<MORU_ROOT>/scripts/figma-handoff/figma-handoff.py"], dry_run[:3])
+        self.assertIn("--dry-run", dry_run)
+        self.assertNotIn("--export-assets", dry_run)
+        self.assertEqual(["<MORU_LAUNCHER>", "figma-handoff"], extraction[:2])
+        self.assertIn("--export-assets", extraction)
+        self.assertNotIn("--dry-run", extraction)
+        self.assertIn('<MORU_LAUNCHER> figma-validate "<bundle>/summary/design-summary.json"', guidance)
         self.assertIn("copy-only", guidance)
         self.assertIn("--max-flow-depth 0", guidance)
         self.assertIn("without `--export-assets`", guidance)

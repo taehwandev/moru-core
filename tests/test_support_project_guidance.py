@@ -14,6 +14,8 @@ only when the selected model, reasoning effort, sandbox, or required isolation
 differs from the parent. When the selected profile and sandbox match and
 isolation is unnecessary, stay in the current process or use a native worker
 instead of launching a fresh Codex process.'''
+CURRENT = ('Use Codex `dispatch --execute` only when isolation is explicitly required; '
+           'matching or unavailable parent profile information stays in-process or uses a native worker.')
 
 
 class ProjectGuidanceTests(unittest.TestCase):
@@ -27,6 +29,7 @@ class ProjectGuidanceTests(unittest.TestCase):
             self.assertEqual(original, target.read_text())
             self.assertEqual('installed', refresh_project_guidance(project, ROOT, dry_run=False)['status'])
             updated = target.read_text()
+            self.assertEqual(original.replace(OLD, CURRENT, 1), updated)
             self.assertIn('only when isolation is explicitly required', updated)
             self.assertTrue(updated.endswith('user after\n' + OLD))
             self.assertEqual(original, target.with_name('AGENTS.md.moru-backup').read_text())
@@ -60,6 +63,22 @@ class ProjectGuidanceTests(unittest.TestCase):
             (project / 'AGENTS.md').write_text(dirty)
             self.assertEqual('installed', refresh_project_guidance(project, ROOT, dry_run=False)['status'])
             self.assertEqual(dirty, (project / 'AGENTS.md.moru-backup').read_text())
+
+    def test_missing_or_duplicate_template_rule_leaves_guidance_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            target = project / 'AGENTS.md'
+            original = '<!-- BEGIN MANAGED MORU CORE ROUTING -->\n' + OLD + '\n<!-- END MANAGED MORU CORE ROUTING -->\n'
+            target.write_text(original)
+            template = project / 'templates/repo-agents-routing.md'
+            template.parent.mkdir()
+            for content in ('unrelated guidance', CURRENT + '\n' + CURRENT):
+                with self.subTest(template=content):
+                    template.write_text(content)
+                    with self.assertRaisesRegex(SetupConfigError, 'expected one dispatch rule'):
+                        refresh_project_guidance(project, project, dry_run=False)
+                    self.assertEqual(original, target.read_text())
+                    self.assertFalse((project / 'AGENTS.md.moru-backup').exists())
 
     def test_unmanaged_or_unknown_content_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
