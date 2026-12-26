@@ -63,6 +63,8 @@ except ModuleNotFoundError as error:
     path_inventory = None
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
+TASK_KINDS = ("explore", "implement", "review", "design", "ops", "general")
+START_RUNTIMES = (*RUNTIMES, "auto")
 EFFORTS = ("low", "medium", "high", "xhigh")
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
@@ -242,10 +244,17 @@ def _validate_request_effects(
 def _validate_start_request(
     runtime: str, isolation: str, prompt: str, effort: str | None, model: str | None,
     requested_effect: str | None, approved_effect: str | None, command: str | None,
+    task_kind: str | None = None, owner_override: bool = False,
 ) -> str:
     error: str | None = None
-    if runtime not in RUNTIMES:
-        error = f"runtime must be one of {', '.join(RUNTIMES)}"
+    if runtime not in START_RUNTIMES:
+        error = f"runtime must be one of {', '.join(START_RUNTIMES)}"
+    elif task_kind is not None and task_kind not in TASK_KINDS:
+        error = "invalid task kind"
+    elif type(owner_override) is not bool:
+        error = "owner override must be a boolean"
+    elif runtime == "auto" and (model is not None or owner_override):
+        error = "--model and --owner-override require an explicit runtime"
     elif isolation not in ISOLATIONS:
         error = f"isolation must be one of {', '.join(ISOLATIONS)}"
     elif not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
@@ -262,6 +271,8 @@ def _validate_start_request(
         "prompt_blank": not prompt or prompt.isspace(), "effort": effort, "model": model,
         "requested_effect": requested_effect, "approved_effect": approved_effect, "command": command,
     }
+    if task_kind is not None or owner_override is not False:
+        payload.update(task_kind=task_kind, owner_override=owner_override)
     decision = _exact_sub_run_policy("sub-run-validate-start", payload, {"valid": error is None, "error": error, "isolation": effective})
     if not decision["valid"]:
         raise ValueError(decision["error"])
@@ -275,6 +286,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     approved_effect: str | None = None, command: str | None = None, approved_path: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None, effort: str | None = None,
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
+                    task_kind: str | None = None, owner_override: bool = False,
                     emit: Any = None, approved_main_integration: bool = False,
                     approved_discard: list[str] | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
@@ -286,7 +298,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     """
     environ = dict(os.environ) if environ is None else environ
     effective_isolation = _validate_start_request(
-        runtime, isolation, prompt, effort, model, requested_effect, approved_effect, command
+        runtime, isolation, prompt, effort, model, requested_effect, approved_effect, command, task_kind, owner_override
     )
     target_repo = _validate_target(target)
     isolation = effective_isolation
@@ -303,12 +315,9 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                                                    command, isolation))
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
-    from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context_with_usage
+    from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage, sub_run_budget
 
-    limits = {**DEFAULT_USAGE_BUDGET, **(usage_budget if isinstance(usage_budget, dict) else
-              {"totalTokens": usage_budget} if usage_budget is not None else {})}
-    if any(type(limits[key]) is not int or limits[key] <= 0 for key in DEFAULT_USAGE_BUDGET):
-        raise ValueError("budget must contain positive token and model call counts")
+    limits = sub_run_budget(usage_budget)
     prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
@@ -328,6 +337,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "approvedPath": approved_path,
                 "approvedDiscard": approved_discard,
                 "moruCommand": _id_or_none(command),
+                "taskKind": task_kind, "ownerOverride": owner_override,
                 "model": model, "effort": effort,
                 "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
@@ -2147,7 +2157,10 @@ def discuss(project: Path, inbox_id: str, question: str, runtimes: list[str], *,
 
 def _add_start_parser(sub, parse_usage_budget) -> None:
     start = sub.add_parser("start", help="start a sub run in the background by default")
-    start.add_argument("--runtime", required=True, choices=RUNTIMES)
+    start.add_argument("--runtime", required=True, choices=START_RUNTIMES,
+                       help="auto lets Moru Control choose the runtime and model")
+    start.add_argument("--task-kind", choices=TASK_KINDS, help="routing hint for Moru Control")
+    start.add_argument("--owner-override", action="store_true", help="the owner explicitly chose this provider")
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
                        help="recorded for Moru Control, which creates any worktree (default worktree)")
     start.add_argument("--terminal", action="store_true",
@@ -2392,6 +2405,7 @@ def main(argv: list[str] | None = None) -> int:
                                           approved_discard=args.approved_discard,
                                           approved_main_integration=args.approved_main_integration,
                                           command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
+                                          task_kind=args.task_kind, owner_override=args.owner_override,
                                           model=args.model, effort=args.effort, madang_ticket=args.madang_ticket, usage_budget=args.budget)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
