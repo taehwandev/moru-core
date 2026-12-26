@@ -655,8 +655,8 @@ impl CompletionProcess {
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
-            Some(operation @ ("dispatch-verification-plan" | "dispatch-verification-verdict")) => {
-                dispatch_verification_assess::evaluate(operation, &payload)
+            Some("dispatch-verification-plan") => {
+                dispatch_verification_assess::evaluate(&payload)
             }
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
             Some("route-policy-batch") => route_policy_batch::validate(&payload),

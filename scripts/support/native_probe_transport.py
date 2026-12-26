@@ -91,7 +91,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "claude-prompt-idle", "dispatch-packet-status",
     "dispatch-plan-validate", "dispatch-preview-summary", "dispatch-recovery-message",
     "dispatch-verification-classify", "dispatch-verification-plan", "dispatch-verification-spec",
-    "dispatch-verification-verdict", "doctor-project-checks", "evidence-reference-freshness",
+    "doctor-project-checks", "evidence-reference-freshness",
     "exhaustive-merged-branches", "exhaustive-worktree-porcelain",
     "figma-asset-candidates", "figma-asset-inventory", "figma-asset-signature",
     "figma-bundle-manifest", "figma-bundle-prepare", "figma-bundle-projection",
