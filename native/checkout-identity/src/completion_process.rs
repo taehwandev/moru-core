@@ -44,6 +44,8 @@ mod path_claim_blockers;
 mod pending_publication_notice;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
+#[path = "react_rn_manifest_inventory.rs"]
+mod react_rn_manifest_inventory;
 #[path = "retire_archive_batches.rs"]
 mod retire_archive_batches;
 #[path = "runs_prune_report_reads.rs"]
@@ -1636,6 +1638,7 @@ impl CompletionProcess {
                 | "android-manifest-filter-policy"
                 | "android-manifest-drift-report"),
             ) => android_manifest_policy::AndroidManifestPolicy::probe(operation, &payload),
+            Some("react-rn-manifest-inventory") => react_rn_manifest_inventory::validate(&payload),
             Some(
                 operation @ ("react-rn-manifest-delegation-policy"
                 | "react-rn-manifest-provenance-policy"

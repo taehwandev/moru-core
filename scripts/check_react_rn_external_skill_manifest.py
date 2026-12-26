@@ -189,41 +189,26 @@ def _repository_failures(repositories: dict[str, object]) -> list[str]:
     return _provenance_policy("repositories", {"repositories": repositories}, native=False)["failures"]
 
 
-def _manifest_failures(payload: dict[str, object], repo_root: Path) -> list[str]:
-    entries = payload.get("skills", [])
-    snapshot = payload.get("snapshot", {})
-    repositories = payload.get("repositories", {})
+def _inventory_failures(entries: list, snapshot: dict, repositories: dict) -> list[str]:
     failures: list[str] = []
-    if (
-        payload.get("schema_version") != 1
-        or not isinstance(entries, list)
-        or not isinstance(snapshot, dict)
-        or not isinstance(repositories, dict)
-    ):
-        return [
-            "manifest must use schema_version 1 with snapshot, repositories, and skills"
-        ]
-    failures.extend(_repository_failures(repositories))
-    paths = [
-        str(entry.get("path", "")) for entry in entries if isinstance(entry, dict)
-    ]
+    paths = []
+    provider_counts = dict.fromkeys(repositories, 0)
+    installable = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        paths.append(str(entry.get("path", "")))
+        if entry.get("installable"):
+            installable += 1
+            provider = entry.get("provider")
+            if isinstance(provider, str) and provider in provider_counts:
+                provider_counts[provider] += 1
     if len(entries) != 41 or len(paths) != len(set(paths)):
         failures.append("manifest must contain 41 unique SKILL.md paths")
-    if paths != sorted(paths):
+    if any(a > b for a, b in zip(paths, paths[1:])):
         failures.append("manifest SKILL.md paths must stay sorted")
-    installable = sum(
-        bool(entry.get("installable")) for entry in entries if isinstance(entry, dict)
-    )
     if installable != 32:
         failures.append("manifest must identify exactly 32 installable skills")
-    provider_counts = {
-        provider: sum(
-            bool(entry.get("installable")) and entry.get("provider") == provider
-            for entry in entries
-            if isinstance(entry, dict)
-        )
-        for provider in repositories
-    }
     if provider_counts != {
         "vercel": 4,
         "expo": 20,
@@ -241,6 +226,28 @@ def _manifest_failures(payload: dict[str, object], repo_root: Path) -> list[str]
     }
     if any(snapshot.get(key) != value for key, value in expected_snapshot.items()):
         failures.append("snapshot counts must declare 32 installable, 9 nested, and 41 total")
+    return _exact_react_policy("react-rn-manifest-inventory", {
+        "total": len(entries), "paths": paths, "installable": installable,
+        "provider_counts": provider_counts,
+        "snapshot": [v if type(v) in (int, float) else None for v in map(snapshot.get, expected_snapshot)],
+    }, {"failures": failures})["failures"]
+
+
+def _manifest_failures(payload: dict[str, object], repo_root: Path) -> list[str]:
+    entries = payload.get("skills", [])
+    snapshot = payload.get("snapshot", {})
+    repositories = payload.get("repositories", {})
+    if (
+        payload.get("schema_version") != 1
+        or not isinstance(entries, list)
+        or not isinstance(snapshot, dict)
+        or not isinstance(repositories, dict)
+    ):
+        return [
+            "manifest must use schema_version 1 with snapshot, repositories, and skills"
+        ]
+    failures = _repository_failures(repositories)
+    failures.extend(_inventory_failures(entries, snapshot, repositories))
     for entry in entries:
         if not isinstance(entry, dict):
             failures.append("every skill entry must be an object")

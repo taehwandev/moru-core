@@ -260,6 +260,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "project-discover-format-output", "project-discover-match-name",
     "project-discover-normalize-registry", "project-discover-rank-candidates",
     "react-rn-manifest-delegation-policy", "react-rn-manifest-provenance-policy",
+    "react-rn-manifest-inventory",
     "react-rn-manifest-report-policy",
     "repair-command-eligibility", "repair-receipt-validate", "repair-target-owner",
     "repair-verification-plan", "review-acp-cli-output", "review-acp-cli-validate",

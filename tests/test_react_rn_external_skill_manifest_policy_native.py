@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -9,17 +10,54 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_react_rn_external_skill_manifest as checker
-from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS, _process_environment
 
 
 class ReactRnExternalSkillManifestPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_react_rn_manifest_policy_ops(self) -> None:
         for op in (
+            "react-rn-manifest-inventory",
             "react-rn-manifest-delegation-policy",
             "react-rn-manifest-provenance-policy",
             "react-rn-manifest-report-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_inventory_exact_order_and_isolation(self):
+        op = "react-rn-manifest-inventory"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        entries = [{"path": "한", "provider": "expo", "installable": 1, "owners": ["private"]},
+                   {"path": "a"}, {"path": "a", "provider": [], "installable": True}, None]
+        errors = [
+            "manifest must contain 41 unique SKILL.md paths",
+            "manifest SKILL.md paths must stay sorted",
+            "manifest must identify exactly 32 installable skills",
+            "installable provider counts must remain Vercel 4, Expo 20, Callstack 7, Software Mansion 1",
+            "snapshot counts must declare 32 installable, 9 nested, and 41 total",
+        ]
+        args = entries, {"nested_skills": 9}, {"expo": {"commit": "private"}}
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"failures": errors}) as probe:
+            self.assertIs(checker._inventory_failures(*args), errors)
+            probe.assert_called_once_with("--completion-probe", op, {
+                "total": 4, "paths": ["한", "a", "a"], "installable": 2,
+                "provider_counts": {"expo": 1}, "snapshot": [None, 9, None],
+            })
+            for reply in (None, {}, {"failures": []}, {"failures": errors[::-1]},
+                          {"failures": False}, {"failures": errors, "extra": 1}):
+                probe.return_value = reply
+                actual = checker._inventory_failures(*args)
+                self.assertEqual(actual, errors)
+                self.assertIsNot(actual, errors)
+
+    def test_inventory_absent_binary_and_numeric_snapshot(self):
+        data = checker._load_manifest(checker.DEFAULT_MANIFEST)
+        data["snapshot"]["skill_files"] = 41.0
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as probe:
+            self.assertEqual(checker._inventory_failures(data["skills"], data["snapshot"], data["repositories"]), [])
+            probe.assert_not_called()
 
     def test_delegation_policy_guards_offline_exec_remote_head_and_forgeries(self) -> None:
         base = {
