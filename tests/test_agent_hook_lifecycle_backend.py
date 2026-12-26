@@ -183,7 +183,7 @@ class LifecycleBackendTests(unittest.TestCase):
                 self.assertFalse(digest.available())
             with LifecycleProbe.scope("next"):
                 self.assertTrue(NativeProbe.available())
-            self.assertEqual(["called"], (self.base / "home/probes").read_text().splitlines())
+            self.assertEqual(["--completion-probe review-rules-digests"], (self.base / "home/probes").read_text().splitlines())
 
     def test_finish_nudge_does_not_reenter_through_legacy_usage_reader(self):
         transcript = self.base / "home/.claude/projects/demo/old-session.jsonl"
