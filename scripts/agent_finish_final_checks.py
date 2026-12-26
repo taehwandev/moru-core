@@ -332,7 +332,17 @@ def reusable_review_workflow_validation(project: Path, rules: Path) -> dict[str,
         )
     except (OSError, RuntimeError, ValueError):
         return None
-    if project_git != record["project_git"] or rules_git != record["rules_git"]:
+    fresh = project_git == record["project_git"] and rules_git == record["rules_git"]
+    reply = NativeProbe.request("--completion-probe", "finish-review-freshness", {
+        "project_git": project_git,
+        "rules_git": rules_git,
+        "recorded_project_git": record["project_git"],
+        "recorded_rules_git": record["rules_git"],
+    })
+    # A probe may decline. Never let a stale or integer-valued reply authorize reuse.
+    if isinstance(reply, dict) and set(reply) == {"fresh"} and reply["fresh"] is fresh:
+        fresh = reply["fresh"]
+    if not fresh:
         return None
     return {
         "command": [],

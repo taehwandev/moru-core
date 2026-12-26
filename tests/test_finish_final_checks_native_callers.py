@@ -21,6 +21,7 @@ from agent_finish_final_checks import (
     _record_final_check_signals,
     _valid_review_validation_record,
     non_git_audit_note,
+    reusable_review_workflow_validation,
 )
 from support.native_probe_transport import NativeProbe, _process_environment
 
@@ -63,11 +64,62 @@ class FinishFinalChecksNativeCallersTest(unittest.TestCase):
             }, _final_diff(ROOT, review, "review"))
 
     def test_transport_isolates_final_check_probes(self) -> None:
-        for op in ("finish-final-plan", "finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record"):
+        for op in ("finish-final-plan", "finish-final-signals", "finish-non-git-audit-report",
+                   "finish-review-validation-record", "finish-review-freshness"):
             with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
                 env = _process_environment("--completion-probe", op)
             self.assertIsNotNone(env)
             self.assertNotIn("OPENROUTER_API_KEY", env or {})
+
+    def test_review_freshness_exact_reply_and_fallback(self) -> None:
+        project = {"head": "p", "worktree_fingerprint": "fp", "worktree_signature": "sp"}
+        rules = {"head": "r", "worktree_fingerprint": "fr", "worktree_signature": "sr"}
+        diff = {"returncode": 0, "review_scope": "paths", "review_paths": ["a.py"]}
+        record = {
+            "schema_version": 3, "preflight_evidence": {"path": "run.json", "sha256": "hash"},
+            "project_git": project, "rules_git": rules,
+            "workflow_validate": {"returncode": 0}, "diff_check": diff,
+        }
+        owner = "agent_finish_final_checks."
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "run.json").touch()
+            with (
+                patch(owner + "project_state_dir_target", return_value=root),
+                patch(owner + "read_json_object", return_value=record),
+                patch(owner + "file_hash_record", return_value={"sha256": "hash"}) as digest,
+                patch(owner + "git_states_for_paths") as states,
+                patch.object(NativeProbe, "request") as probe,
+            ):
+                for side, field in [(None, None)] + [(i, key) for i in range(2) for key in project]:
+                    current = [project.copy(), rules.copy()]
+                    if side is not None:
+                        current[side][field] = "changed"
+                    states.return_value = current
+                    fresh = side is None
+                    for reply in (None, {}, {"fresh": fresh}, {"fresh": not fresh},
+                                  {"fresh": 1}, {"fresh": True, "extra": False}, ["fresh"]):
+                        with self.subTest(side=side, field=field, reply=reply):
+                            probe.side_effect = [None, reply]
+                            result = reusable_review_workflow_validation(root, ROOT)
+                            probe.assert_called_with("--completion-probe", "finish-review-freshness", {
+                                "project_git": current[0], "rules_git": current[1],
+                                "recorded_project_git": project, "recorded_rules_git": rules,
+                            })
+                            self.assertEqual(states.call_args.kwargs["project_paths"], ["a.py"])
+                            if fresh:
+                                self.assertEqual(result, {
+                                    "command": [], "cwd": str(ROOT), "returncode": 0,
+                                    "stdout": "", "stderr": "", "reused": True,
+                                    "source": "review", "diff_check": diff,
+                                })
+                            else:
+                                self.assertIsNone(result)
+                digest.return_value = {"sha256": "changed"}
+                states.reset_mock()
+                probe.side_effect = [None]
+                self.assertIsNone(reusable_review_workflow_validation(root, ROOT))
+                states.assert_not_called()
 
     def test_record_final_check_signals_uses_native_batch_and_falls_back(self) -> None:
         validate = {"returncode": 0}

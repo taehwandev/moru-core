@@ -194,6 +194,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "finish-grill-me-check", "finish-no-change-exemption", "finish-non-git-audit-report",
     "finish-read-only-mode", "finish-readonly-and-vibeguard", "finish-request-intake-check",
     "finish-retrospective-decision", "finish-retrospective-default-plan",
+    "finish-review-freshness",
     "finish-review-validation-record", "finish-status-classify", "finish-status-cli-parse",
     "finish-status-early",
     "finish-status-project",

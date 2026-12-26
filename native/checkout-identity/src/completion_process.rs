@@ -38,6 +38,10 @@ mod preflight_gate_outcome;
 mod preflight_policy;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
+
+#[path = "finish_review_freshness.rs"]
+mod finish_review_freshness;
+
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -1175,6 +1179,7 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-review-freshness") => finish_review_freshness::probe(&payload),
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
             Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
