@@ -210,11 +210,21 @@ def _checked_gate_imports(directory):
 def _callback_backend(name, args):
     # Scope reads to this interpreter. Exporting MORU_LAUNCHER_BACKEND
     # here would also override unrelated commands started by the gate.
-    from contextlib import nullcontext
+    from contextlib import contextmanager, nullcontext
     try:
         if name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
             from support.native_probe_transport import NativeProbe
             return NativeProbe.python_only()
+        if name == "agy_hook_adapter.py" and args == ["pre-invocation"]:
+            from agent_registry_read import callback_bindings
+            from support.native_doc_transcript import local_agy_discovery
+
+            @contextmanager
+            def pre_invocation():
+                with callback_bindings(), local_agy_discovery():
+                    yield
+
+            return pre_invocation()
         if (name in ("claude_continuation_hook.py", "claude_stop_gate.py", "codex_stop_gate.py")
                 or (name in ("agy_hook_adapter.py", "grok_hook_adapter.py")
                     and args in (["pre-tool"], ["stop"]))):
