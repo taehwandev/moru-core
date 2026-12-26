@@ -537,6 +537,8 @@ mod claude_stop_context;
 mod claude_stop_continuation;
 #[path = "agy_pretool_response.rs"]
 mod agy_pretool_response;
+#[path = "agy_delivery_order.rs"]
+mod agy_delivery_order;
 #[path = "agy_invocation_context.rs"]
 mod agy_invocation_context;
 #[path = "agy_inflight.rs"]
@@ -1809,6 +1811,7 @@ impl CompletionProcess {
             Some("agy-pretool-response") => agy_pretool_response::select(&payload),
             Some("agy-inflight") => agy_inflight::probe(&payload),
             Some("agy-pretool-plan") => crate::agy_hook_process::AgyHookProcess::pretool_plan(&payload),
+            Some("agy-delivery-order") => agy_delivery_order::plan(&payload),
             Some("agy-delivery-runs") => {
                 agy_invocation_context::AgyInvocationContext::delivery_runs(&payload)
             }

@@ -162,6 +162,29 @@ def _injection(text: str) -> dict:
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {}
 
 
+def _delivery_order(workspaces: list[str], runs: dict[str, Path | None]) -> list[str]:
+    """Only a proven absence excludes a slot. Unknown slots still need live resolution."""
+    if not runs:
+        return workspaces
+    if not 2 <= len(workspaces) <= 8:
+        return [place for place in workspaces if place not in runs or runs[place] is not None]
+    states = ["resolve" if place not in runs else "absent" if runs[place] is None else "bound"
+              for place in workspaces]
+    indices = [i for i, state in enumerate(states) if state != "absent"]
+    if not indices or len(indices) == len(states):
+        return workspaces if indices else []
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", "agy-delivery-order", {"states": states})
+        if (type(reply) is dict and reply == {"indices": indices}
+                and all(type(i) is int for i in reply["indices"])):
+            indices = reply["indices"]
+    except Exception:  # A failed probe must not suppress owed documents.
+        pass
+    return [workspaces[i] for i in indices]
+
+
 def _delivered_text(payload: dict, evidence_for, request: tuple[str, list[str], str] | None,
                     runs: dict[str, Path | None] | None = None) -> str:
     try:
@@ -180,9 +203,7 @@ def _delivered_text(payload: dict, evidence_for, request: tuple[str, list[str], 
             identity = {"runtime": "antigravity", "session_id": conversation}
             evidence_for = lambda project: agent_runtime_session.resolve_runtime_evidence(project, identity)  # noqa: E731
         text, runs = "", runs or {}
-        for workspace in workspaces:
-            if workspace in runs and runs[workspace] is None:
-                continue  # Proven to hold no active run, so nothing is owed here.
+        for workspace in _delivery_order(workspaces, runs):
             if request is None:
                 transcript = str(payload.get("transcriptPath") or "")
             edit = {"tool_name": "Edit", "cwd": workspace,

@@ -3,21 +3,58 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agy_required_docs_hook import respond
+import agy_required_docs_hook as hook
+from support.native_probe_transport import NativeProbe, _process_environment
 
 CORE = "platforms/android/skills/sample/SKILL.md"
 OTHER = "common/skills/testing/references/final-check.md"
 CHECKPOINT = {"step_index": 9, "source": "SYSTEM", "type": "CHECKPOINT",
               "content": "# Resuming from a compaction\n\nsummary"}
+
+
+class DeliveryOrderTests(unittest.TestCase):
+    def test_mixed_batch_keeps_duplicates_without_sending_paths(self):
+        runs = {"skip": None, "bound": Path("private")}
+        with patch.object(NativeProbe, "request", return_value={"indices": [0, 2, 3]}) as probe:
+            result = hook._delivery_order(["unknown", "skip", "bound", "unknown"], runs)
+            self.assertEqual(["unknown", "bound", "unknown"], result)
+            probe.assert_called_once_with("--completion-probe", "agy-delivery-order", {
+                "states": ["resolve", "absent", "bound", "resolve"]})
+        with patch.dict(os.environ, {"GH_TOKEN": "private", "OPENROUTER_API_KEY": "private"}, clear=True):
+            env = _process_environment("--completion-probe", "agy-delivery-order")
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertNotIn("OPENROUTER_API_KEY", env)
+
+    def test_decline_and_forgery_cannot_hide_or_redirect_delivery(self):
+        request = ("session", ["skip", "unknown", "bound"], "transcript")
+        for reply in (None, OSError(), {}, {"indices": []}, {"indices": [2, 1]},
+                      {"indices": [0]}, {"indices": [1.0, 2]}, {"indices": [2], "extra": True}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", side_effect=[reply]), \
+                    patch("agent_required_doc_delivery.delivery_text", return_value="owed") as deliver:
+                self.assertEqual("owed", hook._delivered_text({}, lambda _: None, request,
+                                                            {"skip": None, "bound": Path("private")}))
+                deliver.assert_called_once()
+                self.assertEqual("unknown", deliver.call_args.args[0]["cwd"])
+                self.assertIsNone(deliver.call_args.kwargs["evidence"])
+
+    def test_unmixed_and_oversize_batches_do_not_probe(self):
+        with patch.object(NativeProbe, "request") as probe:
+            self.assertEqual([], hook._delivery_order(["a", "a"], {"a": None}))
+            self.assertEqual(["a"], hook._delivery_order(["a"], {}))
+            self.assertEqual(["b"] * 8, hook._delivery_order(["a"] + ["b"] * 8, {"a": None}))
+            probe.assert_not_called()
 
 
 class AgyHookTests(unittest.TestCase):
