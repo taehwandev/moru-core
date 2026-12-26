@@ -148,6 +148,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "claude-stop-continuation",
     "codex-pretool-auto-start",
     "codex-pretool-scope-firewall", "codex-pretool-verdict-shape", "codex-statusline-cli-report",
+    "codex-stop-closeout",
     "codex-stop-retry",
     "codex-statusline-merge-policy", "codex-statusline-setup-plan", "codex-stop-context",
     "codex-stop-continuation", "codex-stop-verdict",

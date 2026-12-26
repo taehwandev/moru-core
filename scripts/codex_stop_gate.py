@@ -149,7 +149,7 @@ def closeout_reason(root: Path, evidence: Path) -> str:
     launcher = stable_launcher_path() if stable_launcher_path is not None else Path(
         "moru-hook"
     )
-    return (
+    expected = (
         "Moru Core closeout is incomplete for this Codex session. "
         "Complete every missing route gate, review, and verification, then run "
         f"`{launcher} finish --project {root} --rules {rules} --evidence {evidence}`. "
@@ -164,6 +164,20 @@ def closeout_reason(root: Path, evidence: Path) -> str:
         "skill-curate, skill-review, and skill-maintenance in this same closeout "
         "before retrying finish."
     )
+    paths = {"launcher": str(launcher), "root": str(root), "rules": str(rules), "evidence": str(evidence)}
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if any(not 0 < len(path.encode()) <= 4096 or "\0" in path for path in paths.values()):
+            return expected
+        if not NativeProbe.available():
+            return expected
+        reply = NativeProbe.request("--completion-probe", "codex-stop-closeout", paths)
+    except (ImportError, OSError, ValueError, RuntimeError, TypeError):
+        return expected
+    if type(reply) is dict and type(reply.get("reason")) is str and reply == {"reason": expected}:
+        return reply["reason"]
+    return expected
 
 
 def _targeted_mailbox_reason(payload: dict) -> str:

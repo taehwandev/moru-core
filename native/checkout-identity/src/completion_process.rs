@@ -52,6 +52,8 @@ mod codex_operator_review;
 mod codex_statusline_append;
 #[path = "codex_statusline_insert.rs"]
 mod codex_statusline_insert;
+#[path = "codex_stop_closeout.rs"]
+mod codex_stop_closeout;
 #[path = "codex_stop_retry.rs"]
 mod codex_stop_retry;
 #[path = "codex_workdir_selection.rs"]
@@ -2104,6 +2106,7 @@ impl CompletionProcess {
             Some("claude-stop-edit-reason") => claude_stop_edit_reason::project(&payload),
             Some("claude-stop-projects") => claude_stop_projects::select(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
+            Some("codex-stop-closeout") => codex_stop_closeout::project(&payload),
             Some("codex-stop-retry") => codex_stop_retry::decide(&payload),
             Some("claude-stop-continuation" | "codex-stop-continuation") => {
                 claude_stop_continuation::probe(&payload)

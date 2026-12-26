@@ -41,6 +41,34 @@ def _project(base: Path) -> Path:
 
 
 class CodexStopGateTests(unittest.TestCase):
+    def test_closeout_reason_exact_reply_and_fallback(self):
+        op = "codex-stop-closeout"
+        with patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "drop"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+        root, evidence = Path("/team space"), Path("/state/preflight.json")
+        with patch.object(gate, "read_json", return_value={"rules": "/규칙", "private": "omit"}), \
+                patch.object(gate, "stable_launcher_path", return_value=Path("/bin/hook")), \
+                patch.object(NativeProbe, "available", return_value=False) as available, \
+                patch.object(NativeProbe, "request") as request:
+            expected = gate.closeout_reason(root, evidence)
+            self.assertIn("`/bin/hook finish --project /team space --rules /규칙 --evidence /state/preflight.json`", expected)
+            available.return_value = True
+            gate.closeout_reason(Path("é" * 2049), evidence)
+            request.assert_not_called()
+            native = expected.encode().decode()
+            request.return_value = {"reason": native}
+            self.assertIs(gate.closeout_reason(root, evidence), native)
+            request.assert_called_once_with("--completion-probe", op, {
+                "launcher": "/bin/hook", "root": str(root), "rules": "/규칙", "evidence": str(evidence),
+            })
+            for reply in (None, [], {}, {"reason": False}, {"reason": "allow"}, {"reason": native, "extra": 1}):
+                request.return_value = reply
+                actual = gate.closeout_reason(root, evidence)
+                self.assertEqual(actual, expected)
+                self.assertIsNot(actual, native)
+            request.side_effect = FileNotFoundError
+            self.assertEqual(gate.closeout_reason(root, evidence), expected)
+
     def test_retry_policy_and_hook_output(self):
         stopped = "The turn was stopped without reporting completion. "
         closeout = "Moru Core closeout is still incomplete after one continuation. "
