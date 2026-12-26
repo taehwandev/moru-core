@@ -1,10 +1,12 @@
 """File-query eligibility, real policy parity and adversarial fallback proof."""
 import json
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 
-from native_pretool_support import invoke, prepare, request, result
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_pretool_support import invoke, prepare_bash as prepare, request, result
 
 
 class NativePretoolFileTests(unittest.TestCase):
@@ -80,7 +82,7 @@ class NativePretoolFileTests(unittest.TestCase):
                      "CAT notes.txt", "/bin/cat notes.txt", "env cat notes.txt"]
         for base in ("rg --files", "rg -n TODO notes.txt", "cat notes.txt", "head -n 20 notes.txt"):
             neighbors.extend(base + tail for tail in ("; touch written", " && touch written", " | cat",
-                " > written", " 2>written", "$(touch written)", "`touch written`", "\n", "\r", " # comment"))
+                " > written", " 2>written", "$(touch written)", "`touch written`", "\n", "\r", " # comment\ntouch written"))
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             for command in neighbors:
                 with self.subTest(alias=alias, command=command):
@@ -180,7 +182,7 @@ class NativePretoolFileTests(unittest.TestCase):
                     "cat notes\\ file.txt", 'cat "notes\\\".txt"', "cat 'notes\n.txt'",
                     "cat 'notes\t.txt'", "cat 한글\u2028.txt", "cat 'notes.txt'\r",
                     "cat 'notes.txt'; touch written", "cat 'notes.txt' > written",
-                    "cat 'notes.txt' | cat", "cat 'notes.txt' # comment", "rg '-n' TODO notes.txt"]
+                    "cat 'notes.txt' | cat", "cat 'notes.txt' # comment; touch written", "rg '-n' TODO notes.txt"]
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             for command in commands:
                 with self.subTest(alias=alias, command=command):

@@ -259,6 +259,10 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage, sub_run_budget
 
     limits = sub_run_budget(usage_budget)
+    from agent_live_verification import LiveVerification
+    parent = _read(_hq(project) / "lead-inbox" / f"{inbox_id}.json") if _id_or_none(inbox_id) else None
+    prior = [(parent or {}).get("request")] if isolation != "readonly" and not LiveVerification.targets(prompt) else []
+    prompt = LiveVerification.carry(prompt, prior)
     prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
@@ -375,6 +379,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         _require_main_delivery_approval(inbox_id, app_eff)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
+    from agent_live_verification import LiveVerification
+    prompt = LiveVerification.carry(prompt, [r.get("prompt") or "" for r in records])
     prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, **selection, "prompt": prompt,
@@ -1734,14 +1740,19 @@ def _verified_main_delivery(project, approval, status, run_id):
                      "complete the approved integration and verify it before closing as done")
 
 
-def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, Any] | None]]) -> list[str]:
+def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, Any] | None]],
+                     live_targets: set[str]) -> list[str]:
     """`<id> (<why>)` for each of `runs` that has not delivered: not started yet, still working or waiting, or a
     writing run that ended without a verified Moru finish (its `closeout`). A read-only run never runs finish, so
     its closeout does not count; failed and stopped runs are the lead's to explain and do not block."""
+    from agent_live_verification import LiveVerification
     isolation = {}
+    linked = {run for chain, _ in runs.values() for run in chain}
     for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
-        if record and _id_or_none(record.get("runId")):
+        if record and _id_or_none(record.get("runId")) and record["runId"] in linked:
             isolation[record["runId"]] = record.get("isolation")
+            if record.get("isolation") != "readonly":
+                live_targets.update(LiveVerification.targets(record.get("prompt")))
     left = []
     for run, (chain, status) in runs.items():
         if not chain:
@@ -1832,6 +1843,20 @@ def _closeout_checkouts(project: Path, runs: list[str], reasons: dict[str, str])
     return cleanup
 
 
+def _delivery_proof(project, item_id, runs, proof_file):
+    from agent_inbox_proof import read_proof
+    linked = {run for chain, _ in runs.values() for run in chain}
+    workdirs = set()
+    for path in _processed_requests(_hq(project) / "sub-requests"):
+        receipt = _read(path) or {}
+        if receipt.get("inboxId") == item_id and receipt.get("runId") in linked and receipt.get("workDir"):
+            work = Path(receipt["workDir"])
+            target = Path(receipt.get("targetRepo") or project)
+            if work.is_absolute() and work.parent == target / ".moru" / "worktrees":
+                workdirs.add(work)
+    return read_proof(proof_file, project, workdirs)
+
+
 def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
                     accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
@@ -1890,7 +1915,11 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if state == "done" and unfinished_projects:
         raise ValueError(f"delegated projects have not finished yet: {', '.join(unfinished_projects)}; wait with "
                          f"`wait --for {item_id}`, or close it with --state failed")
-    unfinished = _unfinished_runs(project, runs) if state == "done" else []
+    from agent_live_verification import LiveVerification
+    live_targets = set(LiveVerification.targets(item.get("request")))
+    unfinished = _unfinished_runs(project, runs, live_targets) if state == "done" else []
+    if len(live_targets) > 1:
+        live_targets.discard("runtime")
     deliveries = _inbox_deliveries(project, runs) if state == "done" else []
     accepted = " ".join((accept_unfinished or "").split())[:300]
     if unfinished and not accepted:
@@ -1914,17 +1943,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if deliveries:
         record["deliveries"] = deliveries
     if proof_file is not None:
-        from agent_inbox_proof import read_proof
-        linked = {run for chain, _ in runs.values() for run in chain}
-        workdirs = set()
-        for path in _processed_requests(_hq(project) / "sub-requests"):
-            receipt = _read(path) or {}
-            if receipt.get("inboxId") == item_id and receipt.get("runId") in linked and receipt.get("workDir"):
-                work = Path(receipt["workDir"])
-                target = Path(receipt.get("targetRepo") or project)
-                if work.is_absolute() and work.parent == target / ".moru" / "worktrees":
-                    workdirs.add(work)
-        record["proof"] = read_proof(proof_file, project, workdirs)
+        record["proof"] = _delivery_proof(project, item_id, runs, proof_file)
+    LiveVerification.close(record, sorted(live_targets), unfinished, project, runs)
     if runs or sessions or projects:
         delegation_record: dict[str, Any] = {"runs": list(runs), "sessions": sessions}
         if projects:
