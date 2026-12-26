@@ -174,6 +174,31 @@ class StatuslineAliases(unittest.TestCase):
         self.config.write_bytes(READY)
         self.assertIn(b": ok ", self.native(CODEX)[1])
 
+    def test_same_size_renderer_edit_replays_even_with_build_mtime(self):
+        name = "scripts/support/statusline.py"
+        path = self.source / name
+        original = path.read_bytes()
+        self.addCleanup(path.write_bytes, original)
+        directory = "a/b/c/d/" + "x" * 27
+        raw = json.dumps({"cwd": directory}).encode() + b"\r\n"
+        self.assertIn("…".encode(), self.native(CLAUDE, raw)[1])
+        path.write_bytes(original.replace(b"PATH_LIMIT = 34", b"PATH_LIMIT = 35"))
+        stamp = (PROJECT / name).stat()
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(stamp.st_size, path.stat().st_size)
+        for alias in (CLAUDE, AGY, GROK):
+            self.replay(alias, raw)
+            reference = self.call(alias, raw, backend="python")
+            self.assertIn(directory.encode(), reference[1])
+            self.assertEqual(reference, self.call(alias, raw))
+
+    def test_new_import_shadow_replays_before_rendering(self):
+        shadow = self.source / "scripts/json.py"
+        shadow.write_text("# synthetic shadow\n")
+        self.addCleanup(shadow.unlink)
+        for alias in (CLAUDE, AGY, GROK):
+            self.replay(alias, b' {"model":"M"}\r\n')
+
     def test_codex_dependency_drift_and_import_shadows_replay_before_writes(self):
         raw = b" untouched\r\n"
         for name in ("codex_statusline_setup.py", "launcher_python.py", "native_probe_transport.py"):
