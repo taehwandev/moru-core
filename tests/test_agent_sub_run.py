@@ -2140,6 +2140,30 @@ class SubRunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "main integration request .* has not started"):
             sub.mark_inbox_done(self.project, "leadreq-h", accept_unfinished="still queued")
 
+    def test_warm_followup_checks_inbox_branch_and_inline_budget_before_queueing(self):
+        self.inbox_item()
+        work = self.finished_worktree_run()
+        folder = self._finished_sub_run(work_dir=str(work))
+        receipt = folder / "subreq-first.processed.json"
+        receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), reqId="subreq-9", branch="hq/subreq-9")))
+        args = ["--project", str(self.project), "followup", "--run", "hqrun-a", "--wait", "0",
+                "--brief-file", "-", "--warm-inbox", "leadreq-h"]
+        output = io.StringIO()
+        with redirect_stdout(output), patch("sys.stdin", io.StringIO("only the delta")):
+            self.assertEqual(0, sub.main(args))
+        queued = json.loads((folder / (json.loads(output.getvalue())["reqId"] + ".json")).read_text())
+        self.assertEqual("only the delta", queued["prompt"])
+        self.assertNotIn("reassign", queued)
+        before = set(folder.iterdir())
+        for inbox, prompt, runtime in (("leadreq-other", "x", None), ("leadreq-h", "한" * 3000, None),
+                                       ("leadreq-h", "x", "codex")):
+            with self.assertRaises(ValueError):
+                sub.request_followup(self.project, "hqrun-a", prompt, warm_inbox=inbox, runtime=runtime, wait_seconds=0)
+        self.git(work, "checkout", "-qb", "unrelated")
+        with self.assertRaisesRegex(ValueError, "drifted"):
+            sub.request_followup(self.project, "hqrun-a", "x", warm_inbox="leadreq-h", wait_seconds=0)
+        self.assertEqual(before, set(folder.iterdir()))
+
     def test_followup_writes_one_request_naming_the_earlier_run_and_its_inbox(self):
         self.inbox_item()
         folder = self._finished_sub_run()

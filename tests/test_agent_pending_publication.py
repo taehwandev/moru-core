@@ -57,7 +57,9 @@ class RetirementTests(unittest.TestCase):
             item["state"] = "observed"
             pending._path(evidence).write_text(json.dumps(record))
             self.assertFalse(pending._retirement_notice(project, evidence))
-            self.assertIn("topic", pending._retirement_notice(task, evidence))
+            notice = pending._retirement_notice(task, evidence)
+            self.assertIn("topic", notice)
+            self.assertIn("--local-only", notice)
             self.assertFalse(pending._retirement_notice(task, evidence))
 
 

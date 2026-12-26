@@ -49,7 +49,9 @@ invalidates the manifest and stops work.
 user-local store shared by linked worktrees. Task start does not scan, recall,
 or maintain that store. Use explicit `project-memory recall` only for a concrete
 missing project fact; its results are reference, never authority. Reuse retained,
-unchanged readings and analysis before searching again. Moru never captures
+unchanged readings and analysis before searching again. For a role-specific
+fact use `--role <role> --domain <domain>` on capture and recall with tracked
+project evidence. Keep one copy in Moru and never import Claude Auto-Memory. Moru never captures
 on its own:
 Claude and Codex keep durable project knowledge here, not in runtime-private
 memory (for Claude, this overrides `~/.claude/projects/*/memory`, which keeps
