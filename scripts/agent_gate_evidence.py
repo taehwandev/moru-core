@@ -22,7 +22,6 @@ from agent_delegation_plan import (
     SEQUENTIAL_MULTI_AGENT_MARKER,
     SERIAL_DECISION_RENDER_PREFIX,
 )
-from agent_execution_capsule_docs import bind_required_doc_update_receipt
 from agent_route_state import (
     preflight_evidence_sha256,
     required_docs_for_route,
@@ -246,6 +245,10 @@ def record_many_gate_evidence(
 ) -> list[dict[str, Any]]:
     if not records:
         return []
+    # Edit checkpoints only read the ledger. Load receipt validation for
+    # writers before taking the transaction lock.
+    from agent_execution_capsule_docs import bind_required_doc_update_receipt
+
     with _ledger_mutation_transaction(evidence_path, preflight) as path:
         ledger = read_gate_evidence_ledger(path)
         if not _ledger_matches_preflight(ledger, evidence_path, preflight):

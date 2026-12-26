@@ -27,6 +27,27 @@ CODEX = "codex-pretool-gate"
 TIMES = (("updated_at",), ("checkpoint", "mutation_pending", "started_at"))
 
 
+class CheckpointImports(unittest.TestCase):
+    def test_unbound_gate_read_skips_org_and_receipt_writer(self):
+        # Start clean so earlier tests cannot mask either import.
+        code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from agent_continuation_checkpoint import first_unfinished_checkpoint
+assert first_unfinished_checkpoint(Path("preflight.json")) == "verify"
+assert "org_layer" not in sys.modules
+assert "agent_execution_capsule_docs" not in sys.modules
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "home").mkdir()
+            edits.write(base / "preflight.json", {"route": {"gates": ["verify"]}})
+            env = dict(environment(base), MORU_LAUNCHER_BACKEND="python")
+            subprocess.run([sys.executable, "-I", "-B", "-c", code, str(edits.PROJECT / "scripts")],
+                           cwd=base, env=env, check=True, timeout=30)
+
+
 class ClaudeEditCheckpoint(unittest.TestCase):
     def setUp(self):
         case = self.case = edits.NativePretoolEdits()
