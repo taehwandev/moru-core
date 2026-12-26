@@ -922,7 +922,8 @@ impl CompletionProcess {
                 finish_context_nudge::FinishContextNudge::evaluate(&payload)
             }
             Some(
-                operation @ ("finish-final-signals"
+                operation @ ("finish-final-plan"
+                | "finish-final-signals"
                 | "finish-non-git-audit-report"
                 | "finish-review-validation-record"),
             ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),

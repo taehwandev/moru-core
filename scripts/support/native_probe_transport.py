@@ -152,7 +152,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "figma-variables", "figma-visibility-inventory",
     "finish-alignment-evidence", "finish-ambiguity-evidence", "finish-console-report",
     "finish-context-nudge", "finish-doc-gate-validate", "finish-doc-required-updates",
-    "finish-doc-target-check", "finish-final-signals", "finish-friction-report",
+    "finish-doc-target-check", "finish-final-plan", "finish-final-signals", "finish-friction-report",
     "finish-reconcile-signals",
     "finish-gate-bindings-check", "finish-gate-doc-validate", "finish-gate-evidence",
     "finish-gate-guard-validate", "finish-gate-learning-validate", "finish-gate-policy-batch",
