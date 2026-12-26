@@ -1,7 +1,7 @@
-//! Owner: native read-query ingress, including one literal cd and output pipe.
+//! Owner: native Bash read-query ingress, including literal sequences and pipelines.
 //! Allowed: existing query/source/transcript guards, std/JSON. Forbidden: shell
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
-use crate::{callback_replay::CallbackReplay, pretool_scope::QueryScope};
+use crate::callback_replay::CallbackReplay;
 use serde_json::Value;
 use std::{
     env,
@@ -42,17 +42,23 @@ impl PretoolProcess {
         {
             return false;
         }
-        let Some(command) = payload
-            .get("tool_input")
-            .and_then(|v| v.get("command"))
-            .and_then(Value::as_str)
-        else {
+        let input = &payload["tool_input"];
+        if input
+            .get("run_in_background")
+            .is_some_and(|v| v.as_bool() != Some(false))
+        {
+            return false;
+        }
+        let Some(command) = input.get("command").and_then(Value::as_str) else {
             return false;
         };
-        // ScopeFirewall checks the whole Bash command, including a filter or cwd
-        // that QueryScope may remove. Python owns denials and template exceptions.
+        // Keep whole-command guards ahead of splitting, including arguments
+        // that Python can treat as worker scripts or worktree retirement.
         if command.contains(".env") && env::var_os("MORU_SCOPE_FIREWALL").is_some_and(|v| v == "1")
         {
+            return false;
+        }
+        if command.contains("agent_sub_run.py") || worker_syntax(command) {
             return false;
         }
         let codex = args[0] == "codex-pretool-gate"
@@ -68,43 +74,28 @@ impl PretoolProcess {
         } else {
             Path::new(cwd).to_owned()
         };
-        let Some(scope) = QueryScope::parse(command, &effective) else {
+        let Some(executable) = crate::pretool_scope::read_sequence(command, &effective) else {
             return false;
         };
-        let command = scope.command;
-        let cwd = scope.cwd.as_path();
-        let Some(executable) = crate::pretool_query::executable(command) else {
-            return false;
-        };
-        let file_command = (!matches!(executable, "git" | "pwd")).then_some(command);
-        if executable == "git" && !unshadowed(cwd, "git") {
-            return false;
-        }
-        if scope
-            .output
-            .is_some_and(|program| !unshadowed(cwd, program))
-        {
-            return false;
-        }
-        if scope.filter.as_ref().is_some_and(|query| !query.ready(cwd)) {
-            return false;
-        }
-        if file_command.is_some()
-            && !crate::pretool_files::FileQuery::command(command)
-                .is_some_and(|query| query.ready(cwd))
-        {
-            return false;
-        }
         crate::pretool_guard::CallbackGuard::root(launcher, executable).is_some()
     }
 }
 
-fn unshadowed(cwd: &Path, executable: &str) -> bool {
-    let Ok(actual) = env::current_dir() else {
-        return false;
-    };
-    [cwd, actual.as_path()].iter().all(|path| {
-        std::fs::symlink_metadata(path.join(executable))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    })
+fn worker_syntax(command: &str) -> bool {
+    if env::var_os("MORU_ADE_BIN").is_some()
+        && ["nohup", "setsid", "disown"]
+            .iter()
+            .any(|s| command.contains(s))
+    {
+        return true;
+    }
+    // In injected mode moru_visible_workers inspects script files even when
+    // the shell name is an argument, e.g. "echo sh input.sh".
+    env::var_os("MORU_HARNESS_MODE").is_some_and(|mode| mode == "injected")
+        && command.split_whitespace().any(|word| {
+            matches!(
+                word.rsplit('/').next(),
+                Some("sh" | "bash" | "dash" | "zsh" | "source" | ".")
+            )
+        })
 }
