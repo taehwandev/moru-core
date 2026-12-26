@@ -260,21 +260,33 @@ def _runtime_proof(root, item, base):
     return f"retirement log: {reason}" if reason in _PROVEN_REASONS else ""
 
 
+def _preview_batch_ends(files):
+    """Exclusive ends of the hashable prefix, counting each argv terminator."""
+    sizes = [len(os.fsencode(path)) for path in files]
+    ends = []
+    start = 0
+    while start < len(sizes):
+        remaining = 65536
+        end = start
+        for size in sizes[start:start + 128]:
+            remaining -= size + 1
+            if remaining < 0:
+                break
+            end += 1
+        if end == start:
+            break
+        ends.append(end)
+        start = end
+    return _exact_retire_policy("retire-archives-preview-batches", {"sizes": sizes}, {"ends": ends})["ends"]
+
+
 def _preview_hashes(root, files):
     """Return the validated prefix. Literal argv keeps tabs and newlines intact."""
     if not 4 <= len(files) <= 2048:
         return []
     oids = []
-    while len(oids) < len(files):
-        paths = []
-        remaining = 65536
-        for path in files[len(oids):len(oids) + 128]:
-            remaining -= len(os.fsencode(path)) + 1
-            if remaining < 0:
-                break
-            paths.append(str(path))
-        if not paths:
-            break
+    for end in _preview_batch_ends(files):
+        paths = [str(path) for path in files[len(oids):end]]
         output = _read_git(root, "hash-object", "--no-filters", "--", *paths)
         batch = output.split("\n") if output else []
         if len(batch) != len(paths):

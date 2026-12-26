@@ -40,6 +40,8 @@ mod path_claim_blockers;
 mod pending_publication_notice;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
+#[path = "retire_archive_batches.rs"]
+mod retire_archive_batches;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
 use self::capsule_doc_drift::CapsuleDocDrift;
@@ -1082,6 +1084,7 @@ impl CompletionProcess {
             ) => skill_history::read(operation, &payload),
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
+            Some("retire-archives-preview-batches") => retire_archive_batches::plan(&payload),
             Some("checkout-retirement") => checkout_retirement::inspect(&payload),
             Some(
                 operation @ ("retire-archives-cli-validate"
