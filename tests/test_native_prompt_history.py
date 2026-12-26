@@ -32,6 +32,29 @@ class PromptHistory(PromptFixture):
     def save(self, rows):
         (self.local / "run-registry.json").write_text(json.dumps(dict(schema_version=1, runs=rows)))
 
+    def test_shared_reader_preserves_prompt_byte_limits(self):
+        self.warm("claude")
+        rows = history(self.project, 1)
+        evidence = self.local / "runs" / rows[0]["run_id"] / "preflight.json"
+        exact = evidence.read_bytes().ljust(1024 * 1024)
+        evidence.write_bytes(exact)
+        self.compare("claude", self.raw(), native=True)
+        evidence.write_bytes(exact + b" ")
+        self.compare("claude", self.raw(), native=False)
+        history(self.project, 17, size=990000)
+        self.compare("claude", self.raw(), native=False)
+
+    def test_shared_reader_rejects_link_even_when_claim_would_be_skipped(self):
+        self.warm("claude")
+        row = history(self.project, 1)[0]
+        folder = self.local / "runs" / row["run_id"]
+        saved = folder.rename(folder.with_name("original"))
+        folder.symlink_to(saved)
+        for state in ("completed", "cancelled"):
+            with self.subTest(state=state):
+                self.save([dict(row, state=state)])
+                self.compare("claude", self.raw(), native=False)
+
     def test_foreign_history_and_self_index_need_no_python(self):
         index = self.state / "claude-session-projects" / SESSION
         index.parent.mkdir()

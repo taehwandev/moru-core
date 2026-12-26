@@ -452,9 +452,19 @@ class NativeMailboxTests(unittest.TestCase):
         (tasks / "unknown").write_text("unknown state")
         self.fallback()
 
+    def prime_local_mailbox(self):
+        # Warm delivery can leave the local store absent. Once it appears,
+        # Python must create its lock before any task can be proved idle.
+        local = self.project / ".moru/agent-mailbox"
+        local.mkdir(parents=True, exist_ok=True)
+        self.assertFalse((local / ".mailbox.lock").exists())
+        self.fallback()
+        self.assertTrue((local / ".mailbox.lock").is_file())
+
     def test_blank_prompt_skips_only_locked_inactive_history_without_budgets(self):
         from agent_mailbox_task import TaskContinuation
 
+        self.prime_local_mailbox()
         for runtime in ("claude", "codex"):
             identity = {"runtime": runtime, "session_id": "synthetic-mailbox"}
             tasks = TaskContinuation(self.project, identity)
@@ -488,6 +498,7 @@ class NativeMailboxTests(unittest.TestCase):
             self.assertEqual("paused", json.loads(tasks.path(key).read_text())["status"])
 
     def test_blank_prompt_defers_malformed_linked_and_excessive_history(self):
+        self.prime_local_mailbox()
         root = self.project / ".moru/agent-mailbox/task-continuation"
         root.mkdir(parents=True, exist_ok=True)
         (root.parent / ".mailbox.lock").touch()

@@ -2,7 +2,7 @@
 //! allowed imports: Stop evidence, capsule observations, Git reads, JSON, atomic siblings and UTC;
 //! forbidden imports: continuation grants, delivery, completion and checkpoint writers;
 //! callers/tests: StopState and test_native_stop; verification: isolated byte parity and pre-effect replay.
-use super::{missing, settled_packet, State};
+use super::{missing, Claim, State};
 use crate::{
     atomic_sibling::AtomicSibling,
     completion_process::{capsule_binding::CapsuleBinding, capsule_refresh_cli::CapsuleRefresh},
@@ -75,7 +75,7 @@ fn unchanged(project: &Path, core: &Path, evidence: &Value, packet: &Value) -> O
     if rules != project && rules != core {
         return None;
     }
-    let current = CapsuleRefresh::observe_root(project)?;
+    let current = CapsuleRefresh::observe_stop(project)?;
     let drift = packet.get("drift")?;
     if drift["project"] != current {
         return None;
@@ -83,7 +83,7 @@ fn unchanged(project: &Path, core: &Path, evidence: &Value, packet: &Value) -> O
     let other = if rules == project {
         current
     } else {
-        CapsuleRefresh::observe_root(core)?
+        CapsuleRefresh::observe_stop(core)?
     };
     (drift["rules"] == other).then_some(())
 }
@@ -94,6 +94,7 @@ pub(super) fn interrupt(
     runtime: &str,
     session: &str,
     mut registry: Value,
+    claim: Claim,
 ) -> Option<()> {
     let index = unique_run(&registry)?;
     let run = &registry["runs"][index];
@@ -120,15 +121,23 @@ pub(super) fn interrupt(
     }
     // Checkpoint writers take this lock first, so never wait for it here.
     let _transaction = State::lock(&directory.join(".checkpoint-transaction.lock"))?;
-    let raw = State::read(&path, 1024 * 1024)?;
-    let evidence: Value = serde_json::from_str(&raw).ok()?;
-    let packet_text = State::read(&checkpoint, 24 * 1024)?;
-    let mut packet: Value = serde_json::from_str(&packet_text).ok()?;
+    // The only running claim was parsed and hash-bound under the registry
+    // lock. Reuse it only if both files are still byte-identical here.
+    let Claim {
+        raw,
+        evidence,
+        packet_text,
+        mut packet,
+    } = claim;
+    if State::read(&path, 1024 * 1024)? != raw
+        || State::read(&checkpoint, 24 * 1024)? != packet_text
+    {
+        return None;
+    }
     packet.sort_all_objects();
     if serde_json::to_string(&packet).ok()? != packet_text {
         return None;
     }
-    settled_packet(&packet, id, &raw, false)?;
     let command = evidence["route"]["command"].as_str()?;
     reconciled(&packet, command)?;
     let snapshot = evidence.get("execution_snapshot")?;
