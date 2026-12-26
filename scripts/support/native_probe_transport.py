@@ -208,6 +208,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "mailbox-cli-format", "mailbox-dedupe-packets", "mailbox-delivery-claim-policy",
     "mailbox-delivery-policy", "mailbox-hook-cli-policy", "mailbox-hook-output-policy",
     "mailbox-hook-task-policy", "mailbox-packet-build", "mailbox-store-packet-validate",
+    "maintenance-scan-children",
     "mailbox-task-binding-policy", "maintenance-batch-summary", "maintenance-checkout-sweep-admit",
     "maintenance-cli-validate", "maintenance-delivery-retention-policy",
     "maintenance-registry-policy", "maintenance-report", "maintenance-retention-counts",

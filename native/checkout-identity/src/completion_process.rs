@@ -52,6 +52,8 @@ mod loop_attempt_totals;
 mod mailbox_hook_json;
 #[path = "mailbox_pending_results.rs"]
 mod mailbox_pending_results;
+#[path = "maintenance_scan_children.rs"]
+mod maintenance_scan_children;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 #[path = "page_verify_round_outcomes.rs"]
@@ -1530,6 +1532,7 @@ impl CompletionProcess {
                 | "runs-prune-classify"
                 | "runs-prune-apply-guard"),
             ) => runs_prune_policy::RunsPrunePolicy::probe(operation, &payload),
+            Some("maintenance-scan-children") => maintenance_scan_children::select(&payload),
             Some(
                 operation @ ("maintenance-cli-validate"
                 | "maintenance-retention-options"
