@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 /// every stage has passed its own argument, operand and shadow checks.
 pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     if command.len() > 16 * 1024
-        || command.contains(['<', '>', '$', '`', '\u{2028}', '\u{2029}'])
+        || command.contains(['<', '`', '\r', '\u{2028}', '\u{2029}'])
         || command.contains("=(")
         || command.contains("__moru_substitution__")
     {
@@ -17,10 +17,17 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     }
     let mut directory = cwd.to_owned();
     let mut first = None;
-    let mut piped = false;
+    let mut previous = "";
     let mut rest = command;
     for _ in 0..32 {
         let (part, separator, tail) = split_stage(rest)?;
+        if separator == "#" && part.trim_matches([' ', '\t']).is_empty() {
+            if !matches!(previous, "" | "\n" | "#") || tail.is_empty() {
+                return None;
+            }
+            rest = tail;
+            continue;
+        }
         let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
             // Python normalizes only a leading cd joined with &&. Later or
             // conditional directory changes leave more than one possible cwd.
@@ -30,13 +37,13 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             directory = cd_target(part, cwd)?;
             "cd"
         } else {
-            read_stage(part, &directory, piped)?
+            read_stage(part, &directory, previous == "|", separator == "#")?
         };
         first.get_or_insert(program);
-        if separator.is_empty() {
+        if separator.is_empty() || (separator == "#" && tail.is_empty()) {
             return first;
         }
-        piped = separator == "|";
+        previous = separator;
         rest = tail;
     }
     None
@@ -59,12 +66,44 @@ fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
     path.is_dir().then_some(path)
 }
 
-fn read_stage(part: &str, cwd: &Path, piped: bool) -> Option<&'static str> {
+fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'static str> {
+    let mut part = part.trim_matches([' ', '\t']);
+    while let Some((prefix, rest)) = part.split_once([' ', '\t']) {
+        let Some((name, value)) = prefix.split_once('=') else {
+            break;
+        };
+        if !matches!(name, "LC_ALL" | "LC_CTYPE" | "LANG" | "NO_COLOR" | "TZ")
+            || value.is_empty()
+            || !value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        {
+            return None;
+        }
+        part = rest.trim_start_matches([' ', '\t']);
+    }
+    // Python drops fd duplication but leaves "2" from 2>/dev/null and
+    // keeps single-line comments as argv. Never invent a shorter exact argv.
+    let mut extra = comment;
+    for _ in 0..2 {
+        let Some((head, redirect)) = part.rsplit_once([' ', '\t']) else {
+            break;
+        };
+        match redirect {
+            "2>&1" | ">/dev/null" => {}
+            "2>/dev/null" => extra = true,
+            _ => break,
+        }
+        part = head.trim_end_matches([' ', '\t']);
+    }
+    if part.contains('>') || (extra && ["branch", "uniq", "awk"].iter().any(|s| part.contains(s))) {
+        return None;
+    }
     let program = if piped {
         let filter = FileQuery::stdin_filter(part)?;
         filter.ready(cwd).then(|| filter.executable())?
     } else {
-        let name = crate::pretool_query::executable(part)?;
+        let name = crate::pretool_query::executable(part, cwd)?;
         if !matches!(name, "git" | "pwd") && !FileQuery::command(part)?.ready(cwd) {
             return None;
         }
@@ -94,8 +133,8 @@ fn unshadowed(cwd: &Path, executable: &str) -> bool {
         })
 }
 
-// Keep original spelling for LiteralArgs, which rejects escapes outside single
-// quotes, concatenation, unquoted shell syntax and malformed words.
+// Keep original spelling for LiteralArgs. Only accept plain prose in comments:
+// shlex can still interpret single-line punctuation as a command or argument.
 fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
     let mut chars = command.char_indices();
     while let Some((index, ch)) = chars.next() {
@@ -106,14 +145,26 @@ fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
                 // Python's shlex strips quotes before its policy splits tokens.
                 // A standalone quoted operator can introduce another command.
                 let value = &command[index + 1..end];
-                if value.chars().all(|c| ";&|(){}".contains(c)) {
+                if value.contains('>') || value.chars().all(|c| ";&|(){}".contains(c)) {
                     return None;
                 }
                 continue;
             }
+            '#' if index == 0 || command[..index].ends_with([' ', '\t']) => {
+                let (note, rest) = tail[1..].split_once('\n').unwrap_or((&tail[1..], ""));
+                if !note
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " \t_".contains(c))
+                {
+                    return None;
+                }
+                return Some((&command[..index], "#", rest));
+            }
+            '&' if command[..index].ends_with("2>") && tail.starts_with("&1") => continue,
             '&' if tail.starts_with("&&") => "&&",
             '&' => return None,
             ';' => ";",
+            '|' if tail.starts_with("||") => "||",
             '|' => "|",
             '\n' => "\n",
             _ => continue,

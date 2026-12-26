@@ -1,10 +1,12 @@
 """Closed Git inspection queries preserve Python policy and ambiguous contexts."""
 import json
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 
-from native_pretool_support import invoke, prepare, request, result
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_pretool_support import invoke, prepare_bash, request, result
 
 
 class NativeGitQueryTests(unittest.TestCase):
@@ -12,7 +14,7 @@ class NativeGitQueryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="native-git-query-")
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
-        self.launcher, self.project = prepare(self.base)
+        self.launcher, self.project = prepare_bash(self.base)
         self.empty = self.base / "empty"
         self.empty.mkdir()
 
@@ -60,7 +62,7 @@ class NativeGitQueryTests(unittest.TestCase):
             "git diff --cached --cached","git diff --", "git diff -- ../README.md",
             "git diff -- ':(top,literal)README.md'","git diff -- '*.rs'","git diff -- 'a|b.rs'",
             "git diff --cached -- README.md > written","git diff -- README.md; touch written",
-            "git diff -- README.md && touch written","git diff -- README.md # note",
+            "git diff -- README.md && touch written","git diff -- README.md # note\ntouch written",
             "git diff -- \"$FILE\"","git diff -- README.md\n","git diff -- README.md | cat",
             "git diff --staged --cached", "git diff --cached --staged", "git diff --staged --staged",
             "git diff --stat --check --staged", "git diff --stag --stat", "git diff --staged=true",

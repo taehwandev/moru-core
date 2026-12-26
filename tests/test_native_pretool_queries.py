@@ -2,12 +2,14 @@
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
 
-from native_pretool_support import invoke, prepare, request, result
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_pretool_support import invoke, prepare_bash, request, result
 
 
 class NativeQueryTests(unittest.TestCase):
@@ -15,7 +17,7 @@ class NativeQueryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="native-query-forms-")
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
-        self.launcher, self.project = prepare(self.base)
+        self.launcher, self.project = prepare_bash(self.base)
         (self.project / "notes.txt").write_text("synthetic\n")
         (self.project / "src").mkdir()
         self.empty = self.base / "empty"
@@ -107,6 +109,7 @@ class NativeQueryTests(unittest.TestCase):
     def test_sequences_and_filters_need_no_python(self):
         (self.project / "src/other.txt").write_text("sample\n")
         for query in (
+            "ls || pwd", "cat notes.txt || head -n 20 notes.txt",
             "cat notes.txt;sed -n '1,3p' notes.txt && grep -n sample notes.txt\nls -la",
             "git status && git log -3 --oneline;git diff --stat\ngit show --stat HEAD",
             "echo 'a; b && c|d' | grep -Ei 'a|b' | sed -n '1p' | wc -l",
@@ -124,7 +127,7 @@ class NativeQueryTests(unittest.TestCase):
             "ls; echo $(pwd)", "ls; echo `pwd`", "ls; echo \"$HOME\"", "ls; cat <(pwd)",
             "ls; cat <<EOF\nsample\nEOF", "ls & pwd", "ls && unknown | wc",
             "ls; grep --help notes.txt", "ls; git diff --out=written", "ls; cat missing",
-            "ls || pwd", "ls;;pwd", "ls &&\npwd", "ls | | wc", "ls; ", "ls; echo 'open",
+            "ls || touch written", "ls;;pwd", "ls &&\npwd", "ls | | wc", "ls; ", "ls; echo 'open",
             "ls; echo '|' touch written", "ls; echo '>' written", "ls | grep '&&' | wc",
             "ls; rg -n '|' notes.txt", "ls; sed -n '1w written' notes.txt", "ls; cd src && pwd",
             "ls | grep ok | head -n 2 &", "ls | grep ok | wc --files0-from=notes.txt",
@@ -178,6 +181,11 @@ class NativeQueryTests(unittest.TestCase):
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             for command, outcome in (
                 ("cat notes.txt; git status && ls | grep notes | wc -l", "silent"),
+                ("git -C . worktree list --porcelain 2>&1 | sort -u || true", "silent"),
+                ("find . -name '*.rs' 2>/dev/null | awk '{print $1}'", "silent"),
+                ("ls || sort -uo written", "unknown"),
+                ("ls | awk '{print $1}' 2>/dev/null", "deny"),
+                ("cat .env 2>/dev/null || true", "deny"),
                 ("ls; cat .env | wc -l", "deny"),
                 ("ls; git diff --output=written | wc", "deny"),
                 ("ls; echo '|' touch written", "deny"),

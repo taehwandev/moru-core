@@ -1,4 +1,6 @@
-use super::executable;
+fn executable(command: &str) -> Option<&'static str> {
+    super::executable(command, std::path::Path::new("."))
+}
 
 #[test]
 fn diff_plain_cached_and_literal_paths_are_closed_read_queries() {
