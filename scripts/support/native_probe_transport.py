@@ -152,7 +152,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "skill-backlog-summary", "skill-catalog-canonical", "skill-catalog-doc-paths",
     "skill-curator-latest-gaps", "skill-curator-recurrence", "skill-history-count",
     "skill-history-curate", "skill-history-current", "skill-history-expired", "skill-history-first",
-    "skill-history-newest", "skill-history-order", "skill-history-retained", "stage-timing-json",
+    "skill-history-newest", "skill-history-order", "skill-history-retained",
     "status-trend-metadata", "status-trend-snapshot", "structure-declaration-batch", "unittest-discovery-validate",
     "unittest-named-validate", "unittest-selection-encode", "verification-hook-receipt-eval",
     "verification-receipt-binding", "verification-receipt-selection", "verification-target-changed",

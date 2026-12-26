@@ -381,6 +381,15 @@ class TimingsSurviveAHookWithNoResultFileTests(unittest.TestCase):
 
             self.assertIsNone(append_recorded_stages("review", "SUCCESS"))
 
+    def test_timing_line_keeps_sorted_nested_keys_and_exact_integer_values(self):
+        from support.stage_timing import _timing_line
+
+        header = {"hook": "review", "at": "fixture"}
+        for value in (0, -1, 2**53 - 1, 2**53):
+            timings = {"vibeguard": value, "git_status": 3}
+            self.assertEqual(_timing_line(header, timings),
+                             json.dumps({**header, "timings": timings}, sort_keys=True))
+
     def test_the_line_carries_names_and_numbers_and_nothing_else(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             sink = Path(directory) / "timings.jsonl"

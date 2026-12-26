@@ -51,8 +51,6 @@ mod page_verify_fingerprint;
 mod page_verify_output;
 #[path = "page_verify_scope.rs"]
 mod page_verify_scope;
-#[path = "stage_timing_json.rs"]
-mod stage_timing_json;
 #[path = "handoff_timing_read.rs"]
 mod handoff_timing_read;
 #[path = "dispatch_verification_spec.rs"]
@@ -916,7 +914,6 @@ impl CompletionProcess {
             }
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
-            Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
             Some("verification-receipt-fact") => verification_coverage::VerificationCoverage::project_fact(&payload),

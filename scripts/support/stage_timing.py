@@ -1,8 +1,7 @@
 """Where a hook's wall-clock went, recorded as stage names and numbers.
 
 Owner: the hook timing boundary.
-Allowed imports: standard-library timing and JSON, and the isolated probe
-transport for prepared stage enums and integer milliseconds.
+Allowed imports: standard-library timing and JSON.
 Forbidden imports: anything that could tempt a stage to record what it was
 working on -- this module stores durations, never content.
 Callers/tests: the lifecycle hooks and their shared result writer; coverage
@@ -98,28 +97,7 @@ def append_recorded_stages(hook: str, status: str) -> None:
         return
 
 
-# Only literal stage names from the runtime may cross the probe boundary.
-_STAGE_NAMES = frozenset({
-    "doc_graph_build", "doc_search", "finish_check", "git_status", "hook_total",
-    "lesson_summary", "preflight", "required_docs", "review_attestation",
-    "review_reuse_lookup", "review_snapshot", "review_structure", "vibeguard",
-    "vibeguard_capability", "wikimap_index", "wikimap_search", "workflow_validate",
-})
-
-
 def _timing_line(header: dict[str, str], timings: dict[str, int]) -> str:
-    if timings.keys() <= _STAGE_NAMES and all(0 <= value <= 2**53 - 1 for value in timings.values()):
-        from support.native_probe_transport import NativeProbe
-
-        reply = NativeProbe.request("--completion-probe", "stage-timing-json", {"timings": timings})
-        encoded = reply.get("encoded") if reply else None
-        if isinstance(encoded, str) and len(encoded) <= 1024 and "\n" not in encoded and "\r" not in encoded:
-            try:
-                if json.loads(encoded) == timings:
-                    # Sorted header keys precede "timings" in the existing JSONL format.
-                    return json.dumps(header, sort_keys=True)[:-1] + ', "timings": ' + encoded + "}"
-            except ValueError:
-                pass
     return json.dumps({**header, "timings": timings}, sort_keys=True)
 
 
