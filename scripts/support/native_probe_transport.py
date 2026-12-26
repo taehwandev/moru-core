@@ -147,6 +147,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "doctor-state-policy", "doctor-validation-policy", "evidence-reference-freshness",
     "exhaustive-completion-report", "exhaustive-manifest-batch", "exhaustive-merged-branches",
     "exhaustive-reconcile-manifest", "exhaustive-record-policy", "exhaustive-request-classify",
+    "exhaustive-branch-candidates",
     "exhaustive-remaining-plan",
     "exhaustive-worktree-porcelain",
     "experience-eval-classify-report", "experience-eval-cli-parse",

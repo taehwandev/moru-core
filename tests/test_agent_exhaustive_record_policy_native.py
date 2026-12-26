@@ -28,6 +28,7 @@ class ExhaustiveRecordPolicyNativeTests(unittest.TestCase):
                 "exhaustive-reconcile-manifest",
                 "exhaustive-completion-report",
                 "exhaustive-record-policy",
+                "exhaustive-branch-candidates",
                 "exhaustive-remaining-plan",
             ):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
