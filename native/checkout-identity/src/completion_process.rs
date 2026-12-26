@@ -760,11 +760,7 @@ impl CompletionProcess {
             }
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
-            Some(
-                operation @ ("finish-console-report"
-                | "finish-friction-report"
-                | "hq-finish-from-signals"),
-            ) => finish_report_output::probe(operation, &payload),
+            Some(operation @ "hq-finish-from-signals") => finish_report_output::probe(operation, &payload),
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
             Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
             Some("skill-bundle-links") => skill_bundle_links::payload(&payload),

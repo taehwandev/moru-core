@@ -57,7 +57,12 @@ def skill_backlog_summary(state_root: Path) -> dict[str, Any]:
 
 
 def skill_backlog_notice(state_root: Path) -> str:
-    """Read and format the hook notice through one native request."""
+    """Only scan for pending records when a queue directory exists."""
+    try:
+        if not any((state_root / "skill-learning" / stage).is_dir() for stage in ("review-queue", "staged")):
+            return ""
+    except OSError:
+        pass  # Let the usual bounded reader handle unreadable directories.
     native = _native_backlog_summary(state_root, include_notice=True)
     if native is None:
         native = _skill_backlog_summary_reference(state_root)
