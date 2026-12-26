@@ -8,8 +8,8 @@ hook prints it, and the claim is marked *delivered*. Only a later turn boundary
 of that same session -- its Stop hook, or its next prompt -- acknowledges it,
 which writes the store's ordinary receipt and removes the packet.
 
-A claim that was never marked delivered is offered to the same session again;
-a lease that outlives its window is offered to any session, so a session that
+A claim belongs to its receiver until it exits, abandons the attempt or times
+out. A lease that outlives its window is offered to any session, so a session that
 ended mid-turn does not hold a message forever. Message ids let a reader tell a
 redelivery from a new message. Acknowledging is idempotent.
 """
@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
+import uuid
+import weakref
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -37,6 +40,10 @@ from support.path_inventory import ordered_paths
 LEASE_SECONDS = 30 * 60
 CLAIMED = "claimed"
 DELIVERED = "delivered"
+
+# In-process adapters can abandon a callback without exiting. Deferred output
+# receipts keep the receiver alive until the outer hook flushes or fails.
+_receivers = weakref.WeakValueDictionary()
 
 
 def _stores(project: Path, clock: Callable[[], datetime]) -> list:
@@ -72,15 +79,58 @@ def matches_moru_session(packet: dict, current_moru_session_id: str | None) -> b
     return bool(current) and target.lower() == current.lower()
 
 
+def _ticks() -> int:
+    # Python 3.9 on macOS gives time.monotonic() a per-process origin.
+    if hasattr(time, "CLOCK_MONOTONIC"):
+        return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    return time.monotonic_ns()
+
+
+def _held(lease: dict, session_id: str, now: datetime) -> bool:
+    if not _live(lease, now):
+        return False
+    foreign = lease.get("session_id") != session_id
+    if lease.get("state") != CLAIMED:
+        return foreign or lease.get("state") == DELIVERED
+    if "owner" not in lease:
+        # Older writers and retry_rejected reserve the retry for this session.
+        return foreign
+    owner = lease["owner"]
+    if not isinstance(owner, dict):
+        return False
+    pid, token, start = owner.get("pid"), owner.get("token"), owner.get("start_token")
+    since = owner.get("monotonic_ns")
+    if (type(pid) is not int or not 0 < pid < 2**31 or not isinstance(token, str) or not token
+            or type(since) is not int or not 0 <= _ticks() - since < LEASE_SECONDS * 10**9):
+        return False
+    if pid == os.getpid():
+        return foreign or token in _receivers
+    # Only positive evidence of the same live process suppresses a retry.
+    from agent_run_owner import _process_start_token
+
+    return bool(start and start == _process_start_token(pid))
+
+
+def _can_mark(lease: dict, claimant: str | None) -> bool:
+    owner = lease.get("owner")
+    if lease.get("state") != CLAIMED or not isinstance(owner, dict) or owner.get("pid") != os.getpid():
+        return False
+    token = owner.get("token")
+    # A detached in-process claim can be finished by a fresh handle, but
+    # a late receipt must never finish a newer receiver's attempt.
+    return bool(token and isinstance(token, str)
+                and (token == claimant or claimant is None and token not in _receivers))
+
+
 def leased_elsewhere(lease_dir: Path, packet: dict, session_id: str, now: datetime) -> bool:
-    """Whether another session holds a live lease on this packet."""
+    """Protect a live output attempt, even from this session's manual receive."""
 
     lease = _read_lease(lease_dir / f"{packet['message_id']}.json")
-    return bool(lease) and lease.get("session_id") != session_id and _live(lease, now)
+    return (lease.get("state") == CLAIMED or lease.get("session_id") != session_id) and _held(lease, session_id, now)
 
 
-def _active_delivered_keys(
-    pending: list[tuple[Path, Path, dict[str, object]]], lease_dir: Path, now: datetime
+def _active_keys(
+    pending: list[tuple[Path, Path, dict[str, object]]], lease_dir: Path, now: datetime, session_id: str
 ) -> set[tuple[str, str, str]]:
     keys: set[tuple[str, str, str]] = set()
     for _path, _receipt, packet in pending:
@@ -88,20 +138,21 @@ def _active_delivered_keys(
         if scope is None:
             continue
         lease = _read_lease(lease_dir / f"{packet['message_id']}.json")
-        if lease and _live(lease, now) and lease.get("state") == DELIVERED:
+        if lease and _held(lease, session_id, now):
             keys.add(scope)
     return keys
 
 
 def _claim_from_store(
-    store, runtime: str, session_id: str, moru_session: str, *, limit: int,
+    store, receiver: SessionDelivery, moru_session: str, *, limit: int,
     targeted_only: bool, now: datetime, claimed: list[dict[str, object]],
     seen_ids: set[str], seen_keys: set[tuple[str, str, str]],
 ) -> None:
+    runtime, session_id = receiver.runtime, receiver.session_id
     with state_lock(store.lock_path):
         lease_dir = store.lease_dir(runtime)
         pending = store.pending(runtime)
-        delivered_keys = _active_delivered_keys(pending, lease_dir, now)
+        active_keys = _active_keys(pending, lease_dir, now, session_id)
         for path, receipt, packet in pending:
             if targeted_only and not packet_moru_session_id(packet):
                 continue
@@ -112,9 +163,8 @@ def _claim_from_store(
                 continue
             lease_path = lease_dir / f"{mid}.json"
             lease = _read_lease(lease_path)
-            if lease and _live(lease, now):
-                if lease.get("session_id") != session_id or lease.get("state") == DELIVERED:
-                    continue
+            if lease and _held(lease, session_id, now):
+                continue
             scope = dedupe_scope(packet)
             if scope is not None:
                 try:
@@ -128,11 +178,12 @@ def _claim_from_store(
                     store.commit(path, receipt, packet)
                     lease_path.unlink(missing_ok=True)
                     continue
-                if scope in delivered_keys or scope in seen_keys:
+                if scope in active_keys or scope in seen_keys:
                     continue
             lease_dir.mkdir(parents=True, exist_ok=True)
             atomic_write_json(lease_path, {
                 "session_id": session_id, "state": CLAIMED, "leased_at": now.isoformat(),
+                "owner": receiver._owner(),
                 "expires_at": (now + timedelta(seconds=LEASE_SECONDS)).isoformat(),
             })
             seen_ids.add(mid)
@@ -202,6 +253,16 @@ class SessionDelivery:
         self.session_id = session_id
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._moru_session_id = moru_session_id
+        self._token = None
+
+    def _owner(self) -> dict:
+        from agent_run_owner import process_owner
+
+        if self._token is None:
+            self._token = uuid.uuid4().hex
+            _receivers[self._token] = self
+        return {"pid": os.getpid(), **process_owner(current_process=True),
+                "token": self._token, "monotonic_ns": _ticks()}
 
     def claim(self, *, limit: int = 8, targeted_only: bool = False) -> list[dict[str, object]]:
         """Lease up to `limit` messages this session may show now."""
@@ -221,7 +282,7 @@ class SessionDelivery:
             if len(claimed) >= limit or not store.root.exists():
                 continue
             _claim_from_store(
-                store, self.runtime, self.session_id, current_moru_session,
+                store, self, current_moru_session,
                 limit=limit, targeted_only=targeted_only, now=now,
                 claimed=claimed, seen_ids=seen_ids, seen_keys=seen_keys,
             )
@@ -239,7 +300,8 @@ class SessionDelivery:
                 for message_id in sorted(wanted):
                     lease_path = lease_dir / f"{message_id}.json"
                     lease = _read_lease(lease_path)
-                    if lease.get("session_id") == self.session_id:
+                    if lease.get("session_id") == self.session_id and _can_mark(lease, self._token):
+                        lease.pop("owner")
                         atomic_write_json(lease_path, {**lease, "state": DELIVERED})
                         wanted.discard(message_id)
 
@@ -258,6 +320,10 @@ class SessionDelivery:
     def acknowledge(self) -> list[str]:
         """Commit every message this session was shown; safe to repeat."""
 
+        # An unmarked attempt by this handle ended without successful output.
+        if self._token is not None:
+            _receivers.pop(self._token, None)
+            self._token = None
         acknowledged: list[str] = []
         for store in _stores(self.project, self._clock):
             if not store.root.exists():
