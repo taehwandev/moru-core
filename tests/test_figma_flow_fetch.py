@@ -264,7 +264,8 @@ class FigmaFlowTreeProjectionTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, json.dumps(receipt).encode(), b"")
 
         warnings: list[str] = []
-        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "", "FIGMA_TOKEN": "fixture"}), patch(
+        # An inherited PYTHONPATH makes the isolated probe decline before launch.
+        with patch.dict(os.environ, {"HOME": str(TOOL_DIR), "FIGMA_TOKEN": "fixture"}, clear=True), patch(
             "pathlib.Path.is_file", autospec=True,
             side_effect=lambda path: path.name == "moru-hook-native" or path.stat().st_size > 0,
         ), patch("subprocess.run", side_effect=fake_launcher), patch.object(

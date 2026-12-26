@@ -85,15 +85,6 @@ def _source_docs_reference() -> list[Path]:
 
 
 def bundle_paths(relative: str) -> tuple[str, str]:
-    result = NativeProbe.request("--completion-probe", "skill-bundle-render", {
-        "mode": "layout", "source": relative,
-    })
-    if result is not None and set(result) == {"skill", "reference"}:
-        prefix = Path(relative).parent / "skills" / Path(relative).stem
-        skill = (prefix / "SKILL.md").as_posix()
-        reference = (prefix / "references/current-guidance.md").as_posix()
-        if result["skill"] == skill and result["reference"] == reference:
-            return result["skill"], result["reference"]
     return canonical_doc_path(relative), guidance_reference_path(relative)
 
 

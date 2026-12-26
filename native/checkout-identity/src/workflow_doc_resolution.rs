@@ -5,14 +5,13 @@
 //! verification: Python DTO fixtures and Rust format/parser checks.
 
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const MAX_ROWS: usize = 4096;
 
 pub(super) fn resolve(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
         "doc-modal-digest" => modal_digest(payload),
-        "doc-first-seen" => first_seen(payload),
         _ => None,
     }
 }
@@ -47,23 +46,4 @@ fn modal_digest(payload: &Value) -> Option<Value> {
         }
     }
     Some(json!({"winner": winner}))
-}
-
-fn first_seen(payload: &Value) -> Option<Value> {
-    let rows = payload.get("ids")?.as_array()?;
-    if rows.len() > MAX_ROWS {
-        return None;
-    }
-    let mut seen = HashSet::new();
-    let mut ids = Vec::new();
-    for row in rows {
-        let id = row.as_u64()?;
-        if id >= rows.len() as u64 {
-            return None;
-        }
-        if seen.insert(id) {
-            ids.push(id);
-        }
-    }
-    Some(json!({"ids": ids}))
 }

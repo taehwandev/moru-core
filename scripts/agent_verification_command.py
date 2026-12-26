@@ -40,25 +40,13 @@ def resolve_verification_target(
     raw = Path(target.strip()).expanduser()
     candidates = [raw] if raw.is_absolute() else [project / raw, rules / raw]
     rules_root, project_root = rules.resolve(), project.resolve()
-    selection = None
-    if NativeProbe.available() and all(path.is_absolute() for path in candidates):
-        selection = NativeProbe.request("--completion-probe", "verification-target-resolve", {
-            "mode": "existing_file", "project": str(project_root), "rules": str(rules_root),
-            "candidates": [str(path) for path in candidates],
-        })
-    for index, candidate in enumerate(candidates):
+    for candidate in candidates:
         try:
             resolved = candidate.resolve()
         except OSError:
             continue
         if not resolved.is_file():
             continue
-        if (isinstance(selection, dict) and set(selection) == {"index", "owner"}
-                and type(selection["index"]) is int and selection["index"] == index
-                and selection["owner"] in ("rules", "project")):
-            bound = _bound_target_owner(resolved, project_root, rules_root, selection["owner"])
-            if bound is not None:
-                return bound
         owner = _verification_target_owner(resolved, project_root, rules_root)
         if owner is not None:
             return owner
@@ -81,13 +69,6 @@ def _bound_target_owner(resolved: Path, project: Path, rules: Path, scope: str):
 
 def _verification_target_owner(resolved: Path, project: Path, rules: Path) -> tuple[Path, str, str, Path] | None:
     roots = {"rules": rules, "project": project}
-    result = NativeProbe.request("--completion-probe", "repair-target-owner", {
-        "resolved": str(resolved), "project": str(project), "rules": str(rules),
-    })
-    if isinstance(result, dict) and set(result) == {"owner"} and result["owner"] in ("project", "rules"):
-        bound = _bound_target_owner(resolved, project, rules, result["owner"])
-        if bound is not None:
-            return bound
     # The deepest owner wins for nested worktrees. Ties retain rules ownership.
     for scope, root in sorted(roots.items(), key=lambda item: len(item[1].parts), reverse=True):
         if resolved.is_relative_to(root):
@@ -223,48 +204,26 @@ def verification_target_is_changed(
         None,
     )
     baseline_sha256 = str((baseline or {}).get("sha256") or "")
-    # No snapshot or file probe is needed for an ordinary clean Git target.
     rc = int(result.get("returncode", 1))
-    if not baseline_sha256 and rc == 0:
-        return False
-    if not baseline_sha256 and not _eligible_non_git_root(root, preflight):
-        return False
+    if not baseline_sha256:
+        return non_git_target_changed_after_preflight(
+            root, target, preflight, git_status_returncode=rc,
+        )
     if NativeProbe.available():
-        snapshot = [{"path": target_relative, "sha256": baseline_sha256}] if baseline_sha256 else []
+        snapshot = [{"path": target_relative, "sha256": baseline_sha256}]
         native = NativeProbe.request("--completion-probe", "verification-target-changed", {
             "root": str(root), "target": str(target), "target_relative": target_relative,
-            "git_status_returncode": rc, "git_status_stdout": "", "include_digest": True,
-            "preflight": {
-                "execution_snapshot": {"required_docs": snapshot},
-                "project": preflight.get("project"), "timestamp": preflight.get("timestamp"),
-                "git_status": {"review_only": (preflight.get("git_status") or {}).get("review_only") is True},
-            },
+            "git_status_returncode": rc, "git_status_stdout": "",
+            "include_digest": True, "preflight": {"execution_snapshot": {"required_docs": snapshot}},
         })
         if isinstance(native, dict) and type(native.get("changed")) is bool:
             digest = native.get("current_sha256")
-            if (baseline_sha256 and type(digest) is str and len(digest) == 64
+            if (type(digest) is str and len(digest) == 64
                     and all(char in "0123456789abcdef" for char in digest)
                     and native["changed"] == (digest != baseline_sha256)):
                 return native["changed"]
-            if (not baseline_sha256 and type(native.get("modified_ns")) is int
-                    and native.get("timestamp") == str(preflight.get("timestamp") or "").strip()):
-                try:
-                    metadata = target.stat()
-                    if metadata.st_mtime_ns == native["modified_ns"]:
-                        expected = _modified_after(metadata.st_mtime, native["timestamp"])
-                        if native["changed"] == expected:
-                            return native["changed"]
-                except OSError:
-                    return False
-    if baseline_sha256:
-        current_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
-        return current_sha256 != baseline_sha256
-    return non_git_target_changed_after_preflight(
-        root,
-        target,
-        preflight,
-        git_status_returncode=int(result.get("returncode", 1)),
-    )
+    current_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
+    return current_sha256 != baseline_sha256
 
 
 def _eligible_non_git_root(root, preflight):

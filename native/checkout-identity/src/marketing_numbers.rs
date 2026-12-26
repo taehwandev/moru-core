@@ -196,7 +196,7 @@ impl NumericRuns {
         }
         // Reuse exact membership, masked ledger handling and the shared frame
         // charge on the expanded occurrences, including wide grouped numbers.
-        let mut result = check_claim_tokens(&rows, verified, true, true, slots)?;
+        let mut result = check_claim_tokens(&rows, verified, slots)?;
         if let Some(groups) = groups {
             if by_field || by_part || by_column {
                 let plan = rejected_fields(&groups, result["rejected"].as_array()?, count, width)?;

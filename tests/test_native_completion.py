@@ -227,12 +227,21 @@ class NativeCompletionTests(unittest.TestCase):
             self.assertEqual({current: baseline},
                              purpose.native_review_baselines(self.project, "HEAD", [current], {}))
             self.assertEqual({}, purpose.native_review_baselines(self.project, "main~1", paths, metadata))
-            with patch.object(structure, "native_review_baselines", wraps=purpose.native_review_baselines) as batch, (
+            (folder / "new.py").write_text("class ChangedAgain:\n    pass\n")
+            with patch.object(NativeProbe, "request", wraps=NativeProbe.request) as probe:
+                actual = structure.structure_review(self.project, 200, 1, structure.review_runtime_command)
+            self.assertEqual([[{"suffix": ".py", "lines": ["class ChangedAgain:", "    pass"]},
+                               {"suffix": ".py", "lines": baseline.splitlines()}]], [
+                call.args[2]["files"] for call in probe.call_args_list if call.args[1] == "structure-declaration-batch"
+            ])
+            # A declined declaration batch still reuses the fetched baseline.
+            with patch.object(structure, "_declaration_batch", return_value={}), (
+                patch.object(structure, "native_review_baselines", wraps=purpose.native_review_baselines)
+            ) as batch, (
                 patch.object(structure, "previous_top_level_type_declarations",
                              wraps=purpose.previous_top_level_type_declarations)
             ) as owners, patch.object(structure, "_previous_block_spans", wraps=structure._previous_block_spans) as blocks:
-                (folder / "new.py").write_text("class ChangedAgain:\n    pass\n")
-                actual = structure.structure_review(self.project, 200, 1, structure.review_runtime_command)
+                self.assertEqual(actual, structure.structure_review(self.project, 200, 1, structure.review_runtime_command))
                 batch.assert_called_once()
                 self.assertEqual(baseline, owners.call_args.kwargs["baseline_text"])
                 self.assertEqual(baseline, blocks.call_args.kwargs["baseline_text"])
@@ -1842,6 +1851,7 @@ class NativeCompletionTests(unittest.TestCase):
                     "added": legacy["new_source_file_count"],
                     "copied": legacy["content_preserving_source_copy_count"],
                     "warnings": legacy["warnings"],
+                    "structure_review_files": [],
                 }, layout)
                 self.assertEqual(2 if len(added) > limit else 1, len(layout["warnings"]))
                 self.assertIn(", ".join(copies[:8]) + "; ...", layout["warnings"][-1])
@@ -1911,7 +1921,9 @@ class NativeCompletionTests(unittest.TestCase):
         files = [{**structure._block_span_input(path, body), "limit": 1} for body in lines]
         self.assertTrue(all(file["kind"] == "brace-source" for file in files))
         result = self.check("structure-block-spans", {"files": files})
-        for header, legacy, native in zip(headers, expected, result["blocks"], strict=True):
+        self.assertEqual(len(headers), len(expected))
+        self.assertEqual(len(headers), len(result["blocks"]))
+        for header, legacy, native in zip(headers, expected, result["blocks"]):
             with self.subTest(header=header):
                 self.assertEqual(legacy, native)
         unicode_file = {**structure._block_span_input(path, ["export function 한() {", "  use();", "}"]),
@@ -2045,7 +2057,8 @@ class NativeCompletionTests(unittest.TestCase):
             expected = [list(row) for row in structure._file_findings(rows)[0]]
         self.assertEqual({"findings": expected}, self.check("structure-file-size", {"files": rows}))
         self.assertEqual([], expected[0][0])
-        for warning, span in zip(expected[0][1], [8, 5], strict=True):
+        self.assertEqual(2, len(expected[0][1]))
+        for warning, span in zip(expected[0][1], [8, 5]):
             self.assertIn(f"spans {span} lines", warning)
         self.assertEqual(1, len(expected[1][0]))
         self.assertIn("spans 7 lines", expected[1][0][0])
@@ -3642,7 +3655,8 @@ class NativeCompletionTests(unittest.TestCase):
                     cwd=self.project, capture_output=True, timeout=10,
                 )
                 self.assertEqual((0, b""), (reference.returncode, reference.stderr))
-                self.assertIn(b"{settle,status}", reference.stdout)
+                self.assertIn(b"{settle,status,closeout}", reference.stdout)
+                self.assertIn(b"--keep-reason KEEP_REASON", reference.stdout)
                 self.assertEqual((0, reference.stdout, b""),
                                  (native.returncode, native.stdout, native.stderr))
 
@@ -4151,8 +4165,11 @@ class NativeCompletionTests(unittest.TestCase):
                    "recorded_common": str(project / ".git"), "base": base, "source": "source", "targets": ["integration"],
                    "checkpoint": "publication.commit", "commit_declared": True}
 
+        # Avoid paying for the macOS Git shim up to 64 times within the scan deadline.
+        git_path = os.pathsep.join((git("--exec-path"), os.defpath))
+
         def observe(**overrides):
-            result = self.raw("staged-v1-observe", {**payload, **overrides}, PATH=os.defpath)
+            result = self.raw("staged-v1-observe", {**payload, **overrides}, PATH=git_path)
             self.assertEqual((0, b""), (result.returncode, result.stderr))
             return json.loads(result.stdout)["result"]
 

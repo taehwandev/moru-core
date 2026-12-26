@@ -105,6 +105,7 @@ class RequiredDocDriftReceiptTests(unittest.TestCase):
     def finish(self, name: str) -> tuple[subprocess.CompletedProcess, dict]:
         output = self.root / f"{name}.json"
         result = self.hook("finish", "--output", str(output))
+        self.assertTrue(output.is_file(), result.stdout + result.stderr)
         return result, json.loads(output.read_text(encoding="utf-8"))
 
     def run_state(self) -> str:
@@ -121,6 +122,9 @@ class RequiredDocDriftReceiptTests(unittest.TestCase):
         self.assertIn(str(evidence), started.stdout)
         docs = json.loads(evidence.read_text(encoding="utf-8"))["route"]["required_docs"]
         self.assertTrue(docs)
+        # A stale review cannot supply the implicit scope reconciliation at finish.
+        self.ok("checkpoint", "--checkpoint-kind", "decision",
+                "--work-json", json.dumps({"objective": "Rewrite the fixture README.md"}))
         (self.project / "README.md").write_text("Updated readme.\n", encoding="utf-8")
         recorded = self.ok("gate-batch", "--gate-record", json.dumps([
             _gate("source docs", required_docs=", ".join(docs),
@@ -143,7 +147,14 @@ class RequiredDocDriftReceiptTests(unittest.TestCase):
                   reason="rewrote the readme"),
             _gate("retrospective check",
                   skills_checked="agent_operating_skill, documentation_update",
-                  outcome="no_reusable_gap", observation="not_needed"),
+                  outcome="no_reusable_gap", observation="not_needed",
+                  alignment_evidence="The requested README.md rewrite changed only the fixture readme.",
+                  causal_assessment="The change stayed aligned with the README.md scope and the documentation gate.",
+                  learning_decision="Keep the existing required-doc drift receipt check for README.md.",
+                  memory_decision="not_needed",
+                  memory_reason="The fixture readme edit adds no reusable project decision.",
+                  efficiency="no_waste",
+                  efficiency_evidence="One gate batch covers the single README.md change."),
         ]))
         self.assertIn("Remaining route gates: ['review hook']", recorded.stdout)
         return docs

@@ -2,7 +2,7 @@
 reads those delegations back for `inbox-done` and `wait`.
 
 Owner: cross-project delegation files under `<project>/.moru/hq/delegations/` (delreq-*.json written here; Moru Control
-writes .processed/.failed/.done). Allowed imports: standard library, agent_sub_run and the bounded native probe transport.
+writes .processed/.failed/.done). Allowed imports: standard library, agent_sub_run and path inventory.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never starts an agent.
 Callers/tests: agent_sub_run.py (delegate, inbox-done), agent_lead_handoff.py (wait); tests/test_agent_sub_run.py.
 Verification: python3 -m pytest tests/test_agent_sub_run.py.
@@ -16,25 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import agent_sub_run as sub
-from support.native_probe_transport import NativeProbe
 from support.path_inventory import request_stems
 
 
 def _matching_rows(rows: list[list[bool | None]]) -> list[int]:
-    # Count the authoritative matches independently. A sorted subset must never
-    # hide a running project from wait or allow inbox-done to close early.
+    # Done records take precedence over processed and pending ones.
     matches = [next((flag for flag in row if flag is not None), False) for row in rows]
-    count = sum(matches)
-    if not count:
-        return []
-    if count == len(rows):
-        return list(range(count))
-    reply = NativeProbe.request("--completion-probe", "hq-delegation-status", {"rows": rows})
-    indices = reply["indices"] if type(reply) is dict and set(reply) == {"indices"} else None
-    if (type(indices) is list and len(indices) == count
-            and all(type(index) is int and 0 <= index < len(rows) and matches[index] for index in indices)
-            and all(left < right for left, right in zip(indices, indices[1:]))):
-        return indices
     return [index for index, match in enumerate(matches) if match]
 
 

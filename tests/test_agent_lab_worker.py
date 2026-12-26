@@ -225,17 +225,12 @@ class LabWorkerTests(unittest.TestCase):
             {"id": "other", "title": "다른 일 (2)", "sessionCount": 0},
         ])
         context = worker._context(self.env)
-        with patch.object(worker.NativeProbe, "request", return_value={"task_index": 1}) as probe:
+        with patch.object(worker.NativeProbe, "request", side_effect=AssertionError):
             worker.start_or_reuse(context, "claude", "brief", None, sleep=self.fail)
-        probe.assert_called_once_with("--completion-probe", "lab-continuation-task", {
-            "rows": [("배포 확인", 6), ("배포 확인 (2)", 0), ("다른 일 (2)", 0)],
-            "base": "배포 확인",
-            "limit": 6,
-        })
         self.assertFalse(any("create" in c["args"] for c in self.calls()), "an empty continuation is reused, not duplicated")
         self.assertEqual(self._opened_in(), "task-2")
 
-    def test_unsuitable_native_row_falls_back_to_the_python_title_order(self) -> None:
+    def test_continuation_uses_lexical_title_order(self) -> None:
         os.environ["FAKE_ADE_TASKS"] = json.dumps([
             {"id": "task", "title": "검토", "sessionCount": 6},
             {"id": "task-2", "title": "검토 (2)", "sessionCount": 0},
@@ -243,34 +238,23 @@ class LabWorkerTests(unittest.TestCase):
             {"taskId": "task-10", "title": "검토 (10)", "sessionCount": 5},
         ])
         context = worker._context(self.env)
-        for reply in ({"task_index": 2}, {"task_index": 1}, {"task_index": True},
-                      {"next_number": 11}, {"next_number": 2}, ["unexpected"]):
-            with self.subTest(reply=reply), patch.object(worker.NativeProbe, "request", return_value=reply):
-                self.assertEqual(worker.task_with_room(context), "task-10")
+        with patch.object(worker.NativeProbe, "request", side_effect=AssertionError):
+            self.assertEqual(worker.task_with_room(context), "task-10")
         self.assertFalse(any("create" in call["args"] for call in self.calls()))
 
-    def test_native_continuation_checks_ties_and_row_limit(self) -> None:
+    def test_continuation_checks_ties_across_large_task_lists(self) -> None:
         tasks = [{"title": "other"}] * 4095 + [{"title": "검토 (2)"}]
-        with patch.object(worker.NativeProbe, "request", return_value={"task_index": 4095}) as probe:
-            self.assertEqual(worker._native_continuation(tasks, "검토", 6), (4095, 2))
-            tasks[1] = {"title": "검토 (2)"}
-            self.assertIsNone(worker._native_continuation(tasks, "검토", 6))
-            probe.return_value = {"task_index": 1}
-            self.assertEqual(worker._native_continuation(tasks, "검토", 6), (1, 2))
-            probe.reset_mock()
-            tasks.append({"title": "검토 (10)"})
-            self.assertIsNone(worker._native_continuation(tasks, "검토", 6))
-            probe.assert_not_called()
-            self.assertEqual(worker._python_continuation(tasks, "검토", 6)[0], 4096)
+        self.assertEqual(worker._python_continuation(tasks, "검토", 6), (4095, 2))
+        tasks[1] = {"title": "검토 (2)"}
+        self.assertEqual(worker._python_continuation(tasks, "검토", 6), (1, 2))
+        tasks.append({"title": "검토 (10)"})
+        self.assertEqual(worker._python_continuation(tasks, "검토", 6)[0], 4096)
 
-    def test_native_continuation_requires_exact_next_number(self) -> None:
-        tasks = [{"title": "검토 (2)", "sessionCount": 6}, {"title": "검토 (10)", "sessionCount": 6}]
-        for number in (2, 10, 12, True, 11.0):
-            with self.subTest(number=number), patch.object(worker.NativeProbe, "request",
-                                                          return_value={"next_number": number}):
-                self.assertIsNone(worker._native_continuation(tasks, "검토", 6))
-        with patch.object(worker.NativeProbe, "request", return_value={"next_number": 11}):
-            self.assertEqual(worker._native_continuation(tasks, "검토", 6), (None, 11))
+    def test_full_continuations_increment_greatest_decimal_suffix(self) -> None:
+        for suffix, expected in (("2", 11), ("٢", 11), ("18446744073709551615", 2**64)):
+            tasks = [{"title": f"검토 ({suffix})", "sessionCount": 6},
+                     {"title": "검토 (10)", "sessionCount": 6}]
+            self.assertEqual(worker._python_continuation(tasks, "검토", 6), (None, expected))
 
     def test_full_continuations_lead_to_the_next_number_only(self) -> None:
         self._full_of_user_panes()

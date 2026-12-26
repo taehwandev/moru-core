@@ -18,9 +18,7 @@ from typing import BinaryIO
 _REAL_SUBPROCESS_RUN = subprocess.run
 _PURE_READ_OPERATIONS = frozenset({
     ("--workflow-query-probe", "surface-rules-schema"),
-    ("--workflow-query-probe", "doc-first-seen"),
     ("--workflow-query-probe", "doc-modal-digest"),
-    ("--workflow-query-probe", "doc-graph-required-rows"),
 })
 _READ_MEMO: dict[tuple, dict] = {}
 _READ_MEMO_MAX = 128
@@ -87,14 +85,14 @@ _WRITE_FAILURES = {
 
 
 _ISOLATED_COMPLETION_OPERATIONS = frozenset({
-    "active-verify-batch", "agent-entry-report", "app-worker-available", "capsule-snapshot",
+    "agent-entry-report", "app-worker-available", "capsule-snapshot",
     "capsule-validate-full",
     "capsule-validate-preflight-snapshot", "capsule-validate-source-docs", "device-mcp-registration",
     "claude-prompt-idle", "dispatch-packet-status",
     "dispatch-plan-validate", "dispatch-preview-summary", "dispatch-recovery-message",
     "dispatch-verification-classify", "dispatch-verification-plan", "dispatch-verification-spec",
-    "dispatch-verification-verdict", "doctor-project-checks", "evidence-reference-freshness",
-    "exhaustive-manifest-batch", "exhaustive-merged-branches", "exhaustive-worktree-porcelain",
+    "doctor-project-checks", "evidence-reference-freshness",
+    "exhaustive-merged-branches", "exhaustive-worktree-porcelain",
     "figma-asset-candidates", "figma-asset-inventory", "figma-asset-signature",
     "figma-bundle-manifest", "figma-bundle-prepare", "figma-bundle-projection",
     "figma-component-blueprints", "figma-component-catalog", "figma-flow-admission",
@@ -108,7 +106,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "figma-smoke-verdict", "figma-style-missing", "figma-summary-schema", "figma-target",
     "figma-text-runs", "figma-text-styles", "figma-variables", "figma-visibility-inventory",
     "finish-alignment-evidence", "finish-ambiguity-evidence", "finish-console-report",
-    "finish-context-nudge", "finish-doc-gate-validate", "finish-doc-required-updates",
+    "finish-context-nudge", "finish-doc-gate-validate",
     "finish-doc-target-check", "finish-final-signals", "finish-friction-report",
     "finish-gate-doc-validate", "finish-gate-evidence",
     "finish-gate-guard-validate", "finish-gate-learning-validate", "finish-gate-policy-batch",
@@ -118,34 +116,33 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "grok-cached-windows", "grok-limit-marker", "grok-session-totals", "grok-setup-keep-statusline",
     "grok-setup-table-conflict", "grok-statusline-batch", "grok-window-display",
     "gate-record-template", "hook-gate-records",
-    "handoff-timing-count", "hq-archive-closure", "hq-decision-cli", "hq-delegation-status", "hq-finish-from-signals",
+    "handoff-timing-count", "hq-archive-closure", "hq-decision-cli", "hq-finish-from-signals",
     "hq-sub-run-keep-exclusions",
     "incremental-scope-hashes", "incremental-scope-verify", "input-normalizer-decision-source-alias",
     "input-normalizer-intent-slug", "lab-continuation-task", "lesson-repair-selection",
     "kotlin-literal-mask", "structure-action-delta",
     "live-device-check-selection", "live-device-status-snapshot", "loop-double-scan-consistency",
-    "loop-enrollment-config", "loop-frozen-verifier-selection", "loop-unittest-observation",
+    "loop-enrollment-config", "loop-frozen-verifier-selection",
     "loop-verify-candidate", "loop-verify-restored", "loop-verify-scope", "maintenance-report",
     "maintenance-retention-counts", "managed-worker-launcher", "managed-worker-raw-cli",
     "marketing-bot-score", "marketing-copy-claims", "marketing-funnel-stage",
-    "marketing-keyword-templates", "marketing-profile-ledger", "next-verification-advice",
+    "marketing-profile-ledger",
     "next-verification-targets", "observed-test-claude-record", "observed-test-diagnostic",
     "observed-test-enforce-plan", "observed-test-promotion", "observed-test-shell-chain",
     "org-status-report", "page-verify-answers", "page-verify-basic-results", "page-verify-basic-round",
-    "page-verify-blocking-flags", "page-verify-checklist-items", "page-verify-citation-flags",
+    "page-verify-checklist-items", "page-verify-citation-flags",
     "page-verify-code-citation-flags", "page-verify-combine-verdicts", "page-verify-effect-summary",
     "page-verify-evidence-view", "page-verify-failure-lines", "page-verify-floor-results",
-    "page-verify-menu-coverage", "page-verify-normalize-verdicts", "page-verify-observer-error",
-    "page-verify-output", "page-verify-pointer-occlusion", "page-verify-project-fingerprint",
-    "page-verify-result-table", "page-verify-screenshot-sample", "page-verify-settle-input-items",
+    "page-verify-menu-coverage",
+    "page-verify-output", "page-verify-project-fingerprint",
+    "page-verify-result-table", "page-verify-screenshot-sample",
     "page-verify-shell-scope", "page-verify-source-packet", "page-verify-step-text",
     "page-verify-timeline-text", "page-verify-unverified-plan", "parallel-plan-validate",
-    "repair-command-eligibility", "repair-receipt-validate", "repair-target-owner",
-    "repair-verification-plan", "review-acp-setup-validate", "review-acp-turn-verdict",
+    "repair-command-eligibility", "repair-receipt-validate",
     "review-attestation-inputs", "review-attestation-shape", "review-boundary-policy",
-    "review-commit-range-classify", "review-commit-range-parse", "review-doc-frontmatter",
+    "review-doc-frontmatter",
     "review-doc-frontmatter-batch", "review-doc-link-scan", "review-doc-orphan-scan",
-    "review-doc-path-roles", "review-findings-normalize", "review-findings-summary",
+    "review-doc-path-roles", "review-findings-normalize",
     "review-generated-attrs-eval", "review-hook-input-policy", "review-hook-scope-policy",
     "review-hook-verdict-details", "review-integration-reuse-match", "review-journal-binding",
     "review-journal-update", "review-packet-context-plan", "review-packet-contracts-plan",
@@ -155,7 +152,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "skill-backlog-summary", "skill-catalog-canonical", "skill-catalog-doc-paths",
     "skill-curator-latest-gaps", "skill-curator-recurrence", "skill-history-count",
     "skill-history-curate", "skill-history-current", "skill-history-expired", "skill-history-first",
-    "skill-history-newest", "skill-history-order", "skill-history-retained", "stage-timing-json",
+    "skill-history-newest", "skill-history-order", "skill-history-retained",
     "status-trend-metadata", "status-trend-snapshot", "structure-declaration-batch", "unittest-discovery-validate",
     "unittest-named-validate", "unittest-selection-encode", "verification-hook-receipt-eval",
     "verification-receipt-binding", "verification-receipt-selection", "verification-target-changed",
@@ -174,7 +171,7 @@ def _process_environment(protocol, operation):
         "markdown-validation-batch", "surface-rules-schema",
         "raw-document-refs",
         "doc-graph-required-walk",
-        "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
+        "catalog-supported-values", "catalog-inferred-concern-note",
         "path-inventory", "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",
         "guided-sections-markdown", "kmp-project-nested-layout",
         "guidance-node-anatomy-batch",
@@ -196,7 +193,6 @@ def _process_environment(protocol, operation):
     if (
         isolated_completion or isolated_setup or isolated_workflow_query
         or isolated_registry or isolated_memory or isolated_cards or protocol == "--review-packet-probe"
-        or (protocol, operation) == ("--dispatch-context-probe", "select")
         or (protocol, operation) == ("--decision-cache-probe", "encode-request")
         or (protocol, operation) == ("--registry-read-probe", "completed-session-evidence")
     ):
@@ -243,7 +239,7 @@ class NativeProbe:
     ) -> dict | None:
         if _PYTHON_ONLY.get():
             return None
-        if protocol not in {"--dispatch-context-probe", "--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
+        if protocol not in {"--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
             return None
         if verified_launcher is not None and (protocol, operation) != ("--completion-probe", "doctor-launcher"):
             return None

@@ -39,7 +39,6 @@ from workflow_request import (
     route_block_reason,
 )
 from support.global_state import project_state_dir_target
-from support.native_probe_transport import NativeProbe
 from workflow_dispatch_retry import DEFAULT_MAX_RETRIES, WorkerOutcome
 
 
@@ -314,17 +313,6 @@ def _select_execution_context(
     mode = "child" if isolation_required else ("native" if mechanical and not same_profile else "inline")
     if mechanical:
         profile = dict(profile, codex_model=parent_model, model_tier="inherited", reasoning_effort="low")
-    # Keep isolation and profile constraints local even when the probe supplies the decision.
-    if all(type(field) is str for field in parent_fields) and type(isolation_required) is bool:
-        result = NativeProbe.request("--dispatch-context-probe", "select", {
-            "phase": execution_phase, "parent": parent_fields, "target": list(target),
-            "isolated": isolation_required,
-        })
-        value = result["value"] if type(result) is dict and set(result) == {"value"} else None
-        if (type(value) is list and len(value) == 3 and value[0] == mode
-                and value[1] is same_profile and type(value[2]) is str and value[2]):
-            reason = value[2] if mechanical else f"{selection_reason}; {value[2]}"
-            return selected_kind, profile, sandbox_mode, value[0], value[1], reason
     if mechanical:
         return selected_kind, profile, sandbox_mode, mode, same_profile, "resolved mechanical phase inherits the current model with low worker reasoning"
     # Dispatch is an execution-boundary decision, not a model-switching

@@ -74,20 +74,14 @@ def discover_verification_targets(
 ) -> dict[str, Any]:
     """Map changed paths to directory-relative selectors, commands, and explicit omissions."""
     resolved = project.expanduser().resolve()
-    native = _discover_native_targets(resolved, paths, porcelain, active)
-    if native is not None:
-        return native
-    return _with_active_advice(_local_targets(resolved, paths), resolved, active, None)
-
-
-def _with_active_advice(result, resolved, active, advice):
+    result = _discover_native_targets(resolved, paths, porcelain)
+    if result is None:
+        result = _local_targets(resolved, paths)
     if active is not None and result["next_verify_batch"] and not result["remaining_test_selectors"]:
         result = result.copy()
-        # An old or declining launcher needs no second request: the same local
-        # comparison both checks prepared advice and supplies its fallback.
         apply_active_verify_advice(
             result, project=resolved, launcher=active["launcher"], rules=active["rules"],
-            evidence_path=Path(active["evidence_path"]), prepared=advice if type(advice) is dict else {},
+            evidence_path=Path(active["evidence_path"]),
         )
     return result
 
@@ -208,7 +202,7 @@ def _discovery_commands(resolved: Path, compile_batch: list[str], matched_module
 
 
 def _discover_native_targets(
-    project: Path, paths: list[str], porcelain: str | None, active: dict[str, str] | None = None,
+    project: Path, paths: list[str], porcelain: str | None,
 ) -> dict[str, Any] | None:
     if not NativeProbe.available():
         return None
@@ -218,12 +212,8 @@ def _discover_native_targets(
         return None
     if any(type(path) is not str for path in paths):
         return None
-    python_files = any(path.endswith(".py") for path in paths)
-    if not python_files and not mixed:
-        native = NativeProbe.request("--completion-probe", "next-verification-advice", {
-            "kind": "framework_fallback", "project": str(project), "paths": paths,
-        })
-        return _validate_discovery_reply(native, paths, project)
+    if not any(path.endswith(".py") for path in paths):
+        return None
     if not all(
         0 < len(path) <= 4096 and all(part not in ("", ".", "..") for part in path.split("/"))
         for path in paths
@@ -231,18 +221,6 @@ def _discover_native_targets(
         return None
     # Bind the returned inventory to this same status read, including rename
     # destinations. Never run Git again when an older launcher declines.
-    if not python_files:
-        # A status-derived inventory is sorted and unique. An explicit
-        # path list has no snapshot to prove that discovery can be skipped.
-        if any(paths[i - 1] >= paths[i] for i in range(1, len(paths))):
-            return None
-        native = NativeProbe.request("--completion-probe", "next-verification-targets", {
-            "project": str(project), "framework_status": porcelain,
-        })
-        result = _validate_discovery_reply(native, paths, project)
-        if result is not None and not result["omissions"] and not result["coverage_note"]:
-            return result
-        return None
     if mixed:
         # Rust must rederive this exact subset from the same status and
         # return the full inventory. Never trim the validation input.
@@ -252,15 +230,8 @@ def _discover_native_targets(
         source = {"mixed_status": {"porcelain": porcelain, "python_paths": targets}}
     else:
         source = {"porcelain": porcelain} if bounded_status else {"paths": paths}
-    if active is not None:
-        source["active"] = {key: active[key] for key in ("launcher", "rules", "evidence_path")}
     native = NativeProbe.request("--completion-probe", "next-verification-targets", {"project": str(project), **source})
-    advice = None
-    if active is not None and type(native) is dict and "advice" in native:
-        native = native.copy()
-        advice = native.pop("advice")
-    result = _validate_discovery_reply(native, paths, project)
-    return _with_active_advice(result, project, active, advice) if result is not None else None
+    return _validate_discovery_reply(native, paths, project)
 
 
 def _validate_discovery_reply(native: Any, paths: list[str], project: Path) -> dict[str, Any] | None:
@@ -324,36 +295,15 @@ def build_verify_command(
 
 
 def _verify_advice(launcher, project, rules, evidence_path, selectors, test_directory=None, *, pending=None):
-    reply = None
-    if (NativeProbe.available() and type(launcher) is str
-            and (test_directory is None or type(test_directory) is str)
-            and isinstance(selectors, list) and all(type(s) is str for s in selectors)):
-        reply = NativeProbe.request("--completion-probe", "next-verification-advice", {
-            "kind": "build_verify_command",
-            "launcher": launcher,
-            "project": str(project),
-            "rules": str(rules),
-            "evidence_path": str(evidence_path),
-            "selectors": selectors,
-            "test_directory": test_directory,
-            **({"pending": pending} if pending is not None else {}),
-        })
     command = _quoted_verify_command(launcher, project, rules, evidence_path, selectors, test_directory)
     if pending is None:
-        if type(reply) is dict and reply == {"command": command}:
-            return reply["command"], None
         return command, None
     remaining = pending["remaining"]
     if remaining is not None:
         open_gates = set(remaining) | {"tests"}
         remaining = [gate for gate in pending["route"] if gate in open_gates]
-    expected = {"remaining_gates": remaining, "ledger_complete": False, "pending_test_targets": pending["count"]}
-    if type(reply) is dict and reply.get("command") == command:
-        update = reply.get("progress")
-        if (type(update) is dict and update == expected and update["ledger_complete"] is False
-                and type(update["pending_test_targets"]) is int):
-            return command, update
-    return command, expected
+    return command, {"remaining_gates": remaining, "ledger_complete": False,
+                     "pending_test_targets": pending["count"]}
 
 
 def _quoted_verify_command(launcher, project, rules, evidence_path, selectors, test_directory=None):
@@ -379,74 +329,38 @@ def reconcile_verify_batches(verification, *, project, rules, evidence_path, lau
     selectors = verification.get('test_selectors') or []
     if len(selectors) <= RUNNER_SELECTOR_LIMIT:
         return False
-    from agent_verification_receipts import ExecutionReceipts, covered_execution_plan
+    from agent_verification_receipts import ExecutionReceipts, covered_executions
     reader = ExecutionReceipts(project, rules)
     tests_dir = str(Path(project).resolve() / 'tests')
     # Pairing drops starts only when a terminal row in the same directory exists.
     if not any(fact is not None and fact['test_directory'] == tests_dir
                for fact in reader.history(evidence_path, live=False, admitted_newest=True)):
         return False  # Existing manually recorded checks retain their own scope.
-    commands = verification['suggested_commands']
-    context = None if launcher is None else {
-        "launcher": launcher, "project": str(project), "rules": str(rules), "evidence_path": str(evidence_path),
-    }
-    batch = {"commands": commands, **({"advice": context} if context is not None else {})}
-    covered, prepared = covered_execution_plan(
-        reader.history(evidence_path, admitted_newest=True), selectors, tests_dir, batch, admitted_newest=True,
+    covered = covered_executions(
+        reader.history(evidence_path, admitted_newest=True), selectors, tests_dir, admitted_newest=True,
     )
-    plan = _pending_batches(selectors, covered, commands, context, prepared)
-    if plan is None:
-        pending = [selector for selector in selectors if selector not in covered]
-        remaining = pending[RUNNER_SELECTOR_LIMIT:]
-        plan = {
-            "next": pending[:RUNNER_SELECTOR_LIMIT], "remaining": remaining, "complete": not pending,
-            "limit": {"kind": "batch_limit", "path": "", "reason": "exceeds_runner_64_selector_limit",
-                      "count": len(remaining)} if remaining else None,
-            "commands": [cmd for cmd in commands
-                         if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")],
-        }
+    pending = [selector for selector in selectors if selector not in covered]
+    remaining = pending[RUNNER_SELECTOR_LIMIT:]
     verification['verified_test_selectors'] = sorted(covered)
-    verification['next_verify_batch'] = plan['next']
-    verification['remaining_test_selectors'] = plan['remaining']
-    verification['observed_selection_complete'] = plan['complete']
+    verification['next_verify_batch'] = pending[:RUNNER_SELECTOR_LIMIT]
+    verification['remaining_test_selectors'] = remaining
+    verification['observed_selection_complete'] = not pending
     verification['omissions'] = [item for item in verification['omissions'] if item['kind'] != 'batch_limit']
-    if plan['limit']:
-        verification['omissions'].append(plan['limit'])
-    verification['suggested_commands'] = plan['commands']
-    if context is not None:
+    if remaining:
+        verification['omissions'].append({"kind": "batch_limit", "path": "",
+                                           "reason": "exceeds_runner_64_selector_limit", "count": len(remaining)})
+    verification['suggested_commands'] = _without_unittest(verification['suggested_commands'])
+    if launcher is not None:
         verification.pop("verify_command", None)
         verification.pop("batch_status", None)
-        if plan["next"]:
-            apply_active_verify_advice(verification, **context, prepared=plan.get("advice"))
+        if pending:
+            apply_active_verify_advice(verification, launcher=launcher, project=project, rules=rules,
+                                       evidence_path=evidence_path)
     return True
 
 
-def _pending_batches(selectors, covered, commands, context, prepared):
-    if (type(selectors) is not list or type(commands) is not list
-            or not all(type(item) is str for item in selectors + commands)):
-        return None
-    result = prepared if prepared is not None else NativeProbe.request("--completion-probe", "active-verify-batch", {
-        "selectors": selectors, "covered": list(covered), "commands": commands,
-        **({"advice": context} if context is not None else {}),
-    })
-    if type(result) is not dict or set(result) - ({"advice"} if context else set()) != {"next", "remaining", "complete", "commands", "limit"}:
-        return None
-    pending = [item for item in selectors if item not in covered]
-    remaining = pending[RUNNER_SELECTOR_LIMIT:]
-    if (result["next"] != pending[:RUNNER_SELECTOR_LIMIT] or result["remaining"] != remaining
-            or result["complete"] is not (not pending)
-            or result["commands"] != [cmd for cmd in commands
-                                      if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")]):
-        return None
-    limit = result["limit"]
-    if remaining:
-        if (type(limit) is not dict or type(limit.get("count")) is not int
-                or limit != {"kind": "batch_limit", "path": "",
-                             "reason": "exceeds_runner_64_selector_limit", "count": len(remaining)}):
-            return None
-    elif limit is not None:
-        return None
-    return result
+def _without_unittest(commands):
+    return [cmd for cmd in commands if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")]
 
 
 def apply_active_verify_advice(
@@ -456,7 +370,6 @@ def apply_active_verify_advice(
     project: Path,
     rules: Path | str,
     evidence_path: Path,
-    prepared=None,
 ) -> str | None:
     """Connect active tests-gate advice to `verify --test-selector` when eligible."""
     next_batch = list(verification.get("next_verify_batch") or [])
@@ -465,28 +378,8 @@ def apply_active_verify_advice(
     remaining = list(verification.get("remaining_test_selectors") or [])
     suggested = list(verification.get("suggested_commands") or [])
     total = len(verification.get("test_selectors") or [])
-    reply = prepared
-    if (reply is None and NativeProbe.available() and type(launcher) is str
-            and all(type(s) is str for s in next_batch)
-            and all(type(s) is str for s in remaining)
-            and all(type(c) is str for c in suggested)):
-        reply = NativeProbe.request("--completion-probe", "next-verification-advice", {
-            "kind": "apply_active_verify_advice",
-            "launcher": launcher,
-            "project": str(project),
-            "rules": str(rules),
-            "evidence_path": str(evidence_path),
-            "next_verify_batch": next_batch,
-            "remaining_test_selectors": remaining,
-            "test_selectors_count": total,
-            "suggested_commands": suggested,
-        })
     verify_cmd = _quoted_verify_command(launcher, project, rules, evidence_path, next_batch)
-    commands = [
-        cmd
-        for cmd in suggested
-        if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")
-    ]
+    commands = _without_unittest(suggested)
     commands.append(verify_cmd)
     status = None
     if remaining:
@@ -494,7 +387,7 @@ def apply_active_verify_advice(
             f"bounded batch 1 ({len(next_batch)} of {total} selectors); "
             f"{len(remaining)} remaining selectors must also be verified before the tests gate is complete"
         )
-    expected = {"suggested_commands": commands, "verify_command": verify_cmd, "batch_status": status}
-    advice = reply if type(reply) is dict and reply == expected else expected
-    verification.update({key: value for key, value in advice.items() if value is not None})
-    return advice["verify_command"]
+    verification.update(suggested_commands=commands, verify_command=verify_cmd)
+    if status is not None:
+        verification["batch_status"] = status
+    return verify_cmd
