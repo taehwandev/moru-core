@@ -164,8 +164,12 @@ fn bound_run(project: &Path, session: &str) -> Option<Option<PathBuf>> {
             "runtime": "claude", "session": session,
         }),
     )?;
-    let [index] = matches.as_array()?.as_slice() else {
-        return None;
+    let index = match matches.as_array()?.as_slice() {
+        // Every claim was read and none belongs to this session. The reader
+        // declines on uncertainty, so Python would also record nothing.
+        [] => return Some(None),
+        [index] => index,
+        _ => return None,
     };
     let id = claims.get(index.as_u64()? as usize)?[1].as_str()?;
     Some(Some(state.join("runs").join(id)))

@@ -213,10 +213,16 @@ class NativeClaudePostTests(unittest.TestCase):
 
     def test_stale_foreign_and_duplicate_claims_cannot_record(self):
         self.register(dict(self.claim, resume_generation=3))
-        self.replay(self.payload)
-        self.parity(self.payload, native=False)
+        self.parity(self.payload)
         self.register(self.claim)
-        self.replay(dict(self.payload, session_id="other"))
+        self.parity(dict(self.payload, session_id="other"))
+        self.assertFalse(self.observed.exists())
+        evidence = self.observed.with_name("preflight.json")
+        original = evidence.read_bytes()
+        for broken in (b"{", original.replace(b'"claude"', b"7")):
+            evidence.write_bytes(broken)
+            self.replay(self.payload)
+        evidence.write_bytes(original)
         self.register(self.claim, self.bind("b"))
         self.replay(self.payload)
         self.assertFalse(self.observed.exists())
