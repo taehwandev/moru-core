@@ -95,7 +95,11 @@ impl MailboxProcess {
         while !project.join(".git").try_exists().ok()? {
             project = project.parent()?;
         }
-        let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
+        let root = if submit {
+            crate::pretool_guard::CallbackGuard::prompt_root(launcher, runtime)?
+        } else {
+            crate::pretool_guard::CallbackGuard::root(launcher, "git")?
+        };
         // The same HQ owner can also trigger leader guidance on Codex.
         Mailboxes::no_leader_quota_change(&cwd, if submit { "claude" } else { runtime })?;
         let _peers = if submit {
