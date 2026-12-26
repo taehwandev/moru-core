@@ -214,28 +214,25 @@ _PYTHON_ONLY = ContextVar("python_only", default=False)
 _SOLE_OWNER = ContextVar("sole_owner", default=False)
 
 
+@contextmanager
+def _enabled(scope):
+    token = scope.set(True)
+    try:
+        yield
+    finally:
+        scope.reset(token)
+
+
 class NativeProbe:
     @staticmethod
-    @contextmanager
     def python_only():
         """Keep nested Python owners local without changing other in-process commands."""
-        token = _PYTHON_ONLY.set(True)
-        try:
-            yield
-        finally:
-            _PYTHON_ONLY.reset(token)
+        return _enabled(_PYTHON_ONLY)
 
     @staticmethod
-    @contextmanager
     def sole_owner():
-        """Reach a decision that has no Python owner; python_only is a cost
-        choice and must not turn it into an unavailable runtime. An explicit
-        MORU_LAUNCHER_BACKEND=python still applies."""
-        token = _SOLE_OWNER.set(True)
-        try:
-            yield
-        finally:
-            _SOLE_OWNER.reset(token)
+        """Reach a decision without a Python owner; an explicit Python backend still wins."""
+        return _enabled(_SOLE_OWNER)
 
     @staticmethod
     def suppressed() -> bool:
