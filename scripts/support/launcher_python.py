@@ -90,6 +90,12 @@ HOOK_ALIASES = {
 # never the normal agent path. Require an explicit opt-in so an agent cannot
 # casually use it to dodge the wrapped `finish` hook's guardrails.
 DIRECT_FINISH_CHECK_ENV = "MORU_ALLOW_DIRECT_FINISH_CHECK"
+CHECKED_CALLBACKS = {
+    "claude_pretool_gate.py", "codex_pretool_gate.py", "claude_stop_gate.py", "codex_stop_gate.py",
+    "claude_continuation_hook.py", "claude_prompt_hook.py", "agent_mailbox_hook.py",
+    "agy_hook_adapter.py", "grok_hook_adapter.py",
+    "claude_statusline.py", "agy_statusline.py", "grok_statusline.py",
+}
 
 def main():
     if len(sys.argv) < 2:
@@ -177,11 +183,12 @@ def _checked_gate_imports(directory):
         (machinery.ExtensionFileLoader, machinery.EXTENSION_SUFFIXES),
         (GateSource, machinery.SOURCE_SUFFIXES))
 
-    # The Codex wrapper uses runpy.run_path on this literal source. Give
-    # runpy a path-entry finder for its __main__ so it uses the same checked
-    # loader instead of recompiling the whole gate on every invocation.
-    codex = os.path.basename(sys.argv[0]) == "codex_pretool_gate.py"
-    handoff = os.path.join(directory, "claude_pretool_gate.py")
+    # Argument-taking callbacks re-enter their own file via runpy. The
+    # Codex pretool wrapper instead hands off to the shared Claude gate.
+    # Limit the __main__ finder to that one file in either case.
+    handoff = sys.argv[0]
+    if os.path.basename(handoff) == "codex_pretool_gate.py":
+        handoff = os.path.join(directory, "claude_pretool_gate.py")
 
     class GateMain:
         def find_spec(self, fullname, target=None):
@@ -191,7 +198,7 @@ def _checked_gate_imports(directory):
     def gate_path(path):
         if path != directory and not path.startswith(directory + os.sep):
             raise ImportError
-        if codex and path == handoff and os.path.isfile(path):
+        if path == handoff and os.path.isfile(path):
             return GateMain()
         return finder(path)
 
@@ -223,7 +230,7 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
     # operator, not to the hook.
     try:
         import importlib
-        if script.name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
+        if script.name in CHECKED_CALLBACKS:
             _checked_gate_imports(scripts_directory)
 
         if script.stem.isidentifier():
