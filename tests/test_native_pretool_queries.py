@@ -193,6 +193,12 @@ class NativeQueryTests(unittest.TestCase):
                 ("touch written", "deny"),
                 ("python3 -m unittest suite", "deny"),
                 ("type git", "silent"),
+                ("grep -rn fruit src --include=*.seed | head -7", "silent"),
+                ("rg -n fruit src/*.seed", "silent"),
+                ("echo worktree remove", "locks"),
+                ("grep -r worktree remove --include=*.txt", "locks"),
+                ("cat src/*.seed && touch written", "deny"),
+                ("rg -n fruit src/*.seed --pre=tool", "unknown"),
                 ("rg -i --pre=tool acorn notes.txt", "unknown"),
                 ("head -17 .env | cut -c3-9", "deny"),
                 ("ls || sort -uo written", "unknown"),
@@ -212,6 +218,10 @@ class NativeQueryTests(unittest.TestCase):
                     streams, files = actual
                     if outcome == "silent":
                         self.assertEqual(((0, b"", b""), {}), actual)
+                    elif outcome == "locks":
+                        self.assertEqual((0, b"", b""), streams)
+                        self.assertEqual({"project/.state.lock.lock": b"",
+                                          "project/.run-registry.json.lock": b""}, files)
                     elif outcome in ("deny", "unknown"):
                         self.check_policy_output(streams[1], alias == "claude-pretool-gate" and outcome == "unknown")
                     else:
