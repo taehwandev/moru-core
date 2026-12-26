@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import shlex
 import stat
@@ -91,6 +92,41 @@ def leader_project(env: Mapping[str, str], cwd: Path | None) -> Path | None:
             return None
         folder = folder.parent
     return None
+
+
+def recovery_allowed(project: Path, cwd: Path) -> bool:
+    """Authorize only the current leader's own HQ or an explicit workspace member."""
+    try:
+        lead = leader_project(os.environ, cwd.resolve(strict=True))
+        if not lead or project.resolve(strict=True) != project:
+            return False
+        if lead == project:
+            return True
+        if any(not (p / ".git").is_dir() or (p / ".git").is_symlink() for p in (lead, project)):
+            return False
+        # Neither a checkout's context file nor shell-supplied discovery overrides confer authority.
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        registry = home / ".moru/projects.json"
+        info = registry.lstat()
+        if (registry.resolve(strict=True) != registry or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o022):
+            return False
+        groups = json.loads(registry.read_text(encoding="utf-8"))["workspace_groups"]
+        bindings = []
+        for group in groups:
+            if group.get("disabled"):
+                continue
+            members = [m for m in group["members"] if not m.get("disabled")]
+            paths = [m.get("root") or m.get("path") or "" for m in members]
+            roots = [home / raw[2:] if raw.startswith("~/") else Path(raw) for raw in paths]
+            if project in roots:
+                role = group.get("lead_role")
+                leaders = [root for root, member in zip(roots, members) if member.get("role") == role]
+                bindings.append(isinstance(role, str) and bool(role.strip()) and leaders == [lead]
+                                and roots.count(project) == roots.count(lead) == 1)
+        return bindings == [True]
+    except (AttributeError, KeyError, TypeError, OSError, RuntimeError, ValueError):
+        return False
 
 
 def _segment_allowed(segment: list[str], cwd: Path, *, read_only: bool) -> bool:
