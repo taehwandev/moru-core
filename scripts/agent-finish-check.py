@@ -481,6 +481,7 @@ def _required_doc_drift_recovery(
         "checkpoint first. Either way this binds the verified final document without "
         "bypassing the snapshot check"
     ]
+    documents = []
     for relative in drifted:
         baseline = (
             required_doc_baseline_sha256(evidence_path, preflight, relative)
@@ -494,6 +495,10 @@ def _required_doc_drift_recovery(
             "document; a receipt cannot bind without one)"
         )
         current = _current_doc_record(rules, relative)
+        documents.append({
+            "path": relative, "baseline": baseline or None,
+            "current": {key: current[key] for key in ("sha256", "size_bytes")} if current else None,
+        })
         if current:
             lines.append(
                 f"required-doc drift recovery for {relative}: {baseline_text} "
@@ -509,6 +514,10 @@ def _required_doc_drift_recovery(
                 "bytes are unreadable from the rules root, so compute final_sha256 and "
                 "final_size_bytes from the document itself"
             )
+    if documents:
+        reply = NativeProbe.request("--completion-probe", "finish-drift-receipts", {"documents": documents})
+        if isinstance(reply, dict) and reply == {"lines": lines[1:]}:
+            return "; ".join([lines[0], *reply["lines"]])
     return "; ".join(lines)
 
 

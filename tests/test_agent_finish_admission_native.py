@@ -60,6 +60,7 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "finish-drift-receipts",
                 "finish-worker-boundary",
                 "finish-retrospective-decision",
                 "finish-read-only-mode",
@@ -68,6 +69,37 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_drift_receipts_exact_order_and_fallback(self):
+        size, digest = finish._DRIFT_PREFIXES
+        failures = [size + "b", digest + "a", size + "a", "unrelated"]
+        current = {"sha256": "new", "size_bytes": 0}
+        lines = [
+            "required-doc drift recovery for a: baseline_sha256=old final_sha256=new final_size_bytes=0",
+            "required-doc drift recovery for b: baseline_sha256 unavailable (no trusted snapshot "
+            "record for this document; a receipt cannot bind without one); current bytes are "
+            "unreadable from the rules root, so compute final_sha256 and final_size_bytes "
+            "from the document itself",
+        ]
+        for reply in (None, {"lines": lines}, {"lines": lines[::-1]}, {"lines": [False]},
+                      {"lines": ["forged"]}, {"lines": lines, "extra": True}, []):
+            with (
+                self.subTest(reply=reply),
+                mock.patch.object(finish, "required_doc_baseline_sha256", side_effect=["old", None]),
+                mock.patch.object(finish, "_current_doc_record",
+                                  side_effect=[dict(current, private="local"), None]),
+                mock.patch.object(finish.NativeProbe, "request", return_value=reply) as probe,
+            ):
+                result = finish._required_doc_drift_recovery(
+                    self.root, failures, evidence_path=self.root / "run", preflight={"private": "local"},
+                )
+                probe.assert_called_once_with("--completion-probe", "finish-drift-receipts", {
+                    "documents": [
+                        {"path": "a", "baseline": "old", "current": current},
+                        {"path": "b", "baseline": None, "current": None},
+                    ],
+                })
+                self.assertEqual(result.split("snapshot check; ")[-1], "; ".join(lines))
 
     def test_worker_boundary_dispatches_native_and_rejects_forged_allow(self) -> None:
         worker_ev = self.root / "worker/preflight.json"
