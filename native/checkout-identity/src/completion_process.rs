@@ -527,6 +527,8 @@ mod lab_worker_policy;
 mod bg_worker_policy;
 #[path = "shell_run_policy.rs"]
 mod shell_run_policy;
+#[path = "shell_run_stop.rs"]
+mod shell_run_stop;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
 #[path = "research_triage_policy.rs"]
@@ -1147,6 +1149,7 @@ impl CompletionProcess {
                 | "bg-worker-child-env"
                 | "bg-worker-turn-summary"),
             ) => bg_worker_policy::BgWorkerPolicy::probe(operation, &payload),
+            Some("shell-run-stop-admission") => shell_run_stop::decide(&payload),
             Some(
                 operation @ ("shell-run-label-validate"
                 | "shell-run-admission-plan"

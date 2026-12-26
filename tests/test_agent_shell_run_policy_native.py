@@ -19,10 +19,49 @@ from support import native_probe_transport
 
 
 class ShellRunPolicyNativeTests(unittest.TestCase):
+    def test_stop_admission_dispatch_and_exact_fallback(self) -> None:
+        for owner, state, supported, expected in (
+            (42, "done", True, "invalid_owner"),
+            ("other", "done", False, "foreign_owner"),
+            ("private", "done", False, "finished"),
+            ("private", "starting", False, "unsupported"),
+            ("private", "running", True, "stop"),
+        ):
+            for reply in (None, FileNotFoundError(), {"action": expected}, {"action": True},
+                          {"action": "stop"}, {"action": "finished"}, {"action": "stop", "extra": 1}):
+                with (
+                    self.subTest(expected=expected, reply=reply),
+                    mock.patch.dict(os.environ, MORU_HQ_ATTEMPT_RUN_ID="private"),
+                    mock.patch.object(runner.NativeProbe, "request", side_effect=[reply]) as probe,
+                ):
+                    self.assertEqual(expected, runner._stop_admission(owner, state, supported))
+                    probe.assert_called_once_with("--completion-probe", "shell-run-stop-admission", {
+                        "valid_owner": isinstance(owner, str), "matches_owner": owner == "private",
+                        "state": "" if state == "done" else state, "supported": supported,
+                    })
+
+    def test_forged_stop_cannot_write_control_for_foreign_or_unsupported_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=True):
+            root = Path(tmp)
+            folder = root / ".moru" / "shell-runs" / ("a" * 32)
+            folder.mkdir(parents=True)
+            for owner, supported, reason in (("other", True, "different HQ run"),
+                                             (None, 1, "does not support control stop")):
+                status = {"hqRunId": owner, "state": "running", "controlSupported": supported}
+                with (
+                    mock.patch.object(runner, "_read", return_value=status),
+                    mock.patch.object(runner.NativeProbe, "request", return_value={"action": "stop"}),
+                    mock.patch.object(runner, "_write_atomic") as write,
+                ):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        runner.stop_run(root, folder.name, wait=0)
+                    write.assert_not_called()
+
     def test_shell_run_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "shell-run-stop-admission",
                 "shell-run-label-validate",
                 "shell-run-admission-plan",
                 "shell-run-exit-classify",

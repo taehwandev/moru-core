@@ -252,7 +252,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "review-doc-path-roles", "review-findings-normalize", "review-findings-summary",
     "setup-bridge-cleanup-plan", "setup-cli-plan", "setup-codex-rules-plan",
     "setup-permissions-allow-plan", "shell-run-admission-plan", "shell-run-cli-validate",
-    "shell-run-exit-classify", "shell-run-label-validate",
+    "shell-run-exit-classify", "shell-run-label-validate", "shell-run-stop-admission",
     "review-generated-attrs-eval", "review-hook-input-policy", "review-hook-scope-policy",
     "review-hook-verdict-details", "review-integration-reuse-match", "review-journal-binding",
     "review-journal-update", "review-packet-cli-error", "review-packet-context-plan",

@@ -332,6 +332,28 @@ def _validated_run_folder(project, shell_id):
     return folder
 
 
+def _stop_admission(recorded_hq, state, supported):
+    valid = recorded_hq is None or isinstance(recorded_hq, str)
+    same = valid and (recorded_hq or None) == _current_hq_run_id()
+    active = state in ("starting", "running")
+    if not valid:
+        action = "invalid_owner"
+    elif not same:
+        action = "foreign_owner"
+    elif not active:
+        action = "finished"
+    elif not supported:
+        action = "unsupported"
+    else:
+        action = "stop"
+    facts = {"valid_owner": valid, "matches_owner": same,
+             "state": state if active else "", "supported": supported}
+    try:
+        return _exact_shell_policy("shell-run-stop-admission", facts, {"action": action})["action"]
+    except (OSError, subprocess.TimeoutExpired):
+        return action
+
+
 def stop_run(project, shell_id, wait=10.0):
     folder = _validated_run_folder(project, shell_id)
     original = folder.lstat()
@@ -343,15 +365,16 @@ def stop_run(project, shell_id, wait=10.0):
     if not isinstance(status, dict):
         raise ValueError("tracked shell run status is missing or unreadable")
     recorded_hq = status.get("hqRunId")
-    if recorded_hq is not None and not isinstance(recorded_hq, str):
-        raise ValueError("tracked shell run has invalid HQ run ownership")
-    if (recorded_hq or None) != _current_hq_run_id():
-        raise ValueError("tracked shell run belongs to a different HQ run")
     state = status.get("state")
-    if state not in ("starting", "running"):
+    action = _stop_admission(recorded_hq, state, status.get("controlSupported") is True)
+    if action == "invalid_owner":
+        raise ValueError("tracked shell run has invalid HQ run ownership")
+    if action == "foreign_owner":
+        raise ValueError("tracked shell run belongs to a different HQ run")
+    if action == "finished":
         return {"id": shell_id, "state": state, "exitCode": status.get("exitCode"),
                 "stopRequested": False, "alreadyFinished": True}
-    if status.get("controlSupported") is not True:
+    if action != "stop":
         raise ValueError("tracked shell run does not support control stop")
     if not os.path.samestat(original, folder.lstat()):
         raise ValueError("tracked shell run path changed before stop")
