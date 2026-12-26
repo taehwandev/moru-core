@@ -61,6 +61,7 @@ impl GrokStatusline {
         home: &str,
         color: bool,
         usage: impl FnOnce(&str) -> Option<String>,
+        refresh_unavailable: impl FnOnce() -> bool,
     ) -> Option<String> {
         if text.len() > 128 * 1024 {
             return None;
@@ -71,6 +72,7 @@ impl GrokStatusline {
             _ => return Some(String::new()),
         };
         if matches!(root.get("trigger"), Some(Value::String(value)) if value == "refresh_interval")
+            && !refresh_unavailable()
         {
             return None;
         }
@@ -176,7 +178,7 @@ mod tests {
     #[test]
     fn rounds_finite_values_beyond_machine_integers_without_saturation() {
         let input = r#"{"context_window":{"used_percentage":18446744073709551616,"session_input_tokens":-18446744073709551616}}"#;
-        let line = GrokStatusline::render(input, "/home", false, |_| None).unwrap();
+        let line = GrokStatusline::render(input, "/home", false, |_| None, || false).unwrap();
         assert_eq!(
             line,
             "ctx 18446744073709551616% · -18446744073709551616 tok"
@@ -229,7 +231,7 @@ mod tests {
 
     #[test]
     fn sparse_segments_have_no_empty_separator_or_session_padding() {
-        let line = |text| GrokStatusline::render(text, "", false, |_| None).unwrap();
+        let line = |text| GrokStatusline::render(text, "", false, |_| None, || false).unwrap();
         assert_eq!(line("{}"), "");
         assert_eq!(
             line(r#"{"cwd":"here","cost":{"total_cost_usd":0.005}}"#),
@@ -255,7 +257,10 @@ mod tests {
         assert_eq!(line.matches("7d ").count(), 1);
         assert!(line.contains(" · 5h "));
         let bad = r#"{"fetched_at":10,"data":{"week":{"percent":"bad"}}}"#;
-        assert_eq!(GrokStatusline::plan(bad, 3610.0, false).as_deref(), Some(""));
+        assert_eq!(
+            GrokStatusline::plan(bad, 3610.0, false).as_deref(),
+            Some("")
+        );
         let ambiguous = bad.replace("bad", "NaN");
         assert!(GrokStatusline::plan(&ambiguous, 3610.0, false).is_none());
         assert_eq!(
@@ -295,8 +300,8 @@ mod tests {
     #[test]
     fn malformed_usage_keeps_known_cost_but_declined_read_falls_back() {
         let input = r#"{"transcript_path":"/session/log","cost":{"total_cost_usd":1.25}}"#;
-        let line = GrokStatusline::render(input, "/home", false, |_| Some("{".into()));
+        let line = GrokStatusline::render(input, "/home", false, |_| Some("{".into()), || false);
         assert_eq!(line.as_deref(), Some("$1.25"));
-        assert!(GrokStatusline::render(input, "/home", false, |_| None).is_none());
+        assert!(GrokStatusline::render(input, "/home", false, |_| None, || false).is_none());
     }
 }

@@ -322,7 +322,8 @@ class NativeCardResumeTests(unittest.TestCase):
             self.record.unlink(missing_ok=True)
             master,slave=pty.openpty()
             process=subprocess.Popen(self.command(),stdin=slave,stdout=slave,stderr=slave,
-                env=self.environment(native),cwd=self.project,start_new_session=True)
+                env=self.environment(native),cwd=self.project,start_new_session=True,
+                preexec_fn=lambda:signal.signal(signal.SIGINT,signal.SIG_DFL))
             os.close(slave)
             try:
                 output=self._until_prompt(master)
@@ -459,7 +460,8 @@ class NativeCardResumeTests(unittest.TestCase):
                 self.record.unlink(missing_ok=True)
                 process=subprocess.Popen(self.command(),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,cwd=self.project,env=self.environment(native,
-                        MORU_TEST_RESUME_WAIT="1",MORU_HOOK_SOFT_FAIL=soft))
+                        MORU_TEST_RESUME_WAIT="1",MORU_HOOK_SOFT_FAIL=soft),
+                    preexec_fn=lambda:signal.signal(signal.SIGINT,signal.SIG_DFL))
                 child=None
                 try:
                     self._until_prompt(process.stdout.fileno())

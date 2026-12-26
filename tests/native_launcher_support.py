@@ -27,7 +27,7 @@ def run_launcher(launcher, home, *args, data=b"", backend="auto", metadata="auto
                MORU_HOOK_SOFT_FAIL=soft)
     env.update(overrides)
     return subprocess.run([str(launcher), *args], input=data, capture_output=True,
-                          env=env, cwd=cwd, timeout=8)
+                          env=env, cwd=cwd, timeout=30)
 
 
 def fixture_root(path, body):

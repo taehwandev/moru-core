@@ -135,26 +135,16 @@ class NodeRelationExpansionTest(unittest.TestCase):
                 self.assertEqual([], expand_required_doc_matches(root, [], max_docs=1))
                 probe.assert_not_called()
 
-    def test_required_projection_sends_only_admitted_relation_flags(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = self._project(directory)
-            matches = expand_required_doc_matches(root, ["kmp/nodes/shell.md"])
-        matches.insert(1, {"path": "advisory.md", "relation": "markdown:link"})
+    def test_required_projection_keeps_first_promoting_occurrences(self) -> None:
+        matches = [
+            {"path": "a.md", "relation": "frontmatter:requires"},
+            {"path": "advisory.md", "relation": "markdown:link"},
+            {"path": "ignored.md", "relation": None},
+            {"path": "b.md", "relation": "frontmatter:refines"},
+        ]
         matches.append(matches[0])
-        with patch("workflow_doc_graph.NativeProbe.request", return_value=None):
-            expected = graph_required_docs(matches)
-        self.assertEqual(len(expected), 2)
-        with patch("workflow_doc_graph.NativeProbe.request", return_value={"rows": [0, 2, 3]}) as probe:
-            self.assertEqual(graph_required_docs(matches), expected)
-        probe.assert_called_once_with("--workflow-query-probe", "doc-graph-required-rows", {
-            "promoting": [True, False, True, True],
-        })
-        for rows in ([True], [0, 9], [2, 0], [0, 0]):
-            with patch("workflow_doc_graph.NativeProbe.request", return_value={"rows": rows}):
-                self.assertEqual(graph_required_docs(matches), expected)
-        with patch("workflow_doc_graph.NativeProbe.request") as probe:
-            self.assertEqual(graph_required_docs(iter(matches)), expected)
-            probe.assert_not_called()
+        for source in (matches, iter(matches)):
+            self.assertEqual(graph_required_docs(source), ["a.md", "b.md"])
 
     def test_verification_node_is_promoted_only_for_review_work(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -216,8 +206,9 @@ class NodeValidationTest(unittest.TestCase):
             self.assertFalse(_valid_postorder(edges, order))
         edges["c"].append("a")
         for reply in ({"cycles": []}, {"cycles": [], "postorder": ["c", "b", "a"]}):
-            self.assertEqual(["frontmatter dependency cycle: a -> b -> c -> a"],
-                             _cycle_failures(edges, reply))
+            with patch("workflow_doc_node_rules.NativeProbe.request", return_value=reply):
+                self.assertEqual(["frontmatter dependency cycle: a -> b -> c -> a"],
+                                 _cycle_failures(edges))
 
     def test_combined_node_contract_orphans_and_cycles(self):
         a, b, c = [f"kmp/nodes/{name}.md" for name in "abc"]
@@ -226,21 +217,14 @@ class NodeValidationTest(unittest.TestCase):
             expected = self._failures(files)
         self.assertIn("orphan node", expected[-2])
         self.assertIn("dependency cycle", expected[-1])
-        for malformed in (False, True):
-            calls = []
+        def request(protocol, operation, payload):
+            if operation == "guidance-node-cycles":
+                self.assertEqual({a: [b], b: [a]}, payload["edges"])
+                return {"cycles": [[a, b]]}
+            return None
 
-            def request(protocol, operation, payload):
-                calls.append(operation)
-                if operation == "guidance-node-orphans":
-                    self.assertEqual(120, payload["line_limit"])
-                    self.assertEqual({a: [b], b: [a]}, payload["edges"])
-                    return {"orphans": [] if malformed else [2], "masks": [0, 0, 13],
-                            "cycles": [[a, b]]}
-                return None
-
-            with patch("workflow_doc_node_rules.NativeProbe.request", side_effect=request):
-                self.assertEqual(expected, self._failures(files))
-            self.assertEqual(malformed, "guidance-node-cycles" in calls)
+        with patch("workflow_doc_node_rules.NativeProbe.request", side_effect=request):
+            self.assertEqual(expected, self._failures(files))
 
     def test_unicode_graph_rejects_byte_offsets_and_preserves_body_literals(self):
         import workflow_doc_node_rules as rules
@@ -285,7 +269,7 @@ class NodeValidationTest(unittest.TestCase):
                 calls = []
 
                 def invoke(protocol, operation, payload, *_args, **_kwargs):
-                    if operation in {"guidance-node-orphans", "raw-document-refs"}:
+                    if operation == "raw-document-refs":
                         return None
                     self.assertEqual("--workflow-query-probe", protocol)
                     calls.append(operation)

@@ -17,6 +17,15 @@ from native_pretool_support import environment, prepare
 
 
 class SkillBundleMigrationTests(unittest.TestCase):
+    def test_bundle_paths_keep_canonical_layout_without_rendering(self):
+        with patch.object(migration.NativeProbe, "request", side_effect=AssertionError):
+            for source, base in (("common/card.md", "common/skills/card"),
+                                 ("platforms/android/한글.md", "platforms/android/skills/한글")):
+                self.assertEqual(migration.bundle_paths(source),
+                                 (base + "/SKILL.md", base + "/references/current-guidance.md"))
+            for source in ("workflows/README.md", "other/card.md", "common/a.txt", ""):
+                self.assertEqual(migration.bundle_paths(source), (source, source))
+
     def test_apply_uses_one_preview_and_ordered_python_writes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

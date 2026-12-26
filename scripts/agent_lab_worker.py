@@ -95,47 +95,6 @@ def task_is_full(context: dict[str, str], limit: int = PANE_LIMIT) -> bool:
 _NUMBERED = re.compile(r"^(.*?)\s*\((\d+)\)$")
 
 
-def _native_continuation(tasks: list[dict], base: str, limit: int) -> tuple[int | None, int] | None:
-    if not 0 < len(tasks) <= 4096 or type(limit) is not int or not 0 < limit < 2**63:
-        return None
-    rows = [(_task_title(task), _task_session_count(task)) for task in tasks]
-    if any(len(title) > 256 or (title and not title.isprintable()) or not -(2**63) <= count < 2**63
-           for title, count in rows):
-        return None
-    result = NativeProbe.request("--completion-probe", "lab-continuation-task", {
-        "rows": rows, "base": base, "limit": limit,
-    })
-    if type(result) is not dict:
-        return None
-    if set(result) == {"task_index"}:
-        index = result["task_index"]
-        if type(index) is int and 0 <= index < len(rows):
-            title, count = rows[index]
-            numbered = _NUMBERED.match(title)
-            if count < limit and numbered and numbered.group(1).strip() == base:
-                # An available row can still be stale or behind an earlier equal title.
-                for other, (name, used) in enumerate(rows):
-                    if used < limit and (name, other) < (title, index):
-                        match = _NUMBERED.match(name)
-                        if match and match.group(1).strip() == base:
-                            return None
-                return index, 2
-    if set(result) == {"next_number"}:
-        number = result["next_number"]
-        if type(number) is int and 2 <= number < 2**64:
-            # Never create a task solely on the authority of a probe reply.
-            following = 2
-            for title, count in rows:
-                numbered = _NUMBERED.match(title)
-                if numbered and numbered.group(1).strip() == base:
-                    if count < limit:
-                        return None
-                    following = max(following, int(numbered.group(2)) + 1)
-            if number == following:
-                return None, number
-    return None
-
-
 def _task_title(task: dict) -> str:
     return str(task.get("title") or "")
 
@@ -171,7 +130,7 @@ def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     title = _task_title(own) or "Task"
     match = _NUMBERED.match(title)
     base = (match.group(1) if match else title).strip() or "Task"
-    index, following = _native_continuation(tasks, base, limit) or _python_continuation(tasks, base, limit)
+    index, following = _python_continuation(tasks, base, limit)
     if index is not None:
         return str(tasks[index].get("id") or tasks[index].get("taskId"))
     created = _ade(context, ["task", "create", "--project", context["project"], "--keep-selection",

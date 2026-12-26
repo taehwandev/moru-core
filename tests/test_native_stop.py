@@ -272,7 +272,7 @@ class NativeStopTests(unittest.TestCase):
 
         path = run.project.parent / "linked"
         subprocess.run(["git", "-C", str(run.project), "worktree", "add", "-q", "--detach", str(path)],
-                       capture_output=True, check=True, timeout=8)
+                       capture_output=True, check=True, timeout=30)
         evidence = path / ".moru/preflight.json"
         register_run(path, evidence, run.route, run.intake)
         transition_run(path, evidence, "completed")

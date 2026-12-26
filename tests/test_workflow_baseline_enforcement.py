@@ -168,7 +168,11 @@ class BaselineEnforcementStaysCentralTest(unittest.TestCase):
     def test_installed_routing_distinguishes_diagnosis_from_change_review(self) -> None:
         template = " ".join(self._read("templates", "repo-agents-routing.md").split())
         root = " ".join(self._read("AGENTS.md").split())
-        for text in (template, root):
+        lifecycle = "common/skills/agent-operating-skill/references/entrypoint-lifecycle.md"
+        self.assertIn("diagnosis, and pre-start alignment use bounded evidence without lifecycle writes", root)
+        self.assertIn("Change/PR reviews and release acceptance keep workflows", root)
+        self.assertIn(f"]({lifecycle})", root)
+        for text in (template, " ".join(self._read(lifecycle).split())):
             self.assertIn("checks of a supplied diagnosis", text)
             self.assertIn("Explicit change/PR reviews", text)
         self.assertIn("without start, fingerprint, mailbox, checkpoint, gate, review, or finish", template)

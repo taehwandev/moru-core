@@ -1,7 +1,7 @@
 """Regression tests for Stage 2 runtime optimizations:
 1) auto-bootstrap exhaustive manifest on start,
 2) per-session Project entry dedupe in Grok/AGY,
-3) P3 incremental scope tree-hash admission on external_write when unrelated files are dirty,
+3) incremental scope tree-hash admission only for local Git writes,
 4) auto-start short-confirmation prompt preservation.
 """
 
@@ -110,12 +110,14 @@ class Stage2RuntimeOptimizationTests(unittest.TestCase):
                 return "same-rules-digest" if path == rules.resolve() else "new-full-tree-digest"
 
             with mock.patch.object(PublicationAdmission, "_capture", side_effect=fake_capture):
-                # Unrelated file changed -> external_write still admitted because owned.py SHA-256 matches
+                # Only local Git writes may reuse matching scoped hashes.
                 (project / "other.py").write_text("y = 999\n", encoding="utf-8")
-                self.assertEqual(PublicationAdmission.refusal(project, evidence, "external_write"), "")
+                self.assertEqual(PublicationAdmission.refusal(project, evidence, "git_write"), "")
+                self.assertEqual(PublicationAdmission.refusal(project, evidence, "external_write"), "project_changed")
 
                 # Negative control: 1-byte change inside owned.py MUST refuse with project_changed
                 (project / "owned.py").write_text("x = 2\n", encoding="utf-8")
+                self.assertEqual(PublicationAdmission.refusal(project, evidence, "git_write"), "project_changed")
                 self.assertEqual(PublicationAdmission.refusal(project, evidence, "external_write"), "project_changed")
 
 

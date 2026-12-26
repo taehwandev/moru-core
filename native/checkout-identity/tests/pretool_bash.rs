@@ -42,6 +42,17 @@ fn pretool_bash_completes_or_replays_original_bytes_once() {
             ("ls; cat notes | grep fixture | unknown && echo done", false),
             ("ls; git diff --output=written | wc -l", false),
             ("ls; echo '|' touch written", false),
+            ("git branch 2>/dev/null", false),
+            ("uniq notes 2>/dev/null", false),
+            ("cat notes | awk '{print $1}' 2>/dev/null", false),
+            ("find . -name '*.rs' -execdir touch marker +", false),
+            ("git -C . log -1 --output=out || true", false),
+            ("ls || grep -E 'a|b' notes 2>&1 | sort -uo out", false),
+            ("ls # check\ntouch marker", false),
+            ("git -C . diff --stat HEAD 2>&1 | sort -u || true", true),
+            ("find . -type f -name '*.rs' 2>/dev/null | wc -l", true),
+            ("cat notes | awk '{print $1}' | uniq -c", true),
+            ("LC_ALL=C grep -E 'a|b' notes >/dev/null || pwd", true),
         ] {
             let payload = json!({"cwd":home,"tool_name":"Bash","tool_input":{"command":command}});
             let raw = format!("  {payload} \n");

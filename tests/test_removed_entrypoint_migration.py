@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -280,23 +279,20 @@ class RemovedEntrypointMigrationTests(unittest.TestCase):
             # Isolated manifests can no longer be executed through an injected
             # runner (Fix B); drive the real launch path with only the codex
             # process mocked so the reservation-token flow is still exercised.
-            real_run = subprocess.run
-
-            def fake_run(command, *args, **kwargs):
-                if command and command[0] == "git":
-                    return real_run(command, *args, **kwargs)
-                return SimpleNamespace(returncode=0)
+            def fake_worker(command, *, before_start, **kwargs):
+                before_start()
+                Path(command[command.index("-o") + 1]).write_text('{"status":"ok"}')
+                return subprocess.CompletedProcess(command, 0)
 
             self.assertTrue(manifest["handoff_state"]["worker_evidence_reserved"])
-            with patch(
-                "workflow_dispatch_launch.subprocess.run", side_effect=fake_run
-            ) as launch:
+            with patch("workflow_dispatch_launch.require_moru_launcher", return_value="/fixture/moru"), \
+                    patch("workflow_dispatch_launch.run_worker", side_effect=fake_worker) as launch:
                 self.assertEqual(0, execute_dispatch_manifest(manifest))
-            self.assertIn(token, launch.call_args.args[0][-1])
-
-            self.assertTrue(claim_worker_reservation(worker_evidence.parent, token))
-            with self.assertRaisesRegex(ValueError, "does not match"):
-                execute_dispatch_manifest(second_manifest)
+                self.assertIn(token, launch.call_args.args[0][-1])
+                self.assertTrue(claim_worker_reservation(worker_evidence.parent, token))
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    execute_dispatch_manifest(second_manifest)
+                launch.assert_called_once()
 
             with self.assertRaisesRegex(ValueError, "reservation token does not match"):
                 build_dispatch_manifest(

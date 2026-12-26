@@ -121,15 +121,33 @@ def _capture_worktree_state_once(
     native = _native_worktree(path, strong=True, paths=scoped)
     if native is not None and _sha256(native.get("fingerprint")) and _sha256(native.get("signature")):
         return WorktreeSnapshot(native["fingerprint"], native["signature"])
+    return _python_snapshot(path, scoped, with_head=False)[1]
+
+
+def capture_head_and_state(path: Path, paths: Sequence[str] | None = None) -> tuple[str, WorktreeSnapshot]:
+    """Bind a strong Python scan to both Git status observations, including HEAD."""
+    scoped = _normalize_pathspecs(paths)
+    for _attempt in range(MAX_CAPTURE_ATTEMPTS):
+        head, snapshot = _python_snapshot(path, scoped, with_head=True)
+        signature = hashlib.sha256()
+        closing = _capture_status(path, None, signature, _new_budget(), paths=scoped, with_head=True)
+        if closing == head and signature.hexdigest() == snapshot.signature:
+            return head, snapshot
+    raise RuntimeError("HEAD or worktree changed during execution-capsule fingerprint capture")
+
+
+def _python_snapshot(path: Path, scoped: tuple[str, ...] | None, *, with_head: bool) -> tuple[str, WorktreeSnapshot]:
     fingerprint = hashlib.sha256()
     signature = hashlib.sha256()
     budget = _new_budget()
-    _capture_status(path, fingerprint, signature, budget, paths=scoped)
+    head = _capture_status(path, fingerprint, signature, budget, paths=scoped, with_head=with_head)
     # Initial additions are content-hashed above. With no commit, diff against
     # the index for partial staging instead of asking Git for nonexistent HEAD.
     # Always diff the full worktree so out-of-scope tracked edits still invalidate
     # pathspec review freshness; `paths` scopes only the untracked size budget.
-    base = () if git_output(path, "rev-parse", "--verify", "HEAD").strip() == "unborn" else ("HEAD",)
+    if head is None:
+        head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
+    base = () if head == "unborn" else (head if with_head else "HEAD",)
     hash_git_component(
         fingerprint,
         b"working-tree",
@@ -142,7 +160,7 @@ def _capture_worktree_state_once(
         "--no-ext-diff",
         "--no-textconv",
     )
-    return WorktreeSnapshot(
+    return head, WorktreeSnapshot(
         fingerprint=fingerprint.hexdigest(),
         signature=signature.hexdigest(),
     )
@@ -248,13 +266,15 @@ def _capture_status(
     *,
     excluded_path: bytes | None = None,
     paths: Sequence[str] | None = None,
-) -> None:
+    with_head: bool = False,
+) -> str | None:
+    head = None
     expecting_original_path = False
     original_path_is_deleted = False
     entries: list[tuple[bytes, bytes, bool, bytes]] = []
 
     def visit(record: bytes) -> None:
-        nonlocal expecting_original_path, original_path_is_deleted
+        nonlocal expecting_original_path, original_path_is_deleted, head
         if expecting_original_path:
             expecting_original_path = False
             if original_path_is_deleted:
@@ -262,6 +282,11 @@ def _capture_status(
             original_path_is_deleted = False
             return
 
+        if with_head and record.startswith(b"# branch.oid "):
+            oid = record[len(b"# branch.oid "):]
+            if len(oid) in (40, 64) and all(c in b"0123456789abcdef" for c in oid):
+                head = oid.decode("ascii")
+            return
         kind, relative_bytes, renamed = _status_path(record)
         expecting_original_path = renamed
         original_path_is_deleted = renamed and _rename_removes_original(record)
@@ -278,11 +303,15 @@ def _capture_status(
     # Always scan the whole worktree so out-of-scope tracked and untracked edits
     # stay bound to the freshness signature and fingerprint; `paths` scopes only
     # the untracked file/byte budget so large out-of-scope renders do not block.
+    options = ("--branch", "--no-ahead-behind") if with_head else ()
     visit_git_null_records(
         path,
-        ("status", "--porcelain=v2", "-z", "--untracked-files=all"),
+        ("status", "--porcelain=v2", "-z", "--untracked-files=all", *options),
         visit,
     )
+    if with_head and head is None:
+        # In particular, verify an unborn branch through the existing Git checks.
+        head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
 
     scoped = _normalize_pathspecs(paths)
     if (
@@ -357,6 +386,7 @@ def _capture_status(
                 b"added-content",
                 str(metadata.st_mode).encode("ascii"),
             )
+    return head
 
 
 def _status_path(record: bytes) -> tuple[bytes, bytes | None, bool]:

@@ -327,7 +327,11 @@ class WorkflowCatalogTests(unittest.TestCase):
         build_route = resolve_docs("build", None, [], request_classified=True)
         self.assertIn("rebuild, relaunch, or restart", COMMANDS["test"].notes[0])
         self.assertIn("belongs to `test`, not `build`", COMMANDS["build"].notes[0])
-        self.assertIn("select the `test` verification route", (ROOT / "AGENTS.md").read_text(encoding="utf-8"))
+        entry = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        lifecycle = "common/skills/agent-operating-skill/references/entrypoint-lifecycle.md"
+        self.assertIn("`test` (no-edit rebuild/restart check)", entry)
+        self.assertIn(f"]({lifecycle})", entry)
+        self.assertIn("select the `test` verification route", (ROOT / lifecycle).read_text(encoding="utf-8"))
         self.assertNotIn("review hook", test_route["gates"])
         self.assertIn("review hook", build_route["gates"])
         self.assertLess(len(test_route["gates"]), len(build_route["gates"]))

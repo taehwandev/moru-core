@@ -1,13 +1,10 @@
 //! owner: review finding verification receipt matching and resolution state machine.
-//! allowed imports: serde_json, std::collections::BTreeSet.
+//! allowed imports: serde_json.
 //! forbidden imports: filesystem, git/process execution, network, and gate mutation.
 //! callers/tests: review_findings_normalize.rs and scripts/agent_review_findings.py.
-//! verification: observed-only closure, before_fail/after_pass checks, and summary projection.
+//! verification: observed-only closure and before_fail/after_pass checks.
 
-use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
-
-const MAX_FINDINGS_LIMIT: usize = 256;
+use serde_json::{Map, Value};
 
 pub(super) struct FindingResolution;
 
@@ -59,67 +56,6 @@ impl FindingResolution {
             return ("reopened", Some("test_verification_required"));
         }
         ("resolved", None)
-    }
-
-    pub(super) fn build_summary(payload: &Value) -> Option<Value> {
-        let map = payload.as_object()?;
-        if map.len() != 3 {
-            return None;
-        }
-        let findings = map.get("findings")?.as_array()?;
-        let provenance = map.get("provenance")?.as_str()?;
-        let changed_set: BTreeSet<&str> = map
-            .get("changed_repo_paths")?
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<_>>()?;
-        if findings.len() > MAX_FINDINGS_LIMIT {
-            return None;
-        }
-        let (mut open, mut reopened_n, mut stale_n, mut resolved) = (0usize, 0usize, 0usize, 0usize);
-        let (mut unresolved, mut reopened, mut stale, mut paths) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut seen_paths = BTreeSet::new();
-        for entry in findings {
-            let obj = entry.as_object()?;
-            let state = obj.get("state")?.as_str()?;
-            let fid = obj.get("id")?.as_str()?;
-            let file = obj.get("file")?.as_str()?;
-            match state {
-                "open" => open += 1,
-                "reopened" => reopened_n += 1,
-                "stale" => stale_n += 1,
-                "resolved" => resolved += 1,
-                _ => return None,
-            }
-            if state != "resolved" {
-                unresolved.push(fid);
-                if state == "reopened" {
-                    reopened.push(fid);
-                }
-                let bstatus = obj
-                    .get("source_binding")
-                    .and_then(Value::as_object)
-                    .and_then(|b| b.get("status"))
-                    .and_then(Value::as_str);
-                let is_changed = matches!(bstatus, Some("changed" | "missing_source"));
-                if is_changed || state == "stale" {
-                    stale.push(fid);
-                }
-                if !file.is_empty() && (changed_set.contains(file) || is_changed) && seen_paths.insert(file) {
-                    paths.push(file);
-                }
-            }
-        }
-        Some(json!({
-            "provenance": provenance,
-            "total": findings.len(),
-            "counts": {"open": open, "reopened": reopened_n, "stale": stale_n, "resolved": resolved},
-            "unresolved_ids": unresolved,
-            "reopened_ids": reopened,
-            "stale_ids": stale,
-            "changed_paths": paths,
-        }))
     }
 }
 

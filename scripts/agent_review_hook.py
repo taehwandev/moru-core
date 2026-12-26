@@ -35,7 +35,7 @@ from agent_review_structure import (
     structure_review,
 )
 from agent_review_structure_policy import classify_review_paths_batch
-from agent_structure_rule_config import STRUCTURE_CODE_EXTENSIONS, load_structure_limits_config
+from agent_structure_rule_config import STRUCTURE_CODE_EXTENSIONS, load_structure_limits_config, missing_base_refs
 from agent_repair_ledger import failure_signature, record_failure_checkpoints
 from agent_required_doc_reuse import record_doc_takeaway
 from agent_review_subjects import (  # noqa: F401
@@ -1050,31 +1050,13 @@ def record_review_prerequisite_readiness(
 def _gate_diagnostics_for(diagnostics, gates, evidence):
     """Keep ledger contents local and preserve both route and diagnostic order."""
     fields = ("invalid_statuses", "failed_gates", "missing_fields")
-    groups = [list(diagnostics[key]) if isinstance(diagnostics.get(key), dict) else [] for key in fields]
-    present = [bool(evidence.get(gate)) for gate in gates]
-    reply = None
-    if gates and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
-            "mode": "prerequisites", "gates": gates, "present": present, "groups": groups,
-        })
     allowed = set(gates)
-    missing = [gate for gate, found in zip(gates, present) if not found]
-    selected = reply.get("selected") if type(reply) is dict and reply.get("missing") == missing else None
-    if (type(selected) is not list or len(selected) != len(groups)
-            or not all(_complete_indices(names, indices, allowed) for names, indices in zip(groups, selected))):
-        selected = [[i for i, name in enumerate(names) if name in allowed] for names in groups]
-    else:
-        missing = reply["missing"]
-    scoped = {key: {names[i]: diagnostics[key][names[i]] for i in indices}
-              for key, names, indices in zip(fields, groups, selected)}
+    missing = [gate for gate in gates if not evidence.get(gate)]
+    scoped = {}
+    for key in fields:
+        group = diagnostics.get(key)
+        scoped[key] = {name: value for name, value in group.items() if name in allowed} if isinstance(group, dict) else {}
     return missing, scoped
-
-
-def _complete_indices(names, indices, allowed):
-    if type(indices) is not list or any(type(i) is not int for i in indices):
-        return False
-    return (indices == sorted(set(indices)) and len(indices) == len(allowed.intersection(names))
-            and all(0 <= i < len(names) and names[i] in allowed for i in indices))
 
 
 def record_review_workflow_validation(
@@ -1409,15 +1391,18 @@ def resolve_base_ref(project: Path, run_command: CommandRunner) -> str:
     skipped and the conventional integration refs are used instead.
     """
 
-    head = run_command(["git", "rev-parse", "--abbrev-ref", "HEAD"], project)
-    branch = head["stdout"].strip() if head["returncode"] == 0 else ""
     upstream = run_command(
         ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
         project,
     )
     tracked = upstream["stdout"].strip() if upstream["returncode"] == 0 else ""
-    if tracked and branch and tracked != branch and not tracked.endswith(f"/{branch}"):
-        return tracked
+    if tracked:
+        head = run_command(["git", "rev-parse", "--abbrev-ref", "HEAD"], project)
+        branch = head["stdout"].strip() if head["returncode"] == 0 else ""
+        if branch and tracked != branch and not tracked.endswith(f"/{branch}"):
+            return tracked
+    if missing_base_refs(project, BASE_DRIFT_CANDIDATE_REFS):
+        return ""
     for candidate in BASE_DRIFT_CANDIDATE_REFS:
         verified = run_command(["git", "rev-parse", "--verify", "--quiet", candidate], project)
         if verified["returncode"] == 0 and verified["stdout"].strip():
