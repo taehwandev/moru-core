@@ -146,8 +146,6 @@ mod skill_bundle_render;
 mod skill_bundle_sources;
 #[path = "capsule_artifact.rs"]
 mod capsule_artifact;
-#[path = "capsule_binding.rs"]
-mod capsule_binding;
 #[path = "capsule_check_cli.rs"]
 pub(crate) mod capsule_check_cli;
 #[path = "capsule_cli_args.rs"]
@@ -915,7 +913,6 @@ impl CompletionProcess {
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
             Some("verification-receipt-binding") => verification_receipt_binding::evaluate(&payload),
             Some("repair-receipt-validate") => repair_receipt_validation::evaluate(&payload),
-            Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),
             Some("capsule-check") => capsule_check_cli::CapsuleCheck::probe(launcher, &payload),
@@ -926,9 +923,6 @@ impl CompletionProcess {
             Some("capsule-snapshot") => CapsuleDocDrift::snapshot(&bytes, &payload),
             Some("capsule-doc-drift") => CapsuleDocDrift::compare(&payload),
             Some("capsule-directory") => capsule_directory::CapsuleDirectory::capture(&payload),
-            Some("capsule-worktree-signature") => {
-                capsule_worktree_signature::WorktreeSignature::capture(&payload)
-            }
             Some("capsule-ledger") => capsule_ledger::CapsuleLedger::check(&payload),
             Some("capsule-shape") => capsule_shape::CapsuleShape::validate(&payload),
             Some("capsule-validate-full") => {
