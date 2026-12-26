@@ -653,6 +653,8 @@ mod claude_prompt_delivery;
 mod muse_gate_failure;
 #[path = "muse_hook_policy.rs"]
 mod muse_hook_policy;
+#[path = "lab_worker_eligibility.rs"]
+mod lab_worker_eligibility;
 #[path = "lab_worker_launch.rs"]
 mod lab_worker_launch;
 #[path = "lab_worker_policy.rs"]
@@ -1457,6 +1459,7 @@ impl CompletionProcess {
                 agent_entry_discovery_policy::AgentEntryDiscoveryPolicy::probe(&payload)
             }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
+            Some("lab-worker-eligibility") => lab_worker_eligibility::select(&payload),
             Some("lab-worker-launch-argv") => lab_worker_launch::plan(&payload),
             Some(
                 operation @ ("lab-worker-context-policy"

@@ -17,6 +17,29 @@ from support import native_probe_transport  # noqa: E402
 
 
 class AgentLabWorkerPolicyNativeTests(unittest.TestCase):
+    def test_reuse_selection_keeps_only_owned_idle_agents_in_registry_order(self):
+        registry = worker._Registry(ROOT / "unused")
+        lab = dict(runtime="codex", terminal=True, model="private", folder="/private")
+        registry.labs = {str(i): dict(lab) for i in range(6)}
+        registry.labs.update(once=dict(lab, once=True), wrong=dict(lab, model="other"),
+                             moved=dict(lab, folder="/other"), legacy=dict(lab, terminal=False))
+        idle = dict(agent="codex", state="idle", reply="private")
+        rows = [dict(idle, runId=key) for key in registry.labs]
+        rows[1]["agent"] = "terminal"
+        rows[2]["state"] = "busy"
+        rows[3]["typing"] = True
+        rows[4]["lab"] = True
+        rows.append(dict(idle, runId="user"))
+        allowed = dict(agent_matches=True, idle=True, lab=False, typing=False)
+        flags = [allowed, dict(allowed, agent_matches=False), dict(allowed, idle=False),
+                 dict(allowed, typing=True), dict(allowed, lab=True), allowed]
+        for reply in (None, OSError(), {"indices": [0, 5]}, {"indices": [1]}, {"indices": [5, 0]},
+                      {"indices": [0.0, 5]}, {"indices": [0, 2, 5]}, {"indices": [], "extra": True}):
+            with self.subTest(reply=reply), mock.patch.object(worker.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = worker._reusable_from_rows(rows[::-1], registry, "codex", "private", "/private")
+                self.assertEqual([("0", lab), ("5", lab)], result)
+                probe.assert_called_once_with("--completion-probe", "lab-worker-eligibility", {"rows": flags})
+
     def test_visible_launch_exact_argv_and_prompt_isolation(self) -> None:
         ctx = {"project": "p", "task": "current", "ade": "/private/launcher"}
         for task, folder, model, tail in (
@@ -49,6 +72,7 @@ class AgentLabWorkerPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-ant-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "lab-worker-eligibility",
                 "lab-worker-launch-argv",
                 "lab-worker-context-policy",
                 "lab-worker-reuse-rank",
