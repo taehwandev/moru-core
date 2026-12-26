@@ -207,6 +207,24 @@ def _checked_gate_imports(directory):
         if path == directory or path.startswith(directory + os.sep):
             del sys.path_importer_cache[path]
 
+def _callback_backend(name, args):
+    # Scope reads to this interpreter. Exporting MORU_LAUNCHER_BACKEND
+    # here would also override unrelated commands started by the gate.
+    from contextlib import nullcontext
+    try:
+        if name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
+            from support.native_probe_transport import NativeProbe
+            return NativeProbe.python_only()
+        if (name in ("claude_continuation_hook.py", "claude_stop_gate.py", "codex_stop_gate.py")
+                or (name in ("agy_hook_adapter.py", "grok_hook_adapter.py")
+                    and args in (["pre-tool"], ["stop"]))):
+            from agent_registry_read import callback_bindings
+            return callback_bindings()
+    except ImportError:
+        # Older checkouts and incomplete installs retain their own handling.
+        pass
+    return nullcontext()
+
 def _run_in_process(script, passthrough_args, explicit_main=False, main_options=None):
     # Every gated tool call, every prompt and every Stop pays for this launcher,
     # and spawning a second interpreter to reach the script cost 24 ms of the
@@ -233,28 +251,29 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
         if script.name in CHECKED_CALLBACKS:
             _checked_gate_imports(scripts_directory)
 
-        if script.stem.isidentifier():
-            module = importlib.import_module(script.stem)
-            main_fn = getattr(module, "main", None)
-            import inspect
-            params = list(inspect.signature(main_fn).parameters.values()) if callable(main_fn) else None
-            if callable(main_fn) and explicit_main:
-                code = int(main_fn(passthrough_args, **(main_options or {})) or 0)
-            elif callable(main_fn) and params is not None and len(params) == 0:
-                code = int(main_fn() or 0)
+        with _callback_backend(script.name, passthrough_args):
+            if script.stem.isidentifier():
+                module = importlib.import_module(script.stem)
+                main_fn = getattr(module, "main", None)
+                import inspect
+                params = list(inspect.signature(main_fn).parameters.values()) if callable(main_fn) else None
+                if callable(main_fn) and explicit_main:
+                    code = int(main_fn(passthrough_args, **(main_options or {})) or 0)
+                elif callable(main_fn) and params is not None and len(params) == 0:
+                    code = int(main_fn() or 0)
+                else:
+                    import runpy
+                    runpy.run_path(str(script), run_name="__main__")
+                    code = 0
+            elif explicit_main:
+                import runpy
+                # The native alias already tried dispatch. A direct library call
+                # also keeps the declared Python backend from initiating a retry.
+                code = runpy.run_path(str(script))["main"](passthrough_args, **(main_options or {}))
             else:
                 import runpy
                 runpy.run_path(str(script), run_name="__main__")
                 code = 0
-        elif explicit_main:
-            import runpy
-            # The native alias already tried dispatch. A direct library call
-            # also keeps the declared Python backend from initiating a retry.
-            code = runpy.run_path(str(script))["main"](passthrough_args, **(main_options or {}))
-        else:
-            import runpy
-            runpy.run_path(str(script), run_name="__main__")
-            code = 0
     except SystemExit as requested:
         code = requested.code
         if code is None:
