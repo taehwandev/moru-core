@@ -368,7 +368,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "work-cards-cli-close", "work-cards-context-lines", "work-cards-lifecycle-policy",
     "work-cards-liveness-plan",
     "work-cards-resume-policy", "work-cards-stale-state", "work-cards-validate-inputs",
-    "workflow-auto-route",
+    "workflow-auto-route", "workflow-doc-attribution",
     "workflow-dual-run-compare", "workflow-effect-ranks",
     "workflow-request-decision", "workflow-route-flags", "workflow-validation-report",
     "workspace-project-manifest",

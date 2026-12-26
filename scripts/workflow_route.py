@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from support.native_probe_transport import NativeProbe
 from workflow_catalog import (
     BASELINE_CONCERNS,
     COMMANDS,
@@ -649,28 +650,37 @@ def _required_doc_reasons(
             for doc in resolved(PLATFORM_CONCERNS.get((platform, concern), ())):
                 concern_docs.setdefault(doc, f"{kind}:{concern}")
 
-    reasons: list[dict[str, str]] = []
-    for doc in documents.required:
-        if doc in core:
-            reason = "core_reading_contract"
-        elif doc in command_docs:
-            reason = f"command_workflow:{command}"
-        elif doc in concern_docs:
-            reason = concern_docs[doc]
-        elif doc in surface_docs:
-            reason = f"work_surface:{surface_docs[doc]}"
-        elif doc in graph_docs:
-            reason = "requires_edge"
-        elif doc in gate_docs:
-            reason = "gate_contract"
-        elif doc in platform_docs:
-            reason = f"{PLATFORM_DEFAULT_REASON}:{platform}"
-        elif doc in discipline:
-            reason = "code_work_discipline"
-        else:
-            reason = "route_profile"
-        reasons.append({"doc": doc, "reason": reason})
+    sources = (core, command_docs, concern_docs, surface_docs, graph_docs,
+               gate_docs, platform_docs, discipline)
+    rows = [[doc in source for source in sources] for doc in documents.required]
+    slots = _doc_reason_slots(rows)
+    reasons = []
+    for doc, slot in zip(documents.required, slots):
+        labels = (
+            "core_reading_contract", f"command_workflow:{command}",
+            concern_docs.get(doc), f"work_surface:{surface_docs.get(doc)}",
+            "requires_edge", "gate_contract", f"{PLATFORM_DEFAULT_REASON}:{platform}",
+            "code_work_discipline", "route_profile",
+        )
+        reasons.append({"doc": doc, "reason": labels[slot]})
     return reasons
+
+
+def _doc_reason_slots(rows):
+    """Keep paths and labels local. Verify the first matching rule for every row."""
+    if 0 < len(rows) <= 256:
+        reply = NativeProbe.request(
+            "--completion-probe", "workflow-doc-attribution", {"memberships": rows}
+        )
+        if type(reply) is dict and set(reply) == {"slots"}:
+            slots = reply["slots"]
+            if type(slots) is list and len(slots) == len(rows) and all(
+                type(slot) is int and 0 <= slot <= len(row)
+                and (slot == len(row) or row[slot]) and not any(row[:slot])
+                for row, slot in zip(rows, slots)
+            ):
+                return slots
+    return [row.index(True) if True in row else len(row) for row in rows]
 
 
 def _execution_contracts(command: str) -> dict:
