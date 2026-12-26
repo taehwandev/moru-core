@@ -1245,10 +1245,12 @@
       "id": "scripts/agent_skill_delivery.py",
       "inventory_id": 84,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Port read-only skill delivery reporting and verify Git history classification and CLI parity.",
-      "verification": {}
+      "remaining": "skill_delivery_state.rs classifies branch and local matches and drift (skill-delivery-state) with exact Python fallback. Python retains repository and binding checks, first-parent history and blob reads, observation matching, report assembly and CLI output. Native compilation, portable and installed parity remain pending.",
+      "verification": {
+        "policy_probe": "test_agent_skill_delivery covers isolated dispatch and fallback. test_agent_skill_retention exercises temporary Git history."
+      }
     }
   ],
   "unmigrated_python_sources": [

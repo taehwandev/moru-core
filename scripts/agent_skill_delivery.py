@@ -1,6 +1,6 @@
 """Read-only skill delivery report. Run from the integration repository.
 
-Owner: verified skill delivery; allowed imports: skill state, bounded Git, stdlib;
+Owner: verified skill delivery; allowed imports: skill state, bounded Git, native probe transport, stdlib;
 forbidden imports: gate and mutation helpers; callers/tests: skill maintenance,
 CLI and test_agent_skill_retention; verification: temporary Git history tests.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ import re
 
 from agent_skill_state import candidate_gap_types, observation_candidate_ids, read_json, valid_candidate_record
 from support.bounded_git import run_git
+from support.native_probe_transport import NativeProbe
 
 
 def _git(repo, *args):
@@ -81,6 +83,21 @@ def _match(repo, binding, tip):
     return "", changed
 
 
+@lru_cache(maxsize=16)
+def _delivery_state(matched: bool, changed: bool, local: bool, drift: bool) -> str:
+    """Cache only the decision for each flag combination, never Git evidence."""
+    if matched:
+        expected = "changed_since" if changed else "integrated"
+    else:
+        expected = "committed_here" if local and not drift else "unconfirmed"
+    reply = NativeProbe.request("--completion-probe", "skill-delivery-state", {
+        "matched": matched, "changed": changed, "local": local, "drift": drift,
+    })
+    if type(reply) is dict and reply == {"state": expected}:
+        return reply["state"]
+    return expected
+
+
 def _delivery(repo, binding, branch):
     if not isinstance(binding, dict) or not binding:
         return {"state": "unknown"}
@@ -93,14 +110,15 @@ def _delivery(repo, binding, branch):
         tip = _git(repo, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip()
         _git(repo, "cat-file", "-e", binding["base"] + "^{commit}")
         commit, changed = _match(repo, binding, tip)
-        if commit:
-            return {"state": "changed_since" if changed else "integrated", "commit": commit}
-        head = _git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
-        if head != tip:
-            local, drift = _match(repo, binding, head)
-            if local and not drift:
-                return {"state": "committed_here", "commit": local}
-        return {"state": "unconfirmed"}
+        local, drift = "", False
+        if not commit:
+            head = _git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
+            if head != tip:
+                local, drift = _match(repo, binding, head)
+        state = _delivery_state(bool(commit), changed, bool(local), drift)
+        if state == "unconfirmed":
+            return {"state": state}
+        return {"state": state, "commit": commit or local}
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return {"state": "unknown"}
 
