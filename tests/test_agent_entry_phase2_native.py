@@ -45,9 +45,36 @@ PHASE2_OPS = (
 
 
 class AgentEntryPhase2NativeTests(unittest.TestCase):
+    def test_source_plan_admission_and_projection(self):
+        for cwd, slug, match, admit in ((False, False, False, False), (True, False, False, True),
+                                        (True, True, False, False), (True, True, True, True)):
+            flags = dict(has_cwd=cwd, explicit_slug=slug, cwd_matches=match)
+            with patch.object(NativeProbe, "available", return_value=False):
+                reference = discovery._source_plan(**flags)
+            self.assertEqual(admit, reference["cwd"] is not None)
+            self.assertEqual([130, 120, 100, 35], [reference[k][0] for k in ("request_path", "registry", "name", "marker")])
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=reference,
+            ) as probe:
+                self.assertIs(reference, discovery._source_plan(**flags))
+                probe.assert_called_once_with("--completion-probe", "agent-entry-source-plan", flags)
+
+    def test_source_plan_rejects_forged_cwd_and_scores(self):
+        flags = dict(has_cwd=True, explicit_slug=True, cwd_matches=False)
+        with patch.object(NativeProbe, "available", return_value=False):
+            ref = discovery._source_plan(**flags)
+        for reply in (None, {}, dict(ref, cwd=[65, "current working directory is inside a project"]),
+                      dict(ref, name=[100.0, ref["name"][1]]), dict(ref, marker=ref["name"]), dict(ref, extra=True)):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=reply,
+            ):
+                result = discovery._source_plan(**flags)
+                self.assertIsNot(result, reply)
+                self.assertEqual(ref, result)
+
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {"HOME": "/tmp/home", "OPENROUTER_API_KEY": "sk-secret", "GH_TOKEN": "gh-secret"}
-        for op in PHASE2_OPS:
+        for op in (*PHASE2_OPS, "agent-entry-source-plan"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):

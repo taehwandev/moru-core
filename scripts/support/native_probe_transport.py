@@ -88,6 +88,7 @@ _WRITE_FAILURES = {
 _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "active-verify-batch", "agent-entry-cli-policy", "agent-entry-discovery-policy",
     "agent-entry-manifest-assemble", "agent-entry-report", "agent-entry-runtime-launch",
+    "agent-entry-source-plan",
     "agent-entry-scope-policy", "agent-entry-target-scope", "agy-delivery-runs",
     "agy-inflight", "agy-invocation-context", "agy-pretool-plan",
     "agy-statusline-output",

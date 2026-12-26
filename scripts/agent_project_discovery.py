@@ -55,6 +55,25 @@ def discover_projects(
     return result
 
 
+def _source_plan(*, has_cwd: bool, explicit_slug: bool, cwd_matches: bool) -> dict:
+    admit = has_cwd and (not explicit_slug or cwd_matches)
+    expected = {
+        "request_path": [130, "explicit path in request"],
+        "registry": [120, "registry alias or project name matched request"],
+        "cwd": [65, "current working directory is inside a project"] if admit else None,
+        "marker": [35, "project marker found under configured search root"],
+        "name": [100, "project name matched request under configured search root"],
+    }
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "agent-entry-source-plan", {
+            "has_cwd": has_cwd, "explicit_slug": explicit_slug, "cwd_matches": cwd_matches,
+        })
+        if (type(reply) is dict and reply == expected
+                and all(row is None or type(row[0]) is int for row in reply.values())):
+            return reply
+    return expected
+
+
 def _discover_projects(
     request: str, cwd: Path, registry: dict[str, object], *,
     search_roots: Sequence[Path], max_depth: int, include_default_search_roots: bool,
@@ -68,15 +87,17 @@ def _discover_projects(
     if native is not None:
         return (native, None) if entry_runtime is None else native
     candidates: dict[Path, ProjectCandidate] = {}
+    request_lc = request.lower()
+    cwd_root = find_project_root(cwd)
+    slug = request_has_explicit_project_slug(request_lc)
+    plan = _source_plan(has_cwd=bool(cwd_root), explicit_slug=slug,
+                        cwd_matches=bool(cwd_root and slug and request_name_matches(cwd_root.name, request_lc)))
 
     for path in explicit_request_paths(request, cwd):
         root = find_project_root(path) or usable_directory(path)
         if root:
-            build_and_add_candidate(candidates, root, 130, "explicit path in request", "request_path")
+            build_and_add_candidate(candidates, root, *plan["request_path"], "request_path")
 
-    request_lc = request.lower()
-    cwd_root = find_project_root(cwd)
-    has_explicit_project_slug = request_has_explicit_project_slug(request_lc)
     for entry in registry.get("projects", []):
         path = registry_project_path(entry)
         if not path or not path.exists():
@@ -90,11 +111,10 @@ def _discover_projects(
             for alias in aliases
         )
         if matched_aliases or request_name_matches(root.name, request_lc):
-            build_and_add_candidate(candidates, root, 120, "registry alias or project name matched request",
-                                    "registry", aliases=aliases)
+            build_and_add_candidate(candidates, root, *plan["registry"], "registry", aliases=aliases)
 
-    if cwd_root and (not has_explicit_project_slug or request_name_matches(cwd_root.name, request_lc)):
-        build_and_add_candidate(candidates, cwd_root, 65, "current working directory is inside a project", "cwd")
+    if cwd_root and plan["cwd"] is not None:
+        build_and_add_candidate(candidates, cwd_root, *plan["cwd"], "cwd")
 
     add_workspace_group_candidates(candidates, registry, request_lc)
 
@@ -103,12 +123,8 @@ def _discover_projects(
         if not scan_root.exists() or not scan_root.is_dir():
             continue
         for root, facts in scan_project_records(scan_root, max_depth=max(0, max_depth)):
-            score = 35
-            reason = "project marker found under configured search root"
-            if request_name_matches(root.name, request_lc):
-                score += 65
-                reason = "project name matched request under configured search root"
-            build_and_add_candidate(candidates, root, score, reason, "search_root", facts=facts)
+            source = "name" if request_name_matches(root.name, request_lc) else "marker"
+            build_and_add_candidate(candidates, root, *plan[source], "search_root", facts=facts)
 
     return _rank_candidates(candidates, request_lc), None
 
