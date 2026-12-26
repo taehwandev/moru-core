@@ -386,6 +386,25 @@ def _stage_diagnosis(counts: List[int], thresholds: List[float], stage: Optional
     return ("healthy_funnel", "Stage conversion ratios meet archetype benchmarks; scale traffic on winning keywords.")
 
 
+def _batch_stage_advice(measured, stages):
+    """Reuse display strings for validated stages in large grouped experiments."""
+    keys = {}
+    positions = []
+    expected = []
+    for (counts, thresholds), stage in zip(measured, stages):
+        key = (stage, int(thresholds[stage] * 100) if stage < 3 else 0)
+        if key not in keys:
+            keys[key] = len(keys)
+            expected.append(list(_stage_diagnosis(counts, thresholds, stage)))
+        positions.append(keys[key])
+    rows = expected
+    if len(keys) > 1:
+        rows = _exact_marketing_policy(
+            "marketing-stage-advice", {"keys": [list(key) for key in keys]}, {"advice": expected},
+        )["advice"]
+    return [rows[i] for i in positions]
+
+
 def _conversion_rates(rows, counts, paid):
     if type(rows) is not list or len(rows) != len(counts) or len(paid) != len(counts):
         return None
@@ -608,6 +627,7 @@ def _allocate(variants, archetype, success_key, trial_key, draws, seed, min_expl
     else:
         shares = [round(w / float(draws), 4) for w in wins]
 
+    diagnoses = _batch_stage_advice(measured, stages) if len(stages) > 512 and stages[0] is not None else None
     enriched: List[Dict[str, Any]] = []
     for row, share, (counts, thresholds), stage in zip(variants, shares, measured, stages):
         if rates is None:
@@ -616,7 +636,7 @@ def _allocate(variants, archetype, success_key, trial_key, draws, seed, min_expl
             values = [round(n / views, 4) for n in (*events, paid)]
         else:
             values = rates[len(enriched)]
-        code, advice = _stage_diagnosis(counts, thresholds, stage)
+        code, advice = diagnoses[len(enriched)] if diagnoses is not None else _stage_diagnosis(counts, thresholds, stage)
         enriched.append({
             **row,
             "engaged_rate": values[0],

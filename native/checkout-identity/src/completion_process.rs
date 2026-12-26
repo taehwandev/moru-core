@@ -78,6 +78,8 @@ mod mailbox_hook_json;
 mod mailbox_pending_results;
 #[path = "maintenance_scan_children.rs"]
 mod maintenance_scan_children;
+#[path = "marketing_stage_advice.rs"]
+mod marketing_stage_advice;
 #[path = "muse_gate_failure.rs"]
 mod muse_gate_failure;
 #[path = "mutation_spec_fields.rs"]
@@ -1016,6 +1018,7 @@ impl CompletionProcess {
                 | "marketing-profile-ledger"
                 | "marketing-keyword-templates"),
             ) => marketing_decisions::probe(operation, &payload),
+            Some("marketing-stage-advice") => marketing_stage_advice::plan(&payload),
             Some(
                 operation @ ("marketing-cli-parse"
                 | "marketing-keyword-table"

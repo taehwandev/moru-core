@@ -39,6 +39,7 @@ class MarketingPolicyNativeTests(unittest.TestCase):
             "marketing-diagnosis-policy",
             "marketing-allocation-policy",
             "marketing-report-policy",
+            "marketing-stage-advice",
             "marketing-keyword-table",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
@@ -165,6 +166,33 @@ class MarketingPolicyNativeTests(unittest.TestCase):
             self.mod._evaluate_allocation_policy("explore_check", {"pairs": [[50, 10]], "draws": 10,
                                                                    "min_explore_floor": float("nan")})
         req.assert_not_called()
+
+    def test_batch_stage_advice_exact_and_isolated(self):
+        op = "marketing-stage-advice"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        measured = [([100, 30, 10, 2], [0.2, 0.15, 0.05])] * 5
+        stages = [3, 1, 0, 2, 1]
+        expected = [list(self.mod._stage_diagnosis(*row, s)) for row, s in zip(measured, stages)]
+        rows = expected[:4]
+        batch = self.mod._batch_stage_advice
+        with (mock.patch.object(self.mod.NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(self.mod.NativeProbe, "request", return_value={"advice": rows}) as probe):
+            result = batch(measured, stages)
+            self.assertEqual(result, expected)
+            self.assertIs(result[-1], rows[1])
+            probe.assert_called_once_with("--completion-probe", op, {"keys": [[3, 0], [1, 15], [0, 20], [2, 5]]})
+            for reply in (None, {}, {"advice": rows[::-1]}, {"advice": rows[:-1]},
+                          {"advice": rows, "extra": 1}, {"advice": rows[:3] + [[False, "bad"]]}):
+                probe.return_value = reply
+                result = batch(measured, stages)
+                self.assertEqual(result, expected)
+                self.assertIsNot(result[0], rows[0])
+            available.return_value = False
+            probe.reset_mock()
+            self.assertEqual(batch(measured, stages), expected)
+            probe.assert_not_called()
 
     def test_keyword_table_compact_isolated_and_exact(self):
         op = "marketing-keyword-table"
