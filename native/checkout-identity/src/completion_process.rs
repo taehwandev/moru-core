@@ -16,6 +16,8 @@ mod agent_entry_discovery_policy;
 mod behavior_eval_matrix;
 #[path = "behavior_trace_render.rs"]
 mod behavior_trace_render;
+#[path = "build_publication_plan.rs"]
+mod build_publication_plan;
 #[path = "claude_scope_denial.rs"]
 mod claude_scope_denial;
 #[path = "codex_lookup_recovery.rs"]
@@ -1664,6 +1666,7 @@ impl CompletionProcess {
                 | "codex-statusline-merge-policy"
                 | "codex-statusline-cli-report"),
             ) => codex_statusline_policy::CodexStatuslinePolicy::probe(operation, &payload),
+            Some("build-runtime-publication-plan") => build_publication_plan::plan(&payload),
             Some(
                 operation @ ("build-runtime-preflight-plan"
                 | "build-runtime-source-inputs"

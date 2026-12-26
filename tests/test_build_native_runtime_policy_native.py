@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -10,10 +11,39 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_native_runtime as builder
 from support import native_source_inputs as source_inputs_mod
+from support.native_probe_transport import _process_environment
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class BuildNativeRuntimePolicyNativeTests(unittest.TestCase):
+    def test_publication_plan_exact_order_and_fallback(self) -> None:
+        paths = {"checkout_source": "/a", "checkout_dest": "/b",
+                 "launcher_source": "/c", "launcher_dest": "/d"}
+        plan = dict(paths, cargo_env_overrides={"PRIVATE": "fixture"})
+        pairs = [["/a", "/b"], ["/c", "/d"]]
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(builder._publication_plan(plan), pairs)
+            req.assert_not_called()
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(builder._publication_plan(plan, native=False), pairs)
+            req.assert_not_called()
+            req.return_value = {"pairs": pairs}
+            self.assertIs(builder._publication_plan(plan), pairs)
+            req.assert_called_once_with("--completion-probe", "build-runtime-publication-plan", paths)
+            for reply in (None, {}, {"pairs": pairs[::-1]}, {"pairs": pairs[:1]},
+                          {"pairs": [["/a", "/other"], pairs[1]]}, {"pairs": pairs, "extra": True},
+                          {"pairs": [pairs[0], False]}):
+                with self.subTest(reply=reply):
+                    req.return_value = reply
+                    result = builder._publication_plan(plan)
+                    self.assertEqual(result, pairs)
+                    self.assertIsNot(result, pairs)
+
+    def test_publication_plan_strips_environment(self) -> None:
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            env = _process_environment("--completion-probe", "build-runtime-publication-plan")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
     def test_isolated_completion_operations_register_build_runtime_policy_ops(self) -> None:
         for op in (
             "build-runtime-preflight-plan",
