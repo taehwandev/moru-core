@@ -923,7 +923,12 @@ def _closeout_record_gates(gates: list[str]) -> list[str]:
         tail = gates[gates.index("review hook") + 1:]
     else:
         tail = [gate for gate in gates if gate in _CLOSEOUT_GATES]
-    return [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
+    expected = [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
+    if gates and len(gates) <= 4096 and all(type(g) is str for g in gates) and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-closeout-gates", {"gates": gates})
+        if type(reply) is dict and reply == {"gates": expected}:
+            return reply["gates"]
+    return expected
 
 
 def _closeout_gate_lines(gates: list[str], *, reused: bool = False) -> list[str]:

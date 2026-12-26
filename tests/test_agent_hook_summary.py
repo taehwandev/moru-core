@@ -34,6 +34,48 @@ def _load_agent_hook():
 agent_hook = _load_agent_hook()
 
 
+class CloseoutGateProbeTests(unittest.TestCase):
+    def test_exact_selection_and_isolation(self):
+        from support.native_probe_transport import _process_environment
+
+        for gates, selected in (
+            (["tests", "cycle contract", "handoff"], ["cycle contract", "handoff"]),
+            (["handoff", "review hook", "tests", "review hook", "commit readiness",
+              "request intake", "tests"], ["tests", "tests"]),
+            (["tests", "review hook"], []),
+        ):
+            with patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+                agent_hook.NativeProbe, "request", return_value={"gates": selected}
+            ) as probe:
+                self.assertIs(selected, agent_hook._closeout_record_gates(gates))
+                probe.assert_called_once_with("--completion-probe", "hook-closeout-gates", {"gates": gates})
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "fixture", "HOME": "/tmp"}, clear=True):
+            env = _process_environment("--completion-probe", "hook-closeout-gates")
+            self.assertEqual("/tmp", env["HOME"])
+            self.assertNotIn("OPENROUTER_API_KEY", env)
+
+    def test_declined_or_forged_reply_keeps_exact_reminders(self):
+        expected = ["handoff", "retrospective check"]
+        gates = ["review hook", *expected, "commit readiness"]
+        for reply in (None, [], {}, {"gates": False}, {"gates": ["handoff"]},
+                      {"gates": expected[::-1]}, {"gates": expected, "extra": True},
+                      {"gates": [*expected, "commit readiness"]}):
+            with self.subTest(reply=reply), patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+                agent_hook.NativeProbe, "request", return_value=reply
+            ):
+                result = agent_hook._closeout_record_gates(gates)
+                self.assertEqual(expected, result)
+                self.assertIsNot(expected, result)
+
+    def test_missing_binary_and_oversize_skip_probe(self):
+        for available, gates in ((False, ["tests", "handoff"]), (True, ["tests"] * 4096 + ["handoff"])):
+            with patch.object(agent_hook.NativeProbe, "available", return_value=available), patch.object(
+                agent_hook.NativeProbe, "request"
+            ) as probe:
+                self.assertEqual(["handoff"], agent_hook._closeout_record_gates(gates))
+                probe.assert_not_called()
+
+
 class AgentHookSummaryTests(unittest.TestCase):
 
     def test_compact_route_prints_its_actual_evidence_contract(self):
