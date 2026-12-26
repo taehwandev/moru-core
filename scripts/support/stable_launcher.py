@@ -198,14 +198,18 @@ def stable_launcher_issue(root: Path, *, native_check: bool = False) -> str:
             "launcher_ok": issue != "launcher", "pointer_ok": issue != "pointer",
             "setup_script_path": setup_script,
         }, native=False)["message"]
-    launcher_ok = (
-        launcher_path.exists() and _read_text(launcher_path) == expected
-        and _is_executable(launcher_path) and (native is None or installed_matches(native))
-    )
+    exists = launcher_path.exists()
+    text_matches = exists and _read_text(launcher_path) == expected
+    executable = text_matches and _is_executable(launcher_path)
+    artifact_ok = native is None or (executable and installed_matches(native))
     pointer_ok = _read_text(pointer_path) == f"{root.resolve()}\n"
-    return _install_plan_policy("issue_classify", {
-        "launcher_ok": launcher_ok, "pointer_ok": pointer_ok, "setup_script_path": setup_script,
-    }, native=False)["message"]
+    fallback = _install_plan_policy("issue_classify", {
+        "launcher_ok": executable and artifact_ok, "pointer_ok": pointer_ok, "setup_script_path": setup_script,
+    }, native=False)
+    return _exact_launcher_policy("stable-launcher-status", {
+        "exists": exists, "text_matches": text_matches, "executable": executable,
+        "artifact_ok": artifact_ok, "pointer_ok": pointer_ok, "setup_script_path": setup_script,
+    }, fallback, native=native_check)["message"]
 
 
 def _native_launcher_issue(root: Path, launcher_text: str, plan: dict) -> str | None:
