@@ -54,7 +54,7 @@ class WorkerError(Exception):
 def _exact_policy_reply(operation: str, payload: dict, expected: dict) -> dict:
     try:
         reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         return expected
     if (
         isinstance(reply, dict) and reply == expected
@@ -449,12 +449,19 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
 
 def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None,
           task: str | None = None) -> str:
-    args = ["task", "run", "--project", context["project"], "--task", task or context["task"],
+    target = task or context["task"]
+    args = ["task", "run", "--project", context["project"], "--task", target,
             "--runtime", runtime, "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", folder]
     if model:
         args += ["--model", model]
+    args = _exact_policy_reply(
+        "lab-worker-launch-argv",
+        {"project": context["project"], "task": target, "runtime": runtime,
+         "folder": folder or "", "model": model or ""},
+        {"argv": args},
+    )["argv"]
     try:
         result = _ade(context, args, stdin=prompt)
     except WorkerError as error:

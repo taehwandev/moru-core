@@ -519,6 +519,8 @@ mod codex_pretool_policy;
 mod claude_prompt_policy;
 #[path = "muse_hook_policy.rs"]
 mod muse_hook_policy;
+#[path = "lab_worker_launch.rs"]
+mod lab_worker_launch;
 #[path = "lab_worker_policy.rs"]
 mod lab_worker_policy;
 #[path = "bg_worker_policy.rs"]
@@ -1132,6 +1134,7 @@ impl CompletionProcess {
                 | "agent-entry-manifest-assemble"),
             ) => agent_entry_assembly::AgentEntryAssembly::probe(operation, &payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
+            Some("lab-worker-launch-argv") => lab_worker_launch::plan(&payload),
             Some(
                 operation @ ("lab-worker-context-policy"
                 | "lab-worker-reuse-rank"

@@ -17,10 +17,39 @@ from support import native_probe_transport  # noqa: E402
 
 
 class AgentLabWorkerPolicyNativeTests(unittest.TestCase):
+    def test_visible_launch_exact_argv_and_prompt_isolation(self) -> None:
+        ctx = {"project": "p", "task": "current", "ade": "/private/launcher"}
+        for task, folder, model, tail in (
+            (None, None, "", []),
+            ("next", "/a b", None, ["--folder", "/a b"]),
+            ("", "", "m", ["--model", "m"]),
+            ("next", "/한 글", "model x", ["--folder", "/한 글", "--model", "model x"]),
+        ):
+            target = task or "current"
+            expected = ["task", "run", "--project", "p", "--task", target, "--runtime", "codex",
+                        "--prompt-file", "-", "--submit", *tail]
+            for reply in (
+                {"argv": expected}, None, FileNotFoundError(), {"argv": "task run"},
+                {"argv": expected + ["--task", "other"]}, {"argv": expected, "extra": True},
+                {"argv": [*expected[:3], "other", *expected[4:]]},
+            ):
+                with (
+                    self.subTest(task=task, folder=folder, model=model, reply=reply),
+                    mock.patch.object(worker.NativeProbe, "request", side_effect=[reply]) as probe,
+                    mock.patch.object(worker, "_ade", return_value={"resolved": {"runId": "r"}}) as app,
+                ):
+                    self.assertEqual("r", worker._open(ctx, "codex", "private", folder, model, task))
+                    probe.assert_called_once_with("--completion-probe", "lab-worker-launch-argv", {
+                        "project": "p", "task": target, "runtime": "codex",
+                        "folder": folder or "", "model": model or "",
+                    })
+                    app.assert_called_once_with(ctx, expected, stdin="private")
+
     def test_lab_worker_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-ant-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "lab-worker-launch-argv",
                 "lab-worker-context-policy",
                 "lab-worker-reuse-rank",
                 "lab-worker-turn-policy",

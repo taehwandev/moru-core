@@ -182,7 +182,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "input-normalizer-intent-slug",
     "judge-service-cli-parse", "judge-service-request-guard",
     "judge-service-response-policy", "judge-service-state-policy",
-    "lab-continuation-task", "lab-worker-context-policy",
+    "lab-continuation-task", "lab-worker-context-policy", "lab-worker-launch-argv",
     "lab-worker-open-report", "lab-worker-reuse-rank", "lab-worker-turn-policy",
     "lesson-compaction-format-report",
     "lesson-compaction-validate-report", "lesson-compaction-validate-resume",
