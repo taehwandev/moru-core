@@ -1,7 +1,9 @@
-//! owner: no-op Muse, Grok and Claude callbacks; allowed imports: callback guard, replay, PythonJson, std;
-//! forbidden imports: tool execution, policy writers and session state;
-//! callers/tests: stable launcher, test_grok_hook_adapter, test_muse_setup, test_native_doc_transcript;
-//! verification: empty verdict bytes for known reads and observe-only exits, exact replay for all other inputs.
+//! owner: quiet Muse, Grok and Claude callbacks; allowed imports: callback guard, replay, PythonJson, Claude post observer, std;
+//! forbidden imports: tool execution and policy writers;
+//! callers/tests: stable launcher, test_grok_hook_adapter, test_muse_setup, test_native_doc_transcript, test_native_claude_post;
+//! verification: silent Claude observations, empty read verdicts and exact replay.
+#[path = "claude_post_tool.rs"]
+mod claude_post_tool;
 use crate::{
     callback_replay::CallbackReplay, pretool_guard::CallbackGuard, python_json::PythonJson,
 };
@@ -16,6 +18,9 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     let (adapter, check): (&str, fn(&[u8]) -> Option<bool>) = match args {
         [name, event] if name == "muse-hook" && event == "pre-tool" => ("muse-hook", known_read),
         [name, event] if name == "grok-hook" && event == "stop" => ("grok-hook", observe_only),
+        [name] if name == "claude-continuation-hook" => {
+            ("claude-continuation-hook", claude_post_tool::observe)
+        }
         [name, event] if name == "claude-continuation-hook" && event == "session-start" => {
             ("claude-continuation-hook", compact_start)
         }
@@ -38,7 +43,7 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         return CallbackReplay::python_reader(launcher, args, prefix.as_slice().chain(stdin));
     }
     if adapter == "claude-continuation-hook" {
-        // ClaudeContinuationAdapter prints nothing for a compact start.
+        // Neither a compact start nor an observation prints a verdict.
         return 0;
     }
     // Preserve Muse's own approval prompt. An explicit allow would suppress it.

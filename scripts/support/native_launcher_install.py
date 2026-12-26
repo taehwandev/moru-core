@@ -127,9 +127,10 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                     fi
                     ;;
                 claude-continuation-hook)
-                    if [ "$#" -ne 2 ] || [ "${2-}" != session-start ]; then
-                        exec python3 "$0" "$@"
-                    fi
+                    case "$#:${2-}" in
+                        1:|2:session-start) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
                     ;;
                 grok-hook)
                     if [ "$#" -ne 2 ] || [ "${2-}" != stop ]; then

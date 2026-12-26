@@ -1,0 +1,177 @@
+"""Synthetic auto-launcher parity, including refusal before any observation."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from agent_state_read import evidence_binding_key
+from native_launcher_support import NATIVE
+from native_pretool_support import encode, environment, prepare, request, result
+from support.stable_launcher import _launcher_script_text
+
+
+class NativeClaudePostTests(unittest.TestCase):
+    def setUp(self):
+        target = os.environ.get("CARGO_TARGET_DIR")
+        binary = Path(target) / "debug/moru-native-launcher" if target else NATIVE
+        if not target and not binary.is_file():
+            self.skipTest("native launcher unavailable")
+        self.assertTrue(binary.is_file())
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.entry, self.project = prepare(self.base)
+        if target:
+            self.entry.write_text(_launcher_script_text(native=True))
+            self.entry.with_name("moru-hook-native").unlink(missing_ok=True)
+            self.entry.with_name("moru-hook-native").symlink_to(binary.resolve())
+        self.state = self.project / ".moru"
+        self.registry = self.state / "run-registry.json"
+        self.calls = self.base / "calls"
+        stub = self.base / "python3"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$CALLS"\n/bin/cat\nexit 91\n')
+        stub.chmod(0o755)
+        self.env = environment(self.base)
+        self.trap = {"PATH": str(self.base), "CALLS": str(self.calls)}
+        self.payload = request(self.project, hook_event_name="PostToolUse")
+        self.locks = [self.state / name for name in (".state.lock.lock", ".run-registry.json.lock")]
+        for lock in self.locks:
+            lock.touch()
+        self.claim = self.bind("a")
+        self.observed = self.state / "runs" / self.claim["run_id"] / "observed-tests.json"
+        self.register(self.claim)
+
+    def bind(self, letter):
+        run_id = letter * 32
+        path = self.state / "runs" / run_id / "preflight.json"
+        path.parent.mkdir(parents=True)
+        identity = {"runtime": "claude", "session_id": self.payload["session_id"], "resume_generation": 2}
+        path.write_text(json.dumps({"runtime_session": identity}))
+        return {"run_id": run_id, "evidence_name": path.name, "state": "running",
+                "resume_generation": 2, "evidence_key": evidence_binding_key(self.project, path)}
+
+    def register(self, *claims):
+        self.registry.write_text(json.dumps({"schema_version": 1, "runs": claims}))
+
+    def invoke(self, payload, *args, backend="auto", **extra):
+        return result(subprocess.run(
+            [str(self.entry), "claude-continuation-hook", *args], cwd=self.project,
+            input=encode(payload), capture_output=True, timeout=15,
+            env={**self.env, "MORU_LAUNCHER_BACKEND": backend, **extra},
+        ))
+
+    def snapshot(self):
+        return {str(p.relative_to(self.state)): (p.stat().st_mode, p.read_bytes())
+                for p in self.state.rglob("*") if p.is_file()}
+
+    def replay(self, raw, *args, **extra):
+        before = self.snapshot()
+        self.calls.write_bytes(b"")
+        self.assertEqual((91, encode(raw), b""), self.invoke(raw, *args, **self.trap, **extra))
+        self.assertEqual([str(self.entry), "claude-continuation-hook", *args],
+                         self.calls.read_text().splitlines())
+        self.assertEqual(before, self.snapshot())
+
+    def parity(self, raw, *args, initial=None, native=True):
+        outcomes = []
+        for backend in ("python", "auto"):
+            if initial is None:
+                self.observed.unlink(missing_ok=True)
+            else:
+                self.observed.write_bytes(initial)
+                self.observed.chmod(0o644)
+            trap = self.trap if native and backend == "auto" else {}
+            self.calls.write_bytes(b"")
+            response = self.invoke(raw, *args, backend=backend, **trap)
+            self.assertEqual(b"", self.calls.read_bytes())
+            outcomes.append((response, self.snapshot()))
+        self.assertEqual(*outcomes)
+        self.assertEqual((0, b"", b""), outcomes[0][0])
+
+    def test_active_first_observation_and_failed_tool_preserve_exact_state(self):
+        self.parity(self.payload)
+        self.assertEqual(0o600, self.observed.stat().st_mode & 0o777)
+        self.assertEqual([], json.loads(self.observed.read_bytes())["entries"])
+        rows = [{"exit_code": i, "command": "검사 😀", "is_test_command": True} for i in range(35)]
+        rows.append({"is_test_command": False})
+        initial = json.dumps({"entries": rows, "schema_version": 2}, ensure_ascii=False).encode()
+        nested = self.project / "nested"
+        nested.mkdir()
+        (nested / "AGENTS.md").write_text("moru")
+        self.parity(request(nested, "rg 'fixture' src", hook_event_name="PostToolUseFailure",
+                            error="Exit code 1"), initial=initial)
+        self.assertEqual(rows[3:-1], json.loads(self.observed.read_bytes())["entries"])
+        with self.observed.open("rb") as old:
+            self.assertEqual((0, b"", b""), self.invoke(self.payload, **self.trap))
+            self.assertNotEqual(os.fstat(old.fileno()).st_ino, self.observed.stat().st_ino)
+            self.assertEqual(old.read(), self.observed.read_bytes())
+
+    def test_terminal_binding_suppresses_active_and_read_events_do_nothing(self):
+        self.register(self.claim, dict(self.claim, state="completed"))
+        self.parity(self.payload)
+        self.assertFalse(self.observed.exists())
+        for name in ("Read", "Grep", "Glob"):
+            self.parity(dict(self.payload, tool_name=name))
+        self.parity({"hook_event_name": "SessionStart", "source": "compact"}, "session-start")
+
+    def test_denied_artifact_does_not_replace_state(self):
+        for text in ("project_local_never_sync", ".moru/runs/" + "b" * 32 + "/continuation.json"):
+            initial = json.dumps({"schema_version": 2, "entries": [
+                {"is_test_command": True, "command": text}]}).encode()
+            self.observed.write_bytes(initial)
+            self.replay(self.payload)
+            self.parity(self.payload, initial=initial, native=False)
+            self.assertEqual(initial, self.observed.read_bytes())
+
+    def test_malformed_wrong_event_and_oversized_inputs_replay(self):
+        raw = encode(self.payload)
+        for data in [b"[]", raw[:-1], raw + b"\xff", raw.ljust(131073),
+                     raw[:-1] + b',"tool_name":"Write"}',
+                     raw[:-1] + b',"hook_event_name":"PreToolUse"}']:
+            self.replay(data)
+            self.parity(data, native=False)
+        self.replay(self.payload, "session-start")
+        self.replay({"hook_event_name": "SessionStart", "source": "resume"}, "session-start")
+
+    def test_checks_edits_and_worker_scope_are_never_silenced(self):
+        for command in ("git diff --check", "ls && pytest", "env cargo test", "python3 -m unittest"):
+            self.replay(dict(self.payload, tool_input={"command": command}))
+        for name in ("Write", "Edit", "NotebookEdit", "MultiEdit"):
+            self.replay(dict(self.payload, tool_name=name, tool_use_id="synthetic",
+                             tool_input={"file_path": "module.py"}))
+        self.replay(dict(self.payload, tool_input={"command": "pwd", "file_path": "elsewhere"}))
+        for key in ("MORU_WORKER_EVIDENCE", "MORU_SUB_RUN_EVIDENCE"):
+            self.replay(self.payload, **{key: str(self.base / "unknown")})
+
+    def test_stale_foreign_and_duplicate_claims_cannot_record(self):
+        self.register(dict(self.claim, resume_generation=3))
+        self.replay(self.payload)
+        self.parity(self.payload, native=False)
+        self.register(self.claim)
+        self.replay(dict(self.payload, session_id="other"))
+        self.register(self.claim, self.bind("b"))
+        self.replay(self.payload)
+        self.assertFalse(self.observed.exists())
+
+    def test_lock_contention_missing_lock_and_symlinks_defer_before_writing(self):
+        for lock in self.locks:
+            with lock.open("a+b") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                self.replay(self.payload)
+        self.observed.symlink_to(self.registry)
+        self.replay(self.payload)
+        self.observed.unlink()
+        self.locks[0].unlink()
+        self.replay(self.payload)
+        self.assertFalse(self.locks[0].exists())
+
+    def test_corrupt_history_replays_to_reference_recovery(self):
+        self.observed.write_bytes(b"{")
+        self.replay(self.payload)
+        self.parity(self.payload, initial=b"{", native=False)
+        self.assertTrue(json.loads(self.observed.read_bytes())["observer_active"])
