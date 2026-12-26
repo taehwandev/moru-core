@@ -196,13 +196,35 @@ def try_native() -> int | None:
     return checked["exit_code"]
 
 
+def _compact_inventory(snapshots: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    sources = []
+    matched = False
+    for source in snapshots:
+        if not source["exists"]:
+            sources.append(source)
+            continue
+        positions = {path: index for index, path in enumerate(source["actual"])}
+        listed = [positions.get(path, path) for path in source["listed"]]
+        matched = matched or any(type(item) is int for item in listed)
+        sources.append({**source, "listed": listed})
+    return sources if matched else None
+
+
 def _manifest_output(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
     payload = {"sources": snapshots}
     report = _drift_report_policy(payload, native=False)
     lines = [[stream, line] for stream in ("stderr", "stdout")
              for line in report[f"{stream}_lines"]]
     fallback = {"lines": lines, "exit_code": report["exit_code"]}
-    return _exact_android_policy("android-manifest-output", payload, fallback)
+    if not NativeProbe.available():
+        return fallback
+    compact = _compact_inventory(snapshots)
+    try:
+        if compact is not None:
+            return _exact_android_policy("android-manifest-inventory", {"sources": compact}, fallback)
+        return _exact_android_policy("android-manifest-output", payload, fallback)
+    except (OSError, RuntimeError, ValueError):
+        return fallback
 
 
 def main() -> int:

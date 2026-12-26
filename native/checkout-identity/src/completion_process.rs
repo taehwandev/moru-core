@@ -523,6 +523,8 @@ mod figma_smoke_frames;
 mod figma_live_smoke_policy;
 #[path = "figma_validate_policy.rs"]
 mod figma_validate_policy;
+#[path = "android_manifest_inventory.rs"]
+mod android_manifest_inventory;
 #[path = "android_manifest_output.rs"]
 mod android_manifest_output;
 #[path = "android_manifest_policy.rs"]
@@ -1812,6 +1814,7 @@ impl CompletionProcess {
                 | "figma-validate-classify-problems"
                 | "figma-validate-coverage-metrics"),
             ) => figma_validate_policy::FigmaValidatePolicy::probe(operation, &payload),
+            Some("android-manifest-inventory") => android_manifest_inventory::project(&payload),
             Some("android-manifest-output") => android_manifest_output::project(&payload),
             Some(
                 operation @ ("android-manifest-delegation-policy"

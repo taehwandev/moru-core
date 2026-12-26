@@ -17,6 +17,31 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class AndroidExternalSkillManifestPolicyNativeTests(unittest.TestCase):
+    def test_inventory_references_and_exact_fallback(self):
+        from support.native_probe_transport import _process_environment
+        op = "android-manifest-inventory"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        first = dict(name="a", source_root="/a", exists=True, commit="abc",
+                     actual=["a.md", "b.md", "한.md"], listed=["a.md", "old.md", "한.md"])
+        second = dict(first, name="b", actual=["한.md"], listed=["한.md"])
+        sources = [first, second]
+        compact = [dict(first, listed=[0, "old.md", 2]), dict(second, listed=[0])]
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+            expected = android_manifest._manifest_output(sources)
+            req.assert_not_called()
+        self.assertEqual(expected["exit_code"], 1)
+        for reply in (expected, None, OSError(), dict(expected, exit_code=True), dict(expected, exit_code=0),
+                      dict(expected, lines=expected["lines"][::-1]), dict(expected, extra=True)):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[reply]) as req):
+                result = android_manifest._manifest_output(sources)
+                self.assertEqual(result, expected)
+                self.assertEqual(result is reply, reply is expected)
+                req.assert_called_once_with("--completion-probe", op, {"sources": compact})
+        self.assertEqual(first["listed"], ["a.md", "old.md", "한.md"])
+
     def test_output_isolated_environment(self):
         from support.native_probe_transport import _process_environment
         with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
