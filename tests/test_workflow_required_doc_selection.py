@@ -354,11 +354,21 @@ class RequiredDocMembershipTests(unittest.TestCase):
         self.assertEqual("explicit_required_priority", matches[0]["selection_reason"])
 
     def test_focused_routes_do_not_fill_spare_slots_with_generic_intake(self) -> None:
-        limits = {"docs": 30000, "prd": 16000, "task": 31000}
+        # The operating card now includes the shared shell queue and wait rules.
+        limits = {"docs": 30000, "prd": 16_500, "task": 31000}
         for command, budget in limits.items():
             with self.subTest(command=command):
                 route = resolve_docs(command, None, [], request_classified=True)
                 self.assertLess(sum(doc_size(ROOT, p) for p in route["required_docs"]), budget)
+                if command == "prd":
+                    self.assertEqual([
+                        OPERATING_SKILL, REVIEW_AND_COMMIT_ENTRYPOINT,
+                        "workflows/skills/prd-creation/SKILL.md",
+                        "workflows/skills/prd-creation/references/current-guidance.md",
+                        "common/skills/product-spec-to-implementation/SKILL.md",
+                        "common/skills/product-spec-to-implementation/references/current-guidance.md",
+                        "workflows/skills/ambiguity-gate/SKILL.md",
+                    ], route["required_docs"])
                 self.assertIn("workflows/skills/ambiguity-gate/SKILL.md", route["required_docs"])
                 for detail in (
                     "common/skills/task-intake-effort-routing/references/current-guidance.md",
