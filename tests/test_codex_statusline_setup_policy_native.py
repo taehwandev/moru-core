@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -9,17 +10,51 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from support import codex_statusline_setup as statusline
-from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS, _process_environment
 
 
 class CodexStatuslineSetupPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_codex_statusline_policy_ops(self) -> None:
         for op in (
+            "codex-statusline-insert",
             "codex-statusline-setup-plan",
             "codex-statusline-merge-policy",
             "codex-statusline-cli-report",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_insert_plan_isolated_layout_only(self):
+        op = "codex-statusline-insert"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        text = "# 한\n[tui.theme]\n"
+        expected = '# 한\ntui.status_line = ["x"]\n[tui.theme]\n'
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request") as request:
+            request.return_value = {"offset": 4, "prefix": "tui."}
+            self.assertEqual(statusline._insert_status_line(text, ("x",)), expected)
+            request.assert_called_once_with("--completion-probe", op, {
+                "length": len(text), "first_table": 4, "tui_end": None,
+                "nested": True, "conflict": False, "newline": True,
+            })
+            for reply in (None, {}, {"offset": 6, "prefix": "tui."}, {"offset": 4, "prefix": ""},
+                          {"offset": 4.0, "prefix": "tui."}, {"offset": 4, "prefix": "tui.", "extra": 1}):
+                request.return_value = reply
+                self.assertEqual(statusline._insert_status_line(text, ("x",)), expected)
+            request.return_value = {"offset": 0, "prefix": "tui."}
+            self.assertIsNone(statusline._insert_status_line("tui = false\n", ("x",)))
+
+    def test_insert_plan_without_native_or_with_custom_defaults(self):
+        with patch.object(NativeProbe, "available", return_value=False) as available, \
+                patch.object(NativeProbe, "request") as request:
+            for text, prefix in (("", "[tui]\n"), ("[tui]", "[tui]\n"),
+                                 ("# x\n", "# x\n\n[tui]\n"), ("# x", "# x\n\n[tui]\n")):
+                self.assertEqual(statusline._insert_status_line(text, ("x",)), prefix + 'status_line = ["x"]\n')
+            available.return_value = True
+            with patch.object(statusline, "DEFAULT_STATUS_ITEMS", ("custom",)):
+                self.assertIn('"custom"', statusline._merge_text_reference("")[1])
+            request.assert_not_called()
 
     def test_setup_plan_guards_home_delegation_ambiguous_apply_and_forgeries(self) -> None:
         plan_payload = {"home": "/tmp/home", "target": "/tmp/home/.codex/config.toml", "dry_run": True}

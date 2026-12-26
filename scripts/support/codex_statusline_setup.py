@@ -397,22 +397,28 @@ def _insert_status_line(text: str, items: tuple[str, ...]) -> str | None:
     headers = list(_TABLE_HEADER.finditer(text))
 
     tui = next((header for header in headers if header.group(1).strip() == "tui"), None)
+    first_table = headers[0].start() if headers else len(text)
+    conflict = tui is None and bool(re.search(r"(?m)^[ \t]*tui[ \t]*=", text[:first_table]))
+    nested = any(header.group(1).strip().startswith("tui.") for header in headers)
     if tui is not None:
         line_end = text.find("\n", tui.end())
-        insertion = len(text) if line_end < 0 else line_end + 1
-        prefix = "\n" if line_end < 0 else ""
-        return f"{text[:insertion]}{prefix}status_line = [{rendered}]\n{text[insertion:]}"
-
-    first_table = headers[0].start() if headers else len(text)
-    if re.search(r"(?m)^[ \t]*tui[ \t]*=", text[:first_table]):
+        offset, prefix = (len(text), "\n") if line_end < 0 else (line_end + 1, "")
+    elif conflict:
+        offset, prefix = None, ""
+    elif nested:
+        offset, prefix = first_table, "tui."
+    else:
+        separator = "" if not text else "\n" if text.endswith("\n") else "\n\n"
+        offset, prefix = len(text), separator + "[tui]\n"
+    # Only character offsets and layout flags cross the probe boundary.
+    plan = _exact_statusline_policy("codex-statusline-insert", {
+        "length": len(text), "first_table": first_table, "tui_end": tui.end() if tui else None,
+        "newline": text.endswith("\n"), "conflict": conflict, "nested": nested,
+    }, {"offset": offset, "prefix": prefix}, native=_native_profile_matches(text))
+    offset = plan["offset"]
+    if offset is None:
         return None
-    if any(header.group(1).strip().startswith("tui.") for header in headers):
-        return (
-            f'{text[:first_table]}tui.status_line = [{rendered}]\n'
-            f"{text[first_table:]}"
-        )
-    separator = "" if not text else "\n" if text.endswith("\n") else "\n\n"
-    return f"{text}{separator}[tui]\nstatus_line = [{rendered}]\n"
+    return f"{text[:offset]}{plan['prefix']}status_line = [{rendered}]\n{text[offset:]}"
 
 
 _NATIVE_PROFILE = {name: (globals()[name], globals()[name].__code__, globals()[name].__defaults__)
@@ -427,8 +433,8 @@ _NATIVE_RE = {name: (getattr(re, name), getattr(re, name).__code__, getattr(re, 
     for name in ("finditer", "search")}
 
 
-def _native_merge(text: str) -> tuple[str, str] | None:
-    if (type(text) is not str
+def _native_profile_matches(text: str) -> bool:
+    return not (type(text) is not str
             or globals().get("json") is not _NATIVE_JSON_MODULE
             or getattr(json, "dumps", None) is not _NATIVE_JSON_DUMPS[0]
             or json.dumps.__code__ is not _NATIVE_JSON_DUMPS[1]
@@ -438,7 +444,11 @@ def _native_merge(text: str) -> tuple[str, str] | None:
                    for name, (fn, code, defaults) in _NATIVE_RE.items())
             or any(globals().get(name) is not value for name, value in _NATIVE_VALUES.items())
             or any(globals().get(name) is not fn or fn.__code__ is not code or fn.__defaults__ is not defaults
-                   for name, (fn, code, defaults) in _NATIVE_PROFILE.items())):
+                   for name, (fn, code, defaults) in _NATIVE_PROFILE.items()))
+
+
+def _native_merge(text: str) -> tuple[str, str] | None:
+    if not _native_profile_matches(text):
         return None
     from support.native_probe_transport import NativeProbe
     try:

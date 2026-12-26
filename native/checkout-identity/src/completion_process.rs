@@ -20,6 +20,8 @@ mod behavior_trace_render;
 mod codex_lookup_recovery;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
+#[path = "codex_statusline_insert.rs"]
+mod codex_statusline_insert;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
 #[path = "doctor_state_policy.rs"]
@@ -1631,6 +1633,7 @@ impl CompletionProcess {
                 | "react-rn-manifest-provenance-policy"
                 | "react-rn-manifest-report-policy"),
             ) => react_rn_manifest_policy::ReactRnManifestPolicy::probe(operation, &payload),
+            Some("codex-statusline-insert") => codex_statusline_insert::plan(&payload),
             Some(
                 operation @ ("codex-statusline-setup-plan"
                 | "codex-statusline-merge-policy"
