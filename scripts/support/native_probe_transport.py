@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import BinaryIO
@@ -210,6 +211,40 @@ def _process_environment(protocol, operation):
     return env
 
 
+CHECKED_CALLBACKS = (
+    "claude_pretool_gate.py", "codex_pretool_gate.py", "claude_stop_gate.py", "codex_stop_gate.py",
+    "claude_continuation_hook.py", "claude_prompt_hook.py", "agent_mailbox_hook.py",
+    "agy_hook_adapter.py", "grok_hook_adapter.py",
+    "claude_statusline.py", "agy_statusline.py", "grok_statusline.py",
+)
+
+
+# A callback owns its interpreter, including Stop's checkout pool. Script
+# entrypoints also run directly, e.g. an adapter's subprocess fallback.
+_main_file = getattr(sys.modules.get("__main__"), "__file__", "") or ""
+_IN_CALLBACK = (os.path.basename(_main_file) in CHECKED_CALLBACKS
+                and Path(_main_file).resolve().parent == Path(__file__).resolve().parents[1])
+# (protocol, operation) exceptions require a unique writer or a measured
+# end-to-end win of at least 5 ms. All current callbacks have Python owners.
+_CALLBACK_PROBES: frozenset[tuple[str, str]] = frozenset()
+
+
+@contextmanager
+def callback_scope():
+    """Share the launcher's scope with threads and adapters, never with exec."""
+    global _IN_CALLBACK
+    previous = _IN_CALLBACK
+    _IN_CALLBACK = True
+    try:
+        yield
+    finally:
+        _IN_CALLBACK = previous
+
+
+def _blocked(protocol, operation):
+    return _PYTHON_ONLY.get() or (_IN_CALLBACK and (protocol, operation) not in _CALLBACK_PROBES)
+
+
 _PYTHON_ONLY = ContextVar("python_only", default=False)
 
 
@@ -226,18 +261,18 @@ class NativeProbe:
 
     @staticmethod
     def suppressed() -> bool:
-        return _PYTHON_ONLY.get()
+        return _PYTHON_ONLY.get() or (_IN_CALLBACK and not _CALLBACK_PROBES)
 
     @staticmethod
     def available() -> bool:
-        return (not _PYTHON_ONLY.get() and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
+        return (not NativeProbe.suppressed() and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
                 and (Path.home() / ".moru/bin/moru-hook-native").is_file())
 
     @staticmethod
     def request(
         protocol: str, operation: str, payload: dict, *, verified_launcher: Path | None = None,
     ) -> dict | None:
-        if _PYTHON_ONLY.get():
+        if _blocked(protocol, operation):
             return None
         if protocol not in {"--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
             return None
@@ -297,7 +332,7 @@ class NativeProbe:
                 write_failure: str | None = None,
                 verified_launcher: Path | None = None,
                 source: BinaryIO | None = None) -> subprocess.CompletedProcess | None:
-        if os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
+        if _blocked(protocol, operation) or os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
             return None
         if verified_launcher is None and not NativeProbe.available():
             return None
