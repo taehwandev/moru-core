@@ -198,27 +198,45 @@ class PreToolTranslationTests(unittest.TestCase):
 
 
 class VisibleLabRuleTests(unittest.TestCase):
-    MORU = {"MORU_SESSION_ID": "S1", "MORU_ADE_BIN": "/Apps/Moru.app/Contents/Helpers/moru-ade",
-            "MORU_ALLOW_BACKGROUND_AGENTS": "", "MORU_AGY_GATE": ""}
+    def setUp(self):
+        # A desktop session and an injected harness enforce different worker rules.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {
+            "HOME": home.name,
+            "MORU_SESSION_ID": "S1",
+            "MORU_ADE_BIN": "/Apps/Moru.app/Contents/Helpers/moru-ade",
+        }, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
 
     def call(self, command: str, daemon: bool | None = None) -> dict:
         args = {"CommandLine": command, **({} if daemon is None else {"IsDaemon": daemon})}
         return {"conversationId": "c1", "workspacePaths": ["/w"], "toolCall": {"name": "run_command", "args": args}}
 
     def test_a_background_agent_run_is_refused_even_without_strict_mode(self):
-        with patch.object(adapter, "run_script", side_effect=AssertionError("refused before the gate")), \
-                patch.dict(os.environ, self.MORU):
-            verdict = adapter.pre_tool(self.call("codex exec 'fix the test'", daemon=True))
+        for mode in ("", "advisory"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"MORU_AGY_GATE": mode}), \
+                    patch.object(adapter, "run_script") as gate:
+                verdict = adapter.pre_tool(self.call("codex exec 'fix the test'", daemon=True))
+                gate.assert_not_called()
+                self.assertEqual("deny", verdict["decision"])
+                self.assertIn("tracked background worker", verdict["reason"])
+
+    def test_injected_harness_refuses_even_a_foreground_raw_worker(self):
+        with patch.dict(os.environ, {"MORU_HARNESS_MODE": "injected"}), \
+                patch.object(adapter, "run_script") as gate:
+            verdict = adapter.pre_tool(self.call("codex exec 'check'", daemon=False))
+        gate.assert_not_called()
         self.assertEqual("deny", verdict["decision"])
-        self.assertIn("tracked background worker", verdict["reason"])
+        self.assertIn("--harness", verdict["reason"])
 
     def test_foreground_runs_and_sessions_outside_moru_reach_the_gate_as_before(self):
         seen = []
         with patch.object(adapter, "run_script", lambda *a, **k: seen.append(a[2]) or ""):
-            with patch.dict(os.environ, self.MORU):
-                self.assertEqual("allow", adapter.pre_tool(self.call("codex exec 'check'", daemon=False))["decision"])
-                self.assertEqual("allow", adapter.pre_tool(self.call("npm run dev", daemon=True))["decision"])
-            with patch.dict(os.environ, {**self.MORU, "MORU_SESSION_ID": ""}):
+            self.assertEqual("allow", adapter.pre_tool(self.call("codex exec 'check'", daemon=False))["decision"])
+            self.assertEqual("allow", adapter.pre_tool(self.call("npm run dev", daemon=True))["decision"])
+            with patch.dict(os.environ, {"MORU_SESSION_ID": ""}):
                 self.assertEqual("allow", adapter.pre_tool(self.call("codex exec 'x'", daemon=True))["decision"])
         self.assertEqual(3, len(seen))
         self.assertTrue(seen[1]["tool_input"]["run_in_background"], "IsDaemon reaches the gate as a background run")
@@ -231,17 +249,14 @@ class VisibleLabRuleTests(unittest.TestCase):
         with patch.object(adapter, "run_script", side_effect=AssertionError("decided without the gate")):
             for name in ("invoke_subagent", "run_subagent"):
                 with self.subTest(name=name):
-                    with patch.dict(os.environ, self.MORU):
-                        verdict = adapter.pre_tool(native(name))
+                    verdict = adapter.pre_tool(native(name))
                     self.assertEqual("deny", verdict["decision"])
                     self.assertIn("agent_lab_worker.py start", verdict["reason"])
-                    for env in ({**self.MORU, "MORU_SESSION_ID": ""},
-                                {**self.MORU, "MORU_ALLOW_BACKGROUND_AGENTS": "1"}):
+                    for env in ({"MORU_SESSION_ID": ""}, {"MORU_ALLOW_BACKGROUND_AGENTS": "1"}):
                         with patch.dict(os.environ, env):
                             self.assertEqual({"decision": "allow"}, adapter.pre_tool(native(name)))
-            with patch.dict(os.environ, self.MORU):
-                self.assertEqual({"decision": "allow"}, adapter.pre_tool(native("browser_subagent")),
-                                 "browser automation is not a hidden worker")
+            self.assertEqual({"decision": "allow"}, adapter.pre_tool(native("browser_subagent")),
+                             "browser automation is not a hidden worker")
 
 
 class StopTranslationTests(unittest.TestCase):
