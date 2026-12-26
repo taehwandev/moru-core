@@ -242,6 +242,8 @@ mod finish_report_output;
 mod hq_report_assembly;
 #[path = "hq_report_encoding.rs"]
 mod hq_report_encoding;
+#[path = "skill_bundle_manifest.rs"]
+mod skill_bundle_manifest;
 #[path = "skill_bundle_links.rs"]
 mod skill_bundle_links;
 #[path = "skill_bundle_target.rs"]
@@ -1491,6 +1493,7 @@ impl CompletionProcess {
             ) => finish_report_output::probe(operation, &payload),
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
             Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
+            Some("skill-bundle-manifest") => skill_bundle_manifest::validate(&payload),
             Some("skill-bundle-links") => skill_bundle_links::payload(&payload),
             Some("skill-bundle-render") => skill_bundle_render::render(&payload),
             Some("skill-bundle-sources") => skill_bundle_sources::discover(&payload),

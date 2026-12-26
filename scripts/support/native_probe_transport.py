@@ -294,7 +294,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "route-policy-batch", "runs-prune-apply-guard", "runs-prune-classify",
     "runs-prune-cli-parse", "runs-prune-report-format", "runtime-adapter-catalog-validate",
     "runtime-adapter-validate", "scope-firewall-verdicts",
-    "skill-backlog-summary", "skill-bundle-cli-parse", "skill-bundle-report-policy",
+    "skill-backlog-summary", "skill-bundle-cli-parse", "skill-bundle-manifest", "skill-bundle-report-policy",
     "skill-bundle-validate-plan", "skill-catalog-canonical", "skill-catalog-doc-paths",
     "skill-curator-latest-gaps", "skill-curator-recurrence", "skill-history-count",
     "skill-history-curate", "skill-history-current", "skill-history-expired", "skill-history-first",

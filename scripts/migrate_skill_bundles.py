@@ -236,9 +236,15 @@ def source_docs() -> list[Path]:
     result = NativeProbe.request("--completion-probe", "skill-bundle-sources", {"root": str(ROOT)})
     if result is not None and type(result.get("sources")) is list:
         sources = result["sources"]
-        if all(type(name) is str and name.endswith(".md") and "\0" not in name
-               and all(part not in ("", ".", "..", "skills") for part in name.split("/"))
-               and is_migrated_source(name) for name in sources):
+        valid = all(
+            type(name) is str and name.endswith(".md") and "\0" not in name
+            and all(part not in ("", ".", "..", "skills") for part in name.split("/"))
+            and is_migrated_source(name) for name in sources
+        )
+        verdict = _exact_skill_bundle_policy(
+            "skill-bundle-manifest", {"sources": sources}, {"valid": valid},
+        )
+        if verdict["valid"]:
             return [ROOT / name for name in sources]
     return _source_docs_reference()
 

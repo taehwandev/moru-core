@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,39 @@ from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # no
 
 
 class MigrateSkillBundlesPolicyNativeTests(unittest.TestCase):
+    def test_manifest_isolated_environment(self):
+        from support.native_probe_transport import _process_environment
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "skill-bundle-manifest"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_manifest_exact_dispatch_preserves_order_and_duplicates(self):
+        names = ["platforms/mac/한.md", "common/a.md", "common/a.md"]
+        for reply in ({"valid": True}, None, {"valid": False}, {"valid": 1}, {"valid": True, "extra": 0}):
+            with (self.subTest(reply=reply),
+                  mock.patch.object(migration.NativeProbe, "available", return_value=True),
+                  mock.patch.object(migration.NativeProbe, "request",
+                                    side_effect=[{"sources": names}, reply]) as probe):
+                self.assertEqual(migration.source_docs(), [migration.ROOT / name for name in names])
+                probe.assert_called_with("--completion-probe", "skill-bundle-manifest", {"sources": names})
+
+    def test_manifest_rejects_forged_admission_for_entire_list(self):
+        for bad in ("common/../x.md", "docs//a.md", "common/SKILL.md", "platforms/skills/a.md",
+                    "workflows/README.md", "common/a\0.md", "unknown/a.md", 1):
+            with (self.subTest(bad=bad),
+                  mock.patch.object(migration.NativeProbe, "available", return_value=True),
+                  mock.patch.object(migration.NativeProbe, "request",
+                                    side_effect=[{"sources": ["docs/a.md", bad]}, {"valid": True}]),
+                  mock.patch.object(migration, "_source_docs_reference", return_value=[]) as scan):
+                self.assertEqual(migration.source_docs(), [])
+                scan.assert_called_once_with()
+
+    def test_manifest_unavailable_uses_reference_discovery(self):
+        with (mock.patch.object(migration.NativeProbe, "request", return_value=None) as probe,
+              mock.patch.object(migration, "_source_docs_reference", return_value=[Path("a")])):
+            self.assertEqual(migration.source_docs(), [Path("a")])
+            probe.assert_called_once()
+
     def test_isolated_completion_operations_register_skill_bundle_policy_ops(self) -> None:
         expected = {
             "skill-bundle-cli-parse",
