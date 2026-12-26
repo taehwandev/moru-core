@@ -158,6 +158,19 @@ def revalidate_project_memory_closeout(
     add_gate_signal(gate_signals, "FAIL", "retrospective check", "failed", "; ".join(memory_failures))
 
 
+def _required_signals(present: list[bool]) -> list[list[str]]:
+    expected = [["SUCCESS", "executed"] if flag else ["FAIL", "missed"] for flag in present]
+    if not present or len(present) > 256:
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "finish-required-signals", {"present": present})
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    if type(reply) is dict and reply == {"signals": expected}:
+        return reply["signals"]
+    return expected
+
+
 def check_required_gates(
     route: dict[str, Any],
     gate_evidence: dict[str, str],
@@ -179,12 +192,10 @@ def check_required_gates(
         allowed_skill_ids=allowed_skill_ids,
         project=project, missing=missed_gates,
     )
-    for gate in required_gates:
-        evidence = gate_evidence.get(gate, "")
-        if evidence:
-            add_gate_signal(gate_signals, "SUCCESS", gate, "executed", evidence)
-        else:
-            add_gate_signal(gate_signals, "FAIL", gate, "missed", "missing evidence")
+    evidence_rows = [gate_evidence.get(gate, "") for gate in required_gates]
+    signals = _required_signals([bool(row) for row in evidence_rows])
+    for gate, evidence, (signal, status) in zip(required_gates, evidence_rows, signals):
+        add_gate_signal(gate_signals, signal, gate, status, evidence or "missing evidence")
 
     if missed_gates:
         failures.append("missing required gate evidence: " + ", ".join(missed_gates))

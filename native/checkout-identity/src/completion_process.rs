@@ -40,6 +40,8 @@ mod doctor_validation_policy;
 mod exhaustive_remaining_plan;
 #[path = "figma_validation_output.rs"]
 mod figma_validation_output;
+#[path = "finish_required_signals.rs"]
+mod finish_required_signals;
 #[path = "grok_refresh_line.rs"]
 mod grok_refresh_line;
 #[path = "live_device_ready_selection.rs"]
@@ -1431,6 +1433,7 @@ impl CompletionProcess {
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
+            Some("finish-required-signals") => finish_required_signals::project(&payload),
             Some(
                 operation @ ("finish-worker-boundary"
                 | "finish-retrospective-decision"
