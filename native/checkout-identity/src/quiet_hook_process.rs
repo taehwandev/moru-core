@@ -1,7 +1,7 @@
-//! owner: quiet Muse, Grok and Claude callbacks; allowed imports: callback guard, replay, PythonJson, Claude post observer, std;
-//! forbidden imports: tool execution and policy writers;
-//! callers/tests: stable launcher, test_grok_hook_adapter, test_muse_setup, test_native_doc_transcript, test_native_claude_post;
-//! verification: silent Claude observations, empty read verdicts and exact replay.
+//! owner: quiet Muse, Grok and Claude callbacks; allowed imports: callback guard/state, identity, replay, PythonJson, Claude post observer, std;
+//! forbidden imports: tool execution, policy writers and session writes outside the Claude post observer;
+//! callers/tests: stable launcher, test_grok_hook_adapter, test_muse_setup, test_native_doc_transcript, test_native_claude_post, test_native_adapter_callbacks;
+//! verification: silent Claude observations, empty read verdicts and exact replay for all other inputs.
 #[path = "claude_post_tool.rs"]
 mod claude_post_tool;
 use crate::{
@@ -17,6 +17,7 @@ const MAX_INPUT: usize = 128 * 1024;
 pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     let (adapter, check): (&str, fn(&[u8]) -> Option<bool>) = match args {
         [name, event] if name == "muse-hook" && event == "pre-tool" => ("muse-hook", known_read),
+        [name, event] if name == "grok-hook" && event == "pre-tool" => ("grok-hook", grok_read),
         [name, event] if name == "grok-hook" && event == "stop" => ("grok-hook", observe_only),
         [name] if name == "claude-continuation-hook" => {
             ("claude-continuation-hook", claude_post_tool::observe)
@@ -89,30 +90,120 @@ fn known_read(raw: &[u8]) -> Option<bool> {
     ))
 }
 
-fn observe_only(raw: &[u8]) -> Option<bool> {
+fn grok_payload(raw: &[u8], camel: &str, snake: &str) -> Option<crate::python_json::Value> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     if payload.get("error").is_some() {
         return None;
     }
-    for (key, expected) in [("hookEventName", "stop"), ("hook_event_name", "Stop")] {
+    for (key, expected) in [("hookEventName", camel), ("hook_event_name", snake)] {
         if let Some(value) = payload.get(key) {
             if value.as_str()? != expected {
                 return None;
             }
         }
     }
+    Some(payload)
+}
+
+fn grok_state_without_quota() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let state = home.join(".moru/grok-hook");
+    crate::callback_state::LocalState::safe_path(&home, &state)?;
+    absent(&state.join("rate-limit.json"))?;
+    Some(state)
+}
+
+fn absent(path: &std::path::Path) -> Option<()> {
+    matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound).then_some(())
+}
+
+fn grok_read(raw: &[u8]) -> Option<bool> {
+    use crate::{callback_state::LocalState, runtime_identity::RuntimeIdentity};
+    let payload = grok_payload(raw, "pre_tool_use", "PreToolUse")?;
+    for (primary, alias) in [("toolName", "tool_name"), ("sessionId", "session_id")] {
+        if let (Some(first), Some(second)) = (payload.get(primary), payload.get(alias)) {
+            if first.as_str()? != second.as_str()? {
+                return None;
+            }
+        }
+    }
+    let tool = payload
+        .get("toolName")
+        .or_else(|| payload.get("tool_name"))?
+        .as_str()?;
+    if !matches!(
+        tool,
+        "read_file" | "list_dir" | "grep" | "glob" | "Read" | "Grep" | "Glob"
+    ) {
+        return None;
+    }
+    let state = grok_state_without_quota()?;
+    let sid = match payload
+        .get("sessionId")
+        .or_else(|| payload.get("session_id"))
+    {
+        Some(value) => value.as_str()?.to_owned(),
+        None => match std::env::var("GROK_SESSION_ID") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => return Some(true),
+            Err(_) => return None,
+        },
+    };
+    if sid.is_empty()
+        || !sid
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    if let Some(id) = RuntimeIdentity::hook_process("grok")? {
+        let record = state.join("process").join(id);
+        LocalState::safe_path(&state, &record)?;
+        if LocalState::read(&record, 1024)? != sid {
+            return None;
+        }
+    }
+    absent(&state.join(format!("{sid}.pending")))?;
+    Some(true)
+}
+
+fn observe_only(raw: &[u8]) -> Option<bool> {
+    let payload = grok_payload(raw, "stop", "Stop")?;
     let subagent = match payload.get("subagentType") {
         Some(value) => !value.as_str()?.is_empty(),
         None => false,
     };
-    // Even with backgroundTasks, a top-level end_turn may clear a quota marker.
-    match payload.get("reason") {
-        None => Some(subagent),
-        Some(reason) => match reason.as_str()? {
-            "shutdown" | "channel_closed" => Some(true),
-            "end_turn" => Some(subagent),
-            _ => None,
-        },
+    let reason = match payload.get("reason") {
+        None => "end_turn",
+        Some(reason) => reason.as_str()?,
+    };
+    match reason {
+        "shutdown" | "channel_closed" => Some(true),
+        "end_turn" if subagent => Some(true),
+        "end_turn" if !payload.get("backgroundTasks")?.as_array()?.is_empty() => {
+            grok_state_without_quota()?;
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod grok_tests {
+    use super::grok_read;
+
+    #[test]
+    fn conflicting_names_never_hide_a_governed_call() {
+        for raw in [
+            r#"{"toolName":"write_file","tool_name":"read_file"}"#,
+            r#"{"toolName":"read_file","tool_name":"Bash"}"#,
+            r#"{"toolName":"read_file","toolName":"hashline_edit"}"#,
+            r#"{"toolName":"","tool_name":"run_terminal_command"}"#,
+            r#"{"toolName":"read_file","sessionId":"","session_id":"other"}"#,
+            r#"{"toolName":"unknown"}"#,
+        ] {
+            assert_eq!(grok_read(raw.as_bytes()), None);
+        }
     }
 }

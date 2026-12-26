@@ -120,6 +120,19 @@ impl RuntimeIdentity {
     }
 
     fn ancestor() -> Option<(&'static str, String)> {
+        Self::find_ancestor(false).flatten()
+    }
+
+    // Hook records use agent_run_owner.runtime_ancestor, including Muse. Never
+    // confuse an unreadable process tree with proof that no record is needed.
+    pub(crate) fn hook_process(expected: &str) -> Option<Option<String>> {
+        Some(
+            Self::find_ancestor(true)?
+                .and_then(|(runtime, id)| (runtime == expected).then_some(id)),
+        )
+    }
+
+    fn find_ancestor(hook: bool) -> Option<Option<(&'static str, String)>> {
         let mut pid = unsafe { libc::getppid() };
         for _ in 0..32 {
             if pid <= 1 {
@@ -130,6 +143,7 @@ impl RuntimeIdentity {
                 "agy" | "agy-real" => "antigravity",
                 "claude" => "claude",
                 "codex" => "codex",
+                name if hook && (name == "muse" || name.starts_with("muse-bin-")) => "muse",
                 // Grok installs a platform binary (grok-macos-aarch64) behind its `grok` link.
                 name if name == "grok"
                     || name.starts_with("grok-macos")
@@ -142,9 +156,9 @@ impl RuntimeIdentity {
                     continue;
                 }
             };
-            return Some((runtime, format!("pid-{pid}-{birth}")));
+            return Some(Some((runtime, format!("pid-{pid}-{birth}"))));
         }
-        None
+        Some(None)
     }
 
     /// The session the Grok hook adapter recorded for this Grok process, or empty.
