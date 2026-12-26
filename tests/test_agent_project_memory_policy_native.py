@@ -24,6 +24,41 @@ from support import native_probe_transport  # noqa: E402
 
 
 class ScopedRecallTests(unittest.TestCase):
+    def test_scope_admission_projects_only_slugs_and_flags(self):
+        args = memory._memory_parser().parse_args([
+            "--project", ".", "capture", "--role", "dev", "--domain", "api-2",
+            "--source", "private", "--source-path", "private.py", "--review-on", "2027-01-01",
+        ])
+        probe = native_probe_transport.NativeProbe
+        exact = {"scope": "rd_dev_api-2", "error": None}
+        for reply in (exact, None, OSError(), {}, dict(exact, scope="rd_admin_api-2"),
+                      dict(exact, error="source"), dict(exact, extra=True)):
+            with mock.patch.object(probe, "available", return_value=True), mock.patch.object(
+                    probe, "request", side_effect=[reply]) as req:
+                self.assertEqual(memory._scope_admission(args), exact["scope"])
+                req.assert_called_once_with("--completion-probe", "memory-scope-admission", {
+                    "role": "dev", "domain": "api-2", "capture": True, "conflict": False,
+                    "has_path": True, "has_source": True,
+                })
+
+    def test_forged_scope_cannot_bypass_admission(self):
+        args = memory._memory_parser().parse_args(["--project", ".", "recall", "--role", "a" * 18, "--domain", "api"])
+        probe = native_probe_transport.NativeProbe
+        with mock.patch.object(probe, "available", return_value=False), mock.patch.object(probe, "request") as req:
+            self.assertEqual(memory._scope_admission(args), "rd_" + "a" * 18 + "_api")
+            req.assert_not_called()
+        with mock.patch.object(probe, "available", return_value=True), mock.patch.object(
+                probe, "request", return_value={"scope": "rd_dev_api", "error": None}):
+            args.command, args.source_path, args.source = "capture", ["p"], " "
+            with self.assertRaisesRegex(ValueError, "project source"):
+                memory._scope_admission(args)
+            for args.role in (None, "a" * 19, "Dev", "a_b", "한"):
+                with self.assertRaisesRegex(ValueError, "lowercase slugs"):
+                    memory._scope_admission(args)
+            args.scope = ""
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                memory._scope_admission(args)
+
     def test_exact_scope_order_and_forged_admission(self):
         scope = "rd_reviewer_queue"
         row = dict(scope=scope, status="active", source="project: private", body="private",
@@ -52,8 +87,9 @@ class ScopedRecallTests(unittest.TestCase):
 
     def test_isolated_environment(self):
         with mock.patch.dict(os.environ, {"HOME": str(ROOT), "PRIVATE": "hidden"}, clear=True):
-            env = native_probe_transport._process_environment("--completion-probe", "memory-scoped-recall")
-            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+            for op in ("memory-scoped-recall", "memory-scope-admission"):
+                env = native_probe_transport._process_environment("--completion-probe", op)
+                self.assertEqual(set(env), {"HOME", "MORU_HOME"})
 
 
 class RecallWindowTests(unittest.TestCase):

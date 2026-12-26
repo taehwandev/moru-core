@@ -294,6 +294,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "retire-archives-preview-batches",
     "loop-input-paths",
     "memory-recall-window",
+    "memory-scope-admission",
     "memory-scoped-recall",
     "memory-analysis-freshness",
     "retire-archives-classify-item", "retire-archives-cli-validate",
