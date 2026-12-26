@@ -677,8 +677,8 @@ impl CompletionProcess {
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
             Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
-            Some(operation @ ("finish-doc-target-check" | "finish-doc-required-updates")) => {
-                finish_documentation::FinishDocumentation::probe(operation, &payload)
+            Some("finish-doc-target-check") => {
+                finish_documentation::FinishDocumentation::target_failures(&payload)
             }
             Some("finish-context-nudge") => {
                 finish_context_nudge::FinishContextNudge::evaluate(&payload)

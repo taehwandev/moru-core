@@ -106,7 +106,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "figma-smoke-verdict", "figma-style-missing", "figma-summary-schema", "figma-target",
     "figma-text-runs", "figma-text-styles", "figma-variables", "figma-visibility-inventory",
     "finish-alignment-evidence", "finish-ambiguity-evidence", "finish-console-report",
-    "finish-context-nudge", "finish-doc-gate-validate", "finish-doc-required-updates",
+    "finish-context-nudge", "finish-doc-gate-validate",
     "finish-doc-target-check", "finish-final-signals", "finish-friction-report",
     "finish-gate-doc-validate", "finish-gate-evidence",
     "finish-gate-guard-validate", "finish-gate-learning-validate", "finish-gate-policy-batch",
