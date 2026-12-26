@@ -115,7 +115,7 @@ impl StopState {
         root: &Path,
         state: &Path,
         session: &str,
-        claude: bool,
+        followup: bool,
     ) -> Option<Vec<fs::File>> {
         let index = state.join("claude-session-projects").join(session);
         State::safe_path(state, &index)?;
@@ -126,9 +126,9 @@ impl StopState {
         }
         let local = root.join(".moru");
         State::safe_path(root, &local)?;
-        // Codex does not perform a follow-up lookup. Preserve the empty
-        // checkout case where neither Python lock has been created yet.
-        if !claude
+        // Codex and answer_first skip the follow-up lookup. Preserve the
+        // empty checkout case where neither Python lock has been created yet.
+        if !followup
             && missing(&local.join("run-registry.json"))?
             && missing(&local.join(".state.lock.lock"))?
             && missing(&local.join(".run-registry.json.lock"))?
@@ -169,9 +169,9 @@ impl StopState {
                 continue;
             }
             let path = claim_path(root, row)?;
-            // Neither adapter consults cancelled claims. Only Claude
-            // resolves completed claims to emit a --continue-from hint.
-            if status == "cancelled" || (!claude && status == "completed") {
+            // Only a possible --continue-from hint needs completed bindings.
+            // The index, locks, ledger limits and unfinished claims still apply.
+            if status == "cancelled" || (!followup && status == "completed") {
                 continue;
             }
             if missing(&path)? {

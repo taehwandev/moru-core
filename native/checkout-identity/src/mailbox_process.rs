@@ -22,14 +22,12 @@ impl MailboxProcess {
         };
         let mut input = io::stdin().lock();
         let mut raw = Vec::new();
-        if input.by_ref().take(65537).read_to_end(&mut raw).is_ok()
-            && raw.len() <= 65536
-            && Self::quiet(launcher, action, runtime, &raw).is_some()
-        {
-            0
-        } else {
-            CallbackReplay::python_reader(launcher, args, raw.as_slice().chain(input))
+        if input.by_ref().take(65537).read_to_end(&mut raw).is_ok() && raw.len() <= 65536 {
+            if let Some(status) = Self::quiet(launcher, action, runtime, &raw) {
+                return status;
+            }
         }
+        CallbackReplay::python_reader(launcher, args, raw.as_slice().chain(input))
     }
 
     fn callback(args: &[OsString]) -> Option<(&str, &str)> {
@@ -52,7 +50,7 @@ impl MailboxProcess {
         }
     }
 
-    fn quiet(launcher: &OsString, action: &str, runtime: &str, raw: &[u8]) -> Option<()> {
+    fn quiet(launcher: &OsString, action: &str, runtime: &str, raw: &[u8]) -> Option<i32> {
         let payload: Value = serde_json::from_slice(raw).ok()?;
         let submit = action == "submit"
             || (action == "deliver"
@@ -115,7 +113,7 @@ impl MailboxProcess {
         if submit {
             return prompt::finish(&root, project, runtime, session, &payload);
         }
-        Some(())
+        Some(0)
     }
 }
 
