@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 from agy_hook_state import (
@@ -43,11 +44,7 @@ from agy_hook_state import (
     session_id,
     workspace,
 )
-from agy_hook_verify import unverified_reminder, verify_in_session
-import adapter_gate_policy
-import agy_required_docs_hook
-from moru_project_leader import denial as project_leader_denial
-from moru_visible_workers import AGY_SUBAGENT_TOOLS, denial as hidden_worker_denial
+from support.native_probe_transport import NativeProbe
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = "antigravity"
@@ -69,6 +66,10 @@ TIMEOUT_SECONDS = 25
 
 def run_script(name: str, args: list[str], stdin: dict | str, cwd: str, env: dict | None = None) -> str:
     text = stdin if isinstance(stdin, str) else json.dumps(stdin)
+    if NativeProbe.suppressed():
+        # Stop's checkout threads and the subprocess fallback don't inherit
+        # context variables. The in-process runner restores env under its lock.
+        env = {**(env or {}), "MORU_LAUNCHER_BACKEND": "python"}
     if os.environ.get("MORU_ADAPTER_SUBPROCESS", "").strip() != "1":
         try:
             from agent_inprocess import run_hook_script_inprocess
@@ -235,6 +236,8 @@ def _prompt_guidance_steps(payload: dict) -> list[dict]:
 
 def _required_docs_steps(payload: dict) -> list[dict]:
     try:
+        import agy_required_docs_hook
+
         answer = agy_required_docs_hook.respond(payload)
     except Exception:  # noqa: BLE001 - required-doc delivery must never break route delivery
         return []
@@ -350,7 +353,24 @@ def pre_tool(payload: dict) -> dict:
             return {"decision": "deny", "reason": denial}
         note = partial_read_note(args, session_id(payload))
         return {"decision": "allow", "reason": note} if note else {"decision": "allow"}
-    if name in AGY_SUBAGENT_TOOLS:
+    return _tool_verdict(payload, name, args, cwd)
+
+
+@cache
+def _tool_policies():
+    import adapter_gate_policy
+    from moru_project_leader import denial as project_leader_denial
+    from moru_visible_workers import AGY_SUBAGENT_TOOLS, denial as hidden_worker_denial
+
+    return adapter_gate_policy, project_leader_denial, AGY_SUBAGENT_TOOLS, hidden_worker_denial
+
+
+# The launcher handed this decision to Python. Keep all checks, including
+# repeated state reads, but don't start a native process for each one.
+@NativeProbe.python_only()
+def _tool_verdict(payload: dict, name: str, args: dict, cwd: str) -> dict:
+    policy, project_leader_denial, subagent_tools, hidden_worker_denial = _tool_policies()
+    if name in subagent_tools:
         # A native AGY subagent runs hidden from the Moru app; enforced like a background agent CLI.
         hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         return {"decision": "deny", "reason": hidden} if hidden else {"decision": "allow"}
@@ -380,12 +400,12 @@ def pre_tool(payload: dict) -> dict:
     try:
         out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
     except Exception as error:  # noqa: BLE001 - a gate that could not run allows, visibly
-        return {"decision": "allow", "reason": adapter_gate_policy.failure_note(error)}
+        return {"decision": "allow", "reason": policy.failure_note(error)}
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = specific.get("permissionDecision")
     reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext") or "")
     if decision in {"deny", "ask"}:
-        decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
+        decision, reason = policy.apply(RUNTIME, decision, reason)
         return {"decision": decision, "reason": reason}
     verdict = {"decision": "allow"}
     if reason:
@@ -410,6 +430,11 @@ def _stop_verdict(payload: dict) -> dict:
         return {}
     if has_inflight_background_task(payload):
         return {}
+    return _final_stop(payload)
+
+
+@NativeProbe.python_only()
+def _final_stop(payload: dict) -> dict:
     cwd = workspace(payload)
     try:
         execution = int(payload.get("executionNum") or 0)
@@ -422,6 +447,8 @@ def _stop_verdict(payload: dict) -> dict:
     if out.get("decision") == "block":
         count_continuation(counter_path, counter)
         return {"decision": "continue", "reason": str(out.get("reason") or "")}
+    from agy_hook_verify import unverified_reminder, verify_in_session
+
     ran, verdict = verify_in_session(payload)
     if not ran:
         verdict = unverified_reminder(payload, execution)
@@ -438,6 +465,10 @@ def main(argv: list[str]) -> int:
     event = argv[1] if len(argv) > 1 else ""
     if event not in HANDLERS:
         return 0
+    if event == "pre-tool":
+        # A missing policy module must still fail at startup, outside the
+        # adapter's fail-open handler. Stop and prompt delivery don't need it.
+        _tool_policies()
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}

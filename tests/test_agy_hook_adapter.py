@@ -97,6 +97,47 @@ class ProcessSessionBindingTests(unittest.TestCase):
         self.assertEqual(("antigravity", self.PROCESS), self.shell())
 
 
+class EventImportTests(unittest.TestCase):
+    def test_event_dependencies_in_fresh_interpreters(self):
+        import subprocess
+
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import agy_hook_adapter as adapter
+adapter.run_script = lambda *args: ""
+adapter.main(["agy-hook", sys.argv[2]])
+assert "agy_required_docs_hook" not in sys.modules
+if sys.argv[2] == "stop":
+    assert "agy_hook_verify" in sys.modules
+    assert "moru_visible_workers" not in sys.modules
+    assert "adapter_gate_policy" not in sys.modules
+else:
+    assert "moru_visible_workers" in sys.modules
+    assert "agy_hook_verify" not in sys.modules
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "home").mkdir()
+            env = dict(HOME=str(base / "home"), PATH=os.defpath, MORU_STATE_HOME=str(base / "state"),
+                       MORU_LAUNCHER_BACKEND="python")
+            for event in ("pre-tool", "stop"):
+                with self.subTest(event=event):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", "-c", code, str(ROOT / "scripts"), event],
+                        input=b'{"toolCall":{"name":"run_command","args":{"CommandLine":"touch notes"}}}',
+                        cwd=tmp, env=env, capture_output=True, timeout=20,
+                    )
+                    expected = b"{}\n" if event == "stop" else b'{"decision": "allow"}\n'
+                    self.assertEqual((0, expected, b""), (result.returncode, result.stdout, result.stderr))
+
+    def test_missing_worker_policy_cannot_turn_into_an_allow(self):
+        with patch.dict(sys.modules, {"moru_visible_workers": None}):
+            adapter._tool_policies.cache_clear()
+            with self.assertRaises(ImportError):
+                adapter.main(["agy-hook", "pre-tool"])
+
+
 class PreToolTranslationTests(unittest.TestCase):
     def call(self, name: str, args: dict) -> dict:
         return {"conversationId": "c1", "workspacePaths": ["/w"], "toolCall": {"name": name, "args": args}}
@@ -161,6 +202,24 @@ class PreToolTranslationTests(unittest.TestCase):
         self.assertEqual(("Write", {"file_path": "/w/a.txt"}), (seen[1][1]["tool_name"], seen[1][1]["tool_input"]))
         self.assertEqual("c1", seen[0][1]["session_id"])
         self.assertEqual("antigravity", seen[0][2]["MORU_PRETOOL_RUNTIME"])
+
+    def test_replay_is_local_to_the_in_process_gate(self):
+        from support.native_probe_transport import NativeProbe
+        import claude_pretool_gate
+
+        seen = []
+
+        def gate():
+            seen.append((NativeProbe.suppressed(), os.environ["MORU_LAUNCHER_BACKEND"]))
+            print(gate_output("deny", "test denial"))
+
+        env = {"MORU_LAUNCHER_BACKEND": "auto", "MORU_ADAPTER_SUBPROCESS": "0"}
+        with patch.dict(os.environ, env, clear=True), patch.object(claude_pretool_gate, "main", gate):
+            verdict = adapter.pre_tool(self.call("run_command", {"CommandLine": "touch notes"}))
+            self.assertEqual({"decision": "deny", "reason": "test denial"}, verdict)
+            self.assertEqual([(True, "python")], seen)
+            self.assertFalse(NativeProbe.suppressed())
+            self.assertEqual(env, dict(os.environ))
 
     def test_a_gate_deny_is_enforced_by_default_and_advisory_only_on_opt_out(self):
         call = self.call("write_file", {"Path": "/w/a.txt"})
@@ -268,7 +327,7 @@ class StopTranslationTests(unittest.TestCase):
             return json.dumps({"decision": "block", "reason": "finish first"})
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
-                patch.object(adapter, "run_script", fake), patch.object(adapter, "verify_in_session", return_value=(False, {})):
+                patch.object(adapter, "run_script", fake), patch("agy_hook_verify.verify_in_session", return_value=(False, {})):
             first = adapter.stop({"conversationId": "c1", "workspacePaths": ["/w"], "executionNum": 0})
             second = adapter.stop({"conversationId": "c1", "workspacePaths": ["/w"], "executionNum": 1})
         self.assertEqual({"decision": "continue", "reason": "finish first"}, first)
@@ -333,7 +392,7 @@ class StopGateContinuationCapTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
                 patch.object(adapter, "run_script", side_effect=gate), \
-                patch.object(adapter, "verify_in_session", return_value=(True, {})):
+                patch("agy_hook_verify.verify_in_session", return_value=(True, {})):
             first = adapter.stop(self.PAYLOAD)
             second = adapter.stop(self.PAYLOAD)
             third = adapter.stop(self.PAYLOAD)
@@ -347,7 +406,7 @@ class StopGateContinuationCapTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
                 patch.object(adapter, "run_script", side_effect=gate), \
-                patch.object(adapter, "verify_in_session", return_value=(True, {})):
+                patch("agy_hook_verify.verify_in_session", return_value=(True, {})):
             adapter.stop(self.PAYLOAD)
             again = adapter.stop({**self.PAYLOAD, "lastUserInput": "A different request"})
         self.assertEqual("continue", again["decision"])
@@ -361,7 +420,7 @@ class StopGateContinuationCapTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
                 patch.object(adapter, "run_script", side_effect=gate), \
-                patch.object(adapter, "verify_in_session", side_effect=[(True, {"decision": "continue", "reason": "fix"}), (True, {})]):
+                patch("agy_hook_verify.verify_in_session", side_effect=[(True, {"decision": "continue", "reason": "fix"}), (True, {})]):
             adapter.stop(self.PAYLOAD)
             adapter.stop(self.PAYLOAD)
         self.assertEqual([False, True], seen)
@@ -718,7 +777,7 @@ class PreInvocationTests(unittest.TestCase):
         doc_step = {"injectSteps": [{"systemMessage": {"systemMessage": "REQUIRED DOC BODY"}}]}
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
                 patch.object(adapter, "run_script", fake), \
-                patch.object(adapter.agy_required_docs_hook, "respond", side_effect=[{}, doc_step, {}]):
+                patch("agy_required_docs_hook.respond", side_effect=[{}, doc_step, {}]):
             payload = {"conversationId": "c12", "workspacePaths": [tmp], "lastUserInput": "Implement fix"}
             before_start = adapter.pre_invocation(payload)
             after_start = adapter.pre_invocation(payload)
@@ -797,7 +856,7 @@ class BackgroundTaskStopSuppressionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
                 patch.object(adapter, "run_script", side_effect=gate), \
-                patch.object(adapter, "verify_in_session", return_value=(True, {})):
+                patch("agy_hook_verify.verify_in_session", return_value=(True, {})):
             transcript = Path(tmp) / "transcript.jsonl"
             steps = [
                 {

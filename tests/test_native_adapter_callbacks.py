@@ -325,6 +325,79 @@ class AdapterCallbacks(unittest.TestCase):
             self.assertTrue(verdict["reason"])
             self.assertEqual(expected, self.invoke(*case, **env))
 
+    def agy_bound_checkout(self):
+        from unittest.mock import patch
+        from agent_run_registry import register_run
+        from test_native_pretool_edits import write
+
+        subprocess.run(["git", "init", "-q", "-b", "topic/edit"], cwd=self.project, env=self.env, check=True)
+        (self.project / "AGENTS.md").write_text("uses moru-hook\n")
+        (self.project / "notes").write_text("synthetic\n")
+        # Stop checks pending publication in a thread pool for multiple checkouts.
+        peer = self.base / "peer"
+        write(peer / ".moru/run-registry.json", dict(schema_version=1, runs=[]))
+        link = self.project / ".git/worktrees/peer/gitdir"
+        link.parent.mkdir(parents=True)
+        link.write_text(str(peer / ".git") + "\n")
+        state = self.project / ".moru"
+        evidence = state / "runs" / ("a" * 32) / "preflight.json"
+        evidence.parent.mkdir(parents=True)
+        intent = dict(authority="envelope", schema_valid=True, envelope_present=True,
+                      effective_effect="local_write", failures=[])
+        route = dict(command="bugfix", blocking=[], missing=[], required_docs=[],
+                     request_classification={"intent_envelope": intent})
+        with patch.dict(os.environ, dict(self.env, MORU_LAUNCHER_BACKEND="python"), clear=True):
+            run = register_run(self.project, evidence, route, {"request": "Synthetic change"})
+        write(evidence, dict(project=str(self.project), rules=str(self.project), route=route,
+                             execution_snapshot={k: run[k] for k in ("request_fingerprint", "route_fingerprint")},
+                             runtime_session=dict(runtime="antigravity", session_id="sid"),
+                             agent_run_id=run["run_id"], execution_mode=dict(read_only=False)))
+        write(evidence.with_name("required-docs-delivered.json"),
+              dict(transcript_bytes=0, redeliveries=0, delivered=[]))
+        return state, self.base / "state", self.agy, peer
+
+    def test_agy_replayed_gates_do_not_start_nested_probes(self):
+        roots = self.agy_bound_checkout()
+        binary = self.entry.with_name("moru-hook-native")
+        binary.rename(self.base / "native")
+        binary.write_text(
+            '#!/bin/sh\ncase "$2" in\n  agy-hook) printf N >> "$HOME/calls";;\n'
+            '  *) printf X >> "$HOME/calls";;\nesac\nexec "$HOME/../native" "$@"\n'
+        )
+        binary.chmod(0o755)
+        (self.trap / "python3").write_text(
+            '#!/bin/sh\nprintf P >> "$HOME/calls"\nexec "$INTERPRETER" "$@"\n'
+        )
+        calls = self.base / "home/calls"
+        env = dict(PATH=str(self.trap) + os.pathsep + self.env["PATH"], INTERPRETER=sys.executable)
+        for root in roots:
+            if root.exists():
+                shutil.copytree(root, self.base / "backup" / root.name)
+        for event, payload, decision in (
+            ("pre-tool", self.command("touch notes"), "allow"),
+            ("pre-tool", self.command("python3 -m unittest discover -s tests"), "deny"),
+            ("pre-tool", {**self.step, "toolCall": {"name": "edit_file", "args": {"Path": "notes"}}}, "allow"),
+            ("stop", {**self.step, "hookEventName": "Stop"}, None),
+        ):
+            with self.subTest(event=event, tool=payload.get("toolCall", {}).get("name"), decision=decision):
+                results = []
+                for backend, child in (("python", "0"), ("auto", "0"), ("auto", "1")):
+                    for root in roots:
+                        if root.exists():
+                            shutil.rmtree(root)
+                        backup = self.base / "backup" / root.name
+                        if backup.exists():
+                            shutil.copytree(backup, root)
+                    calls.write_bytes(b"")
+                    output = self.invoke("agy-hook", event, payload, backend, MORU_ADAPTER_SUBPROCESS=child, **env)
+                    self.assertEqual(b"P" if backend == "python" else b"NP", calls.read_bytes())
+                    self.assertEqual((0, b""), (output[0], output[2]))
+                    self.assertEqual(decision, json.loads(output[1]).get("decision"), output[1][:200])
+                    peer_files = {p: p.read_bytes() for p in (self.base / "peer").rglob("*") if p.is_file()}
+                    results.append((output, self.snapshot(), peer_files))
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(results[0], results[2])
+
     def wait_steps(self):
         plan = {"step_index": 1, "type": "PLANNER_RESPONSE",
                 "tool_calls": [self.command("sleep 30")["toolCall"]]}
