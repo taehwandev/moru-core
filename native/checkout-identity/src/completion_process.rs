@@ -79,8 +79,6 @@ mod finish_retrospective_default_policy;
 mod finish_status_read_probe;
 #[path = "observed_test_policy.rs"]
 mod observed_test_policy;
-#[path = "repair_verification_policy.rs"]
-mod repair_verification_policy;
 #[path = "finish_gate_evidence.rs"]
 mod finish_gate_evidence;
 #[path = "finish_doc_gate_validator.rs"]
@@ -810,7 +808,6 @@ impl CompletionProcess {
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
             Some("observed-test-claude-record") => observed_test_policy::ObservedTestPolicy::claude_record(&payload),
             Some("observed-test-enforce-plan") => observed_test_policy::ObservedTestPolicy::enforce_plan(&payload),
-            Some("repair-verification-plan") => repair_verification_policy::RepairVerificationPolicy::evaluate(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),
             Some("evidence-reference-freshness") => evidence_reference_freshness::check(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
