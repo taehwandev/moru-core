@@ -31,6 +31,33 @@ struct Entry<'a> {
 
 impl WorktreeSignature {
     pub(super) fn capture(payload: &Value) -> Option<Value> {
+        Self::observe(payload, false)
+    }
+
+    pub(super) fn capture_committed(root: &Path) -> Option<Value> {
+        Self::observe(
+            &json!({
+                "path": root.to_str()?, "max_files": 5_000, "max_bytes": 256 * 1024 * 1024, "strong": true,
+            }),
+            true,
+        )
+    }
+
+    fn scoped_paths(payload: &Value) -> Option<Vec<&str>> {
+        match payload.get("paths") {
+            None | Some(Value::Null) => Some(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    let path = item.as_str()?.trim();
+                    (!path.is_empty()).then_some(path)
+                })
+                .collect(),
+            Some(_) => None,
+        }
+    }
+
+    fn observe(payload: &Value, require_head: bool) -> Option<Value> {
         let root = Path::new(payload.get("path")?.as_str()?);
         let max_files = usize::try_from(payload.get("max_files")?.as_u64()?).ok()?;
         let max_bytes = payload.get("max_bytes")?.as_u64()?;
@@ -38,21 +65,8 @@ impl WorktreeSignature {
             None | Some(Value::Null) => None,
             Some(value) => Some(value.as_str()?),
         };
-        let paths: Option<Vec<&str>> = match payload.get("paths") {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(items)) => {
-                let mut list = Vec::with_capacity(items.len());
-                for item in items {
-                    let value = item.as_str()?.trim();
-                    if value.is_empty() {
-                        return None;
-                    }
-                    list.push(value);
-                }
-                if list.is_empty() { None } else { Some(list) }
-            }
-            Some(_) => return None,
-        };
+        let paths = Self::scoped_paths(payload)?;
+        let paths = (!paths.is_empty()).then_some(paths);
         let mut content = payload
             .get("strong")
             .and_then(Value::as_bool)
@@ -146,7 +160,7 @@ impl WorktreeSignature {
         let signature = format!("{:x}", signature.finalize());
         let scoped = paths.is_some();
         if let Some(content) = content {
-            let fingerprint = content.finish(root, excluded)?;
+            let fingerprint = content.finish(root, excluded, require_head)?;
             if scoped {
                 Some(json!({"signature": signature, "fingerprint": fingerprint, "scoped": true}))
             } else {

@@ -82,10 +82,17 @@ impl WorktreeContent {
         Some(())
     }
 
-    pub(super) fn finish(mut self, root: &Path, excluded: Option<&str>) -> Option<String> {
-        let (_, head_status) = Worktree::git(root, &["rev-parse", "--verify", "HEAD"], 4096)?;
+    pub(super) fn finish(
+        mut self,
+        root: &Path,
+        excluded: Option<&str>,
+        require_head: bool,
+    ) -> Option<String> {
         let mut args = vec!["diff"];
-        if head_status == 0 {
+        // Stop requires an existing HEAD. Keep the exact diff arguments so
+        // Git itself rejects a missing or ambiguous revision (even an ignored
+        // dangling symlink named HEAD). Other callers still support unborn refs.
+        if require_head || Worktree::git(root, &["rev-parse", "--verify", "HEAD"], 4096)?.1 == 0 {
             args.push("HEAD");
         } else {
             let (name, status) = Worktree::git(root, &["symbolic-ref", "-q", "HEAD"], 4096)?;

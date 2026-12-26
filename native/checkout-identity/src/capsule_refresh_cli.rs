@@ -95,7 +95,7 @@ impl CapsuleRefresh {
         Some(Self::report(&result, output_text, &path_json))
     }
 
-    pub(crate) fn observe_root(path: &Path) -> Option<Value> {
+    fn observe_root(path: &Path) -> Option<Value> {
         let (root, code) = WorktreeSignature::git(path, &["rev-parse", "--show-toplevel"], 4096)?;
         if code == 128 && root.is_empty() {
             return CapsuleDirectory::observe(path);
@@ -103,26 +103,47 @@ impl CapsuleRefresh {
         if code != 0 || !CapsuleCheck::is_exact_git_root(path, &root)? {
             return None;
         }
-        Self::observe_git(path)
-    }
-
-    fn observe_git(path: &Path) -> Option<Value> {
         let args = ["rev-parse", "--verify", "HEAD"];
         let (head, code) = WorktreeSignature::git(path, &args, 4096)?;
         if code != 0 {
             return None;
         }
         let observed = CapsuleCheck::worktree_state(path, true)?;
+        Self::recheck_git(path, &head, observed)
+    }
+
+    // Stop requires an existing commit. Read root and initial HEAD together,
+    // retaining the independent final HEAD and status reads around the diff.
+    pub(crate) fn observe_stop(path: &Path) -> Option<Value> {
+        let (output, code) = WorktreeSignature::git(
+            path,
+            &["rev-parse", "--show-toplevel", "--verify", "HEAD"],
+            4096,
+        )?;
+        let (root, oid) = std::str::from_utf8(&output).ok()?.split_once('\n')?;
+        let hex = oid.strip_suffix('\n')?;
+        if code != 0
+            || !matches!(hex.len(), 40 | 64)
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || !CapsuleCheck::is_exact_git_root(path, root.as_bytes())?
+        {
+            return None;
+        }
+        let observed = WorktreeSignature::capture_committed(path)?;
+        Self::recheck_git(path, oid.as_bytes(), observed)
+    }
+
+    fn recheck_git(path: &Path, head: &[u8], observed: Value) -> Option<Value> {
         let signature = observed.get("signature")?;
         if CapsuleCheck::worktree_state(path, false)?.get("signature")? != signature {
             return None;
         }
-        let (after, code) = WorktreeSignature::git(path, &args, 4096)?;
+        let (after, code) = WorktreeSignature::git(path, &["rev-parse", "--verify", "HEAD"], 4096)?;
         if code != 0 || after != head {
             return None;
         }
         Some(json!({
-            "head": std::str::from_utf8(&head).ok()?.trim(),
+            "head": std::str::from_utf8(head).ok()?.trim(),
             "worktree_fingerprint": observed.get("fingerprint")?,
             "worktree_signature": signature,
         }))

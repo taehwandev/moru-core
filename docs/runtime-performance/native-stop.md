@@ -42,8 +42,17 @@ acting, verifying or reviewing checkpoint needs a reconciled objective, empty
 remaining work and no blocker, pending mutation, requirements or exhaustive
 manifest. The project and rules Git snapshots must still match.
 
+For a committed Stop snapshot, one Git call reads the exact root and initial
+HEAD. The diff must resolve HEAD and the second status and HEAD observations
+still bracket the content check. A separate rules root gets its own snapshot.
+On supporting macOS versions, the kernel checks the entire claim path for
+symlinks both before opening and at open. Other systems walk the components.
+Checkout discovery and reciprocal links are still checked twice.
+
 Rust takes the existing checkpoint transaction lock without waiting and
-rechecks the registry, preflight and checkpoint bytes before writing. It
+rechecks the registry, preflight and checkpoint bytes before writing. It reuses
+the parsed claim only after comparing both files under that lock with the
+exact bytes validated under the registry lock. It
 atomically replaces the private registry, changing only the selected row's
 state to `interrupted` and its UTC `updated_at`. Like Python's
 `record_turn_boundary`, a failed write permits turn end. Replay ends before
@@ -76,8 +85,17 @@ compare registry bytes with the Python writer at the same UTC instant.
 Forced Python disables the optional progress advisor. For reminders, the
 fixtures compare both backends without that helper, then compare replay and
 the direct Python entry with it available, including its counter and lock.
-`python3 -B tests/test_native_stop_active.py --benchmark` alternates ten pairs
-per alias and size, restoring the running claim before each callback.
+
+Set `MORU_TEST_NATIVE_LAUNCHER` to a release launcher. Run
+`python3 -B tests/test_native_stop_active.py --benchmark --runtime claude --peers 20`
+for one workload. Repeat for each runtime and 0, 20, 60 or 90 linked checkouts.
+Use `--baseline PATH` to include a previous launcher in the same rounds.
+Each checkout has eight completed claims. The driver restores the running
+claim between calls and reverses the order on alternate rounds. It prints
+elapsed and child CPU milliseconds (user plus system, including Git).
+After 48 seconds of sampling it finishes the current round. If fewer than ten
+rounds ran, resume with `--first N` for the next zero-based round and compute
+the medians over all ten raw samples per variant.
 
 ## Original settled session verification
 
