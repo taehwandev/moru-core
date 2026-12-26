@@ -70,6 +70,8 @@ mod mailbox_hook_json;
 mod mailbox_pending_results;
 #[path = "maintenance_scan_children.rs"]
 mod maintenance_scan_children;
+#[path = "muse_gate_failure.rs"]
+mod muse_gate_failure;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 #[path = "page_verify_round_outcomes.rs"]
@@ -1185,6 +1187,7 @@ impl CompletionProcess {
                 | "muse-hook-pretool-verdict"
                 | "muse-hook-stop-verdict"),
             ) => muse_hook_policy::MuseHookPolicy::probe(operation, &payload),
+            Some("muse-hook-gate-failure") => muse_gate_failure::response(&payload),
             Some(
                 operation @ ("mailbox-packet-build"
                 | "mailbox-delivery-policy"

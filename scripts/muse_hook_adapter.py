@@ -109,7 +109,7 @@ def _exact_policy_reply(operation: str, probe_payload: dict, expected: dict) -> 
 
     try:
         reply = NativeProbe.request("--completion-probe", operation, probe_payload)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OSError):
         return expected
     if (
         isinstance(reply, dict) and reply == expected
@@ -175,6 +175,15 @@ def _plan_pre_tool(payload: dict) -> dict:
     )
 
 
+def _gate_failure(event: str) -> dict:
+    """Keep gate exceptions and tool payloads out of the failure probe."""
+    if event == "Stop":
+        expected = {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+    else:
+        expected = _denied("The Moru workflow gate did not return a usable verdict.")
+    return _exact_policy_reply("muse-hook-gate-failure", {"event": event}, expected)
+
+
 def _pre_tool(payload: dict) -> dict:
     plan = _plan_pre_tool(payload)
     if plan["action"] != "gate":
@@ -183,7 +192,7 @@ def _pre_tool(payload: dict) -> dict:
     try:
         output = _run_gate("claude_pretool_gate.py", gate, "MORU_PRETOOL_RUNTIME")
     except (ValueError, OSError, subprocess.SubprocessError):
-        return _denied("The Moru workflow gate did not return a usable verdict.")
+        return _gate_failure("PreToolUse")
     raw_output = json.loads(json.dumps(output)) if isinstance(output, dict) else output
     specific = output.get("hookSpecificOutput", {})
     if specific.get("permissionDecision") == "allow":
@@ -197,7 +206,7 @@ def _stop(payload: dict) -> dict:
     try:
         output = _run_gate("claude_stop_gate.py", payload, "MORU_STOP_RUNTIME")
     except (ValueError, OSError, subprocess.SubprocessError):
-        return {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+        return _gate_failure("Stop")
     expected = (
         {"decision": "block", "reason": output["reason"]}
         if output.get("decision") == "block" and output.get("reason")
