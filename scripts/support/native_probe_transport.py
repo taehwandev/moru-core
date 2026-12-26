@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import BinaryIO
 
 _REAL_SUBPROCESS_RUN = subprocess.run
@@ -212,16 +214,35 @@ def _process_environment(protocol, operation):
     return env
 
 
+_PYTHON_ONLY = ContextVar("python_only", default=False)
+
+
 class NativeProbe:
     @staticmethod
+    @contextmanager
+    def python_only():
+        """Keep nested Python owners local without changing other in-process commands."""
+        token = _PYTHON_ONLY.set(True)
+        try:
+            yield
+        finally:
+            _PYTHON_ONLY.reset(token)
+
+    @staticmethod
+    def suppressed() -> bool:
+        return _PYTHON_ONLY.get()
+
+    @staticmethod
     def available() -> bool:
-        return (os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
+        return (not _PYTHON_ONLY.get() and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
                 and (Path.home() / ".moru/bin/moru-hook-native").is_file())
 
     @staticmethod
     def request(
         protocol: str, operation: str, payload: dict, *, verified_launcher: Path | None = None,
     ) -> dict | None:
+        if _PYTHON_ONLY.get():
+            return None
         if protocol not in {"--dispatch-context-probe", "--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
             return None
         if verified_launcher is not None and (protocol, operation) != ("--completion-probe", "doctor-launcher"):

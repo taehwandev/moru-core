@@ -83,7 +83,7 @@ def workspace_scope_manifest(
     raw_role = group.get("lead_role") if group else None
     lead_role = (raw_role.strip() or None) if isinstance(raw_role, str) else None
     name = group_name(group) if group else None
-    if group or selected:
+    if (group or selected) and not NativeProbe.suppressed():
         try:
             manifest = _native_scope(group, {
                 "group": name, "matched_by": matched_by, "lead_role": lead_role,

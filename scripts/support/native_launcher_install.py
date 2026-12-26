@@ -84,6 +84,12 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                 check-android-skill-manifest|check-react-rn-skill-manifest|figma-validate|figma-handoff|figma-live-smoke|behavior-eval|experience-eval|overhead-report|pending-publication|runs-prune|mutation-check) ;;
                 claude-pretool-gate|codex-pretool-gate|mailbox-hook|claude-stop-gate|codex-stop-gate) ;;
                 execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup|context-budget|context-bundle) ;;
+                workflow)
+                    case "${2-}:${3-}:${4-}" in
+                        route:triage:--advisory|route:analysis:--advisory) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
+                    ;;
                 path-claims)
                     case "${2-}" in
                         check|status|record|release) ;;

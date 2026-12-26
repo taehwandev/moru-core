@@ -128,7 +128,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _modal_digest(digests: list[str]) -> str:
-    if 0 < len(digests) <= _MAX_PROBE_ROWS:
+    if not NativeProbe.suppressed() and 0 < len(digests) <= _MAX_PROBE_ROWS:
         reply = NativeProbe.request("--workflow-query-probe", "doc-modal-digest", {
             "digests": digests,
             "minimum": _MIN_TEMPLATE_GROUP,
@@ -154,7 +154,7 @@ def _first_seen_docs(docs: list[str]) -> list[str]:
     paths = sorted(set(docs))
     if len(paths) == len(docs):
         return list(docs)
-    if len(docs) <= _MAX_PROBE_ROWS:
+    if not NativeProbe.suppressed() and len(docs) <= _MAX_PROBE_ROWS:
         # IDs are assigned without disclosing paths or encoding their order.
         ids = {path: index for index, path in enumerate(paths)}
         reply = NativeProbe.request("--workflow-query-probe", "doc-first-seen", {
@@ -223,7 +223,7 @@ def _corpus_vote(root_key: str) -> tuple[str, Mapping[str, str]]:
     if cached is not None:
         return cached
 
-    native = _read_native_corpus(root, candidates)
+    native = None if NativeProbe.suppressed() else _read_native_corpus(root, candidates)
     rows, winner = native if native is not None else ([False] * len(candidates), None)
     digests: dict[str, str] = {}
     for rel, row in zip(candidates, rows):
@@ -408,11 +408,14 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
             prepared.append((doc, reference))
             pointers[doc] = is_pointer_entrypoint(root, doc)
 
-    plan = _skill_order(root, pointers, prepared)
-    mixed = _mixed_order(pointers, prepared) if plan is None else None
-    actions = _guidance_actions(root, pointers, plan, mixed)
-    if isinstance(actions, list):
-        return [prepared[slot // 2][slot % 2] for slot in actions]
+    plan = mixed = None
+    actions = {}
+    if not NativeProbe.suppressed():
+        plan = _skill_order(root, pointers, prepared)
+        mixed = _mixed_order(pointers, prepared) if plan is None else None
+        actions = _guidance_actions(root, pointers, plan, mixed)
+        if isinstance(actions, list):
+            return [prepared[slot // 2][slot % 2] for slot in actions]
     resolved: list[str] = []
     for doc, reference in prepared:
         if reference is None:

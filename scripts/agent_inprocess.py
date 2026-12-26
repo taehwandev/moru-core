@@ -209,12 +209,14 @@ def run_workflow_validate(moru_root: Path) -> dict[str, Any]:
             pass
 
     from workflow_validate import validate
+    from support.native_probe_transport import NativeProbe
 
-    result = run_callable_as_command(
-        command=[sys.executable, str(moru_root / "scripts" / "workflow.py"), "validate"],
-        cwd=moru_root,
-        callback=validate,
-    )
+    with NativeProbe.python_only():
+        result = run_callable_as_command(
+            command=[sys.executable, str(moru_root / "scripts" / "workflow.py"), "validate"],
+            cwd=moru_root,
+            callback=validate,
+        )
     if fp and cache_file and result.get("returncode") == 0:
         try:
             cache_file.parent.mkdir(parents=True, exist_ok=True)

@@ -14,6 +14,7 @@ import os
 import sys
 from pathlib import Path
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 from workflow_catalog import COMMANDS, CONCERNS, PLATFORM_CONCERNS, PLATFORMS
 from workflow_common import ROOT, unique
@@ -321,8 +322,6 @@ def print_supported_values() -> None:
     concerns = list(CONCERNS)
     platform_concerns = [key[1] for key in PLATFORM_CONCERNS]
     if all(_bounded_catalog_names(group) for group in (commands, platforms, concerns, platform_concerns)):
-        from support.native_probe_transport import NativeProbe
-
         reply = NativeProbe.request("--workflow-query-probe", "catalog-supported-values", {
             "commands": commands,
             "platforms": platforms,
@@ -413,6 +412,7 @@ def print_request_classification(args: argparse.Namespace) -> int:
     return 0
 
 
+@NativeProbe.python_only()
 def print_route(args: argparse.Namespace) -> int:
     advisory = bool(getattr(args, "advisory", False))
     if advisory and args.request_classified:
@@ -910,7 +910,8 @@ def _dispatch_action(args: argparse.Namespace) -> int:
     if args.action == "validate":
         from workflow_validate import validate
 
-        return validate()
+        with NativeProbe.python_only():
+            return validate()
     if args.action == "query":
         return print_query(args)
     if args.action == "org":

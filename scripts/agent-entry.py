@@ -32,6 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@NativeProbe.python_only()
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     manifest = build_entry_manifest(
@@ -47,9 +48,7 @@ def main(argv: list[str]) -> int:
     if args.format == "json":
         print(json.dumps(manifest, indent=2, sort_keys=True))
     else:
-        reply = NativeProbe.request("--completion-probe", "agent-entry-report", manifest)
-        text = reply.get("text") if reply is not None else None
-        print(text if isinstance(text, str) else format_entry_text(manifest))
+        print(format_entry_text(manifest))
     if manifest["status"] == "selected":
         return 0
     if manifest["status"] == "ambiguous":

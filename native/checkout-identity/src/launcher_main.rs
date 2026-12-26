@@ -307,6 +307,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         }
         "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
+        "workflow" => finish(workflow_query_process::advisory::run(launcher, args)?),
         "context-budget" => finish(context_budget::run(launcher, &args[1..])?),
         "context-bundle" => {
             finish(memory_process::context_bundle_cli::run_cli(launcher, &args[1..])?)
