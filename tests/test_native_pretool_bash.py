@@ -43,6 +43,16 @@ ABSENT_READS = (
     "grep -En 'twig|leaf' grove/fruit || cat grove/bark",
     "jq -r '.items[]' grove/catalog", "du -sh grove/baskets", "tail -8 grove/fruit",
 )
+PATTERN_READS = (
+    "grep -rn 'acorn|fern' src --include=*.seed", "grep -r --include=*.seed acorn src",
+    "grep -rnE 'red|blue' src --include='*.seed' --include=*.txt | head -7",
+    "grep -rn berry src --exclude=*.txt --exclude-dir=old", "grep -n fern src/*.seed",
+    "rg -n 'red|green' src/*.seed src/*/items.txt | head -3", "rg -n 'sprout' ./n*",
+    "cat src/*/notes | wc -l", "jq -r '.items[] | .name' src/*.json",
+    "ls -lt src/*.txt | head -7", "sed -n '1,3p' src/*.seed", "du -sh src/*",
+    "wc -l src/leaf*.seed", "tail -9 src/*.seed", "head -n 9 ./n*",
+    "nl -ba src/*.seed | head -2", "file src/*.seed", "cd src && cat ./*.txt",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -65,8 +75,20 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS
+) + FREQUENT + ABSENT_READS + PATTERN_READS
 UNSAFE = (
+    "echo worktree remove", "ls -d branch", "rg -n worktree remove src/*.seed",
+    "grep -rn worktree remove --include=*.txt", "cat src/*.seed; echo worktree remove",
+    "grep -rn berry src --include=*.seed >written", "grep -n src/* notes",
+    "grep -rn berry src --include=*.seed -f tool", "grep -n berry src --include=*.seed; git push",
+    "grep -rn berry src --include=$(touch written)", "grep -rn berry src --include=*; rm notes",
+    "rg -n berry *.txt", "rg -n berry -dir/*.txt", "rg src/*.txt notes",
+    "rg -n berry src/* --pre=tool", "rg -g src/* berry notes", "rg -n berry src/**/leaf",
+    "rg -n berry ../src/*", "rg -n berry src/*/../notes", "cat src/*(e:touch:)",
+    "cat 'src/*.seed'", "cat src/*$WORD", "cat src/*$(touch written)", "cat src/* >written",
+    "ls */*.txt", "ls src/* | uniq notes written", "uniq src/*.txt", "uniq notes src/*",
+    "jq -f src/*", "jq src/* notes", "git diff -- src/*", "cd src/* && ls",
+    "sed -n '1w written' src/*", "cat src/* | sort --compress-program=tool",
     "cat grove/fruit | tee written", "cat grove/fruit && touch written",
     "cat grove/fruit || cat .env", "ls grove/.env.local", "cat grove/../notes",
     "cat notes/child/fruit", "cat grove/fruit missing", "ls grove/baskets >written",
@@ -172,6 +194,28 @@ class NativeBashTests(unittest.TestCase):
                     raw = b" " + encode(request(self.project, cmd)) + b"\n"
                     self.assertFalse(self.native(alias, raw))
 
+    def test_unsupported_program_replays_before_transcript_io(self):
+        # Opening the FIFO would wait for a writer. The launcher must hand
+        # these commands straight to the Python spy without any such read.
+        transcript = self.base / "unread"
+        os.mkfifo(transcript)
+        for cmd in ("python3 -m unittest suite", "node inspect.js", "cargo test",
+                    "  sh -c 'ls'", "for i in 1 2; do echo item; done", "touch written"):
+            payload = request(self.project, cmd, transcript_path=str(transcript))
+            raw = b" \t" + encode(payload) + b" \n"
+            for alias in ALIASES:
+                with self.subTest(alias=alias, command=cmd):
+                    self.assertFalse(self.native(alias, raw))
+
+    def test_early_replay_preserves_large_requests_and_soft_failure(self):
+        for alias in ALIASES:
+            for size, soft in ((1, "1"), (1024 * 1024, "0")):
+                raw = b" " + encode(request(self.project, "node inspect.js", extra="a" * size)) + b"\n"
+                before = self.calls.stat().st_size
+                actual = self.call(alias, raw, PATH=self.path, MORU_HOOK_SOFT_FAIL=soft)
+                self.assertEqual((0 if soft == "1" else 73, raw, b""), actual)
+                self.assertEqual(self.calls.stat().st_size, before + 1)
+
     def test_reader_options_keep_operand_and_pipeline_shadow_checks(self):
         (self.project / "link").symlink_to("link")
         (self.project / "src/cut").symlink_to(self.launcher)
@@ -182,6 +226,24 @@ class NativeBashTests(unittest.TestCase):
                 with self.subTest(alias=alias, command=cmd):
                     raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
                     self.assertFalse(self.native(alias, raw))
+
+    def test_pattern_readers_require_safe_prefix_arguments_and_environment(self):
+        (self.project / "cycle").symlink_to("cycle")
+        (self.project / "src/--pre=tool").touch()
+        (self.project / "src/fruit.seed").touch()
+        (self.project / "src/rg").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd, key in (("rg -n fruit src/*", "RIPGREP_CONFIG_PATH"),
+                             ("grep -rn fruit src --include=*.seed", "GREP_OPTIONS")):
+                raw = encode(request(self.project, cmd))
+                self.assertTrue(self.native(alias, raw))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+                before = self.calls.stat().st_size
+                self.assertEqual((73, raw, b""), self.call(alias, raw, PATH=self.path, **{key: "fixture"}))
+                self.assertEqual(before + 1, self.calls.stat().st_size)
+            for cmd in ("cat cycle/*", "rg -n seed notes/*", "cd src && rg -n seed ./*",
+                        "grep -n fruit src/*.seed missing"):
+                self.assertFalse(self.native(alias, encode(request(self.project, cmd))))
 
     def test_absent_subtree_requires_a_resolvable_directory_and_every_stage(self):
         (self.project / "loop").symlink_to("loop")
@@ -225,6 +287,16 @@ class NativeBashTests(unittest.TestCase):
             write = encode(request(self.project, "cat grove/fruit || touch written", session_id=alias))
             self.assertFalse(self.native(alias, write))
             self.assertEqual(before, self.gate_state())
+            for session in (alias, "another-session"):
+                for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed"):
+                    raw = encode(request(self.project, command, session_id=session))
+                    self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+                    self.assertTrue(self.native(alias, raw))
+                    self.assertEqual(before, self.gate_state())
+                    for suffix in (" >written", " && git push", "; rm notes"):
+                        raw = encode(request(self.project, command + suffix, session_id=session))
+                        self.assertFalse(self.native(alias, raw))
+                        self.assertEqual(before, self.gate_state())
 
     def test_absolute_byte_counts_and_both_possible_cd_directories(self):
         other = self.base / "orchard"

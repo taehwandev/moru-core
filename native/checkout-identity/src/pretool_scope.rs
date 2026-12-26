@@ -12,6 +12,9 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
         || command.contains(['<', '`', '\r', '\u{2028}', '\u{2029}'])
         || command.contains("=(")
         || command.contains("__moru_substitution__")
+        // _removal_verdict consults session evidence under the registry
+        // locks even when these tokens are arguments to an ordinary reader.
+        || removal_arguments(command)
     {
         return None;
     }
@@ -53,6 +56,18 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
         rest = tail;
     }
     None
+}
+
+fn removal_arguments(command: &str) -> bool {
+    if !command.contains("worktree") && !command.contains("branch") {
+        return false;
+    }
+    // LiteralArgs refuses concatenated words and computed tokens. Include
+    // quoted arguments and separators so a quoted keyword cannot be missed.
+    let words = command.split([' ', '\t', '\n', '\'', '"', ';', '|', '&', '>', '<']);
+    let has = |name: &str| words.clone().any(|word| word == name);
+    (has("worktree") && has("remove"))
+        || (has("branch") && (has("-d") || has("-D") || has("--delete")))
 }
 
 fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
