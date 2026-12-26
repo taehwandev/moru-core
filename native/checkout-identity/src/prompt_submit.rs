@@ -158,18 +158,25 @@ pub(super) fn finish(
         return None;
     }
     let prompt = Renderer::strip(data["prompt"].as_str()?);
-    let lower = prompt.to_lowercase();
-    // Python checks the age of an earlier request for short confirmations.
-    if prompt.chars().count() > 8000
-        || prompt.contains("[moru:lead")
-        || prompt.starts_with('<')
-        || "y yes ok okay go continue 1 2 응 네 예 해줘 다해줘 진행 계속 전부"
-            .split_ascii_whitespace()
-            .any(|s| s == lower)
-    {
+    if prompt.contains("[moru:lead") {
         return None;
     }
+    let preserve = super::preserves_request(prompt);
+    if !preserve {
+        // Python checks the age of an earlier request for short confirmations.
+        let lower = prompt.to_lowercase();
+        if "y yes ok okay go continue 1 2 응 네 예 해줘 다해줘 진행 계속 전부"
+            .split_ascii_whitespace()
+            .any(|s| s == lower)
+        {
+            return None;
+        }
+    }
     let answer = claude && questions::answer_first(prompt)?;
+    // Keep nonquiet advisories for long or marked-up prompts in Python.
+    if answer && (preserve || prompt.starts_with('<')) {
+        return None;
+    }
     let state = state_root()?;
     let _locks =
         crate::stop_state::StopState::prompt_history(project, &state, session, claude && !answer)?;
@@ -183,7 +190,7 @@ pub(super) fn finish(
     } else {
         None
     };
-    if prompt.is_empty() {
+    if prompt.is_empty() || preserve {
         return Some(0);
     }
     let directory = state.join("session-requests");
