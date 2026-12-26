@@ -23,28 +23,23 @@ impl PretoolProcess {
         if io::stdin().read_to_end(&mut raw).is_err() {
             return CallbackReplay::python(launcher, args, &raw);
         }
-        if Self::plain(launcher, args, &raw) {
+        let Ok(payload) = serde_json::from_slice::<Value>(&raw) else {
+            return CallbackReplay::python(launcher, args, &raw);
+        };
+        if Self::plain(launcher, args, &payload) {
             0
+        } else if payload.get("tool_name").and_then(Value::as_str) == Some("Bash") {
+            CallbackReplay::bash(launcher, args, &raw)
         } else {
             CallbackReplay::python(launcher, args, &raw)
         }
     }
 
-    fn plain(launcher: &OsString, args: &[OsString], raw: &[u8]) -> bool {
-        let Ok(payload) = serde_json::from_slice::<Value>(raw) else {
-            return false;
-        };
+    fn plain(launcher: &OsString, args: &[OsString], payload: &Value) -> bool {
         match payload.get("tool_name").and_then(Value::as_str) {
-            Some("Edit" | "Write") => return edit::quiet(launcher, &args[0], &payload).is_some(),
+            Some("Edit" | "Write") => return edit::quiet(launcher, &args[0], payload).is_some(),
             Some("Bash") => {}
             _ => return false,
-        }
-        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
-            return false;
-        };
-        if !Path::new(cwd).is_absolute() || !Path::new(cwd).canonicalize().is_ok_and(|p| p.is_dir())
-        {
-            return false;
         }
         let input = &payload["tool_input"];
         if input
@@ -56,6 +51,16 @@ impl PretoolProcess {
         let Some(command) = input.get("command").and_then(Value::as_str) else {
             return false;
         };
+        if !possible_reader(command) {
+            return false;
+        }
+        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
+            return false;
+        };
+        if !Path::new(cwd).is_absolute() || !Path::new(cwd).canonicalize().is_ok_and(|p| p.is_dir())
+        {
+            return false;
+        }
         // Keep whole-command guards ahead of splitting, including arguments
         // that Python can treat as worker scripts or worktree retirement.
         if command.contains(".env") && env::var_os("MORU_SCOPE_FIREWALL").is_some_and(|v| v == "1")
@@ -70,7 +75,7 @@ impl PretoolProcess {
                 crate::statusline::Renderer::strip(&s).eq_ignore_ascii_case("codex")
             });
         let effective = if codex {
-            let Some(path) = crate::pretool_transcript::cwd(&payload, Path::new(cwd), command)
+            let Some(path) = crate::pretool_transcript::cwd(payload, Path::new(cwd), command)
             else {
                 return false;
             };
@@ -83,6 +88,20 @@ impl PretoolProcess {
         };
         crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
     }
+}
+
+// Reject only. A workdir can change a path or shadow a reader, but it cannot
+// turn another program into a reader. Let the parser own prefixes and comments.
+fn possible_reader(command: &str) -> bool {
+    let first = command
+        .trim_start_matches([' ', '\t'])
+        .split([' ', '\t', '\n', ';', '|', '&'])
+        .next()
+        .unwrap_or_default();
+    first.starts_with('#')
+        || first.contains('=')
+        || matches!(first, "cd" | "pwd" | "git")
+        || crate::pretool_files::FileQuery::READERS.contains(&first)
 }
 
 fn worker_syntax(command: &str) -> bool {

@@ -172,6 +172,28 @@ class NativeBashTests(unittest.TestCase):
                     raw = b" " + encode(request(self.project, cmd)) + b"\n"
                     self.assertFalse(self.native(alias, raw))
 
+    def test_unsupported_program_replays_before_transcript_io(self):
+        # Opening the FIFO would wait for a writer. The launcher must hand
+        # these commands straight to the Python spy without any such read.
+        transcript = self.base / "unread"
+        os.mkfifo(transcript)
+        for cmd in ("python3 -m unittest suite", "node inspect.js", "cargo test",
+                    "  sh -c 'ls'", "for i in 1 2; do echo item; done", "touch written"):
+            payload = request(self.project, cmd, transcript_path=str(transcript))
+            raw = b" \t" + encode(payload) + b" \n"
+            for alias in ALIASES:
+                with self.subTest(alias=alias, command=cmd):
+                    self.assertFalse(self.native(alias, raw))
+
+    def test_early_replay_preserves_large_requests_and_soft_failure(self):
+        for alias in ALIASES:
+            for size, soft in ((1, "1"), (1024 * 1024, "0")):
+                raw = b" " + encode(request(self.project, "node inspect.js", extra="a" * size)) + b"\n"
+                before = self.calls.stat().st_size
+                actual = self.call(alias, raw, PATH=self.path, MORU_HOOK_SOFT_FAIL=soft)
+                self.assertEqual((0 if soft == "1" else 73, raw, b""), actual)
+                self.assertEqual(self.calls.stat().st_size, before + 1)
+
     def test_reader_options_keep_operand_and_pipeline_shadow_checks(self):
         (self.project / "link").symlink_to("link")
         (self.project / "src/cut").symlink_to(self.launcher)

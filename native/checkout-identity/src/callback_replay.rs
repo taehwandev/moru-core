@@ -13,16 +13,20 @@ impl CallbackReplay {
         Self::python_reader(launcher, args, raw)
     }
 
-    pub(crate) fn python_reader(
-        launcher: &OsString,
-        args: &[OsString],
-        mut input: impl Read,
-    ) -> i32 {
-        let child = Command::new("python3")
-            .arg(launcher)
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn();
+    // A declined Bash request already passed through native dispatch. Select
+    // the reference backend for this child so its imports cannot retry probes.
+    pub(crate) fn bash(launcher: &OsString, args: &[OsString], raw: &[u8]) -> i32 {
+        let mut command = Command::new("python3");
+        command.env("MORU_LAUNCHER_BACKEND", "python");
+        Self::stream(command.arg(launcher).args(args), raw)
+    }
+
+    pub(crate) fn python_reader(launcher: &OsString, args: &[OsString], input: impl Read) -> i32 {
+        Self::stream(Command::new("python3").arg(launcher).args(args), input)
+    }
+
+    fn stream(command: &mut Command, mut input: impl Read) -> i32 {
+        let child = command.stdin(Stdio::piped()).spawn();
         let mut child = match child {
             Ok(child) => child,
             Err(error) => {

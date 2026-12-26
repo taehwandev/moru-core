@@ -95,13 +95,14 @@ impl FileQuery {
         })
     }
 
+    pub(crate) const READERS: &'static [&'static str] = &[
+        "echo", "grep", "rg", "cat", "head", "tail", "wc", "sed", "ls", "find", "sort", "uniq",
+        "cut", "tr", "jq", "awk", "basename", "dirname", "stat", "file", "du", "df", "date",
+        "which", "test", "true", "printf", "nl", "ps", "sleep",
+    ];
+
     pub(crate) fn executable(&self) -> &'static str {
-        const READERS: &[&str] = &[
-            "echo", "grep", "rg", "cat", "head", "tail", "wc", "sed", "ls", "find", "sort", "uniq",
-            "cut", "tr", "jq", "awk", "basename", "dirname", "stat", "file", "du", "df", "date",
-            "which", "test", "true", "printf", "nl", "ps", "sleep",
-        ];
-        READERS
+        Self::READERS
             .iter()
             .copied()
             .find(|name| *name == self.tokens[0])
