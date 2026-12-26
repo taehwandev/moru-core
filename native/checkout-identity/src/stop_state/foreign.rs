@@ -8,24 +8,27 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
-// paused/resuming participate in active evidence lookup. interrupted/blocked
-// participate in retained turn-boundary matching. Require an unambiguous
-// foreign binding, never age.
-pub(super) fn unfinished(
-    root: &Path,
-    path: &Path,
-    row: &Value,
-    (runtime, session): (&str, &str),
-    evidence: &Value,
-    raw: &str,
-) -> Option<()> {
-    let bound = evidence.get("runtime_session")?;
-    let owner = bound["session_id"].as_str()?;
-    let provider = bound["runtime"].as_str()?;
-    let id = row["run_id"].as_str()?;
-    let dir = path.parent()?;
-    let snapshot = evidence.get("execution_snapshot")?;
-    if owner.is_empty() || owner.trim() != owner
+pub(super) struct RetainedPacket(Value);
+
+impl RetainedPacket {
+    // paused/resuming participate in active evidence lookup. interrupted/blocked
+    // participate in retained turn-boundary matching. Require an unambiguous
+    // foreign binding, never age.
+    pub(super) fn require_foreign(
+        self,
+        root: &Path,
+        path: &Path,
+        row: &Value,
+        (runtime, session): (&str, &str),
+        evidence: &Value,
+        raw: &str,
+    ) -> Option<()> {
+        let bound = evidence.get("runtime_session")?;
+        let owner = bound["session_id"].as_str()?;
+        let provider = bound["runtime"].as_str()?;
+        let id = row["run_id"].as_str()?;
+        let snapshot = evidence.get("execution_snapshot")?;
+        if owner.is_empty() || owner.trim() != owner
         || !matches!(provider, "codex" | "claude" | "antigravity" | "agy" | "grok" | "cli")
         // Python treats cli as a wildcard for the same session ID.
         || (owner == session && (provider == runtime || provider == "cli"))
@@ -37,43 +40,49 @@ pub(super) fn unfinished(
         || row["command"].as_str()? != evidence["route"]["command"].as_str()?
         || row["route_fingerprint"].as_str()? != snapshot["route_fingerprint"].as_str()?
         || row["request_fingerprint"].as_str()? != snapshot["request_fingerprint"].as_str()?
-    {
-        return None;
-    }
-    for name in [
-        "publication.json",
-        "pending-publication.json",
-        "publication-blocked.json",
-    ] {
-        missing(&dir.join(name))?.then_some(())?;
-    }
-    let checkpoint = dir.join("continuation.json");
-    let meta = fs::symlink_metadata(&checkpoint).ok()?;
-    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
-        return None;
-    }
-    let text = State::read(&checkpoint, 24 * 1024)?;
-    let mut packet: Value = serde_json::from_str(&text).ok()?;
-    packet.sort_all_objects();
-    let digest = CapsuleBinding::fingerprint(&json!({"kind":"preflight", "record":snapshot}))?;
-    if serde_json::to_string(&packet).ok()? != text
-        || packet["run_id"] != id
-        || packet["schema_version"].as_u64()? != 1
-        || packet["storage_class"] != "project_local_never_sync"
-        || !matches!(
-            packet["phase"].as_str()?,
-            "scoped" | "acting" | "verifying" | "reviewing" | "blocked" | "reconcile_required"
-        )
-        || packet["binding"]
-            != json!({
+        {
+            return None;
+        }
+        let digest = CapsuleBinding::fingerprint(&json!({"kind":"preflight", "record":snapshot}))?;
+        (self.0["binding"]
+            == json!({
                 "kind":"preflight_snapshot", "filename":"preflight.json",
                 "file_sha256":format!("{:x}", Sha256::digest(raw.as_bytes())),
                 "binding_sha256":digest["sha256"]
-            })
-    {
-        return None;
+            }))
+        .then_some(())
     }
-    packet_shape(&packet)
+
+    pub(super) fn read(dir: &Path, id: &str) -> Option<Self> {
+        for name in [
+            "publication.json",
+            "pending-publication.json",
+            "publication-blocked.json",
+        ] {
+            missing(&dir.join(name))?.then_some(())?;
+        }
+        let checkpoint = dir.join("continuation.json");
+        let meta = fs::symlink_metadata(&checkpoint).ok()?;
+        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+        let text = State::read(&checkpoint, 24 * 1024)?;
+        let mut packet: Value = serde_json::from_str(&text).ok()?;
+        packet.sort_all_objects();
+        if serde_json::to_string(&packet).ok()? != text
+            || packet["run_id"] != id
+            || packet["schema_version"].as_u64()? != 1
+            || packet["storage_class"] != "project_local_never_sync"
+            || !matches!(
+                packet["phase"].as_str()?,
+                "scoped" | "acting" | "verifying" | "reviewing" | "blocked" | "reconcile_required"
+            )
+        {
+            return None;
+        }
+        packet_shape(&packet)?;
+        Some(Self(packet))
+    }
 }
 
 fn hex(text: &str, len: usize) -> bool {

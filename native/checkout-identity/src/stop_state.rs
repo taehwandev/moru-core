@@ -3,6 +3,7 @@ mod active;
 mod checkouts;
 mod foreign;
 use checkouts::Checkouts;
+use foreign::RetainedPacket;
 
 use crate::callback_state::LocalState as State;
 use serde_json::Value;
@@ -73,6 +74,15 @@ impl StopState {
         let registry = read_registry(observed.as_deref())?;
         if allow_running {
             check_history(root, &registry, identity?, true, &mut None)?;
+            // Reject peer debt before the source scan. Without HEAD the
+            // checkout candidate already required an empty peer directory.
+            let git = root.join(".git");
+            if git.is_file() || git.join("HEAD").is_file() {
+                for peer in Checkouts::registered(root)? {
+                    let registry = read_registry(registry_text(&peer)?.as_deref())?;
+                    check_history(&peer, &registry, identity?, false, &mut None)?;
+                }
+            }
         } else {
             // Keep the existing AGY/disabled-gate filter independent of Stop.
             for row in registry.get("runs")?.as_array()? {
@@ -378,8 +388,17 @@ fn check_history(
             return None;
         }
     }
-    if !preview {
-        for row in retained {
+    for row in retained {
+        if preview {
+            // Reject missing or oversized evidence and invalid checkpoints
+            // cheaply. Only read and bind these preflights under both locks.
+            let path = claim_path(root, row)?;
+            State::safe_path(root, &path)?;
+            let meta = fs::symlink_metadata(&path).ok()?;
+            (meta.is_file() && meta.len() <= 1024 * 1024).then_some(())?;
+            remaining = remaining.checked_sub(meta.len())?;
+            RetainedPacket::read(path.parent()?, row["run_id"].as_str()?)?;
+        } else {
             quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
         }
     }
@@ -454,7 +473,14 @@ fn quiet_claim(
     let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = evidence.get("runtime_session")?;
     if !matches!(run["state"].as_str()?, "running" | "completed") {
-        return foreign::unfinished(root, &path, run, (runtime, session), &evidence, &raw);
+        return RetainedPacket::read(path.parent()?, id)?.require_foreign(
+            root,
+            &path,
+            run,
+            (runtime, session),
+            &evidence,
+            &raw,
+        );
     }
     if bound.get("session_id")?.as_str()? != session {
         return Some(());

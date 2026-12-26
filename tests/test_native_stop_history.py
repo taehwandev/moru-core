@@ -191,6 +191,29 @@ class StopHistoryTests(unittest.TestCase):
             save(registry, inactive_rows(c, 299) + json.loads(registry.read_bytes())["runs"])
             self.compare(c, False, peer=peer, reminder=True)
 
+    def test_absent_checkout_is_distinct_from_a_missing_git_file(self):
+        for runtime in active.RUNTIMES:
+            c = self.fixture(runtime)
+            parent = c.project.parent / "retired"
+            peer = parent / "linked"
+            subprocess.run(["git", "-C", c.project, "worktree", "add", "-q", "--detach", peer],
+                           check=True, capture_output=True, timeout=15)
+            (peer / ".moru").mkdir()
+            for name in (".state.lock.lock", ".run-registry.json.lock"):
+                (peer / ".moru" / name).touch()
+            historical(c, "completed", owner="same", phase="done", receipt=True, project=peer)
+            historical(c, "blocked", phase="blocked")
+            saved = parent.rename(c.project.parent / "parked")
+            self.compare(c, True, peer=saved / peer.name)
+            parent.symlink_to(c.base / "missing")
+            c.assert_replays()
+            parent.unlink()
+            saved.rename(parent)
+            (peer / ".git").rename(peer / "saved-marker")
+            self.compare(c, False, peer=peer, reminder=True)
+            (peer / "saved-marker").rename(peer / ".git")
+            self.compare(c, False, peer=peer, reminder=True)
+
     def test_large_history_never_hides_a_reminder(self):
         for runtime in active.RUNTIMES:
             c = self.fixture(runtime)
