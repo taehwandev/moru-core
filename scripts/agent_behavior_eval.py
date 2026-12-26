@@ -532,6 +532,21 @@ def _native_report(argv: Sequence[str]) -> tuple[int, str] | None:
     return None
 
 
+def _cli_output(report: dict[str, Any], allow_probe: bool) -> dict[str, Any]:
+    expected = {
+        "text": json.dumps(report, indent=2) + "\n",
+        "exit_code": 0 if report["failed"] == 0 and report["total"] > 0 else 1,
+    }
+    if not allow_probe or len(report["results"]) > 512 or len(expected["text"]) > 262144:
+        return expected
+    try:
+        return _exact_behavior_eval_policy(
+            "behavior-eval-output", {"results": report["results"]}, expected
+        )
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def main(argv: Sequence[str] | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     out, err = stdout or sys.stdout, stderr or sys.stderr
     allow_probe = True
@@ -563,8 +578,9 @@ def main(argv: Sequence[str] | None = None, stdout: TextIO | None = None, stderr
     except ValueError as exc:
         err.write(f"error: {exc}\n")
         return 2
-    out.write(json.dumps(report, indent=2) + "\n")
-    return 0 if report["failed"] == 0 and report["total"] > 0 else 1
+    output = _cli_output(report, allow_probe)
+    out.write(output["text"])
+    return output["exit_code"]
 
 
 if __name__ == "__main__":

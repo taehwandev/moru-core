@@ -14,6 +14,8 @@ mod agent_entry_scope_policy;
 mod agent_entry_discovery_policy;
 #[path = "behavior_eval_matrix.rs"]
 mod behavior_eval_matrix;
+#[path = "behavior_eval_output.rs"]
+mod behavior_eval_output;
 #[path = "behavior_trace_render.rs"]
 mod behavior_trace_render;
 #[path = "build_publication_plan.rs"]
@@ -1648,6 +1650,7 @@ impl CompletionProcess {
                 | "behavior-eval-project-report"),
             ) => behavior_eval_policy::BehaviorEvalPolicy::probe(operation, &payload),
             Some("behavior-eval-matrix") => behavior_eval_matrix::grade(&payload),
+            Some("behavior-eval-output") => behavior_eval_output::render(&payload),
             Some(
                 operation @ ("behavior-trace-cli-parse"
                 | "behavior-trace-validate-journal"

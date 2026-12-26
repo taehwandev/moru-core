@@ -97,6 +97,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "aux-worktree-guard-policy", "aux-worktree-owner-policy",
     "behavior-eval-cli-parse", "behavior-eval-grade-trace",
     "behavior-eval-matrix",
+    "behavior-eval-output",
     "behavior-eval-project-report", "behavior-eval-validate-rubric",
     "behavior-trace-cli-parse", "behavior-trace-normalize-export",
     "behavior-trace-render",

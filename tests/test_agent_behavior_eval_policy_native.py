@@ -24,12 +24,41 @@ class AgentBehaviorEvalPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_behavior_eval_policy_ops(self) -> None:
         expected = {
             "behavior-eval-matrix",
+            "behavior-eval-output",
             "behavior-eval-cli-parse",
             "behavior-eval-validate-rubric",
             "behavior-eval-grade-trace",
             "behavior-eval-project-report",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_output_exact_text_and_exit_code(self):
+        op = "behavior-eval-output"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OTHER": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        row = dict(provider="codex", case_id="a", passed=True, failures=[])
+        failed = dict(row, case_id="b", passed=False, failures=["missing_run"])
+        with (mock.patch.object(NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(NativeProbe, "request") as probe):
+            for rows, count, code in (([], 0, 1), ([row], 1, 0), ([row, failed], 1, 1)):
+                report = dict(total=len(rows), passed=count, failed=len(rows)-count, results=rows)
+                text = json.dumps(report, indent=2) + "\n"
+                expected = {"text": text, "exit_code": code}
+                probe.return_value = expected
+                self.assertIs(eval_mod._cli_output(report, True), expected)
+                probe.assert_called_with("--completion-probe", op, {"results": rows})
+                for bad in (None, {}, dict(expected, extra=1), dict(expected, text=text.rstrip()),
+                            dict(expected, exit_code=1-code), dict(expected, exit_code=bool(code))):
+                    probe.return_value = bad
+                    result = eval_mod._cli_output(report, True)
+                    self.assertEqual(result, expected)
+                    self.assertIs(type(result["exit_code"]), int)
+            probe.reset_mock()
+            self.assertEqual(eval_mod._cli_output(report, False), expected)
+            available.return_value = False
+            self.assertEqual(eval_mod._cli_output(report, True), expected)
+            probe.assert_not_called()
 
     def test_matrix_isolation_and_offline_fallback(self):
         with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OPENROUTER_API_KEY": "drop", "OTHER": "drop"}, clear=True):
@@ -197,7 +226,8 @@ class AgentBehaviorEvalPolicyNativeTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out.getvalue())["passed"], 1)
-            self.assertEqual(seen_ops, ["behavior-eval-cli-parse", "behavior-eval-project-report"])
+            self.assertEqual(seen_ops, ["behavior-eval-cli-parse", "behavior-eval-project-report",
+                                        "behavior-eval-output"])
 
 
 if __name__ == "__main__":
