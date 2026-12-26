@@ -281,6 +281,92 @@ def _argparse_splits_groups():
     return any(line.rstrip().endswith("|") for line in usage.splitlines())
 
 
+_LOADERS = {"__import__", "import_module", "run_module", "run_path", "spec_from_file_location",
+            "exec_module", "load_module", "SourceFileLoader", "exec", "eval"}
+_CODEX_HANDOFF = ast.dump(ast.parse(
+    'runpy.run_path(str(Path(__file__).with_name("claude_pretool_gate.py")), run_name="__main__")',
+    mode="eval").body)
+
+
+def _imports(path, tree):
+    """Walk lazy and conditional imports too. Unknown loaders require the full receipt."""
+    # agent_inprocess also hosts unrelated CLI loaders. Only named, non-loader
+    # imports from it are eligible for a narrowed receipt (checked below).
+    excluded = set()
+    if path == "scripts/agent_inprocess.py":
+        for fn in tree.body:
+            if isinstance(fn, ast.FunctionDef) and fn.name in {"_load_script_module", "run_hook_script_inprocess"}:
+                for statement in fn.body:
+                    excluded.update(ast.walk(statement))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.removeprefix("scripts.") == "agent_inprocess":
+                    raise ValueError("unbounded script entry")
+                yield alias.name
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = path.split("/")[1:-node.level]
+                base = ".".join([*parts, base]).rstrip(".")
+            yield base
+            for alias in node.names:
+                if base.removeprefix("scripts.") == "agent_inprocess" and alias.name not in {
+                    "prompt_receipt", "run_workflow_validate",
+                }:
+                    raise ValueError("unbounded script entry")
+                if alias.name == "agent_inprocess" or (alias.name in _LOADERS and node not in excluded):
+                    raise ValueError("dynamic loader import")
+                yield f"{base}.{alias.name}"
+        elif isinstance(node, ast.Call) and node not in excluded:
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if name not in _LOADERS:
+                continue
+            if path == "scripts/codex_pretool_gate.py" and ast.dump(node) == _CODEX_HANDOFF:
+                yield "claude_pretool_gate"
+            else:
+                raise ValueError("unresolved dynamic import")
+
+
+def _closure(root, sources, entry, edges):
+    pending = [f"scripts/{entry}_pretool_gate.py", "scripts/support/launcher_python.py"]
+    owned = set()
+    while pending:
+        path = pending.pop()
+        if path in owned:
+            continue
+        owned.add(path)
+        if path not in edges:
+            raw = (root / path).read_bytes()
+            if hashlib.sha256(raw).digest() != sources[path][0]:
+                raise RuntimeError("source changed during pretool contract generation")
+            dependencies = set()
+            for module in _imports(path, ast.parse(raw, filename=path)):
+                module = module.removeprefix("scripts.")
+                while module:
+                    prefix = "scripts/" + module.replace(".", "/")
+                    dependencies.update(p for p in (prefix + ".py", prefix + "/__init__.py") if p in sources)
+                    module = module.rpartition(".")[0]
+            edges[path] = dependencies
+        pending.extend(edges[path] - owned)
+    return owned
+
+
+def emit_membership(root, sources, rows):
+    """Emit per-alias references to existing digests without importing gate code."""
+    edges = {}
+    for entry in ("claude", "codex"):
+        name = entry.upper() + "_PRETOOL"
+        try:
+            owned = _closure(root, sources, entry, edges)
+        except (SyntaxError, ValueError):
+            rows.append(f"pub(super) const {name}: &[super::Source] = SOURCES;")
+            continue
+        rows.append(f"pub(super) const {name}: &[super::Source] = &[")
+        rows.extend(f"SOURCES[{i}]," for i, path in enumerate(sources) if path in owned)
+        rows.append("];")
+
+
 def emit(output):
     emit_argparse_contract()
     emit_python_text(output.parent / "python_text_contract.rs")
@@ -320,6 +406,7 @@ def emit(output):
     rows = ["pub(super) const SOURCES: &[(&str, &[u8], u64)] = &["]
     rows.extend(f"({json.dumps(path, ensure_ascii=False)}, &{list(digest)}, {size})," for path, (digest, size) in sources.items())
     rows.append("];")
+    emit_membership(root, sources, rows)
     rows.append("pub(super) const DIRECTORIES: &[&str] = &[")
     rows.extend(json.dumps(path, ensure_ascii=False) + "," for path in directories)
     rows.append("];")
