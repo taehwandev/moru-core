@@ -6,6 +6,12 @@
 mod agent_input_normalizer;
 #[path = "agent_entry_assembly.rs"]
 mod agent_entry_assembly;
+#[path = "agent_entry_cli_policy.rs"]
+mod agent_entry_cli_policy;
+#[path = "agent_entry_scope_policy.rs"]
+mod agent_entry_scope_policy;
+#[path = "agent_entry_discovery_policy.rs"]
+mod agent_entry_discovery_policy;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
 #[path = "doctor_diagnostics.rs"]
@@ -1280,6 +1286,15 @@ impl CompletionProcess {
                 | "agent-entry-runtime-launch"
                 | "agent-entry-manifest-assemble"),
             ) => agent_entry_assembly::AgentEntryAssembly::probe(operation, &payload),
+            Some("agent-entry-cli-policy") => {
+                agent_entry_cli_policy::AgentEntryCliPolicy::probe(&payload)
+            }
+            Some("agent-entry-scope-policy") => {
+                agent_entry_scope_policy::AgentEntryScopePolicy::probe(&payload)
+            }
+            Some("agent-entry-discovery-policy") => {
+                agent_entry_discovery_policy::AgentEntryDiscoveryPolicy::probe(&payload)
+            }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some(
                 operation @ ("lab-worker-context-policy"

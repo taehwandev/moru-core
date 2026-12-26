@@ -269,8 +269,23 @@ def _scan_roots(
     search_roots: Sequence[Path],
     include_default_search_roots: bool,
 ) -> list[Path]:
+    reg_roots = registry_search_roots(registry)
+    e_roots = env_search_roots()
     defaults = default_search_roots() if include_default_search_roots else []
-    return unique([*registry_search_roots(registry), *env_search_roots(), *search_roots, *defaults])
+    ordered = unique([*reg_roots, *e_roots, *search_roots, *defaults])
+    expected_strs = [str(item) for item in ordered]
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "agent-entry-discovery-policy", {
+            "mode": "plan_scan_roots",
+            "registry_roots": [str(item) for item in reg_roots],
+            "env_roots": [str(item) for item in e_roots],
+            "explicit_roots": [str(item) for item in search_roots],
+            "default_roots": [str(item) for item in defaults],
+            "include_defaults": bool(include_default_search_roots),
+        })
+        if isinstance(reply, dict) and set(reply) == {"scan_roots"} and reply["scan_roots"] == expected_strs:
+            return [Path(item) for item in reply["scan_roots"]]
+    return ordered
 
 
 def _rank_candidates(candidates: dict[Path, ProjectCandidate], request_lc: str) -> DiscoveryResult:

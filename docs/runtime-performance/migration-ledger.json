@@ -155,8 +155,10 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-entry",
-      "remaining": "Rust owns shared project discovery, workspace member/scope projection, target workspace-group and scope-checkpoint resolution, entry manifest assembly, runtime launch guidance assembly, and entry text report rendering behind private probes. Python retains direct CLI argument parsing, advisory doc routing, registry loading, fail-closed verification, and fallback. Native compilation, direct launcher ingress, portable and installed acceptance remain pending.",
-      "verification": {}
+      "remaining": "Rust owns shared project discovery, workspace member/scope projection, target workspace-group and scope-checkpoint resolution, entry manifest assembly, runtime launch guidance assembly, and entry text report rendering behind private probes; Phase 2 agent_entry_cli_policy.rs, agent_entry_scope_policy.rs, and agent_entry_discovery_policy.rs now also own direct CLI parsing/abbreviations/exit-code & native-report header validation (agent-entry-cli-policy), workspace-group member candidate scoring and active-group registry normalization (agent-entry-scope-policy), and native-discovery CLI/reply validation, candidate scoring/merging, and deduplicated scan-root planning (agent-entry-discovery-policy) with fail-closed Python fallback. Python retains advisory doc routing, registry file loading, fail-closed verification, and fallback. Native compilation, direct launcher ingress, portable and installed acceptance remain pending.",
+      "verification": {
+        "phase2_policy_probe": "PASS (Python reference, fail-closed exact-reply parity, env credential stripping, entry CLI parsing/abbreviations/choices/int validation & exit/report-header admission, workspace-group member scoring & active-group normalization, native-discovery arg/reply validation, candidate scoring/merging, scan-root deduplication, forged-reply rejection, and native-decline fallback in test_agent_entry_phase2_native.py plus existing agent-entry-native, agent-project-discovery, project-discover-policy-native, workspace-group-lead-guard, and migration-ledger invariant suites; rustfmt --check passed on all 6 new Rust files; cargo build/test and installed execution remain deferred per docs/runtime-performance/full-migration.md)."
+      }
     },
     {
       "id": "scripts/agent-finish-check.py",

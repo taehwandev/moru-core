@@ -47,12 +47,29 @@ class ProjectCandidate:
     aliases: list[str] = field(default_factory=list)
 
     def merge(self, other: "ProjectCandidate") -> None:
-        self.confidence = max(self.confidence, other.confidence)
-        self.reasons = unique([*self.reasons, *other.reasons])
-        self.instruction_files = unique([*self.instruction_files, *other.instruction_files])
-        self.markers = unique([*self.markers, *other.markers])
-        self.sources = unique([*self.sources, *other.sources])
-        self.aliases = unique([*self.aliases, *other.aliases])
+        expected = {
+            "confidence": max(self.confidence, other.confidence),
+            "reasons": unique([*self.reasons, *other.reasons]),
+            "instruction_files": unique([*self.instruction_files, *other.instruction_files]),
+            "markers": unique([*self.markers, *other.markers]),
+            "sources": unique([*self.sources, *other.sources]),
+            "aliases": unique([*self.aliases, *other.aliases]),
+        }
+        chosen = expected
+        if NativeProbe.available():
+            reply = NativeProbe.request("--completion-probe", "agent-entry-discovery-policy", {
+                "mode": "score_and_merge_candidate", "submode": "merge",
+                "left": self.to_dict(), "right": other.to_dict(),
+            })
+            if (isinstance(reply, dict) and set(reply) == set(expected)
+                    and type(reply["confidence"]) is int and reply == expected):
+                chosen = reply
+        self.confidence = chosen["confidence"]
+        self.reasons = list(chosen["reasons"])
+        self.instruction_files = list(chosen["instruction_files"])
+        self.markers = list(chosen["markers"])
+        self.sources = list(chosen["sources"])
+        self.aliases = list(chosen["aliases"])
 
     def to_dict(self) -> dict[str, object]:
         return {
