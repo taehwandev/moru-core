@@ -364,6 +364,27 @@ def _native_tool_input(name: str, args: dict) -> tuple[str, dict] | None:
     return plan["tool"], values
 
 
+def _response_plan(decision: object, specific: dict) -> dict:
+    policy = decision in {"deny", "ask"}
+    reason = bool(specific.get("permissionDecisionReason"))
+    context = bool(specific.get("additionalContext"))
+    source = "permissionDecisionReason" if reason else ("additionalContext" if context else None)
+    expected = {"policy": policy, "source": source}
+    if not policy and not source:
+        return expected
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", "agy-pretool-response", {
+            "decision": decision if policy else "allow", "has_reason": reason, "has_context": context,
+        })
+    except Exception:  # A probe error must not turn a denial into the adapter's fail-open verdict.
+        return expected
+    if type(reply) is dict and reply == expected and reply["policy"] is policy:
+        return reply
+    return expected
+
+
 def pre_tool(payload: dict) -> dict:
     call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     name = str(call.get("name") or "")
@@ -410,8 +431,9 @@ def pre_tool(payload: dict) -> dict:
         return {"decision": "allow", "reason": adapter_gate_policy.failure_note(error)}
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = specific.get("permissionDecision")
-    reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext") or "")
-    if decision in {"deny", "ask"}:
+    plan = _response_plan(decision, specific)
+    reason = str(specific[plan["source"]]) if plan["source"] else ""
+    if plan["policy"]:
         decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
         return {"decision": decision, "reason": reason}
     verdict = {"decision": "allow"}

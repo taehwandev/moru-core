@@ -98,6 +98,41 @@ class ProcessSessionBindingTests(unittest.TestCase):
 
 
 class PreToolTranslationTests(unittest.TestCase):
+    def test_response_policy_matches_reference_without_sending_text(self):
+        from support.native_probe_transport import NativeProbe, _process_environment
+
+        with patch.dict(os.environ, {"GH_TOKEN": "private", "OPENROUTER_API_KEY": "private"}, clear=True):
+            env = _process_environment("--completion-probe", "agy-pretool-response")
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertNotIn("OPENROUTER_API_KEY", env)
+            os.environ["PYTHONPATH"] = "custom"
+            self.assertIsNone(_process_environment("--completion-probe", "agy-pretool-response"))
+        for decision, reason, source in (("deny", "private", "permissionDecisionReason"),
+                                         ("ask", "", "additionalContext"), ("other", None, "additionalContext")):
+            fields = {"permissionDecisionReason": reason, "additionalContext": "private context"}
+            exact = {"policy": decision != "other", "source": source}
+            with patch.object(NativeProbe, "request", return_value=exact) as probe:
+                self.assertIs(exact, adapter._response_plan(decision, fields))
+                probe.assert_called_once_with("--completion-probe", "agy-pretool-response", {
+                    "decision": decision if exact["policy"] else "allow",
+                    "has_reason": bool(reason), "has_context": True,
+                })
+
+    def test_response_decline_or_forgery_cannot_drop_denial(self):
+        from support.native_probe_transport import NativeProbe
+
+        expected = {"policy": True, "source": "permissionDecisionReason"}
+        fields = {"permissionDecisionReason": "blocked", "additionalContext": "other"}
+        for reply in (None, {}, dict(expected, policy=False), dict(expected, policy=1),
+                      dict(expected, source="additionalContext"), dict(expected, extra=True), OSError()):
+            with patch.object(NativeProbe, "request", side_effect=[reply]):
+                plan = adapter._response_plan("deny", fields)
+                self.assertEqual(expected, plan)
+                self.assertIsNot(reply, plan)
+        with patch.object(NativeProbe, "request") as probe:
+            self.assertEqual({"policy": False, "source": None}, adapter._response_plan(None, {}))
+            probe.assert_not_called()
+
     def test_native_selectors_match_python_and_never_receive_tool_content(self):
         from support.native_probe_transport import NativeProbe
 
