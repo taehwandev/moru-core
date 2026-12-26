@@ -18,6 +18,8 @@ mod agent_entry_discovery_policy;
 mod codex_operator_review;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
+#[path = "doctor_fact_recovery.rs"]
+mod doctor_fact_recovery;
 #[path = "doctor_state_policy.rs"]
 mod doctor_state_policy;
 #[path = "doctor_remediation_policy.rs"]
@@ -1967,6 +1969,7 @@ impl CompletionProcess {
                 | "doctor-cli-args"
                 | "doctor-health-classify"),
             ) => doctor_diagnostics::DoctorDiagnostics::probe(operation, &payload),
+            Some("doctor-fact-recovery") => doctor_fact_recovery::plan(&payload),
             Some("doctor-state-policy") => {
                 doctor_state_policy::DoctorStatePolicy::probe(&payload)
             }

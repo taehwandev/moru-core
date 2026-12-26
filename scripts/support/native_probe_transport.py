@@ -144,6 +144,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "dispatch-verification-plan", "dispatch-verification-spec", "dispatch-verification-verdict",
     "dispatch-worker-env", "doctor-cli-args", "doctor-health-classify",
     "doctor-permission-expand", "doctor-project-checks", "doctor-remediation-policy",
+    "doctor-fact-recovery",
     "doctor-state-policy", "doctor-validation-policy", "evidence-reference-freshness",
     "exhaustive-completion-report", "exhaustive-manifest-batch", "exhaustive-merged-branches",
     "exhaustive-reconcile-manifest", "exhaustive-record-policy", "exhaustive-request-classify",
