@@ -245,6 +245,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "react-rn-manifest-delegation-policy", "react-rn-manifest-provenance-policy",
     "react-rn-manifest-report-policy",
     "repair-command-eligibility", "repair-receipt-validate", "repair-target-owner",
+    "review-acp-setup-requests",
     "repair-verification-plan", "review-acp-cli-output", "review-acp-cli-validate",
     "review-acp-frame-policy", "review-acp-retry-cleanup", "review-acp-setup-validate",
     "review-acp-turn-verdict",

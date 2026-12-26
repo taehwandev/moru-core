@@ -392,21 +392,38 @@ def _signal_owned(pid, sig):
         pass  # The owned child exited between wait and signal.
 
 
+def _setup_requests(resume):
+    requests = [
+        {'id': 1, 'method': 'initialize', 'params': {'protocolVersion': 1, 'clientCapabilities': {}}},
+        {'id': 2, 'method': 'session/load' if resume else 'session/new', 'params': {'mcpServers': []}},
+    ]
+    if not resume:
+        requests.append({'id': 3, 'method': 'session/set_mode', 'params': {'modeId': 'plan'}})
+    try:
+        plan = _exact_acp_policy('review-acp-setup-requests', {'resume': resume}, {'requests': requests})
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        return requests
+    return plan['requests']
+
+
 def _setup(client, cwd, checkpoint, resume_session):
-    client.send('initialize', {'protocolVersion': 1, 'clientCapabilities': {}}, 1)
-    initial = client.wait(1, 30, 30)
+    initialize, session, *modes = _setup_requests(bool(resume_session))
+    params = initialize['params']
+    client.send(initialize['method'], {'protocolVersion': params['protocolVersion'],
+                                       'clientCapabilities': params['clientCapabilities']}, initialize['id'])
+    initial = client.wait(initialize['id'], 30, 30)
     if resume_session:
         client.session = resume_session
     _validate_initialize(initial, resume_session)
+    identity = {'sessionId': resume_session} if resume_session else {}
+    client.send(session['method'], {**identity, 'cwd': str(cwd), **session['params']}, session['id'])
+    result = client.wait(session['id'], 30, 30)
     if resume_session:
-        client.send('session/load', {'sessionId': resume_session, 'cwd': str(cwd), 'mcpServers': []}, 2)
-        client.wait(2, 30, 30)
         return
-    client.send('session/new', {'cwd': str(cwd), 'mcpServers': []}, 2)
-    result = client.wait(2, 30, 30)
     _validate_session_new(result, client, checkpoint)
-    client.send('session/set_mode', {'sessionId': client.session, 'modeId': 'plan'}, 3)
-    client.wait(3, 30, 30)
+    mode, = modes
+    client.send(mode['method'], {'sessionId': client.session, **mode['params']}, mode['id'])
+    client.wait(mode['id'], 30, 30)
 
 
 def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cancel_timeout=15,
