@@ -5,6 +5,7 @@ from __future__ import annotations
 
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -779,7 +780,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     # Publish once, including diagnostics on failure, before binding the ledger.
     with stage("evidence_write"):
         write_json(evidence_path, preflight)
-    if not failures and route_payload:
+    if _gate_outcome(bool(failures), bool(route_payload))[0]:
         try:
             with stage("gate_init"):
                 reset_and_record_preflight_gate(evidence_path, preflight)
@@ -828,12 +829,29 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     return _preflight_result_with_label(failures, route_payload)
 
 
+@functools.lru_cache(maxsize=4)
+def _gate_outcome(failed: bool, routed: bool) -> tuple[bool, bool, int]:
+    """Cache only immutable decisions, keyed by current failure and route presence."""
+    accepted = routed and not failed
+    expected = (accepted, accepted, int(failed))
+    reply = NativeProbe.request("--completion-probe", "preflight-gate-outcome", {
+        "failed": failed, "routed": routed,
+    })
+    if (type(reply) is dict and set(reply) == {"initialize_gate", "update_label", "exit_code"}
+            and reply["initialize_gate"] is accepted and reply["update_label"] is accepted
+            and type(reply["exit_code"]) is int and reply["exit_code"] == expected[2]):
+        return reply["initialize_gate"], reply["update_label"], reply["exit_code"]
+    return expected
+
+
 def _preflight_result_with_label(failures: list[str], route: dict | None) -> int:
     """Only an accepted preflight may replace runtime workflow context."""
-    if not failures and route:
+    # Gate initialization can add a failure after the evidence was written.
+    _, update_label, code = _gate_outcome(bool(failures), bool(route))
+    if update_label and route:
         task_type, stage = SPILL_ROUTE_LABELS[route["command"]]
         write_spill_label(task_type, stage)
-    return 1 if failures else 0
+    return code
 
 
 def main() -> int:

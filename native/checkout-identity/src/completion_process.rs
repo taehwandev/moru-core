@@ -26,6 +26,8 @@ mod doctor_validation_policy;
 mod native_bundle_cli;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "preflight_gate_outcome.rs"]
+mod preflight_gate_outcome;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
 #[path = "workflow_routing_policy.rs"]
@@ -1919,6 +1921,7 @@ impl CompletionProcess {
             Some("structure-boundary-reasons") => structure_declaration_roles::StructureDeclarationRoles::boundary_reasons(&payload),
             Some("structure-source-paths") => structure_source_paths::StructureSourcePaths::filter(&payload),
             Some("structure-source-read") => structure_source_read::StructureSourceRead::batch(&payload),
+            Some("preflight-gate-outcome") => preflight_gate_outcome::decide(&payload),
             Some("preflight-failures") => preflight_failures::PreflightFailures::collect(&payload),
             Some(
                 operation @ ("preflight-worker-env"

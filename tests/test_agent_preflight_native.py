@@ -84,6 +84,44 @@ def _ref_worker_evidence(payload: dict) -> dict:
     return {"ok": err == "", "error": err}
 
 
+class GateOutcomeTests(unittest.TestCase):
+    def setUp(self):
+        preflight._gate_outcome.cache_clear()
+        self.addCleanup(preflight._gate_outcome.cache_clear)
+
+    def test_outcome_matrix_and_reuse(self):
+        for failed, routed, accepted, code in (
+            (False, False, False, 0), (False, True, True, 0),
+            (True, False, False, 1), (True, True, False, 1),
+        ):
+            reply = dict(initialize_gate=accepted, update_label=accepted, exit_code=code)
+            with mock.patch.object(preflight.NativeProbe, "request", return_value=reply) as probe:
+                for _ in range(2):
+                    self.assertEqual(preflight._gate_outcome(failed, routed), (accepted, accepted, code))
+                probe.assert_called_once_with("--completion-probe", "preflight-gate-outcome",
+                                              {"failed": failed, "routed": routed})
+
+    def test_late_failure_cannot_reuse_success(self):
+        success = dict(initialize_gate=True, update_label=True, exit_code=0)
+        with (mock.patch.object(preflight.NativeProbe, "request", return_value=success) as probe,
+              mock.patch.object(preflight, "write_spill_label") as label):
+            self.assertTrue(preflight._gate_outcome(False, True)[0])
+            self.assertEqual(preflight._preflight_result_with_label(["gate failed"], {"command": "unknown"}), 1)
+            label.assert_not_called()
+            self.assertEqual(probe.call_count, 2)
+
+    def test_decline_and_malformed_outcomes_keep_local_types(self):
+        for reply in (None, {}, dict(initialize_gate=0, update_label=0, exit_code=True),
+                      dict(initialize_gate=True, update_label=True, exit_code=0, extra=True)):
+            preflight._gate_outcome.cache_clear()
+            with mock.patch.object(preflight.NativeProbe, "request", return_value=reply):
+                gate, update, code = preflight._gate_outcome(True, True)
+                self.assertIs(gate, False)
+                self.assertIs(update, False)
+                self.assertIs(type(code), int)
+                self.assertEqual(code, 1)
+
+
 class AgentPreflightNativeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -138,6 +176,7 @@ class AgentPreflightNativeTests(unittest.TestCase):
                 "preflight-worker-evidence",
                 "preflight-route-command",
                 "preflight-read-only-mode",
+                "preflight-gate-outcome",
                 "preflight-evidence-plan",
             ):
                 with self.subTest(operation=op):
@@ -226,6 +265,8 @@ class AgentPreflightNativeTests(unittest.TestCase):
             calls = []
 
             def fake_probe(protocol, operation, payload):
+                if operation == "doctor-state-policy":
+                    return None  # Use local project-state checks outside the worker probe fixture.
                 calls.append((protocol, operation, payload))
                 if operation == "preflight-worker-env":
                     return {"ok": True, "error": ""}
