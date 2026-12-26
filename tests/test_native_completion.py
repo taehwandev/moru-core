@@ -1851,6 +1851,7 @@ class NativeCompletionTests(unittest.TestCase):
                     "added": legacy["new_source_file_count"],
                     "copied": legacy["content_preserving_source_copy_count"],
                     "warnings": legacy["warnings"],
+                    "structure_review_files": [],
                 }, layout)
                 self.assertEqual(2 if len(added) > limit else 1, len(layout["warnings"]))
                 self.assertIn(", ".join(copies[:8]) + "; ...", layout["warnings"][-1])
