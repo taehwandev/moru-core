@@ -19,6 +19,44 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class DeviceMcpPolicyNativeTests(unittest.TestCase):
+    def test_registration_plan_isolated_and_exact(self):
+        from support.native_probe_transport import _process_environment
+        op = "device-mcp-registration-plan"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        for state, action in (("registered", "verify"), ("missing_registration", "register"),
+                              ("missing_runtime", "block"), ("registration_conflict", "block")):
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = device_mcp._registration_plan(state, "codex")
+            self.assertEqual(action, expected["action"])
+            forged = dict(expected, on_ready=dict(expected.get("on_ready", {}), changed=1))
+            for reply in (expected, None, OSError(), forged, dict(expected, extra=True), {"action": "register"}):
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                    result = device_mcp._registration_plan(state, "codex")
+                    self.assertEqual(expected, result)
+                    self.assertEqual(result is reply, reply is expected)
+                    probe.assert_called_once_with("--completion-probe", op,
+                                                  {"registration": state, "runtime": "codex"})
+
+    def test_post_install_conflict_and_failed_verification_never_report_ready(self):
+        setup = object.__new__(device_mcp.DeviceMcpSetup)
+        setup.runtime = "claude"
+        with tempfile.TemporaryDirectory() as root:
+            setup.registry = Path(root) / "registry.json"
+            for state, error in (("registration_conflict", "registration_conflict"),
+                                 ("registered", "registration verification failed")):
+                with (patch.object(setup, "status", return_value="missing_installation"),
+                      patch.object(setup, "_install"), patch.object(setup, "_register") as register,
+                      patch.object(setup, "_registration", return_value=state),
+                      patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value={"action": "register"}),
+                      self.assertRaisesRegex(RuntimeError, error)):
+                    setup.ensure()
+                register.assert_not_called()
+                self.assertFalse(setup.registry.with_suffix(".lock").exists())
+
     def test_ensure_environment(self):
         from support.native_probe_transport import _process_environment
         with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):

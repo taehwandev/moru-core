@@ -473,6 +473,8 @@ mod lesson_compaction_plan;
 mod lesson_compaction_policy;
 #[path = "live_web_edit_log.rs"]
 pub(crate) mod live_web_edit_log;
+#[path = "device_mcp_registration_plan.rs"]
+mod device_mcp_registration_plan;
 #[path = "device_mcp_ensure.rs"]
 mod device_mcp_ensure;
 #[path = "device_mcp_registration.rs"]
@@ -1715,6 +1717,7 @@ impl CompletionProcess {
             Some("structure-removal-matching") => structure_removal_matching::StructureRemovalMatching::compare(&payload),
             Some("structure-removal-inputs") => structure_removal_inputs::StructureRemovalInputs::probe(&payload),
             Some("structure-removal-analysis") => structure_removal_analysis::StructureRemovalAnalysis::probe(&payload),
+            Some("device-mcp-registration-plan") => device_mcp_registration_plan::plan(&payload),
             Some("device-mcp-ensure") => device_mcp_ensure::plan(&payload),
             Some("device-mcp-registration") => device_mcp_registration::probe(&payload),
             Some(
