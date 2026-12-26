@@ -463,6 +463,26 @@ def _python_metrics(observations):
             "metrics": totals, "cases": results}
 
 
+def _compact_totals(reference):
+    """Retry declined observation batches without IDs, rankings or payload text."""
+    cases = reference["cases"]
+    if not 1 <= len(cases) <= 4096:
+        return reference
+    rows = [[case["category"] == "listing", case["relevant_rendered"], case["rendered"],
+             case["expected"], case["payload_characters"]] for case in cases]
+    expected = {
+        "retrieval_case_count": reference["retrieval_case_count"],
+        "total_payload_characters": reference["total_payload_characters"],
+        "metrics": {k: v for k, v in reference["metrics"].items() if k not in ("precision", "recall")},
+    }
+    try:
+        result = _exact_experience_policy("experience-eval-totals", {"rows": rows}, expected)
+    except (OSError, ValueError, RuntimeError):
+        return reference
+    # Overlay existing keys to retain Python's report order and exact ratios.
+    return {**reference, **result, "metrics": {**reference["metrics"], **result["metrics"]}}
+
+
 def _native_metrics(observations):
     from support.native_probe_transport import NativeProbe
 
@@ -470,7 +490,7 @@ def _native_metrics(observations):
         return _python_metrics(observations)
     observations = list(observations)
     result = NativeProbe.request("--memory-probe", "experience-metrics", {"observations": observations})
-    return _metrics_response(result, len(observations)) or _python_metrics(observations)
+    return _metrics_response(result, len(observations)) or _compact_totals(_python_metrics(observations))
 
 
 def _metrics_response(result, count):

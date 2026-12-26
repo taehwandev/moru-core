@@ -457,6 +457,8 @@ mod behavior_eval_policy;
 mod behavior_trace_policy;
 #[path = "smoke_checks_policy.rs"]
 mod smoke_checks_policy;
+#[path = "experience_eval_totals.rs"]
+mod experience_eval_totals;
 #[path = "experience_eval_policy.rs"]
 mod experience_eval_policy;
 #[path = "overhead_tool_ranking.rs"]
@@ -1647,6 +1649,9 @@ impl CompletionProcess {
                 | "smoke-checks-validate-fixture"
                 | "smoke-checks-project-report"),
             ) => smoke_checks_policy::SmokeChecksPolicy::probe(operation, &payload),
+            Some("experience-eval-totals") => {
+                experience_eval_totals::ExperienceTotals::aggregate(&payload)
+            }
             Some(
                 operation @ ("experience-eval-cli-parse"
                 | "experience-eval-validate-observation"

@@ -147,6 +147,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "exhaustive-completion-report", "exhaustive-manifest-batch", "exhaustive-merged-branches",
     "exhaustive-reconcile-manifest", "exhaustive-record-policy", "exhaustive-request-classify",
     "exhaustive-worktree-porcelain",
+    "experience-eval-totals",
     "experience-eval-classify-report", "experience-eval-cli-parse",
     "experience-eval-validate-observation", "experience-eval-validate-report-packet",
     "figma-api-download-guard", "figma-api-url-guard",
