@@ -431,6 +431,29 @@ def _verified_closure(eligible, links):
     return eligible.difference(key for key, index in ids.items() if index not in remaining)
 
 
+_SUBREQUEST_LINKS = ("runId", "inboxId", "previousRunId", "parentRunId", "parentHqRunId")
+
+
+def _subrequest_links(subs):
+    if not 2 <= len(subs) <= 4096:
+        for path, row in subs.items():
+            key = path.name.partition(".")[0]
+            for field in _SUBREQUEST_LINKS:
+                if isinstance(row.get(field), str) and row[field]:
+                    yield key, row[field]
+        return
+    # Keep identifiers local. Every edge, including repeated targets, must
+    # retain its original position for the later exclusion witness.
+    records = [(path.name.partition(".")[0], row) for path, row in subs.items()]
+    flags = [{field: isinstance(row.get(field), str) and bool(row[field])
+              for field in _SUBREQUEST_LINKS} for _, row in records]
+    expected = [[i, field] for i, fields in enumerate(flags) for field, present in fields.items() if present]
+    plan = _exact_archive_policy("hq-archive-subrequest-links", {"rows": flags}, {"edges": expected})
+    for index, field in plan["edges"]:
+        key, row = records[index]
+        yield key, row[field]
+
+
 def _closed_groups(archive):
     runs, requests, receipts, subs = _records(archive)
     eligible = {key for key, row in runs.items() if row.get("runId") == key and archive._run_closed(row)}
@@ -449,8 +472,7 @@ def _closed_groups(archive):
                 and not (path.parent / f"{key}.json").exists()
                 and not (path.parent / f"{key}.waiting.json").exists()):
             eligible.add(key)
-        links.extend((key, row[field]) for field in ("runId", "inboxId", "previousRunId", "parentRunId", "parentHqRunId")
-                     if isinstance(row.get(field), str) and row[field])
+    links.extend(_subrequest_links(subs))
     # Settlement propagates across every request/run continuation. Missing
     # or nonterminal evidence protects the entire connected component.
     # Most graphs settle quickly. Pay transport costs only for deeper chains.

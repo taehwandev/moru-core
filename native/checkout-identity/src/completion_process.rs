@@ -180,6 +180,8 @@ mod hook_skill_maintenance_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
+#[path = "hq_archive_subrequest_links.rs"]
+mod hq_archive_subrequest_links;
 #[path = "hq_archive_subrequests.rs"]
 mod hq_archive_subrequests;
 #[path = "hq_archive_policy.rs"]
@@ -1177,6 +1179,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("hq-archive-subrequest-links") => hq_archive_subrequest_links::plan(&payload),
             Some("hq-archive-subrequest-groups") => {
                 hq_archive_subrequests::SubrequestGroups::plan(&payload)
             }

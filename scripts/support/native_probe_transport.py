@@ -201,6 +201,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "hook-validate-args", "hook-worker-boundary",
     "handoff-timing-count", "hq-archive-classify-eligibility", "hq-archive-cli-validate",
     "hq-archive-closure", "hq-archive-index-plan", "hq-archive-project-report",
+    "hq-archive-subrequest-links",
     "hq-archive-subrequest-groups",
     "hq-decision-cli", "hq-delegation-status", "hq-finish-from-signals",
     "hq-report-option-budget",
