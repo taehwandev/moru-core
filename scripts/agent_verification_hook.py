@@ -166,7 +166,7 @@ def unittest_command(args) -> list[str]:
                 })):
             pattern = UnittestSelection.PREFIX + json.dumps(list(dict.fromkeys(selectors)), separators=(',', ':'))
         else:
-            pattern = UnittestSelection.encode(directory, selectors)
+            pattern = UnittestSelection.encode(directory, selectors, use_native=not NativeProbe.suppressed())
     if not selectors and (
             not pattern or any(char in pattern for char in ("/", "\\", "\n")) or not pattern.endswith(".py")):
         raise ValueError("test pattern must be a Python filename glob")
@@ -303,7 +303,13 @@ def execute_unittest(command: list[str], project: Path, timeout: float,
                 code = _execute_admitted([*command, str(receipt)], project, timeout,
                                          environment, output, process_admission)
             else:
-                process = subprocess.run([*command, str(receipt)], cwd=project, stdout=output, stderr=output,
+                argv = [*command, str(receipt)]
+                # Only our private runner consumes this option, before test
+                # discovery. A test or arbitrary command keeps its own backend.
+                if (NativeProbe.suppressed() and len(command) == 6
+                        and command[1:3] == ["-B", str(Path(__file__).with_name("agent_unittest_result.py"))]):
+                    argv.append("--local-receipt")
+                process = subprocess.run(argv, cwd=project, stdout=output, stderr=output,
                                          timeout=timeout, check=False, env=environment)
                 code = process.returncode
         except subprocess.TimeoutExpired:

@@ -27,7 +27,7 @@ def _report_command():
 
 
 class _ProofResult(unittest.TextTestResult):
-    def __init__(self, *args, selected_names=(), **kwargs):
+    def __init__(self, *args, selected_names=(), native_report=True, **kwargs):
         super().__init__(*args, **kwargs)
         self.current_test = None
         self.skipped_methods = 0
@@ -38,7 +38,7 @@ class _ProofResult(unittest.TextTestResult):
         self.ids_complete = True
         self.selected_names = selected_names
         self.passed_selectors, self.failed_selectors = set(), set()
-        self.report_command = _report_command()
+        self.report_command = _report_command() if native_report else None
         self.events = [] if self.report_command else None
         self.event_chars = 0
 
@@ -222,12 +222,17 @@ def main() -> int:
         os.execv(sys.argv[1], sys.argv[1:])
     from agent_unittest_selection import UnittestSelection
     project, directory, pattern, receipt = sys.argv[1:5]
+    local_receipt = sys.argv[5:] == ["--local-receipt"]
+    if local_receipt:
+        sys.argv.pop()
     sys.path[:] = [str(Path(directory).resolve()), str(Path(project).resolve()), *_without_moru_scripts(sys.path)]
-    suite = (UnittestSelection.load(Path(directory), pattern) if pattern.startswith(UnittestSelection.PREFIX)
-             else unittest.defaultTestLoader.discover(start_dir=directory, pattern=pattern))
+    if pattern.startswith(UnittestSelection.PREFIX):
+        suite = UnittestSelection.load(Path(directory), pattern, use_native=not local_receipt)
+    else:
+        suite = unittest.defaultTestLoader.discover(start_dir=directory, pattern=pattern)
     selected = json.loads(pattern[len(UnittestSelection.PREFIX):]) if pattern.startswith(UnittestSelection.PREFIX) else []
     result = unittest.TextTestRunner(resultclass=lambda *a, **kw:
-        _ProofResult(*a, selected_names=selected, **kw)).run(suite)
+        _ProofResult(*a, selected_names=selected, native_report=not local_receipt, **kw)).run(suite)
     report = _receipt_evidence(result)
     Path(receipt).write_text(
         json.dumps({"tests_run": result.testsRun, **report}),

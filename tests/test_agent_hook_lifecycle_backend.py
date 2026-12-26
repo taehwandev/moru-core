@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -19,7 +20,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_gate_evidence import reset_gate_evidence_ledger
 import agent_continuation_store
+from agent_finish_context import context_nudge
+from agent_verification_hook import execute_unittest, unittest_command
 from native_pretool_support import environment, result
+from support.lifecycle_probes import LifecycleProbe
+from support.native_probe_transport import NativeProbe
 from support.stable_launcher import _launcher_script_text
 from test_agent_runtime_session import ROUTE, RuntimeFixture
 
@@ -136,6 +141,73 @@ class LifecycleBackendTests(unittest.TestCase):
     def test_invalid_work_preserves_packet(self):
         self.compare(["checkpoint", "--checkpoint-kind", "decision", "--work-json", "[]"], 1)
         self.assertEqual(0, self.run_state.packet()["generation"])
+
+    def test_all_lifecycle_entries_restore_scope_and_leave_children_alone(self):
+        entry = runpy.run_path(str(ROOT / "scripts/agent-hook.py"))["main"]
+
+        def inspect_scope(parser, args):
+            self.assertTrue(NativeProbe.suppressed())
+            self.assertFalse(NativeProbe.available())
+            self.assertIsNone(NativeProbe.request("--registry-read-probe", "active", {}))
+            child = subprocess.check_output(
+                [sys.executable, "-c", "import os; print(os.getenv('MORU_LAUNCHER_BACKEND'))"],
+                timeout=10,
+            )
+            self.assertEqual(b"auto", child.strip())
+            raise RuntimeError("stop after scope check")
+
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(entry.__globals__, _run_hook=inspect_scope):
+            for hook in ("start", "gate", "gate-batch", "verify", "checkpoint", "review", "finish", "cancel", "resume"):
+                argv = ["agent-hook.py", hook, "--project", str(self.project)]
+                with (self.subTest(hook=hook), patch.object(sys, "argv", argv),
+                      self.assertRaisesRegex(RuntimeError, "stop after scope check")):
+                    entry()
+                self.assertTrue(NativeProbe.available())
+            self.assertFalse((self.base / "home/probes").exists())
+
+    def test_only_rules_digest_can_probe_and_an_outer_python_choice_wins(self):
+        digest = LifecycleProbe("--completion-probe", "review-rules-digests")
+        with patch.dict(os.environ, self.env, clear=True):
+            with LifecycleProbe.scope("review"):
+                self.assertFalse(LifecycleProbe("--completion-probe", "review-reuse-capture").available())
+                self.assertTrue(digest.available())
+                self.assertIsNone(digest.request({}))
+                self.assertTrue(NativeProbe.suppressed())
+            with NativeProbe.python_only(), LifecycleProbe.scope("review"):
+                self.assertFalse(digest.available())
+                self.assertIsNone(digest.request({}))
+            with patch.dict(os.environ, MORU_LAUNCHER_BACKEND="python"), LifecycleProbe.scope("review"):
+                self.assertFalse(digest.available())
+            with LifecycleProbe.scope("next"):
+                self.assertTrue(NativeProbe.available())
+            self.assertEqual(["called"], (self.base / "home/probes").read_text().splitlines())
+
+    def test_finish_nudge_does_not_reenter_through_legacy_usage_reader(self):
+        transcript = self.base / "home/.claude/projects/demo/old-session.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 210000}}}))
+        with patch.dict(os.environ, self.env, clear=True), LifecycleProbe.scope("finish"):
+            self.assertTrue(context_nudge({"runtime": "claude", "session_id": "old-session"}, "a" * 32))
+        self.assertFalse((self.base / "home/probes").exists())
+
+    def test_verify_owns_receipt_but_project_tests_keep_their_backend(self):
+        tests = self.project / "tests"
+        tests.mkdir(exist_ok=True)
+        (tests / "test_local.py").write_text(
+            "import os, sys, unittest\n"
+            "class Local(unittest.TestCase):\n"
+            "    def test_backend(self):\n"
+            "        self.assertEqual('auto', os.environ['MORU_LAUNCHER_BACKEND'])\n"
+            "        self.assertEqual(5, len(sys.argv))\n"
+        )
+        args = SimpleNamespace(project=self.project, test_directory="tests", test_pattern="test_*.py", verify_timeout=10)
+        with patch.dict(os.environ, self.env, clear=True), LifecycleProbe.scope("verify"), redirect_stdout(io.StringIO()):
+            for selectors in ([], ["test_local.Local.test_backend"]):
+                args.test_selector = selectors
+                self.assertEqual((0, 1, True), execute_unittest(unittest_command(args), self.project, 10))
+            custom = [sys.executable, "-c", "import sys; sys.exit(0 if len(sys.argv) == 2 else 9)"]
+            self.assertEqual((0, 0, False), execute_unittest(custom, self.project, 10))
+        self.assertFalse((self.base / "home/probes").exists())
 
     def test_in_process_caller_keeps_backend_after_success_and_usage_error(self):
         main = runpy.run_path(str(ROOT / "scripts/agent-hook.py"))["main"]

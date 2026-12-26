@@ -8,7 +8,7 @@ from pathlib import Path
 
 from agent_execution_capsule_state import git_repository_root, observed_git_state
 from agent_worktree_fingerprint import git_output, worktree_signature
-from support.native_probe_transport import NativeProbe
+from support.lifecycle_probes import LifecycleProbe
 
 
 def _valid_sha256(value: object) -> bool:
@@ -22,7 +22,8 @@ def _valid_sha256(value: object) -> bool:
 def _native_review_rules_digests(
     project: Path, rules: Path, required_docs: set[str] | None,
 ) -> tuple[bool, tuple[str | None, str | None]]:
-    if not NativeProbe.available():
+    probe = LifecycleProbe("--completion-probe", "review-rules-digests")
+    if not probe.available():
         return False, (None, None)
     observed = observed_git_state(rules)
     payload: dict[str, object] = {
@@ -32,7 +33,7 @@ def _native_review_rules_digests(
     }
     if observed is not None:
         payload["observed_head"], payload["observed_signature"] = observed
-    reply = NativeProbe.request("--completion-probe", "review-rules-digests", payload)
+    reply = probe.request(payload)
     if not isinstance(reply, dict) or set(reply) != {"digest", "protected"}:
         return False, (None, None)
     digest, protected = reply["digest"], reply["protected"]

@@ -55,7 +55,7 @@ def _latest_context_tokens(transcript: Path) -> int | None:
 
 
 def _read_context_tokens(transcript: Path) -> int | None:
-    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") in {"auto", "rust"}:
+    if not NativeProbe.suppressed() and os.environ.get("MORU_LAUNCHER_BACKEND", "auto") in {"auto", "rust"}:
         launcher = Path.home() / ".moru/bin/moru-hook"
         binary = launcher.with_name("moru-hook-native")
         if binary.is_file():
