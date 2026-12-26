@@ -275,7 +275,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "mailbox-hook",
-      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
+      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Rust also records quiet Codex prompts when the project has no run history. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
       "verification": {}
     },
     {
@@ -375,7 +375,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Rust completes ordinary successful PostToolUse callbacks and the marked compact SessionStart. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python. Verify installed callback parity.",
+      "remaining": "Rust completes ordinary successful PostToolUse callbacks and the marked compact SessionStart. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python, which then runs edit callbacks without nested native probes. Verify installed callback parity.",
       "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
     },
     {
@@ -500,7 +500,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agy-hook",
-      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks. Gated calls, evidence injection, Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
+      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks, scanning up to 4,096 process directories and 256 live session marks. Gated calls, evidence injection, Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
       "verification": {
         "doc_transcript": "Actual AGY CHECKPOINT delivery/whole-read marker flow compares source/native; native file scans and encoding/stream fallbacks are verified. See native-doc-transcript.md.",
         "callback_ingress": "PASS: source-bound macOS debug Rust handles bounded no-op pre-tool callbacks and malformed JSON with exact per-event fail-open bytes. The generated AGY PreToolUse command traverses the default shell launcher with empty PATH for ordinary file reads. Gated calls and unsupported or oversized input use one Python invocation with the full original stream. Prompt and stop retain the default Python path; no gate, stop or verifier authority moved.",
@@ -1024,7 +1024,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "claude-prompt-hook; direct Python CLI",
-      "remaining": "After request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
+      "remaining": "Rust records quiet non-question prompts after the route guidance was delivered, only in projects without run history. Otherwise, after request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
       "verification": {}
     },
     {
