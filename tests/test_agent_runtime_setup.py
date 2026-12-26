@@ -581,6 +581,8 @@ class RuntimeSetupTests(unittest.TestCase):
 
         self.assertEqual(
             [
+                route_doc("common/nodes/ui-state-render-boundary.md"),
+                route_doc("common/skills/minimal-visual-design/SKILL.md"),
                 route_doc("platforms/kmp/skills/kmp-compose-ui/SKILL.md"),
                 route_doc("platforms/kmp/skills/kmp-review/SKILL.md"),
                 route_doc("common/skills/ui-visual-verification/SKILL.md"),
