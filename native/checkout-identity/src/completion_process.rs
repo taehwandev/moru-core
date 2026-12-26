@@ -120,6 +120,8 @@ mod setup_hook_retention;
 mod shell_wait_outcome;
 #[path = "triage_source_ranking.rs"]
 mod triage_source_ranking;
+#[path = "triage_source_validation.rs"]
+mod triage_source_validation;
 #[path = "unittest_empty_receipt.rs"]
 mod unittest_empty_receipt;
 #[path = "unittest_run_outcome.rs"]
@@ -1356,6 +1358,7 @@ impl CompletionProcess {
                 os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
             }
             Some("triage-source-ranking") => triage_source_ranking::rank(&payload),
+            Some("triage-source-validation") => triage_source_validation::validate(&payload),
             Some(
                 operation @ ("triage-cli-policy"
                 | "triage-item-gate"

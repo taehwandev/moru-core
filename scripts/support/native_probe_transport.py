@@ -334,6 +334,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "sub-run-followup-policy", "sub-run-intake-discuss", "sub-run-preflight-evidence",
     "sub-run-preflight-plan", "sub-run-validate-effects", "sub-run-validate-start",
     "triage-source-ranking",
+    "triage-source-validation",
     "triage-cli-policy", "triage-error-classify", "triage-item-gate", "triage-report-assemble",
     "unittest-discovery-validate",
     "unittest-empty-receipt",

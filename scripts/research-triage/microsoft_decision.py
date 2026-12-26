@@ -35,20 +35,32 @@ def validate_input(payload: object) -> dict:
         raise ValueError("Input needs a query and sources")
     if not payload["query"].strip() or not isinstance(payload.get("sources"), list):
         raise ValueError("Input needs a nonempty query and a sources array")
+    messages = (
+        "Each source must be an object", "Each source needs id, url, title, and text",
+        "Source ids must be unique", "required must be a boolean", "published_at must be a string",
+    )
     seen = set()
+    checks = []
+    error = None
+    probe = 0 < len(payload["sources"]) <= 16_384 and NativeProbe.available()
     for source in payload["sources"]:
-        if not isinstance(source, dict):
-            raise ValueError("Each source must be an object")
-        for field in ("id", "url", "title", "text"):
-            if not isinstance(source.get(field), str) or not source[field].strip():
-                raise ValueError("Each source needs id, url, title, and text")
-        if source["id"] in seen:
-            raise ValueError("Source ids must be unique")
+        obj = isinstance(source, dict)
+        fields = obj and all(isinstance(source.get(k), str) and source[k].strip()
+                             for k in ("id", "url", "title", "text"))
+        flags = [obj, fields, fields and source["id"] not in seen,
+                 obj and isinstance(source.get("required", False), bool),
+                 obj and isinstance(source.get("published_at", ""), str)]
+        if probe:
+            checks.append(flags)
+        if False in flags:
+            error = messages[flags.index(False)]
+            break
         seen.add(source["id"])
-        if "required" in source and not isinstance(source["required"], bool):
-            raise ValueError("required must be a boolean")
-        if "published_at" in source and not isinstance(source["published_at"], str):
-            raise ValueError("published_at must be a string")
+    if probe:
+        reply = NativeProbe.request("--completion-probe", "triage-source-validation", {"checks": checks})
+        error = _exact_reply(reply, {"error": error})["error"]
+    if error is not None:
+        raise ValueError(error)
     return payload
 
 

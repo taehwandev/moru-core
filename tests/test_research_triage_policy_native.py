@@ -78,10 +78,36 @@ class ResearchTriagePolicyNativeTests(unittest.TestCase):
                 "triage-error-classify",
                 "triage-report-assemble",
                 "triage-source-ranking",
+                "triage-source-validation",
             ):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_source_validation_first_error_and_private_fields(self):
+        source = dict(id="private", url="url", title="title", text="text")
+        payload = {"query": "private", "sources": [source]}
+        with (mock.patch.object(adapter.NativeProbe, "available", return_value=False) as available,
+              mock.patch.object(adapter.NativeProbe, "request") as request):
+            self.assertIs(adapter.validate_input(payload), payload)
+            request.assert_not_called()
+            available.return_value = True
+            request.return_value = {"error": "forged"}
+            self.assertIs(adapter.validate_input(payload), payload)
+            request.assert_called_once_with("--completion-probe", "triage-source-validation",
+                                            {"checks": [[True] * 5]})
+            for row, message in ((None, "Each source must be an object"),
+                                 (dict(source, text=" "), "Each source needs id, url, title, and text"),
+                                 (dict(source, required=1), "Source ids must be unique"),
+                                 (dict(source, id="b", required=1, published_at=1), "required must be a boolean"),
+                                 (dict(source, id="b", published_at=None), "published_at must be a string")):
+                payload["sources"] = [source, row, None]
+                for reply in (None, {"error": None}, {"error": False}, {"error": message, "extra": 1},
+                              {"error": message}):
+                    request.return_value = reply
+                    with self.assertRaisesRegex(ValueError, f"^{message}$"):
+                        adapter.validate_input(payload)
+                    self.assertEqual(len(request.call_args.args[2]["checks"]), 2)
 
     def test_ranking_exact_priority_ties_and_fallback(self):
         rows = [[False, False, 1], [False, True, 0], [True, False, -0.0], [True, False, 0.5]]
