@@ -1002,6 +1002,26 @@ _TEST_EXAMPLE = (
 )
 
 
+def _reused_gate_field_lines(gates: list[str], required: list[tuple[str, tuple[str, ...]]], route: dict | None) -> list[str]:
+    summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
+    contract = "causal_v1"
+    if "retrospective check" in gates:
+        contract = (route or {}).get("retrospective_contract") or "causal_v1"
+        summary += f"; {contract} requires learning_decision"
+        if contract != "compact_v1":
+            summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
+    tests = "tests" in gates
+    if len(required) <= 4096 and contract in ("compact_v1", "causal_v1") and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-gate-field-summary", {
+            "required": required, "contract": contract,
+        })
+        if (type(reply) is dict and reply.get("tests") is tests
+                and reply == {"summary": summary, "tests": tests}):
+            summary, tests = reply["summary"], reply["tests"]
+    return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
+        [_TEST_EXAMPLE] if tests else [])
+
+
 def _structured_gate_field_lines(
     gates: list[str], route: dict | None = None, *, reused: bool = False
 ) -> list[str]:
@@ -1022,14 +1042,7 @@ def _structured_gate_field_lines(
     if not required:
         return []
     if reused:
-        summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
-        if "retrospective check" in gates:
-            contract = (route or {}).get("retrospective_contract") or "causal_v1"
-            summary += f"; {contract} requires learning_decision"
-            if contract != "compact_v1":
-                summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
-        return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
-            [_TEST_EXAMPLE] if "tests" in gates else [])
+        return _reused_gate_field_lines(gates, required, route)
     lines = [
         "Gates requiring named fields (--field name=value). "
         'gate-batch --gate-record shape: [{"gate":"<active gate>",'

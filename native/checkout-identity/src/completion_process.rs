@@ -279,6 +279,8 @@ mod finish_admission_policy;
 mod finish_check_steps;
 #[path = "gate_record_template.rs"]
 mod gate_record_template;
+#[path = "hook_gate_field_summary.rs"]
+mod hook_gate_field_summary;
 #[path = "hook_gate_validation.rs"]
 mod hook_gate_validation;
 #[path = "hook_gate_records.rs"]
@@ -1352,6 +1354,7 @@ impl CompletionProcess {
             }
             Some("hook-review-prerequisites") => hook_review_prerequisites::select(&payload),
             Some("hook-closeout-gates") => hook_closeout_gates::select(&payload),
+            Some("hook-gate-field-summary") => hook_gate_field_summary::render(&payload),
             Some("hook-gate-validation") => hook_gate_validation::routes(&payload),
             Some("hook-preflight-options") => {
                 hook_preflight_options::HookPreflightOptions::probe(&payload)

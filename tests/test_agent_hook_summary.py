@@ -34,6 +34,60 @@ def _load_agent_hook():
 agent_hook = _load_agent_hook()
 
 
+class ReusedGateFieldProbeTests(unittest.TestCase):
+    gates = ["tests", "act", "retrospective check", "tests"]
+
+    def test_compact_order_duplicates_and_isolation(self):
+        from support.native_probe_transport import _process_environment
+
+        summary = ("tests: check, result; retrospective check: skills_checked, outcome, observation; "
+                   "tests: check, result; compact_v1 requires learning_decision")
+        route = {"retrospective_contract": "compact_v1", "request": "private"}
+        with patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+            agent_hook.NativeProbe, "request", return_value={"summary": summary, "tests": True}
+        ) as probe:
+            lines = agent_hook._structured_gate_field_lines(self.gates, route, reused=True)
+        self.assertEqual([f"Gate fields (reused; gate-batch --template for full shape): {summary}",
+                          agent_hook._TEST_EXAMPLE], lines)
+        protocol, op, payload = probe.call_args.args
+        self.assertEqual(("--completion-probe", "hook-gate-field-summary"), (protocol, op))
+        self.assertEqual(["tests", "retrospective check", "tests"], [g for g, _ in payload["required"]])
+        self.assertEqual("compact_v1", payload["contract"])
+        self.assertNotIn("private", repr(payload))
+        with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "fixture"}, clear=True):
+            env = _process_environment(protocol, op)
+            self.assertEqual("/tmp", env["HOME"])
+            self.assertNotIn("OPENROUTER_API_KEY", env)
+
+    def test_missing_declined_or_forged_preserves_full_causal_contract(self):
+        with patch.object(agent_hook.NativeProbe, "available", return_value=False), patch.object(
+            agent_hook.NativeProbe, "request"
+        ) as probe:
+            expected = agent_hook._structured_gate_field_lines(self.gates, reused=True)
+            probe.assert_not_called()
+        self.assertTrue(expected[0].endswith("causal_v1 requires learning_decision, alignment_evidence, "
+                                             "causal_assessment, memory_decision, memory_reason"))
+        valid = {"summary": expected[0].split(": ", 1)[1], "tests": True}
+        for reply in (None, [], {}, valid, dict(valid, tests=False), dict(valid, tests=1),
+                      dict(valid, extra=True), dict(valid, summary="tests: check")):
+            with self.subTest(reply=reply), patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+                agent_hook.NativeProbe, "request", return_value=reply
+            ) as probe:
+                self.assertEqual(expected, agent_hook._structured_gate_field_lines(self.gates, reused=True))
+                probe.assert_called_once()
+
+    def test_unknown_contract_and_empty_fields_skip_probe(self):
+        with patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+            agent_hook.NativeProbe, "request"
+        ) as probe:
+            self.assertEqual([], agent_hook._structured_gate_field_lines(["act"], reused=True))
+            lines = agent_hook._structured_gate_field_lines(
+                ["retrospective check"], {"retrospective_contract": "future"}, reused=True)
+            self.assertEqual(1, len(lines))
+            self.assertIn("future requires learning_decision", lines[0])
+            probe.assert_not_called()
+
+
 class ReviewPrerequisiteProbeTests(unittest.TestCase):
     def test_plain_example_order_and_isolation(self):
         from support.native_probe_transport import _process_environment
