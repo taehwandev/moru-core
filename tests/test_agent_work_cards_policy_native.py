@@ -25,6 +25,39 @@ WORK_B = "fedcba9876543210fedcba9876543210"
 
 
 class WorkCardsPolicyNativeTests(unittest.TestCase):
+    def test_read_plan_accepts_only_exact_readonly_options(self):
+        exact = {"open": True, "primary": "?mode=ro", "version_error_retry": "?mode=ro&immutable=1"}
+        for reply in (exact, None, OSError(), {}, dict(exact, open=1), dict(exact, primary="?mode=rwc"),
+                      dict(exact, version_error_retry="?mode=rw"), dict(exact, extra=True)):
+            with mock.patch.object(cards.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = cards._read_plan(False, True)
+                self.assertEqual(result, exact)
+                self.assertIs(result["open"], True)
+                if reply is exact:
+                    self.assertIs(result, exact)
+                probe.assert_called_once_with("--completion-probe", "work-cards-read-plan", {
+                    "directory_symlink": False, "database_file": True,
+                })
+        with mock.patch.object(cards.NativeProbe, "request", return_value=exact):
+            for flags in ((True, True), (True, False), (False, False)):
+                self.assertEqual(cards._read_plan(*flags), {"open": False})
+
+    def test_readonly_recovery_uses_same_escaped_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a #?" / cards.STORE_NAME / cards.DATABASE_NAME
+            path.parent.mkdir(parents=True)
+            path.touch()
+            with (mock.patch.object(cards, "global_state_dir", return_value=path.parent.parent),
+                  mock.patch.object(cards.NativeProbe, "request", return_value=None),
+                  mock.patch.object(cards, "_check_version", side_effect=[sqlite3.OperationalError(), 1]),
+                  mock.patch.object(sqlite3, "connect") as connect):
+                cards._connect_readonly()
+                uri = path.resolve().as_uri()
+                self.assertEqual(connect.call_args_list, [
+                    mock.call(uri + "?mode=ro", uri=True, timeout=2),
+                    mock.call(uri + "?mode=ro&immutable=1", uri=True, timeout=2),
+                ])
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -34,6 +67,29 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"MORU_STATE_HOME": str(self.root / "state-home")})
         env.start()
         self.addCleanup(env.stop)
+
+    def test_partition_batches_only_observations_and_keeps_card_order(self):
+        checked = [dict(project=str(self.project), work_id=str(i), summary="private") for i in range(4)]
+        states = ["running", "completed", "", "running"]
+        exact = {"live": [0, 3], "stale": [[1, "done"], [2, "cancelled"]]}
+        replies = [exact, None, OSError(), {}, dict(exact, live=[3, 0]), dict(exact, live=[0.0, 3]),
+                   dict(exact, stale=[[True, "done"], [2, "cancelled"]]),
+                   dict(exact, stale=[[1, "cancelled"], [2, "done"]]), dict(exact, extra=True)]
+        registry = dict(enumerate(states))
+        with mock.patch.object(cards, "_registry_runs", return_value={str(k): v for k, v in registry.items()}):
+            for reply in replies:
+                with self.subTest(reply=reply), mock.patch.object(cards.NativeProbe, "request", side_effect=[reply]) as req:
+                    live, stale = cards._partition_checked(checked)
+                    self.assertEqual(live, [(checked[0], ""), (checked[3], "")])
+                    self.assertEqual(stale, [(checked[1], "done"), (checked[2], "cancelled")])
+                    req.assert_called_once_with("--completion-probe", "work-cards-partition", {
+                        "rows": [{"project_exists": True, "registry_state": state} for state in states],
+                    })
+
+    def test_partition_missing_checkout_is_never_live(self):
+        checked = [dict(project=str(self.root / "gone"), work_id=wid) for wid in (WORK_A, WORK_B)]
+        with mock.patch.object(cards.NativeProbe, "request", return_value={"live": [0, 1], "stale": []}):
+            self.assertEqual(cards._partition_checked(checked), ([], [(c, "cancelled") for c in checked]))
 
     def test_liveness_plan_preserves_order_and_skips_current_before_limit(self):
         ids = [WORK_A, WORK_B, WORK_A] + [str(i) for i in range(20)]
@@ -62,6 +118,8 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
                 "work-cards-liveness-plan",
+                "work-cards-partition",
+                "work-cards-read-plan",
                 "work-cards-validate-inputs",
                 "work-cards-stale-state",
                 "work-cards-context-lines",

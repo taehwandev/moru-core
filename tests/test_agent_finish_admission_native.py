@@ -99,6 +99,10 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "finish-drift-receipts",
+                "finish-failure-plan",
+                "finish-pending-verification",
+                "finish-exempt-route",
                 "finish-required-signals",
                 "finish-worker-boundary",
                 "finish-retrospective-decision",
@@ -108,6 +112,102 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_drift_receipts_exact_order_and_fallback(self):
+        size, digest = finish._DRIFT_PREFIXES
+        failures = [size + "b", digest + "a", size + "a", "unrelated"]
+        current = {"sha256": "new", "size_bytes": 0}
+        lines = [
+            "required-doc drift recovery for a: baseline_sha256=old final_sha256=new final_size_bytes=0",
+            "required-doc drift recovery for b: baseline_sha256 unavailable (no trusted snapshot "
+            "record for this document; a receipt cannot bind without one); current bytes are "
+            "unreadable from the rules root, so compute final_sha256 and final_size_bytes "
+            "from the document itself",
+        ]
+        for reply in (None, {"lines": lines}, {"lines": lines[::-1]}, {"lines": [False]},
+                      {"lines": ["forged"]}, {"lines": lines, "extra": True}, []):
+            with (
+                self.subTest(reply=reply),
+                mock.patch.object(finish, "required_doc_baseline_sha256", side_effect=["old", None]),
+                mock.patch.object(finish, "_current_doc_record",
+                                  side_effect=[dict(current, private="local"), None]),
+                mock.patch.object(finish.NativeProbe, "request", return_value=reply) as probe,
+            ):
+                result = finish._required_doc_drift_recovery(
+                    self.root, failures, evidence_path=self.root / "run", preflight={"private": "local"},
+                )
+                probe.assert_called_once_with("--completion-probe", "finish-drift-receipts", {
+                    "documents": [
+                        {"path": "a", "baseline": "old", "current": current},
+                        {"path": "b", "baseline": None, "current": None},
+                    ],
+                })
+                self.assertEqual(result.split("snapshot check; ")[-1], "; ".join(lines))
+
+    def test_pending_verification_preserves_only_completed_test_evidence(self):
+        message = "tests verification has 65 pending targets; run the next verification batch (first: a)"
+        for count, batch in ((0, []), (65, ["a", "private"])):
+            exact = {"withdraw": bool(count), "failure": message if count else None}
+            for reply in (None, {}, exact, dict(exact, extra=True), dict(exact, failure="forged"),
+                          {"withdraw": False, "failure": None}, {"withdraw": True, "failure": message},
+                          {"withdraw": 1, "failure": None}, []):
+                evidence = {"tests": "local", "review hook": "ok"}
+                ledger = {"has_observed_test_attempt": True}
+                failures = []
+                with (
+                    self.subTest(count=count, reply=reply),
+                    mock.patch.object(finish, "merge_gate_evidence_from_ledger", return_value=(evidence, ledger)),
+                    mock.patch.object(finish, "incomplete_gate_evidence_failures", return_value=[]),
+                    mock.patch("agent_next_action.pending_observed_batch", return_value=(count, batch)),
+                    mock.patch.object(finish, "enforce_review_hook_attestation"),
+                    mock.patch.object(finish, "_no_change_test_exemption", return_value=False),
+                    mock.patch("agent_observed_tests.enforce_observed_test_execution"),
+                    mock.patch.object(finish.NativeProbe, "request", return_value=reply) as probe,
+                ):
+                    result, _ = finish._validated_gate_evidence(
+                        route={}, project=self.root, rules=self.root,
+                        evidence_path=self.root / "run", failures=failures,
+                    )
+                    probe.assert_called_once_with("--completion-probe", "finish-pending-verification",
+                                                  {"count": count, "first": "a" if count else None})
+                    self.assertEqual(result, {"review hook": "ok"} if count else
+                                     {"tests": "local", "review hook": "ok"})
+                    self.assertEqual(failures, [message] if count else [])
+
+    def test_exempt_route_preserves_other_gates_and_requires_local_verification(self):
+        gates = ["tests", "review hook", "tests", "docs", "docs"]
+        remaining = ["review hook", "docs", "docs"]
+        signal = {"gate": "tests", "signal": "SUCCESS", "status": "not applicable",
+                  "evidence": "verified no-change review"}
+        exact = {"gates": remaining, "signal": signal}
+        for verified in (False, True):
+            for reply in (None, exact, {}, dict(exact, gates=[]), dict(exact, gates=remaining[::-1]),
+                          dict(exact, extra=True), dict(exact, signal=dict(signal, status="executed"))):
+                route = {"gates": gates.copy(), "command": "build"}
+                ledger = {"tests_not_applicable": verified, "private": "local"}
+                with (
+                    self.subTest(verified=verified, reply=reply),
+                    mock.patch.object(finish, "_validated_gate_evidence", return_value=({}, ledger)),
+                    mock.patch.object(finish, "canonical_skill_ids", return_value=[]),
+                    mock.patch.object(finish, "check_required_gates", return_value=([], [], [])) as check,
+                    mock.patch.object(finish, "check_request_intake", return_value=False) as intake,
+                    mock.patch.object(finish.NativeProbe, "request", return_value=reply) as probe,
+                ):
+                    result = finish._evaluate_route_gates(
+                        route=route, project=self.root, rules=self.root, evidence_path=self.root / "run",
+                        preflight={}, delegation_plan=None, failures=[],
+                    )
+                    self.assertEqual(check.call_args.args[0], {
+                        "command": "build", "gates": remaining if verified else gates,
+                    })
+                    self.assertEqual(result[2], [signal] if verified else [])
+                    self.assertIs(intake.call_args.args[0], route)
+                    self.assertEqual(route["gates"], gates)
+                    if verified:
+                        probe.assert_called_once_with("--completion-probe", "finish-exempt-route",
+                                                      {"gates": gates, "tests_not_applicable": True})
+                    else:
+                        probe.assert_not_called()
 
     def test_worker_boundary_dispatches_native_and_rejects_forged_allow(self) -> None:
         worker_ev = self.root / "worker/preflight.json"

@@ -78,23 +78,39 @@ def _interleaved_indices(indices, *, wide=False):
     return packed
 
 
+def _pack_diff_runs(groups):
+    expected = []
+    for indices in groups:
+        packed = []
+        for slot, run in groupby(indices):
+            count = sum(1 for _ in run)
+            if count >= 3:
+                packed.append([slot, count])
+            else:
+                packed.extend([slot] * count)
+        expected.append(packed)
+    if (not 1 <= len(groups) <= 512 or sum(map(len, groups)) > 65536
+            or all(len(a) == len(b) for a, b in zip(groups, expected))
+            or any(type(i) is not int or not 0 <= i < 2**32 for group in groups for i in group)):
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "review-packet-diff-runs", {"groups": groups})
+        # JSON comparison also distinguishes booleans and floats from integer slots.
+        if reply == {"groups": expected} and json.dumps(reply["groups"]) == json.dumps(expected):
+            return reply["groups"]
+    except Exception:  # Packing is optional, never drop a diff on transport failure.
+        pass
+    return expected
+
+
 def _compact_diff_indices(request):
     # Repeated insertions can overflow even with a tiny line pool. Older
     # readers require scalar indices and will decline the entire request.
     if _fits_transport(request):
         return request
-    for diff in request["bounded_groups"]["diffs"]:
-        indices = diff["lines"]
-        if isinstance(indices, list):
-            packed = []
-            for slot, run in groupby(indices):
-                count = sum(1 for _ in run)
-                # Three scalar indices cost more than one [index, count].
-                if count >= 3:
-                    packed.append([slot, count])
-                else:
-                    packed.extend([slot] * count)
-            diff["lines"] = packed
+    diffs = [diff for diff in request["bounded_groups"]["diffs"] if isinstance(diff["lines"], list)]
+    for diff, packed in zip(diffs, _pack_diff_runs([diff["lines"] for diff in diffs])):
+        diff["lines"] = packed
     for wide in (False, True):
         if _fits_transport(request):
             break

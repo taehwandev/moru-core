@@ -148,6 +148,21 @@ def _render_long_runs_table(rows: list[tuple[str, str]], *, use_native: bool = T
     return expected
 
 
+def _long_run_snapshot(rows, observations):
+    from support.native_probe_transport import NativeProbe
+
+    expected = _render_long_runs_table(rows, use_native=not rows)
+    if not rows or len(rows) > 512 or len(rows) != len(observations):
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "os-status-long-runs", {"rows": observations})
+    except (OSError, RuntimeError, ValueError):
+        return expected
+    if type(reply) is dict and reply == {"lines": expected}:
+        return reply["lines"]
+    return expected
+
+
 def show_long_runs(project: Path) -> None:
     from agent_sub_run import _read
 
@@ -156,6 +171,7 @@ def show_long_runs(project: Path) -> None:
               "timed_out": "시간 초과", "quota_limited": "사용 한도 중단", "stopped": "중단",
               "permission_needed": "권한 필요", "decision_needed": "결정 필요"}
     rows = []
+    observations = []
     now = datetime.now(timezone.utc)
     roots = _long_runs_roots(project)
     for source, root, stale_seconds in roots:
@@ -191,11 +207,12 @@ def show_long_runs(project: Path) -> None:
             started = started if isinstance(started, str) and started.isprintable() else "—"
             log_rel = os.path.relpath(log, project)
             expected_line = f"{source}\t{status}\t{name}\t{started}\t{when}\t{log_rel}"
-            from support.native_probe_transport import NativeProbe
-
+            rows.append((when, expected_line))
+            if len(rows) > 512:
+                continue
             doc_name = doc.get("name") if isinstance(doc.get("name"), str) and doc.get("name").isprintable() else None
             doc_phase = doc.get("phase") if isinstance(doc.get("phase"), str) and doc.get("phase").isprintable() else None
-            reply = NativeProbe.request("--completion-probe", "os-status-long-run-row", {
+            observations.append({
                 "source": source, "folder_name": folder.name,
                 "state": state if isinstance(state, str) else None,
                 "quota_limited": doc.get("quotaLimited") is True,
@@ -205,14 +222,7 @@ def show_long_runs(project: Path) -> None:
                 "doc_name": doc_name, "doc_phase": doc_phase,
                 "started_at": started, "when_iso": when, "log_relpath": log_rel,
             })
-            line = (
-                reply["line"]
-                if isinstance(reply, dict) and set(reply) == {"status", "display_name", "line"}
-                and reply["status"] == status and reply["display_name"] == name and reply["line"] == expected_line
-                else expected_line
-            )
-            rows.append((when, line))
-    for line in _render_long_runs_table(rows, use_native=not rows):
+    for line in _long_run_snapshot(rows, observations):
         print(line)
 
 

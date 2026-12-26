@@ -217,6 +217,22 @@ def start(
     return run_id
 
 
+def _resume_status(current: dict, now: str) -> dict:
+    turn = int(current.get("turn") or 1)
+    plan = {"state": "starting", "turn": turn + 1, "pid": None,
+            "lastStep": "Resuming", "finishedAt": None, "drop_reply": True}
+    if -(2**63) <= turn < 2**63 - 1:
+        plan = _exact_bg_policy("bg-worker-resume-turn", {"turn": turn}, plan)
+    # Preserve receipt ordering regardless of native JSON map order.
+    updated = {
+        **current, "state": plan["state"], "turn": plan["turn"],
+        "pid": plan["pid"], "lastStep": plan["lastStep"], "updatedAt": now, "finishedAt": plan["finishedAt"],
+    }
+    if plan["drop_reply"]:
+        updated.pop("reply", None)
+    return updated
+
+
 def send(run_id: str, prompt: str, *, environ: dict[str, str] | None = None) -> str:
     folder_path = run_dir(run_id, environ) if prompt.strip() else None
     current = status(run_id, environ=environ) if folder_path is not None else None
@@ -244,12 +260,7 @@ def send(run_id: str, prompt: str, *, environ: dict[str, str] | None = None) -> 
     )
     if not verdict["allowed"]:
         raise ValueError(verdict["error"])
-    now = _now_iso()
-    updated = {
-        **current, "state": "starting", "turn": int(current.get("turn") or 1) + 1,
-        "pid": None, "lastStep": "Resuming", "updatedAt": now, "finishedAt": None,
-    }
-    updated.pop("reply", None)
+    updated = _resume_status(current, _now_iso())
     _write_json_atomic(folder_path / "status.json", updated)
     (folder_path / "final.json").unlink(missing_ok=True)
     prompt_path = folder_path / "prompt.txt"

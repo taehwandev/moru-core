@@ -341,25 +341,44 @@ def cancel_task(project: Path, task_id: str) -> dict[str, Any] | None:
     return task
 
 
+def _requeue_target(tasks, task_id):
+    """Stop at the first failed match, even if its attempt budget is exhausted."""
+    rows = []
+    index = None
+    for i, task in enumerate(tasks):
+        matches = task.get("task_id") == task_id
+        state = task.get("state")
+        if len(tasks) <= MAX_TASKS:
+            rows.append([matches, state if isinstance(state, str) and state in TASK_STATES else ""])
+        if matches and state == "failed":
+            index = i
+            break
+    try:
+        if rows and NativeProbe.available():
+            reply = NativeProbe.request("--completion-probe", "watchdog-requeue-target", {"rows": rows})
+            if type(reply) is dict and reply == {"index": index} and type(reply["index"]) is type(index):
+                index = reply["index"]
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None if index is None else tasks[index]
+
+
 def retry_task(project: Path, task_id: str, *, expected_attempt: int | None = None) -> dict[str, Any] | None:
     """Requeue a failed task only while its bounded retry budget remains."""
 
     path = scheduler_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_scheduler(path)
-        for task in payload["tasks"]:
-            if task.get("task_id") != task_id or task.get("state") != "failed":
-                continue
-            next_attempt = _next_attempt(task, expected_attempt, require_partial=False)
-            if next_attempt is None:
-                return None
-            task["attempt"] = next_attempt
-            task["state"] = "queued"
-            task["updated_at"] = datetime.now(timezone.utc).isoformat()
-            _write_scheduler(path, payload)
-            break
-        else:
+        task = _requeue_target(payload["tasks"], task_id)
+        if task is None:
             return None
+        next_attempt = _next_attempt(task, expected_attempt, require_partial=False)
+        if next_attempt is None:
+            return None
+        task["attempt"] = next_attempt
+        task["state"] = "queued"
+        task["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _write_scheduler(path, payload)
     _safe_event(
         project,
         "task.requeued",
@@ -377,20 +396,17 @@ def resume_task(project: Path, task_id: str, *, expected_attempt: int | None = N
     path = scheduler_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_scheduler(path)
-        for task in payload["tasks"]:
-            if task.get("task_id") != task_id or task.get("state") != "failed":
-                continue
-            next_attempt = _next_attempt(task, expected_attempt, require_partial=True)
-            if next_attempt is None:
-                return None
-            task["attempt"] = next_attempt
-            task["state"] = "queued"
-            task["resume_requested_at"] = datetime.now(timezone.utc).isoformat()
-            task["updated_at"] = task["resume_requested_at"]
-            _write_scheduler(path, payload)
-            break
-        else:
+        task = _requeue_target(payload["tasks"], task_id)
+        if task is None:
             return None
+        next_attempt = _next_attempt(task, expected_attempt, require_partial=True)
+        if next_attempt is None:
+            return None
+        task["attempt"] = next_attempt
+        task["state"] = "queued"
+        task["resume_requested_at"] = datetime.now(timezone.utc).isoformat()
+        task["updated_at"] = task["resume_requested_at"]
+        _write_scheduler(path, payload)
     _safe_event(
         project,
         "task.resumed",

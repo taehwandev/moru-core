@@ -22,6 +22,32 @@ from support import native_probe_transport  # noqa: E402
 
 
 class ReviewPacketPolicyNativeTests(unittest.TestCase):
+    def test_diff_run_packing_and_isolation(self):
+        from agent_review_packet_assembly import _pack_diff_runs
+
+        op = "review-packet-diff-runs"
+        groups = [[0, 0], [0, 0, 0, 1, 0], [], [4] * 10]
+        expected = [[0, 0], [[0, 3], 1, 0], [], [[4, 10]]]
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "private"}, clear=True):
+            self.assertNotIn("GH_TOKEN", native_probe_transport._process_environment("--completion-probe", op))
+        for reply in (None, OSError(), {}, {"groups": expected[::-1]}, {"groups": expected, "extra": 1},
+                      {"groups": [[False, 0], *expected[1:]]}, {"groups": expected}):
+            with mock.patch.object(native_probe_transport.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = _pack_diff_runs(groups)
+                self.assertEqual(json.dumps(expected), json.dumps(result))
+                probe.assert_called_once_with("--completion-probe", op, {"groups": groups})
+                if reply == {"groups": expected} and reply["groups"] is expected:
+                    self.assertIs(result, expected)
+
+    def test_diff_run_unsupported_or_uncompressed_stays_local(self):
+        from agent_review_packet_assembly import _pack_diff_runs
+
+        with mock.patch.object(native_probe_transport.NativeProbe, "request") as probe:
+            self.assertEqual([[1, 1]], _pack_diff_runs([[1, 1]]))
+            self.assertEqual([[[0, 65537]]], _pack_diff_runs([[0] * 65537]))
+            self.assertEqual([[[True, 3]]], _pack_diff_runs([[True] * 3]))
+            probe.assert_not_called()
+
     def test_over_budget_priority_replays_kept_and_omitted_sections(self):
         probe = native_probe_transport.NativeProbe
         diffs = [("diffs", {"private": i}, {"path": str(i)}) for i in range(126)]

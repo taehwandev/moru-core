@@ -34,6 +34,31 @@ PHASE2_OPS = (
 
 
 class NextActionPhase2NativeTests(unittest.TestCase):
+    def test_incomplete_scan_coverage_uses_only_binding_positions(self):
+        bindings = dict.fromkeys(["private-parent", "private-worker", "private-other"])
+        with patch.object(NativeProbe, "available", return_value=True):
+            for isolated, covered in (({"private-worker"}, False), ({"private-worker", "private-other"}, True)):
+                for reply in (None, OSError(), {"covered": covered}, {"covered": not covered},
+                              {"covered": int(not covered)}, {"covered": not covered, "extra": True}):
+                    with self.subTest(reply=reply, covered=covered), patch.object(
+                        NativeProbe, "request", side_effect=[reply]
+                    ) as probe:
+                        self.assertIs(rt_session._binding_coverage(
+                            bindings, {"private-parent", "private-worker"}, isolated
+                        ), covered)
+                        probe.assert_called_once_with("--completion-probe", "next-binding-coverage", {
+                            "count": 3, "parent": [0, 1], "isolated": [1, 2] if covered else [1],
+                        })
+
+    def test_binding_coverage_local_bounds_and_unavailable_binary(self):
+        with patch.object(NativeProbe, "request") as probe:
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertFalse(rt_session._binding_coverage({"a": {}}, set(), set()))
+            with patch.object(NativeProbe, "available", return_value=True):
+                self.assertTrue(rt_session._binding_coverage({}, set(), set()))
+                self.assertFalse(rt_session._binding_coverage(dict.fromkeys(range(1025)), set(), set()))
+            probe.assert_not_called()
+
     def test_owned_evidence_first_latest_without_paths(self):
         for times, expected in ((None, None), ([float("-inf"), -2, -2], 1),
                                 ([float("-inf")] * 3, 0), ([1, 2, 3], 2)):
@@ -65,7 +90,7 @@ class NextActionPhase2NativeTests(unittest.TestCase):
             "ANTHROPIC_API_KEY": "ant-secret",
             "GH_TOKEN": "ghp_secret",
         }
-        for op in (*PHASE2_OPS, "next-owned-evidence"):
+        for op in (*PHASE2_OPS, "next-owned-evidence", "next-binding-coverage"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):

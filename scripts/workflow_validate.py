@@ -766,57 +766,44 @@ def validate() -> int:
         markdown_refs=references,
     )
 
-    if missing:
-        print("Missing workflow references:", file=sys.stderr)
-        for doc in missing:
-            print(f"- {doc}", file=sys.stderr)
-    if bad_frontmatter:
-        print("Invalid markdown frontmatter:", file=sys.stderr)
-        for item in bad_frontmatter:
-            print(f"- {item}", file=sys.stderr)
-    if bad_links:
-        print("Broken markdown links:", file=sys.stderr)
-        for item in bad_links:
-            print(f"- {item}", file=sys.stderr)
-    if bad_route_contracts:
-        print("Invalid workflow route contracts:", file=sys.stderr)
-        for item in bad_route_contracts:
-            print(f"- {item}", file=sys.stderr)
-    if bad_surface_refs:
-        print("Invalid workflow document surface rules:", file=sys.stderr)
-        for item in bad_surface_refs:
-            print(f"- {item}", file=sys.stderr)
-    if bad_card_quality:
-        print("Invalid strict card anatomy:", file=sys.stderr)
-        for item in bad_card_quality:
-            print(f"- {item}", file=sys.stderr)
-    if bad_removed_cli_options:
-        print("Removed workflow CLI options in Markdown:", file=sys.stderr)
-        for item in bad_removed_cli_options:
-            print(f"- {item}", file=sys.stderr)
-    if bad_node_graph:
-        print("Invalid guidance nodes or frontmatter relations:", file=sys.stderr)
-        for item in bad_node_graph:
-            print(f"- {item}", file=sys.stderr)
-
-    if (
-        missing
-        or bad_frontmatter
-        or bad_links
-        or bad_route_contracts
-        or bad_surface_refs
-        or bad_card_quality
-        or bad_removed_cli_options
-        or bad_node_graph
-    ):
-        return 1
-
-    print(
-        f"OK: {len(refs)} workflow references exist; "
-        f"{len(markdown_files)} markdown frontmatter blocks and links are valid; "
-        f"{len(COMMANDS)} route contracts are valid."
+    groups = (
+        ("Missing workflow references:", missing),
+        ("Invalid markdown frontmatter:", bad_frontmatter),
+        ("Broken markdown links:", bad_links),
+        ("Invalid workflow route contracts:", bad_route_contracts),
+        ("Invalid workflow document surface rules:", bad_surface_refs),
+        ("Invalid strict card anatomy:", bad_card_quality),
+        ("Removed workflow CLI options in Markdown:", bad_removed_cli_options),
+        ("Invalid guidance nodes or frontmatter relations:", bad_node_graph),
     )
-    return 0
+    report = _validation_report([len(refs), len(markdown_files), len(COMMANDS)], groups)
+    if report["status"]:
+        headers = iter(report["headers"])
+        for _, items in groups:
+            if items:
+                print(next(headers), file=sys.stderr)
+                for item in items:
+                    print(f"- {item}", file=sys.stderr)
+    else:
+        print(report["summary"])
+    return report["status"]
+
+
+def _validation_report(counts, groups):
+    # Only counts cross the process boundary. Diagnostic contents stay local.
+    payload = {"counts": counts, "failures": [len(items) for _, items in groups]}
+    reply = NativeProbe.request("--completion-probe", "workflow-validation-report", payload)
+    headers = [title for title, items in groups if items]
+    refs, docs, routes = counts
+    summary = "" if headers else (
+        f"OK: {refs} workflow references exist; "
+        f"{docs} markdown frontmatter blocks and links are valid; "
+        f"{routes} route contracts are valid."
+    )
+    expected = {"status": int(bool(headers)), "headers": headers, "summary": summary}
+    if type(reply) is dict and type(reply.get("status")) is int and reply == expected:
+        return reply
+    return expected
 
 
 def _frontmatter_reference(text):

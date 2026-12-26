@@ -1220,15 +1220,45 @@ def _scoped_candidates(scope, ranked):
     return [row for row, flag in zip(ranked, mask) if flag == "1"]
 
 
+def _scope_admission(args):
+    from support.native_probe_transport import NativeProbe
+
+    errors = {
+        "conflict": "role/domain cannot be combined with --scope or analysis",
+        "slug": "provide both --role and --domain as lowercase slugs of up to 18 characters",
+        "source": "scoped memory requires a project source and tracked --source-path",
+    }
+    conflict = bool(args.scope is not None or args.analysis_question or args.analysis_context)
+    role, domain = args.role or "", args.domain or ""
+    capture = args.command == "capture"
+    path = capture and bool(args.source_path)
+    source = path and bool(args.source.strip())
+    error = None
+    if conflict:
+        error = "conflict"
+    elif not all(re.fullmatch(r"[a-z][a-z0-9-]{0,17}", name) for name in (role, domain)):
+        error = "slug"
+    elif capture and not source:
+        error = "source"
+    expected = {"scope": None if error else f"rd_{role}_{domain}", "error": error}
+    reply = None
+    try:
+        if NativeProbe.available():
+            reply = NativeProbe.request("--completion-probe", "memory-scope-admission", {
+                "role": role, "domain": domain, "conflict": conflict, "capture": capture,
+                "has_path": path, "has_source": source,
+            })
+    except (OSError, RuntimeError, TypeError, ValueError):
+        pass
+    plan = _exact_policy_reply(reply, expected)
+    if plan["error"]:
+        raise ValueError(errors[plan["error"]])
+    return plan["scope"]
+
+
 def _scoped_memory(project, args):
-    if args.scope is not None or args.analysis_question or args.analysis_context:
-        raise ValueError("role/domain cannot be combined with --scope or analysis")
-    if not all(re.fullmatch(r"[a-z][a-z0-9-]{0,17}", name or "") for name in (args.role, args.domain)):
-        raise ValueError("provide both --role and --domain as lowercase slugs of up to 18 characters")
-    scope = f"rd_{args.role}_{args.domain}"
+    scope = _scope_admission(args)
     if args.command == "capture":
-        if not args.source_path or not args.source.strip():
-            raise ValueError("scoped memory requires a project source and tracked --source-path")
         if args.replaces and _existing(project, args.replaces)[1]["scope"] != scope:
             raise ValueError("replacement must stay in the same role/domain")
         args.scope = scope

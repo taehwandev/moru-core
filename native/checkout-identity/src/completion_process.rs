@@ -10,6 +10,8 @@ mod agent_entry_assembly;
 mod agent_entry_cli_policy;
 #[path = "agent_entry_source_plan.rs"]
 mod agent_entry_source_plan;
+#[path = "agent_entry_text_result.rs"]
+mod agent_entry_text_result;
 #[path = "agent_entry_scope_policy.rs"]
 mod agent_entry_scope_policy;
 #[path = "agent_entry_discovery_policy.rs"]
@@ -68,6 +70,8 @@ mod dispatch_launch_evidence;
 mod dispatch_packet_decision;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
+#[path = "doctor_check_admission.rs"]
+mod doctor_check_admission;
 #[path = "doctor_fact_recovery.rs"]
 mod doctor_fact_recovery;
 #[path = "doctor_state_policy.rs"]
@@ -164,8 +168,32 @@ mod unittest_empty_receipt;
 mod unittest_run_outcome;
 #[path = "workflow_review_gates.rs"]
 mod workflow_review_gates;
+#[path = "workflow_doc_attribution.rs"]
+mod workflow_doc_attribution;
+#[path = "workflow_doc_edge_order.rs"]
+mod workflow_doc_edge_order;
+#[path = "workflow_gate_order.rs"]
+mod workflow_gate_order;
+#[path = "workflow_platform_hint.rs"]
+mod workflow_platform_hint;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
+#[path = "workflow_validation_report.rs"]
+mod workflow_validation_report;
+
+#[path = "finish_drift_receipts.rs"]
+mod finish_drift_receipts;
+#[path = "finish_exempt_route.rs"]
+mod finish_exempt_route;
+#[path = "finish_failure_plan.rs"]
+mod finish_failure_plan;
+#[path = "finish_pending_verification.rs"]
+mod finish_pending_verification;
+#[path = "finish_review_freshness.rs"]
+mod finish_review_freshness;
+#[path = "finish_skill_followup.rs"]
+mod finish_skill_followup;
+
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -287,18 +315,26 @@ mod finish_admission_policy;
 mod finish_check_steps;
 #[path = "gate_record_template.rs"]
 mod gate_record_template;
+#[path = "hook_gate_field_summary.rs"]
+mod hook_gate_field_summary;
 #[path = "hook_gate_validation.rs"]
 mod hook_gate_validation;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
 #[path = "hook_lifecycle_policy.rs"]
 mod hook_lifecycle_policy;
+#[path = "hook_preflight_options.rs"]
+mod hook_preflight_options;
 #[path = "hook_transfer_cancel_policy.rs"]
 mod hook_transfer_cancel_policy;
 #[path = "hook_resume_policy.rs"]
 mod hook_resume_policy;
 #[path = "hook_checkpoint_policy.rs"]
 mod hook_checkpoint_policy;
+#[path = "hook_closeout_gates.rs"]
+mod hook_closeout_gates;
+#[path = "hook_review_prerequisites.rs"]
+mod hook_review_prerequisites;
 #[path = "hook_review_scope_rules.rs"]
 mod hook_review_scope_rules;
 #[path = "hook_review_attestation_projection.rs"]
@@ -326,6 +362,8 @@ mod hq_sub_run_read;
 mod sub_run_policy;
 #[path = "sub_run_delivery.rs"]
 mod sub_run_delivery;
+#[path = "sub_run_queue_health.rs"]
+mod sub_run_queue_health;
 #[path = "sub_run_stop_policy.rs"]
 mod sub_run_stop_policy;
 #[path = "checkout_retirement.rs"]
@@ -493,6 +531,8 @@ mod preflight_failures;
 mod structure_diff;
 #[path = "structure_check_policy.rs"]
 mod structure_check_policy;
+#[path = "structure_block_candidates.rs"]
+mod structure_block_candidates;
 #[path = "structure_block_findings.rs"]
 mod structure_block_findings;
 #[path = "structure_block_spans.rs"]
@@ -715,8 +755,12 @@ mod claude_stop_context;
 mod claude_stop_continuation;
 #[path = "agy_pretool_response.rs"]
 mod agy_pretool_response;
+#[path = "agy_stop_request.rs"]
+mod agy_stop_request;
 #[path = "agy_delivery_order.rs"]
 mod agy_delivery_order;
+#[path = "agy_delivery_reuse.rs"]
+mod agy_delivery_reuse;
 #[path = "agy_invocation_context.rs"]
 mod agy_invocation_context;
 #[path = "agy_inflight.rs"]
@@ -835,12 +879,16 @@ mod muse_hook_policy;
 mod lab_worker_eligibility;
 #[path = "lab_worker_launch.rs"]
 mod lab_worker_launch;
+#[path = "lab_worker_wait.rs"]
+mod lab_worker_wait;
 #[path = "lab_worker_policy.rs"]
 mod lab_worker_policy;
 #[path = "bg_worker_policy.rs"]
 mod bg_worker_policy;
 #[path = "bg_worker_failure.rs"]
 mod bg_worker_failure;
+#[path = "bg_worker_resume.rs"]
+mod bg_worker_resume;
 #[path = "bg_worker_start.rs"]
 mod bg_worker_start;
 #[path = "shell_run_policy.rs"]
@@ -851,6 +899,8 @@ mod shell_run_stop;
 mod os_status_policy;
 #[path = "os_status_adapter_catalog.rs"]
 mod os_status_adapter_catalog;
+#[path = "os_status_long_runs.rs"]
+mod os_status_long_runs;
 #[path = "os_status_cli_policy.rs"]
 mod os_status_cli_policy;
 #[path = "os_status_goal_usage_policy.rs"]
@@ -861,6 +911,8 @@ mod os_status_trend_helpers;
 mod research_triage_policy;
 #[path = "memory_recall_window.rs"]
 mod memory_recall_window;
+#[path = "memory_scope_admission.rs"]
+mod memory_scope_admission;
 #[path = "memory_scoped_recall.rs"]
 mod memory_scoped_recall;
 #[path = "project_memory_policy.rs"]
@@ -869,10 +921,16 @@ mod project_memory_policy;
 mod work_cards_policy;
 #[path = "watchdog_worker_routes.rs"]
 mod watchdog_worker_routes;
+#[path = "watchdog_requeue_target.rs"]
+mod watchdog_requeue_target;
 #[path = "work_cards_lifecycle_policy.rs"]
 mod work_cards_lifecycle_policy;
 #[path = "work_cards_liveness_plan.rs"]
 mod work_cards_liveness_plan;
+#[path = "work_cards_partition.rs"]
+mod work_cards_partition;
+#[path = "work_cards_read_plan.rs"]
+mod work_cards_read_plan;
 #[path = "work_cards_resume_policy.rs"]
 mod work_cards_resume_policy;
 #[path = "next_action_policy.rs"]
@@ -883,8 +941,12 @@ mod next_action_cli_gate_policy;
 mod next_runtime_identity_policy;
 #[path = "next_owned_evidence.rs"]
 mod next_owned_evidence;
+#[path = "next_binding_coverage.rs"]
+mod next_binding_coverage;
 #[path = "next_session_resolution_policy.rs"]
 mod next_session_resolution_policy;
+#[path = "review_packet_diff_runs.rs"]
+mod review_packet_diff_runs;
 #[path = "review_packet_priority.rs"]
 mod review_packet_priority;
 #[path = "review_packet_nested.rs"]
@@ -1311,6 +1373,12 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-exempt-route") => finish_exempt_route::probe(&payload),
+            Some("finish-pending-verification") => finish_pending_verification::probe(&payload),
+            Some("finish-skill-followup") => finish_skill_followup::probe(&payload),
+            Some("finish-failure-plan") => finish_failure_plan::probe(&payload),
+            Some("finish-drift-receipts") => finish_drift_receipts::probe(&payload),
+            Some("finish-review-freshness") => finish_review_freshness::probe(&payload),
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
             Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
@@ -1336,7 +1404,13 @@ impl CompletionProcess {
             Some("gate-record-template") => {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
+            Some("hook-review-prerequisites") => hook_review_prerequisites::select(&payload),
+            Some("hook-closeout-gates") => hook_closeout_gates::select(&payload),
+            Some("hook-gate-field-summary") => hook_gate_field_summary::render(&payload),
             Some("hook-gate-validation") => hook_gate_validation::routes(&payload),
+            Some("hook-preflight-options") => {
+                hook_preflight_options::HookPreflightOptions::probe(&payload)
+            }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some(
                 operation @ ("hook-failure-policy"
@@ -1514,6 +1588,7 @@ impl CompletionProcess {
                 watchdog_owner_policy::WatchdogOwnerPolicy::probe(&payload)
             }
             Some("watchdog-worker-routes") => watchdog_worker_routes::project(&payload),
+            Some("watchdog-requeue-target") => watchdog_requeue_target::select(&payload),
             Some("watchdog-ipc-policy") => watchdog_ipc_policy::WatchdogIpcPolicy::probe(&payload),
             Some("watchdog-scheduler-state-policy") => {
                 watchdog_scheduler_state_policy::WatchdogSchedulerStatePolicy::probe(&payload)
@@ -1601,6 +1676,7 @@ impl CompletionProcess {
                 os_status_goal_usage_policy::OsStatusGoalUsagePolicy::probe(operation, &payload)
             }
             Some("os-status-adapter-catalog") => os_status_adapter_catalog::project(&payload),
+            Some("os-status-long-runs") => os_status_long_runs::project(&payload),
             Some(operation @ "os-status-trend-helpers") => {
                 os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
             }
@@ -1613,6 +1689,7 @@ impl CompletionProcess {
                 | "triage-report-assemble"),
             ) => research_triage_policy::ResearchTriagePolicy::probe(operation, &payload),
             Some("memory-recall-window") => memory_recall_window::evaluate(&payload),
+            Some("memory-scope-admission") => memory_scope_admission::evaluate(&payload),
             Some("memory-scoped-recall") => memory_scoped_recall::evaluate(&payload),
             Some(
                 operation @ ("memory-retire-policy"
@@ -1630,6 +1707,8 @@ impl CompletionProcess {
                 work_cards_lifecycle_policy::WorkCardsLifecyclePolicy::probe(operation, &payload)
             }
             Some("work-cards-liveness-plan") => work_cards_liveness_plan::plan(&payload),
+            Some("work-cards-partition") => work_cards_partition::plan(&payload),
+            Some("work-cards-read-plan") => work_cards_read_plan::plan(&payload),
             Some(operation @ "work-cards-resume-policy") => {
                 work_cards_resume_policy::WorkCardsResumePolicy::probe(operation, &payload)
             }
@@ -1646,9 +1725,11 @@ impl CompletionProcess {
                 next_runtime_identity_policy::NextRuntimeIdentityPolicy::probe(&payload)
             }
             Some("next-owned-evidence") => next_owned_evidence::select(&payload),
+            Some("next-binding-coverage") => next_binding_coverage::evaluate(&payload),
             Some("next-session-resolution-policy") => {
                 next_session_resolution_policy::NextSessionResolutionPolicy::probe(&payload)
             }
+            Some("review-packet-diff-runs") => review_packet_diff_runs::pack(&payload),
             Some("review-packet-priority") => review_packet_priority::plan(&payload),
             Some("review-packet-nested-lines") => review_packet_nested::select(&payload),
             Some(
@@ -1678,6 +1759,7 @@ impl CompletionProcess {
                 agent_entry_cli_policy::AgentEntryCliPolicy::probe(&payload)
             }
             Some("agent-entry-source-plan") => agent_entry_source_plan::plan(&payload),
+            Some("agent-entry-text-result") => agent_entry_text_result::project(&payload),
             Some("agent-entry-scope-policy") => {
                 agent_entry_scope_policy::AgentEntryScopePolicy::probe(&payload)
             }
@@ -1686,6 +1768,7 @@ impl CompletionProcess {
             }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("lab-worker-eligibility") => lab_worker_eligibility::select(&payload),
+            Some("lab-worker-wait-action") => lab_worker_wait::select(&payload),
             Some("lab-worker-launch-argv") => lab_worker_launch::plan(&payload),
             Some(
                 operation @ ("lab-worker-context-policy"
@@ -1695,6 +1778,7 @@ impl CompletionProcess {
             ) => lab_worker_policy::LabWorkerPolicy::probe(operation, &payload),
             Some("project-discover-cli-roots") => discovery_cli_roots::plan(&payload),
             Some("bg-worker-runner-failure") => bg_worker_failure::project(&payload),
+            Some("bg-worker-resume-turn") => bg_worker_resume::project(&payload),
             Some("bg-worker-start-plan") => bg_worker_start::plan(&payload),
             Some(
                 operation @ ("bg-worker-resume-command"
@@ -1723,6 +1807,7 @@ impl CompletionProcess {
                 hq_sub_run_read::read(operation, &payload)
             }
             Some("sub-run-delivery") => sub_run_delivery::classify(&payload),
+            Some("sub-run-queue-health") => sub_run_queue_health::classify(&payload),
             Some("sub-run-stop-policy") => sub_run_stop_policy::decide(&payload),
             Some(
                 operation @ ("sub-run-validate-effects"
@@ -2098,10 +2183,12 @@ impl CompletionProcess {
             Some("claude-scope-denial") => claude_scope_denial::render(&payload),
             Some("claude-scope-prefix") => claude_scope_prefix::verdict(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
+            Some("agy-stop-request") => agy_stop_request::project(&payload),
             Some("agy-pretool-response") => agy_pretool_response::select(&payload),
             Some("agy-inflight") => agy_inflight::probe(&payload),
             Some("agy-pretool-plan") => crate::agy_hook_process::AgyHookProcess::pretool_plan(&payload),
             Some("agy-delivery-order") => agy_delivery_order::plan(&payload),
+            Some("agy-delivery-reuse") => agy_delivery_reuse::plan(&payload),
             Some("agy-delivery-runs") => {
                 agy_invocation_context::AgyInvocationContext::delivery_runs(&payload)
             }
@@ -2215,6 +2302,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("structure-block-candidates") => structure_block_candidates::select(&payload),
             Some("structure-deletion-selection") => structure_deletion_selection::select(&payload),
             Some("structure-check-preview") => structure_check_preview::project(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
@@ -2274,6 +2362,7 @@ impl CompletionProcess {
                 | "doctor-cli-args"
                 | "doctor-health-classify"),
             ) => doctor_diagnostics::DoctorDiagnostics::probe(operation, &payload),
+            Some("doctor-check-admission") => doctor_check_admission::plan(&payload),
             Some("doctor-fact-recovery") => doctor_fact_recovery::plan(&payload),
             Some("doctor-state-policy") => {
                 doctor_state_policy::DoctorStatePolicy::probe(&payload)
@@ -2292,6 +2381,11 @@ impl CompletionProcess {
                 | "workflow-effect-ranks"
                 | "workflow-dual-run-compare"),
             ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
+            Some("workflow-doc-attribution") => workflow_doc_attribution::select(&payload),
+            Some("workflow-doc-edge-order") => workflow_doc_edge_order::order(&payload),
+            Some("workflow-gate-order") => workflow_gate_order::order(&payload),
+            Some("workflow-platform-hint") => workflow_platform_hint::select(&payload),
+            Some("workflow-validation-report") => workflow_validation_report::report(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
