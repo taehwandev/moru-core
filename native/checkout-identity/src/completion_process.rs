@@ -32,6 +32,8 @@ mod codex_lookup_recovery;
 mod codex_operator_review;
 #[path = "codex_statusline_insert.rs"]
 mod codex_statusline_insert;
+#[path = "codex_stop_retry.rs"]
+mod codex_stop_retry;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
 #[path = "doctor_state_policy.rs"]
@@ -1721,6 +1723,7 @@ impl CompletionProcess {
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
             Some("claude-stop-projects") => claude_stop_projects::select(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
+            Some("codex-stop-retry") => codex_stop_retry::decide(&payload),
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),

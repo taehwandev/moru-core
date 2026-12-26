@@ -78,6 +78,33 @@ def _stop_context(root: Path, identity: dict):
         return None
 
 
+def _retry_policy(active: bool, publication: bool) -> dict[str, str]:
+    prefix = ""
+    if active:
+        if not publication:
+            prefix = "Moru Core closeout is still incomplete after one continuation. "
+        prefix += "The turn was stopped without reporting completion. "
+    expected = {"action": "incomplete" if active else "block", "prefix": prefix}
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available():
+            return expected
+        reply = NativeProbe.request("--completion-probe", "codex-stop-retry", {
+            "active": active, "publication": publication,
+        })
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return expected
+    return reply if type(reply) is dict and reply == expected else expected
+
+
+def _report_pending(payload: dict, reason: str, *, publication: bool) -> int:
+    policy = _retry_policy(bool(payload.get("stop_hook_active")), publication)
+    if policy["action"] == "incomplete":
+        return stop_incomplete(policy["prefix"] + reason)
+    return continue_closeout(reason)
+
+
 def pending_publication_stop(root: Path, session_id: str, payload: dict, context=None) -> int:
     """A finished run's declared, unobserved publication outlives its Stop."""
     from agent_pending_publication import pending_session_reason
@@ -90,9 +117,7 @@ def pending_publication_stop(root: Path, session_id: str, payload: dict, context
     reason = pending_session_reason(root, identity)
     if not reason:
         return allow()
-    if payload.get("stop_hook_active"):
-        return stop_incomplete("The turn was stopped without reporting completion. " + reason)
-    return continue_closeout(reason)
+    return _report_pending(payload, reason, publication=True)
 
 
 def closeout_reason(root: Path, evidence: Path) -> str:
@@ -174,13 +199,7 @@ def decide(payload: dict) -> int:
 
     if not stop_signal_ready({**payload, "stop_hook_active": False}, identity, context):
         return allow()
-    reason = closeout_reason(root, evidence)
-    if payload.get("stop_hook_active"):
-        return stop_incomplete(
-            "Moru Core closeout is still incomplete after one continuation. "
-            "The turn was stopped without reporting completion. " + reason
-        )
-    return continue_closeout(reason)
+    return _report_pending(payload, closeout_reason(root, evidence), publication=False)
 
 
 def main() -> int:

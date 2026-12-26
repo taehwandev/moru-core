@@ -483,7 +483,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust handles quiet and settled Stops. For an active Codex Stop it also reads the active claims, matches the exact session and finds an unanswered operator approval in one request. Python replays the claim, session and approval on each reply, and keeps mailbox acknowledgement and delivery, task continuation, work-packet and publication decisions, unreported-edit and legacy closeout, interruption writes, reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
+      "remaining": "Rust handles quiet and settled Stops. For an active Codex Stop it also reads the active claims, matches the exact session and finds an unanswered operator approval in one request. codex_stop_retry.rs selects the first block or terminal incomplete response and prefix for pending publication and closeout (codex-stop-retry), with exact replay in codex_stop_gate.py. Python replays the claim, session and approval on each reply, and keeps mailbox acknowledgement and delivery, task continuation, work-packet and publication decisions, unreported-edit and legacy closeout, interruption writes, remaining reason text, owner selection between live peers, worker and sub-run evidence, and fallback. The new Rust source is not compiled or run yet. Native module tests, portable bundles, installed Stop acceptance and timing remain pending.",
       "verification": {}
     },
     {

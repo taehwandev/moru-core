@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ gate = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(gate)
 
 from agent_run_registry import register_run
+from support.native_probe_transport import NativeProbe, _process_environment
 
 
 def _decide(payload: dict) -> tuple[int, str]:
@@ -39,6 +41,47 @@ def _project(base: Path) -> Path:
 
 
 class CodexStopGateTests(unittest.TestCase):
+    def test_retry_policy_and_hook_output(self):
+        stopped = "The turn was stopped without reporting completion. "
+        closeout = "Moru Core closeout is still incomplete after one continuation. "
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            for publication in (True, False):
+                for active in (True, False):
+                    prefix = (stopped if publication else closeout + stopped) if active else ""
+                    reply = {"action": "incomplete" if active else "block", "prefix": prefix}
+                    req.return_value = reply
+                    self.assertIs(gate._retry_policy(active, publication), reply)
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        self.assertEqual(0, gate._report_pending(
+                            {"stop_hook_active": active}, "private", publication=publication,
+                        ))
+                    expected = ({"continue": False, "stopReason": prefix + "private"} if active
+                                else {"decision": "block", "reason": "private"})
+                    self.assertEqual(output.getvalue(), json.dumps(expected) + "\n")
+                    req.assert_called_with("--completion-probe", "codex-stop-retry",
+                                           {"active": active, "publication": publication})
+
+    def test_retry_cannot_be_bypassed_or_repeated_by_forged_reply(self):
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+            first = gate._retry_policy(False, True)
+            final = gate._retry_policy(True, True)
+            req.assert_not_called()
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            for reply in (None, [], {}, first, final, dict(final, action="allow"), dict(final, prefix=False),
+                          dict(final, prefix="forged"), dict(final, extra=True)):
+                with self.subTest(reply=reply):
+                    req.return_value = reply
+                    self.assertEqual(gate._retry_policy(False, True), first)
+                    self.assertEqual(gate._retry_policy(True, True), final)
+            req.side_effect = FileNotFoundError
+            self.assertEqual(gate._retry_policy(True, True), final)
+
+    def test_retry_strips_environment(self):
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            env = _process_environment("--completion-probe", "codex-stop-retry")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
     def test_nested_instruction_file_does_not_shadow_git_project_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = _project(Path(directory))
