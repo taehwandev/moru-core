@@ -20,6 +20,26 @@ from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # no
 
 
 class MigrateSkillBundlesPolicyNativeTests(unittest.TestCase):
+    def test_link_candidates_preserve_fragments_and_ignore_schemes(self):
+        from support.native_probe_transport import _process_environment
+        op = "skill-bundle-candidates"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "x"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        links = [" 한.md#a#b ", "#anchor", "X+y.z-1:path", "1:file"]
+        text = "".join(f"[x]({link})" for link in links + links)
+        values = [["한.md", "#a#b"], None, None, ["1:file", ""]]
+        expected = dict(zip(links, values))
+        with mock.patch.object(migration.NativeProbe, "available", return_value=False):
+            self.assertEqual(expected, migration._link_candidates(text))
+        for reply in (None, OSError(), {"candidates": values}, {"candidates": values[::-1]},
+                      {"candidates": values, "extra": True}, {"candidates": [False] * 4},
+                      {"candidates": [["other", "#b"], *values[1:]]}):
+            with (mock.patch.object(migration.NativeProbe, "available", return_value=True),
+                  mock.patch.object(migration.NativeProbe, "request", side_effect=[reply]) as probe):
+                self.assertEqual(expected, migration._link_candidates(text))
+                probe.assert_called_once_with("--completion-probe", op, {"links": links})
+
     def test_manifest_isolated_environment(self):
         from support.native_probe_transport import _process_environment
         with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):

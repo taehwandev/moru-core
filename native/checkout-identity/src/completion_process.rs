@@ -266,6 +266,8 @@ mod hq_report_assembly;
 mod hq_report_encoding;
 #[path = "skill_delivery_state.rs"]
 mod skill_delivery_state;
+#[path = "skill_bundle_candidates.rs"]
+mod skill_bundle_candidates;
 #[path = "skill_bundle_manifest.rs"]
 mod skill_bundle_manifest;
 #[path = "skill_bundle_links.rs"]
@@ -1589,6 +1591,9 @@ impl CompletionProcess {
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
             Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
             Some("skill-delivery-state") => skill_delivery_state::classify(&payload),
+            Some("skill-bundle-candidates") => {
+                skill_bundle_candidates::LinkCandidates::plan(&payload)
+            }
             Some("skill-bundle-manifest") => skill_bundle_manifest::validate(&payload),
             Some("skill-bundle-links") => skill_bundle_links::payload(&payload),
             Some("skill-bundle-render") => skill_bundle_render::render(&payload),

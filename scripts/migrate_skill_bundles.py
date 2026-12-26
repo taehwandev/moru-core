@@ -381,16 +381,38 @@ def rewrite_links(text: str, old_path: Path, new_path: Path) -> str:
     return _rewrite_links_reference(text, old_path, new_path)
 
 
+def _link_candidates(text: str) -> dict[str, list[str] | None]:
+    candidates = {}
+    for match in MARKDOWN_LINK_RE.finditer(text):
+        raw = match[2]
+        if raw in candidates:
+            continue
+        target, rest = split_target(raw.strip())
+        local = target and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target)
+        candidates[raw] = [target, rest] if local else None
+    # Avoid another probe for a single destination or an oversized batch.
+    if len(candidates) > 4096 or sum(value is not None for value in candidates.values()) < 2:
+        return candidates
+    expected = {"candidates": list(candidates.values())}
+    try:
+        result = _exact_skill_bundle_policy(
+            "skill-bundle-candidates", {"links": list(candidates)}, expected)
+    except (OSError, ValueError, RuntimeError):
+        return candidates
+    return candidates if result is expected else dict(zip(candidates, result["candidates"]))
+
+
 def _rewrite_links_reference(text: str, old_path: Path, new_path: Path) -> str:
     old_parent = old_path.parent
     new_parent = new_path.parent
+    candidates = _link_candidates(text)
 
     def replace(match: re.Match[str]) -> str:
         prefix, raw_link, suffix = match.groups()
-        link = raw_link.strip()
-        target, rest = split_target(link)
-        if not target or target.startswith("#") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+        candidate = candidates[raw_link]
+        if candidate is None:
             return match.group(0)
+        target, rest = candidate
         target_path = (old_parent / target.strip("<>")).resolve()
         if not target_path.exists():
             return match.group(0)
