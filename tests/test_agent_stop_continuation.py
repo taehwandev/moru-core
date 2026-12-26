@@ -23,6 +23,57 @@ from test_agent_run_interruption import Run
 
 
 class StopContinuationTests(unittest.TestCase):
+    def test_packet_policy_replays_actions_and_declines(self):
+        from agent_stop_continuation import _packet_action
+        from support.native_probe_transport import NativeProbe
+
+        envelope = {"schema_valid": True, "envelope_present": True}
+        for phase, command, remaining, criteria, objective, expected in (
+            ("blocked", "task", True, False, None, "stop"),
+            ("acting", "task", True, False, None, "continue"),
+            ("reviewing", "task", False, False, "task workflow", "reconcile"),
+            ("verifying", "task", False, False, "task workflow ", "coverage"),
+            ("scoped", "writing", False, False, None, "coverage"),
+            ("acting", "task", False, True, None, "coverage"),
+        ):
+            preflight = {"route": {"command": command, "request_classification": {"intent_envelope": envelope}}}
+            packet = {"phase": phase, "work": {"remaining_work": [1] if remaining else [],
+                      "acceptance_criteria": ["checked"] if criteria else [], "objective": objective}}
+            with patch.object(NativeProbe, "request", return_value=None):
+                self.assertEqual(expected, _packet_action("codex", preflight, packet))
+            for reply in (None, {}, {"action": expected}, {"action": "stop"}, {"action": "continue"},
+                          {"action": "reconcile"}, {"action": "coverage"}, {"action": [], "extra": 1}):
+                with self.subTest(phase=phase, reply=reply), patch.object(
+                        NativeProbe, "request", return_value=reply) as probe:
+                    self.assertEqual(expected, _packet_action("claude", preflight, packet))
+                    probe.assert_called_once_with("--completion-probe", "claude-stop-continuation", {
+                        "phase": phase, "command": command, "remaining": remaining,
+                        "criteria": criteria, "objective": objective})
+                    probe.reset_mock()
+                    self.assertEqual(expected, _packet_action("codex", preflight, packet))
+                    probe.assert_called_once_with("--completion-probe", "codex-stop-continuation", {
+                        "phase": phase, "command": command, "remaining": remaining,
+                        "criteria": criteria, "objective": objective})
+
+    def test_claude_stop_decline_or_false_stop_preserves_the_block(self):
+        from support.native_probe_transport import NativeProbe
+
+        run = self.run_fixture("claude")
+        with patch.object(NativeProbe, "request", return_value=None):
+            expected = self.stop(run)
+        self.assertEqual("block", expected["decision"])
+        for reply in ({"action": "continue"}, {"action": "stop"}, RuntimeError("declined")):
+            def request(protocol, operation, body, **kwargs):
+                if operation == "claude-stop-continuation":
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+                return None
+
+            with patch.object(NativeProbe, "request", side_effect=request) as probe:
+                self.assertEqual(expected, self.stop(run))
+                self.assertTrue(any(c.args[1] == "claude-stop-continuation" for c in probe.call_args_list))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

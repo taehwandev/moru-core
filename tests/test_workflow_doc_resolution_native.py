@@ -13,6 +13,50 @@ import workflow_doc_resolution as resolution
 
 
 class DocResolutionFixtureTests(unittest.TestCase):
+    def test_manifest_projection_preserves_terminal_status_reason_and_order(self):
+        from workflow_route import _document_resolution
+        from workflow_search import SearchOutcome
+
+        for backend, seeded, status, reason in (
+            ("fixed-route", False, "resolved", "The fixed cleanup route uses its deterministic safety contract."),
+            ("owner-lookup", False, "resolved", "A verified lookup owner makes broad document search unnecessary; "
+             "required guidance is preserved."),
+            ("not-run", True, "not_searched", "No request text was given, so natural-language document search did not run."),
+            ("deterministic-route", False, "resolved", "Deterministic command, concern, and owner/action surface rules "
+             "selected documents without natural-language search."),
+            ("legacy", False, "no_matches", "local recovery search completed without matching project documents."),
+            ("wikimap", False, "no_matches", "Wikimap completed without matching project documents."),
+            ("wikimap", True, "resolved", "Natural-language document discovery returned candidate documents."),
+        ):
+            outcome = SearchOutcome(results=[], backend=backend)
+            for missing in (False, True):
+                expected = {"status": "invalid_manifest" if missing else status, "terminal": True,
+                            "reason": "Route references missing document paths." if missing else reason}
+                reply = dict(reversed(list(expected.items())))
+                with self.subTest(backend=backend, missing=missing), patch.object(
+                        resolution.NativeProbe, "request", side_effect=[reply, None]) as probe:
+                    for _ in range(2):
+                        result = _document_resolution(search_outcome=outcome,
+                                                      search_seed_docs=["private.md"] if seeded else [],
+                                                      missing=["absent.md"] if missing else [])
+                        self.assertEqual(list(expected.items()), list(result.items()))
+                    probe.assert_called_with("--workflow-query-probe", "doc-manifest-resolution",
+                                             {"backend": backend, "seeded": seeded, "missing": missing})
+                    self.assertEqual(2, probe.call_count)
+
+    def test_manifest_probe_cannot_mask_missing_paths_or_change_the_reason(self):
+        expected = {"status": "invalid_manifest", "terminal": True,
+                    "reason": "Route references missing document paths."}
+        for reply in (OSError("missing"), {}, dict(expected, status="resolved"), dict(expected, terminal=False),
+                      dict(expected, terminal=1), dict(expected, reason="other"), dict(expected, extra=True)):
+            with patch.object(resolution.NativeProbe, "request", side_effect=[reply]):
+                result = resolution.manifest_resolution("legacy", True, True)
+                self.assertEqual(expected, result)
+                self.assertIs(result["terminal"], True)
+        with patch.object(resolution.NativeProbe, "request") as probe:
+            self.assertEqual("no_matches", resolution.manifest_resolution("custom", False, False)["status"])
+            probe.assert_not_called()
+
     def test_guidance_batch_skips_single_read_relative_root_and_large_inputs(self):
         root = Path(__file__).resolve().parent
         skills = {"p/SKILL.md": True, "a/SKILL.md": False, "b/SKILL.md": False}

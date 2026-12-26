@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import agent_experience_eval as evaluator  # noqa: E402
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 SHA_A = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -22,12 +24,83 @@ SHA_A = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 class AgentExperienceEvalPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_experience_eval_policy_ops(self) -> None:
         expected = {
+            "experience-eval-differences",
+            "experience-eval-totals",
             "experience-eval-cli-parse",
             "experience-eval-validate-observation",
             "experience-eval-validate-report-packet",
             "experience-eval-classify-report",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_difference_batch_keeps_sorted_ids_and_excludes_listing_totals(self):
+        op = "experience-eval-differences"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        observations = [
+            ({"id": "one", "category": "listing", "expected_relevant": []}, [], ["b"], ["한"]),
+            ({"id": "two", "category": "retrieval", "expected_relevant": ["e", "a", "c"]},
+             ["private"], ["d", "c", "b"], ["private", "x", "y"]),
+        ]
+        reference = evaluator._python_metrics(observations)
+        totals = {"retrieval_case_count": 1, "total_payload_characters": 10, "metrics": {
+            "payload_characters": 9, "misses": 2, "irrelevant_selections": 2,
+            "expected": 3, "rendered": 3, "relevant_rendered": 1,
+        }}
+        valid = {"totals": totals, "differences": [[[1], []], [[1, 3], [0, 4]]]}
+        for reply in (valid, None, FileNotFoundError(), dict(valid, extra=True),
+                      dict(valid, totals=dict(totals, retrieval_case_count=True)),
+                      dict(valid, differences=[[[True], []], [[1, 3], [0, 4]]]),
+                      dict(valid, differences=[[[1], []], [[3, 1], [0, 4]]])):
+            with (mock.patch.object(NativeProbe, "available", return_value=True),
+                  mock.patch.object(evaluator, "_python_metrics", return_value=reference),
+                  mock.patch.object(NativeProbe, "request", side_effect=[None, reply]) as probe):
+                actual = evaluator._native_metrics(iter(observations))
+            self.assertEqual(json.dumps(reference), json.dumps(actual))
+            self.assertEqual(actual is reference, reply is not valid)
+            probe.assert_called_with("--completion-probe", op, {
+                "rows": [[True, [1], [], 1], [False, [3, 2, 1], [4, 0, 2], 9]],
+            })
+
+    def test_compact_totals_after_decline_keep_listing_and_retrieval_separate(self):
+        op = "experience-eval-totals"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        observations = [
+            ({"id": "one", "category": "listing", "expected_relevant": []}, [], ["a"], ["한🙂"]),
+            ({"id": "two", "category": "retrieval", "expected_relevant": ["a", "b"]},
+             ["a", "c"], ["a", "c"], ["private", "x"]),
+        ]
+        expected = evaluator._python_metrics(observations)
+        totals = {"retrieval_case_count": 1, "total_payload_characters": 10, "metrics": {
+            "payload_characters": 8, "misses": 1, "irrelevant_selections": 1,
+            "expected": 2, "rendered": 2, "relevant_rendered": 1,
+        }}
+        for reply in (totals, None, OSError(), dict(totals, retrieval_case_count=True),
+                      dict(totals, extra=True), dict(totals, metrics=dict(totals["metrics"], misses=0))):
+            with mock.patch.object(NativeProbe, "available", return_value=True), mock.patch.object(
+                NativeProbe, "request", side_effect=[None, reply]
+            ) as request:
+                actual = evaluator._native_metrics(iter(observations))
+                self.assertEqual(json.dumps(expected), json.dumps(actual))
+                request.assert_called_with("--completion-probe", op, {
+                    "rows": [[True, 0, 1, 0, 2], [False, 1, 2, 2, 8]],
+                })
+
+    def test_absent_launcher_and_oversized_totals_keep_python_reference(self):
+        row = ({"id": "empty", "category": "retrieval", "expected_relevant": []}, [], [], [])
+        with mock.patch.object(NativeProbe, "available", return_value=False), mock.patch.object(
+            NativeProbe, "request"
+        ) as request:
+            result = evaluator._native_metrics([row])
+            self.assertIsNone(result["metrics"]["precision"])
+            self.assertIsNone(result["metrics"]["recall"])
+            with mock.patch.object(NativeProbe, "available", return_value=True):
+                large = evaluator._python_metrics([row] * 4097)
+                self.assertIs(large, evaluator._compact_totals(large))
+            request.assert_not_called()
 
     def test_cli_parse_covers_prefixes_dash_values_ambiguity_errors_and_forgeries(self) -> None:
         cases = [

@@ -33,9 +33,35 @@ PHASE2_OPS = (
 
 
 class AgentDoctorPhase2NativeTests(unittest.TestCase):
+    def test_partial_recovery_projects_only_field_states(self):
+        facts = {"files": {"private": "local"}, "permissions": None, "active_runs": 0}
+        exact = {"retry": ["permissions"]}
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value=exact,
+        ) as probe:
+            self.assertIs(exact["retry"], doctor._fact_retries(facts, True, batched=True))
+            probe.assert_called_once_with("--completion-probe", "doctor-fact-recovery", {
+                "files": "valid", "permissions": "missing", "active_runs": "valid",
+            })
+            self.assertEqual(list(facts), doctor._fact_retries(facts, True, batched=False))
+            self.assertEqual([], doctor._fact_retries(dict(facts, permissions=0), True, batched=True))
+            probe.assert_called_once()
+
+    def test_malformed_sibling_forces_complete_recovery(self):
+        for count in (True, -1, 0.0, "0"):
+            facts = {"files": None, "permissions": count, "active_runs": 0}
+            for reply in (None, {}, {"retry": []}, {"retry": ["files"]}, {"retry": [], "extra": True}):
+                with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                    NativeProbe, "request", return_value=reply,
+                ):
+                    self.assertEqual(list(facts), doctor._fact_retries(facts, False, batched=True))
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as probe:
+            self.assertEqual(["files"], doctor._fact_retries(dict(facts, permissions=0), False, batched=True))
+            probe.assert_not_called()
+
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {"HOME": "/tmp/home", "OPENROUTER_API_KEY": "sk-secret", "GH_TOKEN": "gh-secret"}
-        for op in PHASE2_OPS:
+        for op in (*PHASE2_OPS, "doctor-fact-recovery"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):

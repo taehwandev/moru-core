@@ -281,12 +281,28 @@ class ReviewAssembly:
 
     @staticmethod
     def prioritize(groups, fixed):
-        unresolved = [item for item in groups["findings"] if item[1]["state"] != "resolved"]
-        resolved = [item for item in groups["findings"] if item[1]["state"] == "resolved"]
-        pending = (groups["diffs"] + unresolved + groups["contexts"] + groups["contracts"]
-                   + groups["changed"] + groups["helpers"] + resolved)
-        fixed.extend(dict(item[2], reason="section_count_budget") for item in pending[128:])
-        return pending[:128]
+        diffs, findings = groups["diffs"], groups["findings"]
+        sources = groups["contexts"] + groups["contracts"] + groups["changed"] + groups["helpers"]
+        unresolved = [item for item in findings if item[1]["state"] != "resolved"]
+        resolved = [item for item in findings if item[1]["state"] == "resolved"]
+        pending = diffs + unresolved + sources + resolved
+        keep = 128
+        if keep < len(pending) <= 4096 and NativeProbe.available():
+            flags = [item[1]["state"] == "resolved" for item in findings]
+            reply = NativeProbe.request("--completion-probe", "review-packet-priority", {
+                "diffs": len(diffs), "sources": len(sources), "resolved": flags,
+            })
+            # Check the entire permutation, including omitted sections, before touching fixed.
+            deferred = [len(diffs) + i for i, flag in enumerate(flags) if flag]
+            tail = set(deferred)
+            order = [i for i in range(len(pending)) if i not in tail] + deferred
+            if (type(reply) is dict and reply == {"order": order, "keep": keep}
+                    and type(reply["keep"]) is int and all(type(i) is int for i in reply["order"])):
+                slots = diffs + findings + sources
+                pending = [slots[i] for i in reply["order"]]
+                keep = reply["keep"]
+        fixed.extend(dict(item[2], reason="section_count_budget") for item in pending[keep:])
+        return pending[:keep]
 
     @staticmethod
     def build(packet, pending, fixed, render):

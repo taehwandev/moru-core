@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import product
 import json
 import sys
 import tempfile
@@ -15,6 +16,8 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from agent_finish_final_checks import (
+    _final_diff,
+    _final_plan,
     _record_final_check_signals,
     _valid_review_validation_record,
     non_git_audit_note,
@@ -23,8 +26,44 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class FinishFinalChecksNativeCallersTest(unittest.TestCase):
+    def test_final_plan_dispatch_and_decline_match_all_flag_combinations(self):
+        for flags in product((False, True), repeat=4):
+            non_git, reviewed, read_only, intrinsic = flags
+            expected = "analysis" if read_only and intrinsic else "run"
+            if reviewed:
+                expected = "review"
+            if non_git:
+                expected = "non_git"
+            facts = dict(zip(("non_git", "current_review", "read_only", "intrinsic"), flags))
+            for reply in ({"diff": expected, "audit": not read_only}, None):
+                with self.subTest(flags=flags, reply=reply), patch.object(
+                    NativeProbe, "request", return_value=reply
+                ) as probe:
+                    self.assertEqual((expected, not read_only), _final_plan(*flags))
+                    probe.assert_called_once_with("--completion-probe", "finish-final-plan", facts)
+
+    def test_forged_skip_cannot_waive_writable_checks(self):
+        for reply in (
+            {}, {"diff": "review", "audit": True}, {"diff": "non_git", "audit": True},
+            {"diff": "analysis", "audit": True}, {"diff": "run", "audit": False},
+            {"diff": "run", "audit": 1},
+        ):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply):
+                mode, audit = _final_plan(False, False, False, True)
+                self.assertEqual("run", mode)
+                self.assertIs(True, audit)
+
+    def test_current_review_preserves_diff_receipt_without_running_git(self):
+        review = {"diff_check": {"review_scope": "staged"}}
+        with patch("agent_finish_final_checks.run_command", side_effect=AssertionError):
+            self.assertEqual({
+                "command": [], "cwd": str(ROOT), "returncode": 0,
+                "stdout": "", "stderr": "", "skipped": True,
+                "review_note": "current successful review diff check: staged",
+            }, _final_diff(ROOT, review, "review"))
+
     def test_transport_isolates_final_check_probes(self) -> None:
-        for op in ("finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record"):
+        for op in ("finish-final-plan", "finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record"):
             with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
                 env = _process_environment("--completion-probe", op)
             self.assertIsNotNone(env)

@@ -5,24 +5,103 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_review_acp as acp
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class ReviewAcpPolicyNativeTests(unittest.TestCase):
+    def test_cancel_plan_exact_dispatch_and_fallback(self):
+        op = "review-acp-cancel-plan"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for error, kind in ((TimeoutError("private"), "timeout"), (ValueError("private"), "invalid"),
+                            (KeyboardInterrupt(), "interrupt")):
+            for client in (None, Mock(prompt_sent=False), Mock(prompt_sent=True)):
+                sent = client is not None and client.prompt_sent
+                exact = {"cancel": sent, "checkpoint_event": "review.cancel_requested" if sent else None,
+                         "failure_code": "interrupted" if kind == "interrupt" else None}
+                with patch.object(NativeProbe, "available", return_value=False):
+                    self.assertEqual(exact, acp._cancel_plan(error, client))
+                for reply in (exact, None, FileNotFoundError(), dict(exact, cancel=int(sent)),
+                              dict(exact, cancel=not sent), dict(exact, failure_code="success"),
+                              dict(exact, checkpoint_event="review.startup_retry"), dict(exact, retry=True)):
+                    with (
+                        patch.object(NativeProbe, "available", return_value=True),
+                        patch.object(NativeProbe, "request", side_effect=[reply]) as probe,
+                    ):
+                        result = acp._cancel_plan(error, client)
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "failure": kind, "client_created": client is not None, "prompt_sent": sent,
+                    })
+                    self.assertEqual(exact, result)
+                    self.assertIs(result["cancel"], sent)
+                    if reply is exact:
+                        self.assertIs(result, exact)
+
+    def test_setup_requests_exact_dispatch_fallback_and_isolation(self):
+        op = "review-acp-setup-requests"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for resume in (True, False):
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = acp._setup_requests(resume)
+            valid = {"requests": expected}
+            for reply in (valid, None, FileNotFoundError(), dict(valid, extra=True),
+                          {"requests": expected[::-1]},
+                          {"requests": [dict(expected[0], id=True), *expected[1:]]},
+                          {"requests": [expected[0], dict(expected[1], params={"mcpServers": ["x"]}),
+                                        *expected[2:]]}):
+                with (
+                    patch.object(NativeProbe, "available", return_value=True),
+                    patch.object(NativeProbe, "request", side_effect=[reply]) as probe,
+                ):
+                    result = acp._setup_requests(resume)
+                probe.assert_called_once_with("--completion-probe", op, {"resume": resume})
+                self.assertEqual(expected, result)
+                self.assertIs(type(result[0]["id"]), int)
+                if reply is valid:
+                    self.assertIs(result, expected)
+
+    def test_setup_rejects_forged_mode_and_session_switch(self):
+        for resume in ("", "original"):
+            client = Mock()
+            client.wait.side_effect = [
+                {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}},
+                {"sessionId": "new", "modes": {"availableModes": [{"id": "plan"}]}}, {},
+            ]
+            with patch.object(NativeProbe, "available", return_value=False):
+                forged = acp._setup_requests(False)
+            forged[2]["params"]["modeId"] = "edit"
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value={"requests": forged})):
+                acp._setup(client, Path("/work"), None, resume)
+            calls = [call("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, 1)]
+            if resume:
+                calls.append(call("session/load", {"sessionId": resume, "cwd": "/work", "mcpServers": []}, 2))
+            else:
+                calls.extend([call("session/new", {"cwd": "/work", "mcpServers": []}, 2),
+                              call("session/set_mode", {"sessionId": "new", "modeId": "plan"}, 3)])
+            self.assertEqual(client.send.call_args_list, calls)
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "review-acp-cancel-plan",
+            "review-acp-setup-requests",
             "review-acp-cli-validate",
             "review-acp-frame-policy",
             "review-acp-retry-cleanup",

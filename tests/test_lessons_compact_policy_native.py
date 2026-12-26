@@ -56,10 +56,76 @@ class LessonsCompactPolicyNativeTests(unittest.TestCase):
         path.write_text(json.dumps(record), encoding="utf-8")
         return path
 
+    def test_plan_keeps_fold_and_stale_independent_without_sending_records(self):
+        groups = {
+            "c": [(Path("c.json"), {}), (Path("old.json"), {})],
+            "a": [(Path("a.json"), {})],
+            "b": [(Path("legacy.json"), {})],
+        }
+        merges = [({"private": key}, key != "b") for key in "abc"]
+        reply = {"records": 4, "folds": [1, 2], "stale": [0, 2]}
+        with (
+            mock.patch.object(compact, "read_records", return_value=(groups, [])),
+            mock.patch.object(compact, "_native_merges", return_value=merges),
+            mock.patch.object(NativeProbe, "request", return_value=reply) as probe,
+        ):
+            result = compact.plan(self.inbox)
+        probe.assert_called_once_with("--completion-probe", "lesson-compaction-plan", {
+            "groups": [[1, True, True], [1, False, False], [2, False, True]],
+        })
+        self.assertEqual(result["records"], 4)
+        self.assertEqual(result["stale"], ["a", "c"])
+        self.assertEqual([f["lesson_id"] for f in result["folds"]], ["b", "c"])
+        self.assertEqual(result["folds"][1]["merged"], {"private": "c"})
+
+    def test_selection_rejects_forged_indices_and_declines(self):
+        groups = [[1, True, True], [2, False, False]]
+        expected = {"records": 3, "folds": [1], "stale": [0]}
+        for reply in (None, FileNotFoundError(), dict(expected, folds=[True]),
+                      dict(expected, stale=[0.0]), dict(expected, folds=[0, 1]),
+                      dict(expected, stale=[]), dict(expected, extra=True), dict(expected, records=4)):
+            with mock.patch.object(NativeProbe, "request", side_effect=[reply]):
+                result = compact._select_groups(groups)
+            self.assertEqual(expected, result)
+            self.assertIs(type(result["folds"][0]), int)
+            self.assertIs(type(result["stale"][0]), int)
+
+    def test_timeline_stable_ties_and_wide_count_fallback(self):
+        records = [
+            _candidate("private", "β", first_seen_at="0", occurrence_count=2**140),
+            _candidate("private", "a", last_seen_at="😀"),
+            _candidate("private", "β", first_seen_at=None, winner=True),
+        ]
+        exact = {"order": [1, 0, 2], "first": "0", "last": "😀"}
+        for reply in (exact, None, FileNotFoundError(), dict(exact, order=[1, 2, 0]),
+                      dict(exact, order=[1, 0, 0]), dict(exact, order=[True, 0, 2]),
+                      dict(exact, order=[1, 0, 9]), dict(exact, order=[1, 0]),
+                      dict(exact, first="a"), dict(exact, last="β"), dict(exact, extra=True)):
+            with mock.patch.object(NativeProbe, "request", return_value=reply,
+                                   side_effect=reply if isinstance(reply, Exception) else None) as probe:
+                timeline = compact._merge_timeline(records)
+                self.assertEqual(exact, timeline)
+                self.assertEqual(reply is exact, timeline is reply)
+                probe.assert_called_once_with("--completion-probe", "lesson-compaction-timeline", {
+                    "times": [["β", "0", "β"], ["a", "a", "😀"], ["β", "β", "β"]],
+                })
+                merged = compact.merge_group(records)
+                self.assertTrue(merged["winner"])
+                self.assertEqual(2**140 + 2, merged["occurrence_count"])
+
+    def test_timeline_local_bounds(self):
+        with mock.patch.object(NativeProbe, "request") as probe:
+            for n in (1, 4097):
+                result = compact._merge_timeline([{}] * n)
+                self.assertEqual({"order": list(range(n)), "first": "", "last": ""}, result)
+            probe.assert_not_called()
+
     def test_lessons_compact_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.state), "OPENAI_API_KEY": "sk-secret", "GITHUB_TOKEN": "ghp_secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "lesson-compaction-timeline",
+                "lesson-compaction-plan",
                 "lesson-compaction-validate-report",
                 "lesson-compaction-validate-resume",
                 "lesson-compaction-format-report",

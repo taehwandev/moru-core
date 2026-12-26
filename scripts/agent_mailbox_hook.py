@@ -289,6 +289,41 @@ def _idle_claude_inboxes(delivery) -> bool:
         return False
 
 
+def _primary_receipt_ids(packets, sibling_deliveries, runtime):
+    if not sibling_deliveries or not packets:
+        return [str(packet["message_id"]) for packet in packets]
+    if runtime != "claude" or not 1 <= sum(len(batch) for _, batch in sibling_deliveries) <= 4096:
+        return [str(p["message_id"]) for p in packets
+                if not any(p in batch for _, batch in sibling_deliveries)]
+    siblings = [packet for _, batch in sibling_deliveries for packet in batch]
+    if any(type(p) is not dict or type(p.get("message_id")) is not str
+           for batch in (siblings, packets) for p in batch):
+        return [str(p["message_id"]) for p in packets if p not in siblings]
+
+    slots = {}
+    groups = []
+    ids = []
+    for position, packet in enumerate(siblings):
+        slot = slots.setdefault(packet["message_id"], len(slots))
+        if slot == len(groups):
+            groups.append([])
+        groups[slot].append(position)
+        ids.append(slot)
+    try:
+        groups = _exact_hook_policy(
+            "claude-prompt-sibling-index", {"ids": ids}, {"groups": groups},
+        )["groups"]
+    except (OSError, ValueError, RuntimeError):
+        pass
+    # Shared IDs alone do not establish ownership. Compare the complete packets.
+    primary = []
+    for packet in packets:
+        key = packet["message_id"]
+        if key not in slots or not any(siblings[i] == packet for i in groups[slots[key]]):
+            primary.append(key)
+    return primary
+
+
 def _deliver(payload: dict, runtime: str) -> int:
     try:
         from claude_pretool_auto_start import record_request
@@ -374,10 +409,7 @@ def _deliver(payload: dict, runtime: str) -> int:
             prompt_receipt(atomic_write_json, guidance_path, {"sha256": digest})
         except (OSError, ValueError, RuntimeError):
             pass  # Retry next prompt rather than claim delivery before output.
-    primary_ids = [
-        str(p["message_id"]) for p in packets
-        if not any(p in sib_pkts for _, sib_pkts in sibling_deliveries)
-    ]
+    primary_ids = _primary_receipt_ids(packets, sibling_deliveries, runtime)
     if primary_ids:
         prompt_receipt(delivery.mark_delivered, primary_ids)
     for sib_delivery, sib_packets in sibling_deliveries:

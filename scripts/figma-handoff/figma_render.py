@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from figma_api import API_BASE_URL, FigmaApi
+from figma_cli_arguments import _exact_figma_policy
 from figma_native_probe import extraction_rows, prepared_indices
 from figma_util import normalize_node_id, slugify, write_json
 
@@ -98,10 +99,9 @@ class FigmaRenderer:
             for ancestor in candidate.get("renderFallbackIds", []) or []
         ]
         admitted = _render_id_flags([row[0] for row in ancestors])
-        for (ancestor_id, image_format, ancestor), valid in zip(ancestors, admitted):
+        for index in _fallback_indices(ancestors, admitted):
+            ancestor_id, image_format, ancestor = ancestors[index]
             key = (ancestor_id, image_format)
-            if not valid or key in fallback_names:
-                continue
             fallback_names[key] = str(ancestor.get("name", ancestor_id))
             fallback_ids[image_format].append(ancestor_id)
 
@@ -347,6 +347,23 @@ def _valid_node_id(node_id: str) -> bool:
 
 def _valid_render_request(ids: list[str]) -> bool:
     return all(_render_id_flags(ids))
+
+
+def _fallback_indices(ancestors: list[tuple[str, str, dict[str, Any]]], admitted: list[bool]) -> list[int]:
+    first = {}
+    for index, ((node_id, kind, _), valid) in enumerate(zip(ancestors, admitted)):
+        if valid:
+            first.setdefault((node_id, kind), index)
+    expected = list(first.values())
+    if not 2 <= len(ancestors) <= 16384 or not expected:
+        return expected
+    slots: dict[str, int] = {}
+    rows = [[slots.setdefault(node_id, len(slots)), kind == "png", valid]
+            for (node_id, kind, _), valid in zip(ancestors, admitted)]
+    try:
+        return _exact_figma_policy("figma-fallback-assets", {"rows": rows}, {"indices": expected})["indices"]
+    except (OSError, RuntimeError, ValueError):
+        return expected
 
 
 def _render_id_flags(ids: list[str]) -> list[bool]:

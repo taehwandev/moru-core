@@ -129,6 +129,7 @@ class WorkflowRoutingPolicyNativeTests(unittest.TestCase):
                 "workflow-request-decision",
                 "workflow-auto-route",
                 "workflow-route-flags",
+                "workflow-effect-ranks",
                 "workflow-dual-run-compare",
             ):
                 with self.subTest(operation=op):

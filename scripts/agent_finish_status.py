@@ -190,14 +190,25 @@ def _select_run_policy(
                 "proceed": True, "target_run_id": target_run_id, "finish_run_id": finish_run_id,
                 "finish_matches_target": finish_run_id == target_run_id, "early_status": None,
             }
-    if requested_run_id is not None and type(requested_run_id) is not str:
-        return fallback
-    return _exact_finish_status_policy(
-        "finish-status-select-run",
-        {"moru_dir_exists": moru_dir_exists, "requested_run_id": requested_run_id,
-         "preflight_evidence": preflight_str},
-        fallback,
-    )
+    payload = {"moru_dir_exists": moru_dir_exists, "requested_run_id": requested_run_id,
+               "preflight_evidence": preflight_str}
+    supported = requested_run_id is None or type(requested_run_id) is str
+    if fallback["proceed"]:
+        return _exact_finish_status_policy("finish-status-select-run", payload, fallback) if supported else fallback
+    expected = {
+        "run_id": fallback["target_run_id"],
+        "finish_verified": False,
+        "finish_status": fallback["early_status"],
+        "vibeguard_overall": None,
+        "remaining_gates": [],
+        "recorded_at": None,
+        "evidence_path": None,
+    }
+    try:
+        reply = _exact_finish_status_policy("finish-status-early", payload, expected) if supported else expected
+    except (OSError, ValueError, RuntimeError):
+        reply = expected
+    return {"proceed": False, "result": {key: reply[key] for key in expected}}
 
 
 def _classify_evidence_policy(
@@ -309,15 +320,7 @@ class FinishStatusReader:
             moru_exists, run_id, finish.get("preflight_evidence") if finish else None,
         )
         if not selection["proceed"]:
-            return {
-                "run_id": selection["target_run_id"],
-                "finish_verified": False,
-                "finish_status": selection["early_status"],
-                "vibeguard_overall": None,
-                "remaining_gates": [],
-                "recorded_at": None,
-                "evidence_path": None,
-            }
+            return selection["result"]
         registry_path = moru_dir / "run-registry.json"
         registry = cls._load_json(registry_path)
         raw_runs = registry.get("runs") if isinstance(registry, dict) and isinstance(registry.get("runs"), list) else []
@@ -328,11 +331,10 @@ class FinishStatusReader:
         matched_idx = classified["matched_registry_index"]
         reg = raw_runs[matched_idx] if matched_idx is not None else None
         rec_source = classified["recorded_at_source"]
-        recorded_at = (
-            finish.get("timestamp") if rec_source == "finish" and finish is not None
-            else (reg.get("updated_at") if rec_source == "registry" and isinstance(reg, dict) else None)
-        )
-        return {
+        timestamp = finish.get("timestamp") if selection["finish_matches_target"] and finish else None
+        updated_at = reg.get("updated_at") if isinstance(reg, dict) else None
+        recorded_at = {"finish": timestamp, "registry": updated_at}.get(rec_source)
+        fallback = {
             "run_id": selection["target_run_id"],
             "finish_verified": classified["finish_verified"],
             "finish_status": classified["finish_status"],
@@ -341,6 +343,19 @@ class FinishStatusReader:
             "recorded_at": recorded_at,
             "evidence_path": classified["evidence_path"],
         }
+        # Keep arbitrary JSON timestamps local, including ordered mappings and large integers.
+        if any(v is not None and type(v) is not str for v in (timestamp, updated_at)):
+            return fallback
+        try:
+            reply = _exact_finish_status_policy("finish-status-project", {
+                "run_id": selection["target_run_id"], "classified": classified,
+                "timestamp": timestamp,
+                "updated_at": updated_at,
+            }, fallback)
+        except (OSError, ValueError, RuntimeError):
+            return fallback
+        # Native object key order is independent of the CLI's JSON field order.
+        return {key: reply[key] for key in fallback}
 
 
 def main(argv: list[str] | None = None) -> int:

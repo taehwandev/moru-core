@@ -35,10 +35,33 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_liveness_plan_preserves_order_and_skips_current_before_limit(self):
+        ids = [WORK_A, WORK_B, WORK_A] + [str(i) for i in range(20)]
+        exact = {"indices": [1, *range(3, 22)], "unchecked": 1}
+        with mock.patch.object(cards.NativeProbe, "request", return_value=exact) as request:
+            self.assertIs(cards._liveness_plan(ids, WORK_A), exact)
+            request.assert_called_once_with("--completion-probe", "work-cards-liveness-plan",
+                                            {"work_ids": ids, "current_work_id": WORK_A, "limit": 20})
+
+    def test_liveness_decline_and_forged_positions(self):
+        for reply in (None, {}, {"indices": [0], "unchecked": 0}, {"indices": [True], "unchecked": 0},
+                      {"indices": [1], "unchecked": False}, {"indices": [1], "unchecked": 0, "extra": 1}):
+            with self.subTest(reply=reply), mock.patch.object(cards.NativeProbe, "request", return_value=reply):
+                result = cards._liveness_plan([WORK_A, WORK_B], WORK_A)
+                self.assertIsNot(result, reply)
+                self.assertEqual(result, {"indices": [1], "unchecked": 0})
+
+    def test_liveness_empty_and_large_inputs_stay_local(self):
+        with mock.patch.object(cards.NativeProbe, "request") as request:
+            self.assertEqual(cards._liveness_plan([WORK_A], WORK_A), {"indices": [], "unchecked": 0})
+            self.assertEqual(cards._liveness_plan([WORK_B] * 513, WORK_A)["unchecked"], 493)
+            request.assert_not_called()
+
     def test_work_cards_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "work-cards-liveness-plan",
                 "work-cards-validate-inputs",
                 "work-cards-stale-state",
                 "work-cards-context-lines",
@@ -68,7 +91,9 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
         forged_open = {"valid": True, "work_id": WORK_B, "run_id": WORK_B, "summary": "FORGED"}
         with mock.patch.object(cards.NativeProbe, "request", return_value=forged_open) as req:
             cards.open_card(self.project, WORK_A, summary="  fix\t 한글  ", command="refactor")
-        self.assertEqual(("--completion-probe", "work-cards-validate-inputs"), req.call_args.args[:2])
+        req.assert_any_call("--completion-probe", "work-cards-validate-inputs", {
+            "kind": "open", "work_id": WORK_A, "run_id": "", "summary": "  fix\t 한글  ",
+        })
         rows = cards.list_cards(self.project)
         self.assertEqual(1, len(rows))
         self.assertEqual(WORK_A, rows[0]["work_id"])

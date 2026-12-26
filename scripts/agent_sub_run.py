@@ -63,6 +63,8 @@ except ModuleNotFoundError as error:
     path_inventory = None
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
+TASK_KINDS = ("explore", "implement", "review", "design", "ops", "general")
+START_RUNTIMES = (*RUNTIMES, "auto")
 EFFORTS = ("low", "medium", "high", "xhigh")
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
@@ -242,10 +244,17 @@ def _validate_request_effects(
 def _validate_start_request(
     runtime: str, isolation: str, prompt: str, effort: str | None, model: str | None,
     requested_effect: str | None, approved_effect: str | None, command: str | None,
+    task_kind: str | None = None, owner_override: bool = False,
 ) -> str:
     error: str | None = None
-    if runtime not in RUNTIMES:
-        error = f"runtime must be one of {', '.join(RUNTIMES)}"
+    if runtime not in START_RUNTIMES:
+        error = f"runtime must be one of {', '.join(START_RUNTIMES)}"
+    elif task_kind is not None and task_kind not in TASK_KINDS:
+        error = "invalid task kind"
+    elif type(owner_override) is not bool:
+        error = "owner override must be a boolean"
+    elif runtime == "auto" and (model is not None or owner_override):
+        error = "--model and --owner-override require an explicit runtime"
     elif isolation not in ISOLATIONS:
         error = f"isolation must be one of {', '.join(ISOLATIONS)}"
     elif not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
@@ -262,6 +271,8 @@ def _validate_start_request(
         "prompt_blank": not prompt or prompt.isspace(), "effort": effort, "model": model,
         "requested_effect": requested_effect, "approved_effect": approved_effect, "command": command,
     }
+    if task_kind is not None or owner_override is not False:
+        payload.update(task_kind=task_kind, owner_override=owner_override)
     decision = _exact_sub_run_policy("sub-run-validate-start", payload, {"valid": error is None, "error": error, "isolation": effective})
     if not decision["valid"]:
         raise ValueError(decision["error"])
@@ -275,6 +286,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     approved_effect: str | None = None, command: str | None = None, approved_path: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None, effort: str | None = None,
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
+                    task_kind: str | None = None, owner_override: bool = False,
                     emit: Any = None, approved_main_integration: bool = False,
                     approved_discard: list[str] | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
@@ -286,7 +298,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     """
     environ = dict(os.environ) if environ is None else environ
     effective_isolation = _validate_start_request(
-        runtime, isolation, prompt, effort, model, requested_effect, approved_effect, command
+        runtime, isolation, prompt, effort, model, requested_effect, approved_effect, command, task_kind, owner_override
     )
     target_repo = _validate_target(target)
     isolation = effective_isolation
@@ -303,12 +315,9 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                                                    command, isolation))
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
-    from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context_with_usage
+    from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage, sub_run_budget
 
-    limits = {**DEFAULT_USAGE_BUDGET, **(usage_budget if isinstance(usage_budget, dict) else
-              {"totalTokens": usage_budget} if usage_budget is not None else {})}
-    if any(type(limits[key]) is not int or limits[key] <= 0 for key in DEFAULT_USAGE_BUDGET):
-        raise ValueError("budget must contain positive token and model call counts")
+    limits = sub_run_budget(usage_budget)
     prompt, context_usage = bounded_context_with_usage(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
@@ -328,6 +337,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "approvedPath": approved_path,
                 "approvedDiscard": approved_discard,
                 "moruCommand": _id_or_none(command),
+                "taskKind": task_kind, "ownerOverride": owner_override,
                 "model": model, "effort": effort,
                 "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
@@ -1022,9 +1032,18 @@ def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool
         time.sleep(min(1.0, remaining))
 
 
+def _stop_eligible(facts: dict[str, Any], expected: bool) -> bool:
+    try:
+        result = _exact_sub_run_policy("sub-run-stop-policy", facts, {"eligible": expected})
+    except (OSError, subprocess.TimeoutExpired):
+        return expected
+    return result["eligible"]
+
+
 def _require_run_owner(status: dict[str, Any] | None) -> None:
     session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
-    if not session or not status or status.get("parentSessionId") != session:
+    bound = bool(session and status and status.get("parentSessionId") == session)
+    if not _stop_eligible({"kind": "owner", "valid_session": bool(session), "bound": bound}, bound):
         raise ValueError("the sub run must belong to this requesting session")
 
 
@@ -1076,8 +1095,10 @@ def stop_shell_run(project: Path, run_id: str, shell_id: str) -> dict[str, Any]:
             break
         folder = work_dir / ".moru" / "shell-runs" / shell_id
         status = _read(folder / "status.json") if folder.resolve() == folder else None
-        if (status and status.get("hqRunId") == run_id
-                and status.get("state") in {"starting", "running"}):
+        bound = bool(status and status.get("hqRunId") == run_id)
+        state = status.get("state") if bound else None
+        live = state in {"starting", "running"}
+        if _stop_eligible({"kind": "shell", "bound": bound, "state": state if live else ""}, bound and live):
             _write_atomic(folder / "control.json", {"schema": 1, "action": "stop", "requestedAt": _now()})
             return {"runId": run_id, "shellRunId": shell_id, "stopRequested": True}
         break
@@ -1840,22 +1861,37 @@ def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, A
     for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
         if record and _id_or_none(record.get("runId")):
             isolation[record["runId"]] = record.get("isolation")
-    left = []
+    labels, rows, reasons = [], [], []
     for run, (chain, status) in runs.items():
+        labels.append(chain[-1] if chain else run)
         if not chain:
-            left.append(f"{run} (not started yet)")
+            rows.append({"state": "pending"})
+            reasons.append("not started yet")
             continue
         if status is None:
-            left.append(f"{chain[-1]} (status not published)")
+            rows.append({"state": "unpublished"})
+            reasons.append("status not published")
             continue
         state, closeout = status.get("state"), status.get("closeout")
         readonly = next((isolation[link] for link in reversed(chain) if link in isolation), None) == "readonly"
+        reason = None
         if state in OPEN_RUN_STATES:
-            left.append(f"{chain[-1]} ({state})")
-        elif state == "done" and not readonly:
-            if closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout):
-                left.append(f"{chain[-1]} ({closeout or 'closeout not published'})")
-    return left
+            rows.append({"state": state})
+            reason = state
+        elif state == "done":
+            category = closeout if closeout in UNFINISHED_CLOSEOUTS else ("other" if closeout else "missing")
+            rows.append({"state": "done", "readonly": readonly, "continued": len(chain) > 1, "closeout": category})
+            if not readonly and (closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout)):
+                reason = closeout or "closeout not published"
+        else:
+            rows.append({"state": "other"})
+        reasons.append(reason)
+    if 0 < len(rows) <= 512:
+        try:
+            reasons = _exact_sub_run_policy("sub-run-delivery", {"rows": rows}, {"reasons": reasons})["reasons"]
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass  # Retain all locally determined blockers on transport failure.
+    return [f"{label} ({reason})" for label, reason in zip(labels, reasons) if reason]
 
 
 def _keep_reasons(options: tuple[str, ...], runs: list[str]) -> dict[str, str]:
@@ -2147,7 +2183,10 @@ def discuss(project: Path, inbox_id: str, question: str, runtimes: list[str], *,
 
 def _add_start_parser(sub, parse_usage_budget) -> None:
     start = sub.add_parser("start", help="start a sub run in the background by default")
-    start.add_argument("--runtime", required=True, choices=RUNTIMES)
+    start.add_argument("--runtime", required=True, choices=START_RUNTIMES,
+                       help="auto lets Moru Control choose the runtime and model")
+    start.add_argument("--task-kind", choices=TASK_KINDS, help="routing hint for Moru Control")
+    start.add_argument("--owner-override", action="store_true", help="the owner explicitly chose this provider")
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
                        help="recorded for Moru Control, which creates any worktree (default worktree)")
     start.add_argument("--terminal", action="store_true",
@@ -2392,6 +2431,7 @@ def main(argv: list[str] | None = None) -> int:
                                           approved_discard=args.approved_discard,
                                           approved_main_integration=args.approved_main_integration,
                                           command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
+                                          task_kind=args.task_kind, owner_override=args.owner_override,
                                           model=args.model, effort=args.effort, madang_ticket=args.madang_ticket, usage_budget=args.budget)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),

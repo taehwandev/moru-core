@@ -612,7 +612,7 @@ def _print_advisory_once(route: dict[str, object], root: Path, payload_text: str
         try:
             from workflow_followup_hint import followup_hint
 
-            hint = followup_hint(session_id, root)
+            hint = followup_hint(session_id, root, runtime=os.environ.get("SPILL_AI_TOOL") or "claude")
         except Exception:  # noqa: BLE001 - an advisory line must never fail the prompt hook
             hint = ""
     if hint:

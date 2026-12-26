@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -17,6 +18,69 @@ from scripts.support.native_probe_transport import NativeProbe, _ISOLATED_COMPLE
 
 
 class FinishStatusPolicyNativeTests(unittest.TestCase):
+    def test_early_status_exact_order_and_fail_closed(self):
+        from scripts.support.native_probe_transport import _process_environment
+
+        op = "finish-status-early"
+        with patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+        for exists, run, status in ((False, "bad/id", "unavailable"), (True, None, "unverified"),
+                                    (True, "bad/id", "invalid_run_id")):
+            expected = dict(run_id=run, finish_verified=False, finish_status=status,
+                            vibeguard_overall=None, remaining_gates=[], recorded_at=None, evidence_path=None)
+            with patch.object(afs.NativeProbe, "available", return_value=False):
+                self.assertEqual(afs._select_run_policy(exists, run, None)["result"], expected)
+            for reply in (dict(reversed(list(expected.items()))), None, OSError(),
+                          dict(expected, finish_verified=0), dict(expected, finish_verified=True),
+                          dict(expected, finish_status="completed"), dict(expected, extra=True),
+                          dict(expected, evidence_path="/foreign")):
+                with (patch.object(afs.NativeProbe, "available", return_value=True),
+                      patch.object(afs.NativeProbe, "request", side_effect=[reply]) as probe):
+                    selection = afs._select_run_policy(exists, run, None)
+                    self.assertIs(selection["proceed"], False)
+                    self.assertEqual(json.dumps(selection["result"]), json.dumps(expected))
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "moru_dir_exists": exists, "requested_run_id": run, "preflight_evidence": None})
+
+    def test_projection_isolated_environment(self):
+        from scripts.support.native_probe_transport import _process_environment
+
+        op = "finish-status-project"
+        self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+        with patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+
+    def test_registry_projection_preserves_cli_order_and_rejects_false_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / ".moru"
+            directory.mkdir()
+            run = "abcd1234"
+            record = {"run_id": run, "state": "completed", "updated_at": "시각"}
+            (directory / "run-registry.json").write_text(json.dumps({"runs": [record]}))
+            with patch.object(afs.NativeProbe, "available", return_value=False):
+                expected = afs.FinishStatusReader.read(root, run)
+            self.assertFalse(expected["finish_verified"])
+            self.assertEqual("시각", expected["recorded_at"])
+            for reply in (dict(reversed(list(expected.items()))), None, OSError(),
+                          dict(expected, finish_verified=True), dict(expected, finish_verified=0),
+                          dict(expected, recorded_at="stale"), dict(expected, extra=True)):
+                def dispatch(protocol, operation, payload):
+                    if operation != "finish-status-project":
+                        return None
+                    self.assertEqual("--completion-probe", protocol)
+                    self.assertEqual("시각", payload["updated_at"])
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+
+                with patch.object(afs.NativeProbe, "available", return_value=True), patch.object(
+                    afs.NativeProbe, "request", side_effect=dispatch
+                ) as probe:
+                    actual = afs.FinishStatusReader.read(root, run)
+                self.assertEqual("finish-status-project", probe.call_args.args[1])
+                self.assertEqual(json.dumps(expected), json.dumps(actual))
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in ("finish-status-cli-parse", "finish-status-select-run", "finish-status-classify"):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
@@ -188,7 +252,7 @@ class FinishStatusPolicyNativeTests(unittest.TestCase):
             self.assertEqual("abcd1234", payload["run_id"])
             self.assertEqual("unavailable", payload["finish_status"])
             ops = [call.args[1] for call in probe.call_args_list]
-            self.assertEqual(["finish-status-cli-parse", "finish-status-read", "finish-status-select-run"], ops)
+            self.assertEqual(["finish-status-cli-parse", "finish-status-read", "finish-status-early"], ops)
 
 
 if __name__ == "__main__":

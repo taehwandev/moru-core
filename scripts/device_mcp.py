@@ -40,6 +40,35 @@ def _exact_device_mcp_policy(operation: str, payload: dict[str, Any], fallback: 
     return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
 
 
+def _ensure_plan(state: str, runtime: str) -> dict[str, Any]:
+    if state == 'ready':
+        expected = {'action': 'return', 'result': {'status': 'ready', 'changed': False, 'runtime': runtime}}
+    elif state in {'missing_runtime', 'registration_conflict'}:
+        expected = {'action': 'block', 'error': state}
+    else:
+        expected = {'action': 'setup'}
+    return _exact_device_mcp_policy('device-mcp-ensure', {'state': state, 'runtime': runtime}, expected)
+
+
+def _registration_plan(registration: str, runtime: str) -> dict[str, Any]:
+    if registration in ('missing_registration', 'registered'):
+        expected = {
+            'action': 'register' if registration == 'missing_registration' else 'verify',
+            'on_ready': {'status': 'ready', 'changed': True, 'runtime': runtime,
+                         'next': 'Reconnect the host MCP client, then verify device evidence.'},
+        }
+    else:
+        expected = {'action': 'block', 'error': registration}
+        if registration not in ('missing_runtime', 'registration_conflict'):
+            return expected
+    try:
+        return _exact_device_mcp_policy('device-mcp-registration-plan', {
+            'registration': registration, 'runtime': runtime,
+        }, expected)
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def _match_cli_flag(name: str) -> tuple[str, str | None]:
     if len(name) < 3 or not name.startswith('--'):
         return 'none', None
@@ -313,11 +342,12 @@ class DeviceMcpSetup:
         self._run(command)
 
     def ensure(self):
-        state = self.status()
-        if state == 'ready':
-            return {'status': 'ready', 'changed': False, 'runtime': self.runtime}
-        if state in {'missing_runtime', 'registration_conflict'}:
-            raise RuntimeError(state)
+        plan = _ensure_plan(self.status(), self.runtime)
+        if plan['action'] == 'return':
+            # Preserve CLI JSON key order even when the transport sorts keys.
+            return {key: plan['result'][key] for key in ('status', 'changed', 'runtime')}
+        if plan['action'] == 'block':
+            raise RuntimeError(plan['error'])
         lock = self.registry.with_suffix('.lock')
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -327,15 +357,14 @@ class DeviceMcpSetup:
             os.write(fd, str(os.getpid()).encode('ascii'))
             os.close(fd)
             self._install()
-            registration = self._registration()
-            if registration == 'missing_registration':
+            registration = _registration_plan(self._registration(), self.runtime)
+            if registration['action'] == 'register':
                 self._register()
-            elif registration != 'registered':
-                raise RuntimeError(registration)
+            elif registration['action'] != 'verify':
+                raise RuntimeError(registration['error'])
             if self.status() != 'ready':
                 raise RuntimeError('registration verification failed')
-            return {'status': 'ready', 'changed': True, 'runtime': self.runtime,
-                    'next': 'Reconnect the host MCP client, then verify device evidence.'}
+            return {key: registration['on_ready'][key] for key in ('status', 'changed', 'runtime', 'next')}
         finally:
             lock.unlink()
 

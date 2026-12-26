@@ -431,6 +431,29 @@ def _verified_closure(eligible, links):
     return eligible.difference(key for key, index in ids.items() if index not in remaining)
 
 
+_SUBREQUEST_LINKS = ("runId", "inboxId", "previousRunId", "parentRunId", "parentHqRunId")
+
+
+def _subrequest_links(subs):
+    if not 2 <= len(subs) <= 4096:
+        for path, row in subs.items():
+            key = path.name.partition(".")[0]
+            for field in _SUBREQUEST_LINKS:
+                if isinstance(row.get(field), str) and row[field]:
+                    yield key, row[field]
+        return
+    # Keep identifiers local. Every edge, including repeated targets, must
+    # retain its original position for the later exclusion witness.
+    records = [(path.name.partition(".")[0], row) for path, row in subs.items()]
+    flags = [{field: isinstance(row.get(field), str) and bool(row[field])
+              for field in _SUBREQUEST_LINKS} for _, row in records]
+    expected = [[i, field] for i, fields in enumerate(flags) for field, present in fields.items() if present]
+    plan = _exact_archive_policy("hq-archive-subrequest-links", {"rows": flags}, {"edges": expected})
+    for index, field in plan["edges"]:
+        key, row = records[index]
+        yield key, row[field]
+
+
 def _closed_groups(archive):
     runs, requests, receipts, subs = _records(archive)
     eligible = {key for key, row in runs.items() if row.get("runId") == key and archive._run_closed(row)}
@@ -449,8 +472,7 @@ def _closed_groups(archive):
                 and not (path.parent / f"{key}.json").exists()
                 and not (path.parent / f"{key}.waiting.json").exists()):
             eligible.add(key)
-        links.extend((key, row[field]) for field in ("runId", "inboxId", "previousRunId", "parentRunId", "parentHqRunId")
-                     if isinstance(row.get(field), str) and row[field])
+    links.extend(_subrequest_links(subs))
     # Settlement propagates across every request/run continuation. Missing
     # or nonterminal evidence protects the entire connected component.
     # Most graphs settle quickly. Pay transport costs only for deeper chains.
@@ -537,14 +559,33 @@ def _lead_inventory(archive, keys):
     return {key: visible + hidden for key, (visible, hidden) in groups.items()}
 
 
+def _subrequest_groups(subs, eligible, runs, requests):
+    if not subs:
+        return {}
+    paths = list(subs)
+    groups = {}
+    visible, shadowed = set(), set()
+    for index, path in enumerate(paths):
+        key = path.name.partition(".")[0]
+        if key not in eligible:
+            continue
+        visible.add(key)
+        if key in runs or key in requests:
+            shadowed.add(key)
+        else:
+            groups.setdefault(key, []).append(index)
+    if len(paths) <= 4096:
+        groups = _exact_archive_policy("hq-archive-subrequest-groups", {
+            "names": [path.name for path in paths],
+            "eligible": sorted(visible), "shadowed": sorted(shadowed),
+        }, {"groups": groups})["groups"]
+    return {key: [paths[i] for i in indices] for key, indices in groups.items()}
+
+
 def _preview(archive):
     eligible, runs, requests, receipts, subs = _closed_groups(archive)
     leads = _lead_inventory(archive, eligible.intersection(requests).difference(runs))
-    sub_paths = {}
-    for path in subs:
-        key = path.name.partition(".")[0]
-        if key in eligible and key not in runs and key not in requests:
-            sub_paths.setdefault(key, []).append(path)
+    sub_paths = _subrequest_groups(subs, eligible, runs, requests)
     result = []
     for key in sorted(eligible):
         if key in runs:

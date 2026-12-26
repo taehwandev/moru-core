@@ -82,6 +82,47 @@ class CodexStopGateTests(unittest.TestCase):
             env = _process_environment("--completion-probe", "codex-stop-retry")
         self.assertEqual(set(env), {"HOME", "MORU_HOME"})
 
+
+    def test_unresolved_verdict_matches_wire_and_rejects_false_success(self):
+        from support.native_probe_transport import NativeProbe
+
+        reason = 'Publish "한글"\nnext'
+        for source in ("publication", "legacy"):
+            for active in (False, True):
+                prefix = ("Moru Core closeout is still incomplete after one continuation. "
+                          if source == "legacy" else "")
+                message = prefix + "The turn was stopped without reporting completion. " + reason
+                wire = json.dumps({"continue": False, "stopReason": message} if active else
+                                  {"decision": "block", "reason": reason})
+                for reply in ({"output": wire}, None, {"output": "{}"}, {"output": wire + "\n"},
+                              {"output": wire, "extra": True}, OSError("unavailable")):
+                    out = io.StringIO()
+                    with self.subTest(source=source, active=active, reply=reply), redirect_stdout(out), patch.object(
+                            NativeProbe, "request", side_effect=[reply]) as probe, patch.object(
+                            gate, "stop_incomplete" if active else "continue_closeout",
+                            wraps=gate.stop_incomplete if active else gate.continue_closeout) as fallback:
+                        self.assertEqual(0, gate._unresolved_stop(source, active, reason))
+                        self.assertEqual(wire + "\n", out.getvalue())
+                        self.assertEqual(reply != {"output": wire}, fallback.called)
+                        probe.assert_called_once_with("--completion-probe", "codex-stop-verdict", {
+                            "source": source, "active": active, "reason": reason})
+
+    def test_publication_signal_precedes_verdict_even_on_repeat(self):
+        from support.native_probe_transport import NativeProbe
+
+        for flag in ("user_interrupted", "approval_pending", "waiting_for_approval"):
+            with patch.object(NativeProbe, "request") as probe, patch(
+                    "agent_pending_publication.pending_session_reason") as pending, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, gate.pending_publication_stop(ROOT, "session", {
+                    flag: True, "stop_hook_active": True}))
+                self.assertEqual("", out.getvalue())
+                pending.assert_not_called()
+                probe.assert_called_once()
+                command, operation, request = probe.call_args.args
+                self.assertEqual(("--completion-probe", "mailbox-task-binding-policy"), (command, operation))
+                self.assertEqual("stop_readiness", request["kind"])
+                self.assertEqual({flag: True, "stop_hook_active": False}, request["stop_payload"])
+
     def test_nested_instruction_file_does_not_shadow_git_project_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = _project(Path(directory))

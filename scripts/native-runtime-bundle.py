@@ -11,17 +11,22 @@ import json
 from pathlib import Path
 import sys
 
-from support.native_bundle import install_bundle, pack_bundle
+from support.native_bundle import bundle_cli_plan, install_bundle, pack_bundle
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("pack", "install"))
     parser.add_argument("--bundle", type=Path, required=True)
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    default_root = Path(__file__).resolve().parents[1]
+    parser.add_argument("--root", type=Path, default=default_root)
     args = parser.parse_args()
+    plan = bundle_cli_plan(sys.argv[1:], default_root, {
+        "command": args.command, "root": str(args.root), "bundle": str(args.bundle),
+    })
     try:
-        result = (pack_bundle if args.command == "pack" else install_bundle)(args.root, args.bundle)
+        action = pack_bundle if plan["command"] == "pack" else install_bundle
+        result = action(Path(plan["root"]), Path(plan["bundle"]))
     except (OSError, ValueError) as error:
         print(f"native bundle failed: {error}", file=sys.stderr)
         return 1

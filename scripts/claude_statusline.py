@@ -15,11 +15,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from support.native_probe_transport import NativeProbe  # noqa: E402
+from support.runtime_quota import read_windows  # noqa: E402
 from support.statusline import (  # noqa: E402
+    _chained_output_plan,
     _exact_statusline_policy,
     _render_policy_python,
     color_enabled,
+    model_segment,
+    parse,
     render,
+    run_chained,
+    session_directory,
 )
 
 
@@ -89,6 +96,26 @@ def _render_policy(payload: dict, *, native: bool = True) -> dict:
     )
 
 
+def _quota_plan(raw: str, color: bool, expected: dict) -> dict:
+    try:
+        if not NativeProbe.available():
+            return expected
+        data = parse(raw)
+        windows = read_windows(data.get("rate_limits"))
+        if not windows:
+            return expected
+        fields = {
+            "model": model_segment(data),
+            "directory": session_directory(data),
+            "home": str(Path.home()),
+            "color": color,
+            "windows": [list(pair) for pair in windows],
+        }
+        return _exact_statusline_policy("claude-statusline-quota", fields, expected)
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_args = sys.argv[1:] if argv is None else list(argv)
     fast = _cli_policy("parse_chain", {"argv": raw_args}, native=False)
@@ -106,10 +133,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         chain = parser.parse_args(raw_args).chain
 
-    line = render(_read_stdin(), chain, color=color_enabled())
-    outcome = _cli_policy("output_plan", {"line": line}, native=False)
+    raw = _read_stdin()
+    color = color_enabled()
+    chained = run_chained(chain, raw) if chain else ""
+    outcome = _chained_output_plan("claude-statusline-output", render(raw, color=color), chained)
+    if not chain and outcome["write_stdout"]:
+        outcome = _quota_plan(raw, color, outcome)
     if outcome["write_stdout"]:
-        sys.stdout.write(line)
+        sys.stdout.write(outcome["line"])
     return outcome["exit_code"]
 
 

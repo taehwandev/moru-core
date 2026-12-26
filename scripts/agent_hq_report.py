@@ -528,6 +528,22 @@ def _successful_gates(signals):
                               if row.get("signal") == "SUCCESS" and row.get("gate")))
 
 
+def _fallback_gates(signals):
+    # Full assembly validates against _successful_gates without a second probe.
+    expected = _successful_gates(signals)
+    if type(signals) is not list or not 0 < len(signals) <= 4096:
+        return expected
+    rows = []
+    for row in signals:
+        if type(row) is not dict or not _native_gate(row.get("gate")) or type(row.get("signal")) is not str:
+            return expected
+        rows.append({"gate": row["gate"], "signal": row["signal"]})
+    try:
+        return _exact_hq_policy("hq-report-successful-gates", {"signals": rows}, {"gates": expected})["gates"]
+    except (OSError, ValueError, TypeError):
+        return expected
+
+
 def _native_gate(gate):
     return type(gate) is str or (type(gate) is int and -(2**63) <= gate < 2**63)
 
@@ -597,7 +613,7 @@ def emit_hq_finish_report(
             encoded = _native_assembly(operation, request)
     if encoded is None:
         if gate_signals is not None:
-            passed_gates = _successful_gates(gate_signals)
+            passed_gates = _fallback_gates(gate_signals)
         encoded = _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure)
     if len(encoded) > MAX_REPORT_BYTES:
         # Immutable identifiers alone can exceed the budget. Never truncate them.
@@ -703,10 +719,36 @@ def emit_hq_decision_report(
     return target
 
 
+def _remaining_option_budget(payload, cap):
+    # The full list already overflowed. Empty options release the question floor.
+    choices = payload["decisionOptions"][:-1]
+    minimum = _decision_floor({**payload, "decisionOptions": []})
+    base = len(_encode_compact(minimum))
+    sizes = [len(_encode_compact(choice)) for choice in choices]
+    keep = 0
+    used = base
+    for index, size in enumerate(sizes):
+        used += size + int(index > 0)
+        if used > cap:
+            break
+        keep += 1
+    try:
+        reply = _exact_hq_policy("hq-report-option-budget", {
+            "base": base, "sizes": sizes, "cap": cap,
+        }, {"keep": keep})
+    except (OSError, TypeError, ValueError):
+        return keep
+    return reply["keep"]
+
+
 def _decision_bytes_reference(project, environ, run_id, question, evidence, options, result, project_name, finished_at):
     payload = _decision_payload(project, environ, run_id, question, evidence, options, result, project_name, finished_at)
-    # Drop options from the untrimmed report until the question fits above its floor.
-    for keep in range(len(payload["decisionOptions"]), -1, -1):
+    encoded = _bound_payload(payload.copy(), MAX_REPORT_BYTES)
+    if len(encoded) <= MAX_REPORT_BYTES:
+        return encoded
+    if not payload["decisionOptions"]:
+        return None
+    for keep in range(_remaining_option_budget(payload, MAX_REPORT_BYTES), -1, -1):
         encoded = _bound_payload({**payload, "decisionOptions": payload["decisionOptions"][:keep]},
                                  MAX_REPORT_BYTES)
         if len(encoded) <= MAX_REPORT_BYTES:

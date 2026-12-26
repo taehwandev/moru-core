@@ -198,9 +198,30 @@ def _guardian_state_profile(state):
                for name in ('run_id', 'task_id', 'execution_id', 'state'))
 
 
-def _guardian_command(guardian, path, command, environment, state):
+def _guardian_arguments(guardian):
+    return {'legacy': [sys.executable, str(guardian)], 'native': [str(guardian), '--dispatch-guardian']}
+
+
+def _guardian_launch_plan(guardian, payload):
+    if len(payload) > _PAYLOAD_LIMIT:
+        expected = {'valid': False, 'error': 'worker_launch_payload_too_large'}
+    elif not payload.endswith(b'\n'):
+        expected = {'valid': False, 'error': 'truncated_payload'}
+    else:
+        expected = {'valid': True, 'error': '', **_guardian_arguments(guardian)}
+    try:
+        return _exact_guardian_policy('dispatch-guardian-launch-plan', {
+            'python': sys.executable, 'guardian': str(guardian),
+            'payload_bytes': len(payload), 'ends_with_newline': payload.endswith(b'\n'),
+        }, expected)
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return expected
+
+
+def _guardian_command(guardian, path, command, environment, state, *, launch=None):
     """Select once before spawn; stale or unsupported profiles keep Python."""
-    legacy = [sys.executable, str(guardian), str(path)]
+    arguments = launch if launch is not None else _guardian_arguments(guardian)
+    legacy = [*arguments['legacy'], str(path)]
     if (not guardian.is_absolute() or not _guardian_state_profile(state) or type(command) not in (list, tuple)
             or type(environment) not in (dict, type(os.environ))
             or environment.get('MORU_LAUNCHER_BACKEND', 'auto') not in ('auto', 'rust')
@@ -217,7 +238,7 @@ def _guardian_command(guardian, path, command, environment, state):
         plan = artifact_plan(guardian.parent.parent, guardian)
     except (OSError, ValueError, TypeError, UnicodeError):
         return legacy
-    return ([str(plan['source']), str(guardian), '--dispatch-guardian', str(path)]
+    return ([str(plan['source']), *arguments['native'], str(path)]
             if plan is not None else legacy)
 
 
@@ -226,19 +247,16 @@ def run_worker(command, *, env, stdout, project, task, execution_key=None, befor
     if not evaluate_guardian_ownership(tasks, task)['owned']:
         return subprocess.CompletedProcess(command, 130)
     payload = json.dumps({'command': command, 'env': dict(env)}).encode() + b'\n'
-    payload_ok = classify_guardian_outcome('payload_check', {
-        'payload_bytes': len(payload), 'payload_limit': _PAYLOAD_LIMIT, 'ends_with_newline': payload.endswith(b'\n'),
-    }, {'valid': len(payload) <= _PAYLOAD_LIMIT,
-        'error': '' if len(payload) <= _PAYLOAD_LIMIT else 'worker_launch_payload_too_large'})
-    if not payload_ok['valid']:
-        raise ValueError(payload_ok['error'] or 'worker_launch_payload_too_large')
+    guardian = Path(__file__).with_name('workflow_dispatch_guardian.py')
+    launch = _guardian_launch_plan(guardian, payload)
+    if not launch['valid']:
+        raise ValueError(launch['error'])
     with admit_execution(project, task, execution_key) as (path, state, lock):
         if not shutil.which(command[0], path=env.get('PATH', os.defpath)):
             raise FileNotFoundError(errno.ENOENT, 'worker executable unavailable')
         if before_start:
             before_start()
-        guardian = Path(__file__).with_name('workflow_dispatch_guardian.py')
-        proc = subprocess.Popen(_guardian_command(guardian, path, command, env, state),
+        proc = subprocess.Popen(_guardian_command(guardian, path, command, env, state, launch=launch),
             stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.STDOUT,
             pass_fds=(lock,), close_fds=True, start_new_session=True, cwd=working_dir)
         try:

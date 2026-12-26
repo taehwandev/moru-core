@@ -219,16 +219,56 @@ def _terms(text: str) -> tuple[set[str], set[str], set[str]]:
 
 
 def _relevance(record: dict[str, Any], query: tuple[set[str], set[str], set[str]]) -> int:
+    return _term_overlap(_positive_terms(record), query)
+
+
+def _positive_terms(record):
     # A known exception must be visible to the agent without making that
     # exception a positive retrieval match. Superseded bodies are not indexed.
     text = " ".join([record["body"], record["source"], record.get("applies_when", ""),
                      *(item["path"] for item in record.get("source_files", []))])
-    words, paths, modules = _terms(text)
+    return _terms(text)
+
+
+def _term_overlap(terms, query):
+    words, paths, modules = terms
     query_words, query_paths, query_modules = query
     # Absolute query paths may name the same repository-relative evidence file.
     matches = sum(any(other == path or other.endswith("/" + path) for other in query_paths) for path in paths)
     module_matches = (modules & (query_words | query_modules)) | (query_modules & words)
     return len(words & query_words) + 12 * matches + 8 * len(module_matches)
+
+
+def _applicability_scores(eligible, query):
+    """Batch conditional lessons when full native ranking was unavailable."""
+    from support.native_memory import NativeMemory
+    from support.native_probe_transport import NativeProbe
+
+    if (not any(query) or not 1 <= len(eligible) <= 256
+            or not all(_context_bound(globals()[name], _ANALYSIS_SELECTION_BINDINGS[name])
+                       for name in ("_terms", "_relevance"))
+            or not NativeMemory._ordinary(eligible)
+            or not any(row.get("applies_when") for row in eligible)):
+        return None
+    try:
+        if not NativeProbe.available():
+            return None
+        terms = [_positive_terms(row) for row in eligible]
+        reply = NativeProbe.request("--memory-probe", "applicability-scores", {
+            "query": list(map(sorted, query)),
+            "rows": [list(map(sorted, row)) for row in terms],
+        })
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if type(reply) is not dict or reply.keys() != {"scores"}:
+        return None
+    scores = reply["scores"]
+    if (type(scores) is not list or len(scores) != len(terms)
+            or any(type(score) is not int or score != _term_overlap(row, query)
+                   for score, row in zip(scores, terms))):
+        return None
+    # Duplicate ids take the last eligible score, just like the reference mapping.
+    return {item["id"]: score for item, score in zip(eligible, scores)}
 
 
 def store_dir(project: Path) -> Path:
@@ -575,7 +615,9 @@ def _recall_reference(scope, today, records, request="", target_summary="", targ
     ]
     context = " ".join((request, target_summary, *map(str, target_paths)))
     query = _terms(context)
-    scores = {item["id"]: _relevance(item, query) for item in eligible}
+    scores = _applicability_scores(eligible, query)
+    if scores is None:
+        scores = {item["id"]: _relevance(item, query) for item in eligible}
     # Empty slots are preferable to unrelated advice. Context-free inspection
     # still lists every eligible record; lexical matching is not a truth check.
     if context.strip():
@@ -652,6 +694,11 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         if positions is not None:
             candidates = [candidates[i] for i in positions]
         projected = owner._matching_rows({"rows":rows}, candidates)
+    elif _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]):
+        from support.native_memory_status import filter_analysis_snapshots
+        candidates, projected = filter_analysis_snapshots(candidates, projected, inputs)
+        if not candidates:
+            return []
     if APPLICABILITY_FIELDS is not _CONTEXT_APPLICABILITY or not _default_context_encoder():
         projected = None
     elif projected is None:
@@ -823,7 +870,19 @@ def _prepare_ranked_window(selection):
              for record in selected[:len(costs)]]
     # A mismatched width cannot authorize reading ahead. Keep the ordinary
     # lazy renderer with its original ranked rows and predecessor lookup.
-    if list(map(len, bases)) != costs or sum(costs[:start]) > MAX_RECALL_CHARS:
+    widths = list(map(len, bases))
+    valid = widths == costs and sum(costs[:start]) <= MAX_RECALL_CHARS
+    expected = {"prefix": start if valid else None}
+    from support.native_probe_transport import NativeProbe
+
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "memory-recall-window", {
+            "start": start, "costs": costs, "widths": widths, "budget": MAX_RECALL_CHARS,
+        })
+        start = _exact_policy_reply(reply, expected)["prefix"]
+    else:
+        start = expected["prefix"]
+    if start is None:
         return selection
     return dict(selection, selected=selected[start:], prefix=["- "+base for base in bases[:start]],
                 bases=bases[start:])
@@ -1136,6 +1195,31 @@ def _cli_recall(project, args):
             for record in ranked]
 
 
+def _scoped_candidates(scope, ranked):
+    from support.native_probe_transport import NativeProbe
+
+    expected = {"mask": "".join(
+        "1" if (row["scope"] == scope and row["status"] != "pending" and "analysis" not in row
+                and row["source"].startswith("project: ") and row.get("source_files")) else "0"
+        for row in ranked
+    )}
+    reply = None
+    try:
+        if ranked and NativeProbe.available():
+            rows = [{
+                "scope": row["scope"], "status": row.get("status", ""), "analysis": "analysis" in row,
+                "project_source": row.get("source", "").startswith("project: "),
+                "backed": bool(row.get("source_files")),
+            } for row in ranked]
+            reply = NativeProbe.request("--completion-probe", "memory-scoped-recall", {
+                "scope": scope, "rows": rows,
+            })
+    except (OSError, RuntimeError, ValueError):
+        pass
+    mask = _exact_policy_reply(reply, expected)["mask"]
+    return [row for row, flag in zip(ranked, mask) if flag == "1"]
+
+
 def _scoped_memory(project, args):
     if args.scope is not None or args.analysis_question or args.analysis_context:
         raise ValueError("role/domain cannot be combined with --scope or analysis")
@@ -1154,10 +1238,7 @@ def _scoped_memory(project, args):
     ranked = _recall(project, scope, request=args.request, target_summary=args.target_summary,
                      target_paths=tuple(args.target_path))
     items, blobs = [], {}
-    for row in ranked:
-        if (row["scope"] != scope or row["status"] == "pending" or "analysis" in row
-                or not row["source"].startswith("project: ") or not row.get("source_files")):
-            continue
+    for row in _scoped_candidates(scope, ranked):
         item = {key: row[key] for key in ("id", "body", "source", *APPLICABILITY_FIELDS) if key in row}
         if len(json.dumps([*items, item], ensure_ascii=False)) > MAX_RECALL_CHARS:
             continue

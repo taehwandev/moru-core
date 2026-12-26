@@ -42,8 +42,20 @@ def _same_json(left: Any, right: Any) -> bool:
 def _exact_budget_policy(operation: str, payload: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
     if NativeProbe is None:
         return expected
-    native = NativeProbe.request("--completion-probe", operation, payload)
+    try:
+        native = NativeProbe.request("--completion-probe", operation, payload)
+    except (OSError, ValueError, RuntimeError):
+        return expected
     return native if isinstance(native, dict) and _same_json(native, expected) else expected
+
+
+def sub_run_budget(usage_budget: int | dict | None) -> dict:
+    """Routing hints and brief size never raise the caller's usage limits."""
+    limits = {**DEFAULT_USAGE_BUDGET, **(usage_budget if isinstance(usage_budget, dict) else
+              {"totalTokens": usage_budget} if usage_budget is not None else {})}
+    if any(type(limits[key]) is not int or limits[key] <= 0 for key in DEFAULT_USAGE_BUDGET):
+        raise ValueError("budget must contain positive token and model call counts")
+    return limits
 
 
 def parse_usage_budget(value: str) -> dict:
@@ -85,15 +97,11 @@ def bounded_context(text: str, directory: Path, limit: int) -> str:
 def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[str, dict[str, int]]:
     """Count the same UTF-8 bytes used for the source file and preview."""
     encoded = text.encode("utf-8")
-    fits = len(encoded) <= limit
-    fit_expected = {"fits": fits, "usage": {"originalBytes": len(encoded), "injectedBytes": len(encoded)} if fits else None}
-    fit_decision = _exact_budget_policy(
-        "context-budget-truncate-plan",
-        {"kind": "fit", "original_bytes": len(encoded), "limit": limit},
-        fit_expected,
-    )
-    if fit_decision["fits"]:
-        return text, fit_decision["usage"]
+    sizes = {"original_bytes": len(encoded), "limit": limit}
+    if len(encoded) <= limit:
+        usage = {"originalBytes": len(encoded), "injectedBytes": len(encoded)}
+        decision = _exact_budget_policy("context-budget-preview", sizes, {"fits": True, "usage": usage})
+        return text, decision["usage"]
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / (hashlib.sha256(encoded).hexdigest() + ".txt")
     suffix = f"\n\n[Context abbreviated; read the full text at {path}]"
@@ -113,9 +121,9 @@ def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[
         }
         tail = list(encoded[max(0, remaining - 4):remaining])
     plan = _exact_budget_policy(
-        "context-budget-truncate-plan",
-        {"kind": "abbreviate", "original_bytes": len(encoded), "limit": limit, "path": str(path), "preview_tail": tail},
-        plan_expected,
+        "context-budget-preview",
+        {**sizes, "path": str(path), "preview_tail": tail},
+        {"fits": False, **plan_expected},
     )
     if not plan["valid"]:
         raise ValueError(plan["error"])
@@ -129,12 +137,24 @@ def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[
     return preview + plan["suffix"], plan["usage"]
 
 
+def _cli_summary(text: str) -> str:
+    # The direct CLI delivers the entire file, already newline-normalized by read_text.
+    size = len(text.encode("utf-8"))
+    expected = json.dumps({"originalBytes": size, "injectedBytes": size})
+    try:
+        return _exact_budget_policy(
+            "context-budget-summary", {"normalized_bytes": size}, {"line": expected},
+        )["line"]
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Measure UTF-8 context bytes from a file")
     parser.add_argument("file", type=Path)
     args = parser.parse_args()
     text = args.file.read_text(encoding="utf-8")
-    print(json.dumps(measure(text, text)))
+    print(_cli_summary(text))
 
 
 if __name__ == "__main__":

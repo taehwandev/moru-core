@@ -45,6 +45,32 @@ PHASE2_OPS = (
 
 
 class WatchdogPhase2NativeTests(unittest.TestCase):
+    def test_worker_routes_probe_once_without_identifiers(self):
+        routes = {"heartbeat": ["worker.heartbeat", "running"], "result": ["worker.result", "completed"],
+                  "failure": ["worker.failure", "failed"], "partial": ["worker.partial", "paused"]}
+        with patch.object(ipc, "_verified_routes", {}), patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"routes": routes}) as probe, \
+                patch.object(ipc, "emit_event") as emit:
+            for action, fn in zip(routes, (ipc.emit_heartbeat, ipc.emit_worker_result,
+                                           ipc.emit_worker_failure, ipc.emit_partial_result)):
+                extra = {"result_id": "private"} if action in ("partial", "result") else {}
+                fn(ROOT, run_id="run", task_id="task", worker_id="worker", attempt=2, **extra)
+                event, state = routes[action]
+                emit.assert_called_with(ROOT, event, state=state, run_id="run", task_id="task",
+                                        worker_id="worker", attempt=2, **extra)
+            probe.assert_called_once_with("--completion-probe", "watchdog-worker-routes", {"actions": list(routes)})
+
+    def test_worker_routes_decline_and_forgery_never_cached(self):
+        forged = dict(ipc._WORKER_ROUTES, partial=["worker.result", "completed"])
+        with patch.object(ipc, "_verified_routes", {}), patch.object(NativeProbe, "available", return_value=True):
+            for reply in (None, {}, {"routes": forged}, {"routes": ipc._WORKER_ROUTES, "extra": True}):
+                with patch.object(NativeProbe, "request", return_value=reply):
+                    self.assertEqual(("worker.partial", "paused"), ipc._worker_route("partial"))
+                    self.assertFalse(ipc._verified_routes)
+            with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as probe:
+                self.assertEqual(("worker.failure", "failed"), ipc._worker_route("failure"))
+                probe.assert_not_called()
+
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {
             "HOME": "/tmp/home",
@@ -53,7 +79,7 @@ class WatchdogPhase2NativeTests(unittest.TestCase):
             "AWS_SECRET_ACCESS_KEY": "aws-secret",
             "GH_TOKEN": "ghp_secret",
         }
-        for op in PHASE2_OPS:
+        for op in (*PHASE2_OPS, "watchdog-worker-routes"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):
@@ -226,8 +252,9 @@ class WatchdogPhase2NativeTests(unittest.TestCase):
                 task = scheduler.enqueue_task(project, "r1", priority=2, max_retries=1)
                 self.assertEqual(2, task["priority"])
                 self.assertEqual(2, task["max_attempts"])
-                self.assertEqual("watchdog-scheduler-state-policy", probe.call_args.args[1])
-                self.assertEqual("plan_enqueue", probe.call_args.args[2]["kind"])
+                self.assertIn(("--completion-probe", "watchdog-scheduler-state-policy", "plan_enqueue"),
+                              [(p, op, data.get("kind")) for call in probe.call_args_list
+                               for p, op, data in [call.args]])
 
             # Forged checkpoint targeting a queued (non-running) task fails closed.
             with (

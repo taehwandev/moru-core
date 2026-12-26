@@ -32,8 +32,10 @@ from pathlib import Path
 
 from agy_hook_state import (
     already_delivered,
+    canonical_project_entry,
     continuations_for,
     count_continuation,
+    has_any_delivered,
     has_delivered,
     has_inflight_background_task,
     record_process_session,
@@ -214,11 +216,16 @@ def _prompt_guidance_steps(payload: dict, context: agy_required_docs_hook.Invoca
                            "--request", prompt], "", cwd).strip()
     if entry:
         entry = _trim_autoloaded_workspace_entry(entry, payload)
-        if entry and sid and already_delivered(sid, entry, "project_entry"):
+        if entry and sid and already_delivered(sid, canonical_project_entry(entry), "project_entry"):
             entry = ""
     if sid and prompt.strip():
         already_delivered(sid, input_key, "input")
     base = "" if unchanged else route
+    if base and sid:
+        if answer_first and has_any_delivered(sid, "advisory_route"):
+            base = ""
+        elif already_delivered(sid, base, "advisory_route"):
+            base = ""
     parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text, mailbox_text) if part]
     text = "\n\n".join(parts).strip()
     if not text:
@@ -336,6 +343,55 @@ def binary_read_denial(args: dict, cwd: str) -> str:
     return ""
 
 
+def _native_tool_input(name: str, args: dict) -> tuple[str, dict] | None:
+    """Replay selectors against the original event before passing any input to the gate."""
+    command = name == "run_command"
+    daemon = command and args.get("IsDaemon") is True
+    has_path = not command and bool(args.get("Path"))
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        plan = NativeProbe.request("--completion-probe", "agy-pretool-plan", {
+            "name": name, "daemon": daemon, "has_path": has_path})
+    except Exception:  # noqa: BLE001 - a failed translation must still reach the Python gate
+        return None
+    if type(plan) is not dict or set(plan) != {"tool", "field", "source", "background"}:
+        return None
+    if plan["background"] is not daemon:
+        return None
+    if command:
+        if (plan["tool"], plan["field"], plan["source"]) != ("Bash", "command", "CommandLine"):
+            return None
+    elif (plan["tool"] != EDIT_TOOLS[name] or plan["field"] != "file_path"
+          or plan["source"] != ("Path" if has_path else "TargetFile")):
+        return None
+    values = {plan["field"]: str(args.get(plan["source"]) or "")}
+    if plan["background"]:
+        values["run_in_background"] = True
+    return plan["tool"], values
+
+
+def _response_plan(decision: object, specific: dict) -> dict:
+    policy = decision in {"deny", "ask"}
+    reason = bool(specific.get("permissionDecisionReason"))
+    context = bool(specific.get("additionalContext"))
+    source = "permissionDecisionReason" if reason else ("additionalContext" if context else None)
+    expected = {"policy": policy, "source": source}
+    if not policy and not source:
+        return expected
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", "agy-pretool-response", {
+            "decision": decision if policy else "allow", "has_reason": reason, "has_context": context,
+        })
+    except Exception:  # A probe error must not turn a denial into the adapter's fail-open verdict.
+        return expected
+    if type(reply) is dict and reply == expected and reply["policy"] is policy:
+        return reply
+    return expected
+
+
 def pre_tool(payload: dict) -> dict:
     call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     name = str(call.get("name") or "")
@@ -352,34 +408,42 @@ def pre_tool(payload: dict) -> dict:
         # A native AGY subagent runs hidden from the Moru app; enforced like a background agent CLI.
         hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         return {"decision": "deny", "reason": hidden} if hidden else {"decision": "allow"}
-    if name == "run_command":
+    if name != "run_command" and name not in EDIT_TOOLS:
+        return {"decision": "allow"}
+    translated = _native_tool_input(name, args)
+    if translated is not None:
+        tool, tool_input = translated
+    elif name == "run_command":
         # IsDaemon is agy's background run, the same as Claude's run_in_background.
         background = {"run_in_background": True} if args.get("IsDaemon") is True else {}
         tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or ""), **background}
+    else:
+        path = args.get("Path") or args.get("TargetFile") or ""
+        tool, tool_input = EDIT_TOOLS[name], {"file_path": str(path)}
+    if name == "run_command":
         # Inside the Moru app a delegated agent opens as a visible agent terminal; this rule is enforced even when the
         # rest of the workflow gate only advises (MORU_AGY_GATE=advisory).
         hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         if hidden:
             return {"decision": "deny", "reason": hidden}
-    elif name in EDIT_TOOLS:
-        path = args.get("Path") or args.get("TargetFile") or ""
-        tool, tool_input = EDIT_TOOLS[name], {"file_path": str(path)}
-    else:
-        return {"decision": "allow"}
     # An HQ project leader only delegates; like the hidden-agent rule this holds even when the gate only advises.
     leader = project_leader_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None)
     if leader:
         return {"decision": "deny", "reason": leader}
     claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": tool_input,
               "hook_event_name": "PreToolUse"}
+    transcript = str(payload.get("transcriptPath") or "")
+    if transcript:
+        claude["transcript_path"] = transcript
     try:
         out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
     except Exception as error:  # noqa: BLE001 - a gate that could not run allows, visibly
         return {"decision": "allow", "reason": adapter_gate_policy.failure_note(error)}
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = specific.get("permissionDecision")
-    reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext") or "")
-    if decision in {"deny", "ask"}:
+    plan = _response_plan(decision, specific)
+    reason = str(specific[plan["source"]]) if plan["source"] else ""
+    if plan["policy"]:
         decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
         return {"decision": decision, "reason": reason}
     verdict = {"decision": "allow"}

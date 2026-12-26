@@ -1,4 +1,4 @@
-//! owner: workflow request decision, auto-route selection, route flag guards, and dual-run comparison.
+//! owner: workflow request decision, auto-route selection, effect ranks, route flag guards and dual-run comparison.
 //! allowed imports: JSON and standard library only.
 //! forbidden imports: filesystem, process execution, environment, and writes.
 //! callers/tests: completion probe, workflow, workflow_request_decision, workflow_intent_dual_run, and parity tests.
@@ -42,9 +42,33 @@ impl WorkflowRoutingPolicy {
             "workflow-request-decision" => Self::request_decision(payload),
             "workflow-auto-route" => Self::auto_route(payload),
             "workflow-route-flags" => Self::route_flags(payload),
+            "workflow-effect-ranks" => Self::effect_ranks(payload),
             "workflow-dual-run-compare" => Self::dual_run_compare(payload),
             _ => None,
         }
+    }
+
+    // Only ranks cross this boundary. The caller owns route floors and all approval bindings.
+    fn effect_ranks(payload: &Value) -> Option<Value> {
+        let fields = payload.as_object()?;
+        let required = fields.get("required")?.as_array()?;
+        let prohibited = fields.get("prohibited")?.as_array()?;
+        if fields.len() != 2 || !(3..=66).contains(&required.len()) || prohibited.len() > 64 {
+            return None;
+        }
+        let mut effective = 0_u64;
+        let mut limit = None;
+        for value in required {
+            effective = effective.max(value.as_u64().filter(|rank| *rank <= 4)?);
+        }
+        for value in prohibited {
+            let rank = value.as_u64().filter(|rank| *rank <= 4)?;
+            limit = Some(rank.max(limit.unwrap_or(0)));
+        }
+        Some(json!({
+            "effective": effective, "prohibited": limit,
+            "approval_required": effective >= 2
+        }))
     }
 
     fn request_decision(payload: &Value) -> Option<Value> {

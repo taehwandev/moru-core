@@ -159,6 +159,62 @@ class SubRunTargetRequestTests(unittest.TestCase):
 
 
 class SubRunRouteDefaultTests(unittest.TestCase):
+    def test_header_dispatch_keeps_session_and_paths_local(self):
+        op = "sub-run-worker-header"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(native_probe_transport._process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        handoff = dict(targetRepo="/repo", workDir="/{work}", coreRunId="run", sessionId="private",
+                       evidencePath="/proof", approvedEffect="read", rebind=True)
+        header = ("[Moru Sub-Run Preflight]\n- Target repo: {targetRepo}\n- cwd: {workDir}\n"
+                  "- Run: {coreRunId}\n- Evidence: {evidencePath}\n"
+                  "- Session: {sessionId} (placeholder; first hook binds your session)\n"
+                  "- Approved effect: {approvedEffect} (no escalation without approval)")
+        valid = dict(header=header, closeout="read", commit="none", delivery="none", discard="none")
+        with patch(PROBE, return_value=valid) as probe:
+            self.assertIs(preflight._worker_guidance(handoff, with_header=True), valid)
+            probe.assert_called_once_with("--completion-probe", op, {
+                "effect": "read", "cleanup": False, "separate": True, "bound_worktrees": False,
+                "discard": False, "rebind": True, "raw_agents": False})
+        with patch(PROBE, side_effect=OSError("absent")):
+            expected = preflight.format_worker_prompt("Inspect.", handoff)
+        self.assertTrue(expected.startswith(header.format_map(handoff) + "\n"))
+        for reply in (None, valid, dict(valid, header="{unknown}"), dict(valid, extra="x"),
+                      dict(valid, header=header + "\n- Raw agent CLIs: allowed for this run (owner-approved)"),
+                      dict(valid, delivery="publish"), dict(valid, header=False)):
+            with patch(PROBE, return_value=reply):
+                self.assertEqual(preflight.format_worker_prompt("Inspect.", handoff), expected)
+
+    def test_worker_guidance_isolation(self):
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "sub-run-worker-guidance")
+            self.assertEqual(env, {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_worker_guidance_dispatch_and_discard_precedence(self):
+        handoff = dict(targetRepo="/repo", workDir="/work", approvedEffect="destructive", route="cleanup")
+        for extra, mode in (({}, "cleanup"), ({"approvedDiscard": ["private"]}, "paths"),
+                            ({"approvedDiscard": ["private"], "approvedDiscardWorktrees": {"private": {}}},
+                             "worktrees")):
+            reply = dict(closeout="standard", commit="none", delivery="none", discard=mode)
+            with patch(PROBE, return_value=reply) as req:
+                self.assertIs(preflight._worker_guidance({**handoff, **extra}), reply)
+                req.assert_called_once_with("--completion-probe", "sub-run-worker-guidance", {
+                    "effect": "destructive", "cleanup": True, "separate": True,
+                    "bound_worktrees": mode == "worktrees", "discard": mode != "cleanup",
+                })
+
+    def test_worker_guidance_cannot_widen_read(self):
+        handoff = dict(targetRepo="/repo", workDir="/work", approvedEffect="read",
+                       coreRunId="abc", evidencePath="/private", sessionId="xyz")
+        with patch(PROBE, side_effect=OSError("absent")):
+            expected = preflight.format_worker_prompt("Inspect.", handoff)
+        self.assertIn("Keep the project read-only", expected)
+        safe = dict(closeout="read", commit="none", delivery="none", discard="none")
+        for reply in (None, dict(safe, extra="x"), dict(safe, delivery="publish"),
+                      dict(safe, discard="cleanup"), dict(safe, commit="stage"), dict(safe, closeout=False)):
+            with self.subTest(reply=reply), patch(PROBE, return_value=reply):
+                self.assertEqual(preflight.format_worker_prompt("Inspect.", handoff), expected)
+
     def test_readonly_analysis_keeps_read_ceiling(self):
         self.assertEqual(("analysis", "read", "read"),
                          preflight._resolve_effects("readonly", None, None, "analysis"))
@@ -567,6 +623,9 @@ class SubRunPreflightTests(unittest.TestCase):
             self.assertEqual(600.0, preflight._resolve_start_timeout(None, {"MORU_SUB_RUN_START_TIMEOUT_SECONDS": "9999"}))
 
 
+# Branch checks also classify project state. Keep that unrelated policy on its
+# Python reference so it cannot consume simulated preflight transport replies.
+@patch("support.global_state._exact_state_policy", new=lambda payload, fallback: fallback)
 class SubRunNativePreflightTests(unittest.TestCase):
     """Rust resolves directories and reads evidence. Python replays the rules and words every refusal."""
 

@@ -463,6 +463,54 @@ def _python_metrics(observations):
             "metrics": totals, "cases": results}
 
 
+def _compact_differences(reference, totals):
+    cases = reference["cases"]
+    # Rank IDs locally so numeric order reproduces Python's lexical ordering.
+    names = sorted({name for case in cases for field in ("rendered_ids", "expected_relevant")
+                    for name in case[field]})
+    ranks = {name: i for i, name in enumerate(names)}
+
+    def indices(case, field):
+        return [ranks[name] for name in case[field]]
+
+    rows = [[case["category"] == "listing", indices(case, "rendered_ids"),
+             indices(case, "expected_relevant"), case["payload_characters"]] for case in cases]
+    differences = [[indices(case, "false_inclusions"), indices(case, "missed_ids")] for case in cases]
+    expected = {"totals": totals, "differences": differences}
+    result = _exact_experience_policy("experience-eval-differences", {"rows": rows}, expected)
+    if result is expected:
+        return reference
+    projected = [
+        {**case, "false_inclusions": [names[i] for i in extras], "missed_ids": [names[i] for i in missed]}
+        for case, (extras, missed) in zip(cases, result["differences"])
+    ]
+    return {**reference, **result["totals"], "cases": projected,
+            "metrics": {**reference["metrics"], **result["totals"]["metrics"]}}
+
+
+def _compact_totals(reference):
+    """Retry declined observation batches without IDs, rankings or payload text."""
+    cases = reference["cases"]
+    if not 1 <= len(cases) <= 4096:
+        return reference
+    expected = {
+        "retrieval_case_count": reference["retrieval_case_count"],
+        "total_payload_characters": reference["total_payload_characters"],
+        "metrics": {k: v for k, v in reference["metrics"].items() if k not in ("precision", "recall")},
+    }
+    try:
+        if (any(max(case["irrelevant_selections"], case["misses"]) > 1 for case in cases)
+                and sum(len(case["rendered_ids"]) + len(case["expected_relevant"]) for case in cases) <= 32768):
+            return _compact_differences(reference, expected)
+        rows = [[case["category"] == "listing", case["relevant_rendered"], case["rendered"],
+                 case["expected"], case["payload_characters"]] for case in cases]
+        result = _exact_experience_policy("experience-eval-totals", {"rows": rows}, expected)
+    except (OSError, ValueError, RuntimeError):
+        return reference
+    # Overlay existing keys to retain Python's report order and exact ratios.
+    return {**reference, **result, "metrics": {**reference["metrics"], **result["metrics"]}}
+
+
 def _native_metrics(observations):
     from support.native_probe_transport import NativeProbe
 
@@ -470,7 +518,7 @@ def _native_metrics(observations):
         return _python_metrics(observations)
     observations = list(observations)
     result = NativeProbe.request("--memory-probe", "experience-metrics", {"observations": observations})
-    return _metrics_response(result, len(observations)) or _python_metrics(observations)
+    return _metrics_response(result, len(observations)) or _compact_totals(_python_metrics(observations))
 
 
 def _metrics_response(result, count):

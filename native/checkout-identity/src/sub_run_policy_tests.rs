@@ -224,3 +224,27 @@ fn validates_intake_discuss_and_keep_reasons() {
         }))
     );
 }
+
+#[test]
+fn auto_start_rejects_provider_pins_and_preserves_readonly() {
+    let mut input = json!({
+        "runtime": "auto", "isolation": "worktree", "prompt_len": 12, "prompt_blank": false,
+        "effort": null, "model": null, "requested_effect": "read", "approved_effect": null,
+        "command": null
+    });
+    let check =
+        |value: &serde_json::Value| SubRunPolicy::probe("sub-run-validate-start", value).unwrap();
+    assert_eq!(check(&input)["isolation"], "readonly");
+    input["task_kind"] = json!("explore");
+    input["owner_override"] = json!(false);
+    assert_eq!(check(&input)["valid"], true);
+    input["model"] = json!("opus");
+    assert_eq!(check(&input)["valid"], false);
+    input["model"] = json!(null);
+    input["owner_override"] = json!(true);
+    assert_eq!(check(&input)["valid"], false);
+    input["runtime"] = json!("claude");
+    assert_eq!(check(&input)["valid"], true);
+    input["task_kind"] = json!("unknown");
+    assert_eq!(check(&input)["valid"], false);
+}

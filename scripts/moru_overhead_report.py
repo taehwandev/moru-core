@@ -235,10 +235,30 @@ MARKDOWN_ROWS = (
 )
 
 
+def _ordered_samples(values):
+    n = len(values)
+    if 128 <= n <= 4096 and all(type(v) in (int, float) and abs(v) <= 2**53 for v in values):
+        try:
+            reply = NativeProbe.request("--completion-probe", "overhead-report-sample-order", {"samples": values})
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            reply = None
+        if type(reply) is dict and set(reply) == {"indices"}:
+            indices = reply["indices"]
+            # Strict (value, position) order proves uniqueness and stable ties.
+            if (type(indices) is list and len(indices) == n
+                    and all(type(i) is int and 0 <= i < n for i in indices)
+                    and all((values[a], a) < (values[b], b) for a, b in zip(indices, indices[1:]))):
+                return [values[i] for i in indices]
+    return sorted(values)
+
+
 def percentile(values: list[float], quantile: float) -> float | None:
     if not values:
         return None
-    ordered = sorted(values)
+    return _interpolate(sorted(values), quantile)
+
+
+def _interpolate(ordered, quantile):
     position = (len(ordered) - 1) * quantile
     low, high = int(position), min(int(position) + 1, len(ordered) - 1)
     return round(ordered[low] + (ordered[high] - ordered[low]) * (position - low), 2)
@@ -248,12 +268,31 @@ def summarize(values: list[float]) -> dict[str, Any]:
     values = [value for value in values if value is not None]
     if not values:
         return {"n": 0}
-    return {"n": len(values), "median": percentile(values, 0.5), "p90": percentile(values, 0.9),
+    ordered = _ordered_samples(values)
+    return {"n": len(values), "median": _interpolate(ordered, 0.5), "p90": _interpolate(ordered, 0.9),
             "mean": round(statistics.mean(values), 2), "sum": round(sum(values), 2)}
 
 
 def _share(numerator: float, denominator: float) -> float:
     return round(100 * numerator / (denominator or 1), 2)
+
+
+def _top_tools(tools: collections.Counter) -> dict:
+    top = tools.most_common(25)
+    if not 25 < len(tools) <= 4096 or not all(
+        type(count) is int and 0 <= count < 2**63 for count in tools.values()
+    ):
+        return dict(top)
+    names = list(tools)
+    positions = {name: i for i, name in enumerate(names)}
+    expected = {"indices": [positions[name] for name, _ in top]}
+    try:
+        plan = _exact_overhead_policy(
+            "overhead-report-tool-ranking", {"counts": list(tools.values())}, expected,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return dict(top)
+    return {names[i]: tools[names[i]] for i in plan["indices"]}
 
 
 def aggregate(sessions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -267,7 +306,7 @@ def aggregate(sessions: list[dict[str, Any]]) -> dict[str, Any]:
     for session in sessions:
         tools.update(session["tools"])
         lifecycle.update(session["lifecycle_calls"])
-    result["tool_calls_by_name_total"] = dict(tools.most_common(25))
+    result["tool_calls_by_name_total"] = _top_tools(tools)
     result["lifecycle_calls_by_subcommand_total"] = dict(lifecycle.most_common())
     result["sessions_with_lifecycle_calls"] = sum(1 for session in sessions if session["lifecycle_total"])
     if sessions:

@@ -176,12 +176,21 @@ def _plan_pre_tool(payload: dict) -> dict:
 
 
 def _gate_failure(event: str) -> dict:
-    """Keep gate exceptions and tool payloads out of the failure probe."""
-    if event == "Stop":
+    if event == "PreToolUse":
+        expected = _denied("The Moru workflow gate did not return a usable verdict.")
+    elif event == "Stop":
         expected = {"systemMessage": "The Moru finish gate did not return a usable verdict."}
     else:
-        expected = _denied("The Moru workflow gate did not return a usable verdict.")
-    return _exact_policy_reply("muse-hook-gate-failure", {"event": event}, expected)
+        raise ValueError("unsupported Muse gate event")
+    try:
+        reply = _exact_policy_reply("muse-gate-failure", {"event": event}, expected)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return expected
+    # Preserve the original nested JSON field order even for sorted native maps.
+    if event == "PreToolUse":
+        fields = reply["hookSpecificOutput"]
+        return {"hookSpecificOutput": {key: fields[key] for key in expected["hookSpecificOutput"]}}
+    return reply
 
 
 def _pre_tool(payload: dict) -> dict:

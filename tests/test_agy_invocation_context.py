@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import sys
@@ -83,6 +84,64 @@ class AgyInvocationContextTests(unittest.TestCase):
     def payload(self, *workspaces, **fields):
         return {"conversationId": SESSION, "workspacePaths": [str(path) for path in workspaces],
                 "transcriptPath": str(self.transcript), "lastUserInput": "do it", **fields}
+
+    def test_standalone_batch_replays_claims_and_preserves_delivery_order(self):
+        first, second = self.fixture(), self.fixture(("second.md",))
+        places = [str(first.project), str(second.project), str(first.project)]
+        request = (SESSION, places, str(self.transcript))
+        calls = []
+
+        def probe(protocol, operation, body, **kwargs):
+            if operation != "agy-delivery-runs":
+                return None
+            calls.append((protocol, body["session"], body["workspaces"]))
+            return {"session": SESSION, "runs": {
+                path: run_row(path, SESSION, body["states"]) for path in reversed(places)}}
+
+        def invoke():
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(self.payload(*places)))), patch.object(
+                    sys, "stdout", out), patch.object(sys, "stderr", err):
+                self.assertEqual(0, docs_hook.main())
+            self.assertEqual("", err.getvalue())
+            return out.getvalue()
+
+        with patch.object(NativeProbe, "request", return_value=None):
+            expected = [invoke() for _ in range(3)]
+        self.assertIn("Follow guide.md.", expected[0])
+        self.assertIn("Follow second.md.", expected[1])
+        self.assertEqual("{}", expected[2])
+        self.forget(first)
+        self.forget(second)
+        with patch.object(docs_hook, "agy_delivery_request", return_value=request), patch.object(
+                NativeProbe, "request", side_effect=probe), patch(
+                "agent_runtime_session.resolve_runtime_evidence") as resolve:
+            self.assertEqual(expected, [invoke() for _ in range(3)])
+            resolve.assert_not_called()
+        self.assertEqual([("--completion-probe", SESSION, places)] * 3, calls)
+
+    def test_standalone_declines_and_unproven_rows_cannot_hide_required_docs(self):
+        run = self.fixture()
+        place, plain = str(run.project), str(self.transcript.parent)
+        request = (SESSION, [plain, place], str(self.transcript))
+        empty = {"project": None, "claim": None}
+        rows = {plain: empty, place: {"project": place, "claim": None}}
+        for reply in (None, {}, {"session": "other", "runs": rows},
+                      {"session": SESSION, "runs": {plain: empty}},
+                      {"session": SESSION, "runs": {plain: empty, place: empty}},
+                      {"session": SESSION, "runs": rows}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=None):
+                with patch.object(NativeProbe, "request", return_value=reply):
+                    runs = docs_hook._standalone_runs(request)
+                self.assertNotIn(place, runs)
+                text = docs_hook._delivered_text({}, lambda p: run.evidence if p == run.project else None,
+                                                 request, runs)
+                self.assertIn("Follow guide.md.", text)
+                self.forget(run)
+        with patch.object(NativeProbe, "request") as probe, patch(
+                "agent_runtime_session.launcher_binding_decides_run", return_value=True):
+            self.assertEqual({}, docs_hook._standalone_runs(request))
+            probe.assert_not_called()
 
     def steps(self, payloads, native=reference, scripts=None, between=None):
         """Run the model steps with fresh markers; return each answer and each step's native requests."""

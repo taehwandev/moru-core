@@ -166,7 +166,8 @@ class WatchdogPolicyNativeTests(unittest.TestCase):
         ) as req:
             claimed = scheduler.claim_next(project, capacity=1)
         self.assertEqual(high["task_id"], claimed["task_id"])
-        self.assertEqual(("--completion-probe", "watchdog-scheduler-policy"), req.call_args.args[:2])
+        self.assertTrue(any(call.args[:2] == ("--completion-probe", "watchdog-scheduler-policy")
+                            and call.args[2].get("kind") == "claim_next" for call in req.call_args_list))
 
         # Forged guard_transition admitting a mismatched expected_attempt must fail closed.
         with mock.patch.object(

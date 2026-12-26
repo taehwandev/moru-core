@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -29,6 +31,7 @@ class ClaudeContinuationPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "continuation-edit-identity",
                 "continuation-hook-event",
                 "continuation-unresumed-context",
                 "continuation-resume-brief",
@@ -58,6 +61,42 @@ class ClaudeContinuationPolicyNativeTests(unittest.TestCase):
             for unsupported in (None, "한", "x" * 129):
                 self.assertEqual(hook._resume_outcome(unsupported)["action"], "refuse")
             probe.assert_not_called()
+
+
+    def test_edit_identity_dispatches_only_binding_fields(self):
+        for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            relative = '한/😀"file.txt'
+            payload = {"tool_use_id": "id", "tool_name": tool, "session_id": "private",
+                       "tool_input": {"content": "private"}, "transcript_path": "/private"}
+            encoded = json.dumps(["id", tool, relative]).encode("ascii")
+            reply = {"tool_use_id": hashlib.sha256(encoded).hexdigest()}
+            with (self.subTest(tool=tool), mock.patch.object(hook.NativeProbe, "available", return_value=True),
+                  mock.patch.object(hook.NativeProbe, "request", return_value=reply) as probe):
+                self.assertIs(reply, hook._edit_operation(payload, relative))
+                probe.assert_called_once_with("--completion-probe", "continuation-edit-identity", {
+                    "tool_use_id": "id", "tool_name": tool, "relative": relative,
+                })
+
+    def test_edit_identity_decline_and_sibling_substitution_use_local_binding(self):
+        payload = {"tool_use_id": "id", "tool_name": "Edit"}
+        with (mock.patch.object(hook.NativeProbe, "available", return_value=False),
+              mock.patch.object(hook.NativeProbe, "request", side_effect=AssertionError)):
+            expected = hook._edit_operation(payload, "한/😀.txt")
+            sibling = hook._edit_operation(payload, "other")
+            other_tool = hook._edit_operation(dict(payload, tool_name="Write"), "한/😀.txt")
+        self.assertEqual({"tool_use_id": "486daa054bd524691c34aa7f8c06f60ec2fd074db327b521fde46b46d4a770e4"},
+                         expected)
+        self.assertNotIn(expected, (sibling, other_tool))
+        for reply in (None, {}, [], sibling, other_tool, {"tool_use_id": True}, dict(expected, extra=True)):
+            with (self.subTest(reply=reply), mock.patch.object(hook.NativeProbe, "available", return_value=True),
+                  mock.patch.object(hook.NativeProbe, "request", return_value=reply) as probe):
+                self.assertEqual(expected, hook._edit_operation(payload, "한/😀.txt"))
+                probe.assert_called_once()
+
+    def test_missing_tool_identity_never_opens_a_bracket(self):
+        with mock.patch.object(hook.NativeProbe, "request", side_effect=AssertionError):
+            for tool_id in ("", None, 1, False):
+                self.assertEqual({}, hook._edit_operation({"tool_use_id": tool_id, "tool_name": "Edit"}, "a"))
 
     def test_pre_mutation_policy_blocks_forged_skip_on_project_state_mutation(self) -> None:
         evidence = self.root / ".moru" / "runs" / ("a" * 32) / "preflight.json"

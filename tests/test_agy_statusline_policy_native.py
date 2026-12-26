@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -9,18 +11,85 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import agy_statusline
-from support import agy_setup, statusline
+from support import agy_setup, native_probe_transport, statusline
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class AgyStatuslinePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_agy_statusline_policy_ops(self) -> None:
         for op in (
+            "agy-statusline-draw",
+            "agy-statusline-output",
             "agy-statusline-render-policy",
             "agy-statusline-merge-policy",
             "agy-statusline-cli-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_standalone_projection_isolated_and_exact(self):
+        op = "agy-statusline-draw"
+        raw = ('{"model":{"display_name":"","id":" 모델 ","private":"hidden"},'
+               '"workspace":{"project_dir":"","current_dir":"/here"},"cwd":"/other","secret":"hidden"}')
+        expected = {"line": "모델 · /here", "write_stdout": True, "exit_code": 0}
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "hidden"}, clear=True), \
+                patch.object(NativeProbe, "available", return_value=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+            for reply in (expected, None, OSError(), dict(expected, line="forged"),
+                          dict(expected, exit_code=False), dict(expected, extra=True)):
+                with patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                    result = agy_statusline._standalone_plan(raw, False)
+                self.assertEqual(result, expected)
+                self.assertIs(type(result["exit_code"]), int)
+                self.assertEqual(result is reply, reply is expected)
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "display_name": "", "id": " 모델 ", "project_dir": "", "current_dir": "/here",
+                    "cwd": "/other", "home": "/fixture", "color": False,
+                })
+
+    def test_standalone_unsupported_and_absent_use_shared_renderer(self):
+        for available, raw in ((False, '{"model":"M"}'), (True, "bad"),
+                               (True, '{"model":{"id":42}}'),
+                               (True, '{"rate_limits":{"five_hour":{"used_percentage":65}}}')):
+            with patch.object(NativeProbe, "available", return_value=available), \
+                    patch.object(NativeProbe, "request") as probe:
+                self.assertEqual(agy_statusline._standalone_plan(raw, True)["line"],
+                                 statusline.render(raw, color=True))
+                probe.assert_not_called()
+
+    def test_chained_output_isolated_and_exact(self):
+        op = "agy-statusline-output"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        expected = {"line": "모델  a\nb", "write_stdout": True, "exit_code": 0}
+        for reply in (expected, None, OSError(), dict(expected, line="forged"),
+                      dict(expected, write_stdout=1), dict(expected, exit_code=False), dict(expected, extra=True)):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=[reply]
+            ) as probe:
+                result = agy_statusline._output_plan("모델", "a\nb")
+                self.assertEqual(expected, result)
+                self.assertIs(result["write_stdout"], True)
+                self.assertIs(type(result["exit_code"]), int)
+                probe.assert_called_once_with("--completion-probe", op, {"mine": "모델", "chained": "a\nb"})
+
+    def test_chain_runs_once_with_original_input_even_on_decline(self):
+        raw = '{"model":"M","private":"hidden"}\n'
+        with patch.object(agy_statusline, "run_chained", return_value="tail") as chain, \
+                patch.object(sys, "stdin", io.StringIO(raw)), patch.object(sys, "stdout", io.StringIO()) as out, \
+                patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None) as probe:
+            self.assertEqual(0, agy_statusline.main(["--chain", "private-command"]))
+            chain.assert_called_once_with("private-command", raw)
+            self.assertEqual("M  tail", out.getvalue())
+            probe.assert_called_once_with("--completion-probe", "agy-statusline-output", {"mine": "M", "chained": "tail"})
+
+    def test_empty_chain_skips_probe_and_missing_binary_preserves_chain_only(self):
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as probe:
+            self.assertEqual("tail", agy_statusline._output_plan("", "tail")["line"])
+            self.assertFalse(agy_statusline._output_plan("", "")["write_stdout"])
+            probe.assert_not_called()
 
     def test_render_policy_composes_segments_and_rejects_forgeries(self) -> None:
         payload = {

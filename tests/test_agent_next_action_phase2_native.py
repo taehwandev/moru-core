@@ -34,6 +34,29 @@ PHASE2_OPS = (
 
 
 class NextActionPhase2NativeTests(unittest.TestCase):
+    def test_owned_evidence_first_latest_without_paths(self):
+        for times, expected in ((None, None), ([float("-inf"), -2, -2], 1),
+                                ([float("-inf")] * 3, 0), ([1, 2, 3], 2)):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value={"index": expected},
+            ) as probe:
+                self.assertEqual(expected, rt_session._owned_evidence_index(3, times))
+                stamps = None if times is None else [None if t == float("-inf") else t for t in times]
+                probe.assert_called_once_with("--completion-probe", "next-owned-evidence",
+                                              {"count": 3, "mtimes": stamps})
+
+    def test_owned_evidence_decline_or_forgery_cannot_select_another_run(self):
+        for reply in (None, {}, {"index": 0}, {"index": True}, {"index": 2}, {"index": 0, "extra": 1}):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=reply,
+            ):
+                self.assertIsNone(rt_session._owned_evidence_index(2, None))
+                self.assertIs(type(rt_session._owned_evidence_index(2, [1, 2])), int)
+                self.assertEqual(1, rt_session._owned_evidence_index(2, [1, 2]))
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as probe:
+            self.assertEqual(0, rt_session._owned_evidence_index(2, [3, 3]))
+            probe.assert_not_called()
+
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {
             "HOME": "/tmp/home",
@@ -42,7 +65,7 @@ class NextActionPhase2NativeTests(unittest.TestCase):
             "ANTHROPIC_API_KEY": "ant-secret",
             "GH_TOKEN": "ghp_secret",
         }
-        for op in PHASE2_OPS:
+        for op in (*PHASE2_OPS, "next-owned-evidence"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):

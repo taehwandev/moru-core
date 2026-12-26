@@ -26,6 +26,14 @@ _MAX_BYTES = 32 * 1024 * 1024
 _MAX_MANIFEST = 256 * 1024
 
 
+def bundle_cli_plan(argv: list[str], default_root: Path, expected: dict[str, str]) -> dict[str, str]:
+    """Accept only the exact command and paths selected by argparse."""
+    reply = NativeProbe.request("--completion-probe", "native-bundle-cli-plan", {
+        "argv": argv, "default_root": str(default_root),
+    })
+    return reply if type(reply) is dict and reply == expected else expected
+
+
 def _host() -> dict[str, str]:
     system = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
     arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64",
@@ -187,6 +195,34 @@ def _install_plan(root: Path, manifest: dict, payloads: dict[str, bytes], state:
     return receipt
 
 
+def _member_total(member: tarfile.TarInfo, duplicate: bool, total: int) -> int:
+    """Check the header before reading any member data."""
+    error = None
+    if (member.name not in (_MANIFEST, *_BINARIES) or duplicate
+            or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+            or member.size < 0 or member.size >= _MAX_BYTES):
+        error = "unexpected or unsafe bundle member"
+    elif member.name == _MANIFEST and member.size > _MAX_MANIFEST:
+        error = "bundle manifest exceeds size limit"
+    elif total + member.size >= _MAX_BYTES:
+        error = "bundle exceeds expanded size limit"
+    expected = {"error": error, "total": None if error else total + member.size}
+    reply = None
+    if len(member.name) <= 128:
+        try:
+            reply = NativeProbe.request("--completion-probe", "native-bundle-member", {
+                "name": member.name, "duplicate": duplicate, "type": member.type.hex(),
+                "size": member.size, "total": total,
+            })
+        except (OSError, ValueError, RuntimeError):
+            pass
+    if type(reply) is not dict or reply != expected or type(reply["total"]) is not type(expected["total"]):
+        reply = expected
+    if reply["error"] is not None:
+        raise ValueError(reply["error"])
+    return reply["total"]
+
+
 def _read_bundle(archive: Path) -> tuple[dict, dict[str, bytes]]:
     if archive.stat().st_size >= _MAX_BYTES:
         raise ValueError("bundle exceeds archive limit")
@@ -207,15 +243,7 @@ def _read_bundle(archive: Path) -> tuple[dict, dict[str, bytes]]:
     try:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as bundle:
             for member in bundle:
-                if (member.name not in (_MANIFEST, *_BINARIES) or member.name in contents
-                        or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
-                        or member.size < 0 or member.size >= _MAX_BYTES):
-                    raise ValueError("unexpected or unsafe bundle member")
-                total += member.size
-                if member.name == _MANIFEST and member.size > _MAX_MANIFEST:
-                    raise ValueError("bundle manifest exceeds size limit")
-                if total >= _MAX_BYTES:
-                    raise ValueError("bundle exceeds expanded size limit")
+                total = _member_total(member, member.name in contents, total)
                 stream = bundle.extractfile(member)
                 if stream is None:
                     raise ValueError("unreadable bundle member")

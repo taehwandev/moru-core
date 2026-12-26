@@ -28,6 +28,7 @@ from agent_finish_check_steps import (
     check_read_only_execution,
     check_request_intake,
     check_required_gates,
+    reconcile_failed_gate,
     revalidate_project_memory_closeout,
     enforce_review_hook_attestation,
     read_preflight,
@@ -633,18 +634,9 @@ def _revalidate_review_attestation_after_final_checks(
     if REVIEW_HOOK_GATE in gate_evidence:
         return
     missed_gates.append(REVIEW_HOOK_GATE)
-    # The SUCCESS recorded before the final checks describes an attestation
-    # that has just been rejected, and it was left in the reported signals: the
-    # run failed while still advertising the review gate as passed. Drop the
-    # stale row and state the outcome the revalidation reached.
-    gate_signals[:] = [
-        signal for signal in gate_signals if signal.get("gate") != REVIEW_HOOK_GATE
-    ]
-    add_gate_signal(
+    reconcile_failed_gate(
         gate_signals,
-        "FAIL",
         REVIEW_HOOK_GATE,
-        "failed",
         "review attestation no longer matched after the final checks",
     )
 

@@ -61,6 +61,50 @@ def non_git_audit_note(project, rules, audit, runner):
     return ""
 
 
+def _final_plan(non_git: bool, reviewed: bool, read_only: bool, intrinsic: bool) -> tuple[str, bool]:
+    """Only a locally verified review may substitute for the current diff."""
+    reply = NativeProbe.request("--completion-probe", "finish-final-plan", {
+        "non_git": bool(non_git), "current_review": reviewed,
+        "read_only": bool(read_only), "intrinsic": bool(intrinsic),
+    })
+    if non_git:
+        diff = "non_git"
+    elif reviewed:
+        diff = "review"
+    elif read_only and intrinsic:
+        diff = "analysis"
+    else:
+        diff = "run"
+    if (
+        type(reply) is dict and reply.keys() == {"diff", "audit"}
+        and reply["diff"] == diff and reply["audit"] is (not read_only)
+    ):
+        return reply["diff"], reply["audit"]
+    return diff, not read_only
+
+
+def _final_diff(project: Path, review: dict[str, Any] | None, mode: str) -> dict[str, Any]:
+    command = ["git", "diff", "--check"]
+    if mode == "non_git":
+        note = non_git_writing_workspace_note(project)
+    elif mode == "review" and review:
+        command = []
+        note = f"current successful review diff check: {review['diff_check']['review_scope']}"
+    elif mode == "analysis":
+        note = "intrinsically read-only analysis; pre-existing worktree diff check skipped"
+    else:
+        return writing_diff_result(project, run_command(command, project))
+    return {
+        "command": command,
+        "cwd": str(project),
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "skipped": True,
+        "review_note": note,
+    }
+
+
 def run_final_checks(
     moru_root: Path,
     project: Path,
@@ -73,51 +117,13 @@ def run_final_checks(
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str]:
     review_validation = reusable_review_workflow_validation(project, rules)
     validate = review_validation or run_workflow_validate(moru_root)
-    diff_check = (
-        {
-            "command": ["git", "diff", "--check"],
-            "cwd": str(project),
-            "returncode": 0,
-            "stdout": "",
-            "stderr": "",
-            "skipped": True,
-            "review_note": non_git_writing_workspace_note(project),
-        }
-        if is_non_git_workspace(project)
-        else (
-            {
-                "command": [],
-                "cwd": str(project),
-                "returncode": 0,
-                "stdout": "",
-                "stderr": "",
-                "skipped": True,
-                "review_note": (
-                    "current successful review diff check: "
-                    f"{review_validation['diff_check']['review_scope']}"
-                ),
-            }
-            if review_validation
-            else (
-                {
-                    "command": ["git", "diff", "--check"],
-                    "cwd": str(project),
-                    "returncode": 0,
-                    "stdout": "",
-                    "stderr": "",
-                    "skipped": True,
-                    "review_note": (
-                        "intrinsically read-only analysis; pre-existing worktree diff check skipped"
-                    ),
-                }
-                if read_only and intrinsically_read_only
-                else writing_diff_result(project, run_command(["git", "diff", "--check"], project))
-            )
-        )
+    diff_mode, audit = _final_plan(
+        is_non_git_workspace(project), bool(review_validation), read_only, intrinsically_read_only
     )
+    diff_check = _final_diff(project, review_validation, diff_mode)
     vibeguard = (
         skipped_vibeguard(project)
-        if read_only
+        if not audit
         else cached_vibeguard(
             project=project,
             rules=rules,

@@ -1,7 +1,9 @@
 """Focused parity, security negative-control, and fallback tests for judge_service native policy probes."""
 from __future__ import annotations
 
+import json
 import sys
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,6 +21,71 @@ from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # no
 
 
 class JudgeServicePolicyNativeTests(unittest.TestCase):
+    def test_recurring_layouts_keep_content_local_and_preserve_order(self):
+        from support.native_probe_transport import _process_environment
+        op = "judge-archive-layouts"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "MORU_VERIFY_JUDGE_TOKEN": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        rows = [{"private": "한\n%s"}, {"proof": ["\0"]}] * 512
+        layouts = ["  {\n    \0: \0\n  }", "  {\n    \0: [\n      \0\n    ]\n  }"]
+        with mock.patch.object(verify.NativeProbe, "available", return_value=True):
+            for ascii_only in (True, False):
+                with mock.patch.object(verify.NativeProbe, "request", return_value={"layouts": layouts}) as req:
+                    self.assertEqual(judge_service._native_archive(rows, ascii_only),
+                                     json.dumps(rows, indent=2, ensure_ascii=ascii_only))
+                    req.assert_called_once_with("--completion-probe", op, {"shapes": [[None], [1]]})
+            for reply in (None, OSError(), {"layouts": layouts[::-1]}, {"layouts": layouts[:1]},
+                          {"layouts": layouts, "extra": True}, {"layouts": [layouts[0], False]}):
+                with mock.patch.object(verify.NativeProbe, "request", side_effect=[reply]):
+                    self.assertEqual(judge_service._archive_text(rows), json.dumps(rows, indent=2))
+
+    def test_archive_layout_limits_stay_local(self):
+        with (mock.patch.object(verify.NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(verify.NativeProbe, "request") as req):
+            for count in (9, 2):
+                available.return_value = count == 9
+                rows = [{"key": ["x"] * (i % count)} for i in range(1024)]
+                self.assertEqual(judge_service._archive_text(rows), json.dumps(rows, indent=2))
+            req.assert_not_called()
+
+    def test_envelope_environment(self):
+        from support.native_probe_transport import _process_environment
+        env = {"HOME": "/fixture", "MORU_VERIFY_JUDGE_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "judge-service-envelope"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_success_projection_keeps_values_local(self):
+        clear = judge_service._success_envelope.cache_clear
+        clear()
+        self.addCleanup(clear)
+        for kind, field in (("judge", "results"), ("derive", "items"),
+                            ("state_ack", "ok"), ("state_read", "value")):
+            with (mock.patch.object(verify.NativeProbe, "available", return_value=True),
+                  mock.patch.object(verify.NativeProbe, "request",
+                                    return_value={"status": 200, "field": field}) as req):
+                for value in (None, True, [{"private": "fixture"}]):
+                    self.assertEqual(judge_service._success_response(kind, value), (200, {field: value}))
+                req.assert_called_once_with("--completion-probe", "judge-service-envelope", {"kind": kind})
+
+    def test_envelope_decline_and_forgery(self):
+        clear = judge_service._success_envelope.cache_clear
+        self.addCleanup(clear)
+        for reply in (None, {"status": 200, "field": "ok"}, {"status": 403, "field": "results"},
+                      {"status": 200.0, "field": "results"}, {"status": 200, "field": "results", "extra": 1}):
+            clear()
+            with (mock.patch.object(verify.NativeProbe, "available", return_value=True),
+                  mock.patch.object(verify.NativeProbe, "request", return_value=reply)):
+                status, body = judge_service._success_response("judge", [])
+                self.assertIs(type(status), int)
+                self.assertEqual((status, body), (200, {"results": []}))
+        clear()
+        with (mock.patch.object(verify.NativeProbe, "available", return_value=False),
+              mock.patch.object(verify.NativeProbe, "request") as req):
+            self.assertEqual(judge_service._success_response("state_read", None), (200, {"value": None}))
+            req.assert_not_called()
+
     def test_isolated_completion_operations_register_judge_service_policy_ops(self) -> None:
         expected = {
             "judge-service-cli-parse",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -583,6 +584,31 @@ def route_command_record(
     return {key: value for key, value in route_result.items() if key != "stdout"}
 
 
+def _evidence_plan(
+    result: dict[str, Any], route: dict[str, Any] | None, failures: list[str]
+) -> tuple[dict[str, Any], bool]:
+    """Project ordered command fields without sending route or diagnostic values."""
+    snapshot = not failures and bool(route)
+    status = result.get("returncode")
+    if type(status) is int and (route is None or type(route) is dict) and all(
+        type(key) is str for key in result
+    ):
+        reply = NativeProbe.request("--completion-probe", "preflight-evidence-plan", {
+            "status": status,
+            "fields": list(result),
+            "route": "absent" if route is None else ("present" if route else "empty"),
+            "failed": bool(failures),
+        })
+        if type(reply) is dict and reply.keys() == {"fields", "snapshot"}:
+            keep_stdout = status != 0 or route is None
+            fields = reply["fields"]
+            if reply["snapshot"] is snapshot and fields == [
+                key for key in result if keep_stdout or key != "stdout"
+            ]:
+                return {key: result[key] for key in fields}, reply["snapshot"]
+    return route_command_record(result, route), snapshot
+
+
 def collect_failures(
     route_result: dict[str, Any],
     route_payload: dict[str, Any] | None,
@@ -725,7 +751,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
         "disk_headroom": disk_headroom(project),
         "route": route_payload,
         "route_parse_error": route_parse_error,
-        "route_command": route_command_record(route_result_payload, route_payload),
+        "route_command": route_result_payload,
         "git_status": git_status,
         "vibeguard": vibeguard,
         "global_lessons": global_lessons,
@@ -734,14 +760,13 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     with stage("runtime_hooks"):
         hook_warnings, hook_failures = check_agent_hooks(moru_root)
     failures = collect_failures(
-        route_result_payload,
-        route_payload,
-        route_parse_error,
-        git_status,
-        vibeguard,
-        hook_failures,
+        route_result_payload, route_payload, route_parse_error,
+        git_status, vibeguard, hook_failures,
     )
-    if not failures and route_payload:
+    preflight["route_command"], bind_snapshot = _evidence_plan(
+        route_result_payload, route_payload, failures
+    )
+    if bind_snapshot:
         try:
             with stage("snapshot"):
                 preflight["execution_snapshot"] = create_preflight_snapshot(
@@ -755,7 +780,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     # Publish once, including diagnostics on failure, before binding the ledger.
     with stage("evidence_write"):
         write_json(evidence_path, preflight)
-    if not failures and route_payload:
+    if _gate_outcome(bool(failures), bool(route_payload))[0]:
         try:
             with stage("gate_init"):
                 reset_and_record_preflight_gate(evidence_path, preflight)
@@ -804,12 +829,29 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     return _preflight_result_with_label(failures, route_payload)
 
 
+@functools.lru_cache(maxsize=4)
+def _gate_outcome(failed: bool, routed: bool) -> tuple[bool, bool, int]:
+    """Cache only immutable decisions, keyed by current failure and route presence."""
+    accepted = routed and not failed
+    expected = (accepted, accepted, int(failed))
+    reply = NativeProbe.request("--completion-probe", "preflight-gate-outcome", {
+        "failed": failed, "routed": routed,
+    })
+    if (type(reply) is dict and set(reply) == {"initialize_gate", "update_label", "exit_code"}
+            and reply["initialize_gate"] is accepted and reply["update_label"] is accepted
+            and type(reply["exit_code"]) is int and reply["exit_code"] == expected[2]):
+        return reply["initialize_gate"], reply["update_label"], reply["exit_code"]
+    return expected
+
+
 def _preflight_result_with_label(failures: list[str], route: dict | None) -> int:
     """Only an accepted preflight may replace runtime workflow context."""
-    if not failures and route:
+    # Gate initialization can add a failure after the evidence was written.
+    _, update_label, code = _gate_outcome(bool(failures), bool(route))
+    if update_label and route:
         task_type, stage = SPILL_ROUTE_LABELS[route["command"]]
         write_spill_label(task_type, stage)
-    return 1 if failures else 0
+    return code
 
 
 def main() -> int:

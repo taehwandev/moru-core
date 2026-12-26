@@ -1,7 +1,9 @@
 """Focused parity, negative-control, and fallback tests for moru_overhead_report native policy probes."""
 from __future__ import annotations
 
+import collections
 import datetime as dt
+import os
 import sys
 import tempfile
 import unittest
@@ -14,18 +16,83 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import moru_overhead_report as overhead  # noqa: E402
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 
 class MoruOverheadReportPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_overhead_report_policy_ops(self) -> None:
         expected = {
+            "overhead-report-sample-order",
+            "overhead-report-tool-ranking",
             "overhead-report-cli-plan",
             "overhead-report-filter-candidates",
             "overhead-report-budget-classify",
             "overhead-report-project-summary",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_sample_order_isolated_and_shared_across_quantiles(self):
+        op = "overhead-report-sample-order"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        values = [0.0, -0.0, *range(126, 0, -1)]
+        indices = sorted(range(len(values)), key=values.__getitem__)
+        with (mock.patch.object(NativeProbe, "request", return_value={"indices": indices}) as probe,
+              mock.patch.object(overhead, "sorted", create=True, side_effect=AssertionError("sorted twice"))):
+            report = overhead.summarize([None, *values])
+        probe.assert_called_once_with("--completion-probe", op, {"samples": values})
+        self.assertEqual(128, report["n"])
+        self.assertEqual(62.5, report["median"])
+        self.assertEqual(113.3, report["p90"])
+
+    def test_bad_sample_orders_and_declines_sort_once(self):
+        values = [-0.0, 0.0, *range(1, 127)]
+        order = list(range(128))
+        for reply in (None, FileNotFoundError(), {"indices": order, "extra": True},
+                      {"indices": [False, *order[1:]]}, {"indices": [1, 0, *order[2:]]},
+                      {"indices": order[:-1]}, {"indices": [*order[:-1], 128]},
+                      {"indices": [0, *order[:-1]]}, {"indices": order[::-1]}):
+            with (mock.patch.object(NativeProbe, "request", side_effect=[reply]),
+                  mock.patch.object(overhead, "sorted", create=True, wraps=sorted) as fallback):
+                report = overhead.summarize(values)
+            fallback.assert_called_once_with(values)
+            self.assertEqual((62.5, 113.3), (report["median"], report["p90"]))
+
+    def test_exceptional_and_out_of_bounds_samples_stay_local(self):
+        with mock.patch.object(NativeProbe, "request") as probe:
+            for value in (True, 2**53 + 1, float("inf"), float("nan")):
+                samples = [value, *range(127)]
+                self.assertEqual(sorted(samples), overhead._ordered_samples(samples))
+            for count in (127, 4097):
+                overhead.summarize([1] * count)
+            probe.assert_not_called()
+
+    def test_tool_ranking_preserves_boundary_ties_and_sends_only_counts(self):
+        op = "overhead-report-tool-ranking"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        tools = collections.Counter({f"private-{i}": 3 for i in range(26)})
+        tools["한"] = 4
+        indices = [26, *range(24)]
+        for reply in ({"indices": indices}, None, OSError(), {"indices": list(range(25))},
+                      {"indices": [26, False, *range(1, 24)]}, {"indices": [999]},
+                      {"indices": indices, "extra": True}):
+            with mock.patch.object(NativeProbe, "available", return_value=True), mock.patch.object(
+                NativeProbe, "request", side_effect=[reply]
+            ) as request:
+                self.assertEqual(tools.most_common(25), list(overhead._top_tools(tools).items()))
+                request.assert_called_once_with("--completion-probe", op, {"counts": [3] * 26 + [4]})
+
+    def test_tool_ranking_skips_small_wide_and_unsupported_samples(self):
+        with mock.patch.object(NativeProbe, "request") as request:
+            for size, value in ((25, 1), (4097, 1), (26, 2**63), (26, -1), (26, True), (26, 0.5), (26, 3)):
+                tools = collections.Counter(dict.fromkeys(range(size), value))
+                with mock.patch.object(NativeProbe, "available", return_value=value != 3):
+                    self.assertEqual(tools.most_common(25), list(overhead._top_tools(tools).items()))
+            request.assert_not_called()
 
     def test_cli_plan_resolves_worktrees_stdout_eligibility_and_rejects_forgeries(self) -> None:
         payload = {

@@ -23,6 +23,140 @@ import agent_project_memory_consolidate as consolidate  # noqa: E402
 from support import native_probe_transport  # noqa: E402
 
 
+class ScopedRecallTests(unittest.TestCase):
+    def test_exact_scope_order_and_forged_admission(self):
+        scope = "rd_reviewer_queue"
+        row = dict(scope=scope, status="active", source="project: private", body="private",
+                   source_files=["private"])
+        ranked = [row, dict(row, scope="rd_dev_queue"), dict(row, scope="rd_reviewer_other"),
+                  dict(row, status="pending"), dict(row, analysis=None), dict(row, source="project:x"),
+                  dict(row, source_files=[]), dict(row, body="second")]
+        probe = native_probe_transport.NativeProbe
+        with mock.patch.object(probe, "available", return_value=False), mock.patch.object(probe, "request") as req:
+            expected = memory._scoped_candidates(scope, ranked)
+            self.assertEqual(expected, [row, ranked[-1]])
+            req.assert_not_called()
+        for reply in ({"mask": "10000001"}, None, OSError(), {"mask": "11111111"},
+                      {"mask": "1"}, {"mask": True}, {"mask": "00000000", "extra": 1}):
+            with (self.subTest(reply=reply), mock.patch.object(probe, "available", return_value=True),
+                  mock.patch.object(probe, "request", side_effect=[reply]) as req):
+                actual = memory._scoped_candidates(scope, ranked)
+                self.assertEqual(actual, expected)
+                self.assertIs(actual[0], row)
+                req.assert_called_once()
+                protocol, operation, payload = req.call_args.args
+                self.assertEqual((protocol, operation), ("--completion-probe", "memory-scoped-recall"))
+                self.assertEqual(payload["scope"], scope)
+                self.assertEqual(len(payload["rows"]), len(ranked))
+                self.assertNotIn("private", json.dumps(payload))
+
+    def test_isolated_environment(self):
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "PRIVATE": "hidden"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "memory-scoped-recall")
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
+
+class RecallWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [{"body": "비공개"}, {"body": "private"}]
+        self.bases = [json.dumps(row, ensure_ascii=False) for row in self.rows]
+        self.widths = list(map(len, self.bases))
+        self.selection = dict(selected=self.rows, parents=[], window=(1, self.widths))
+        fields = mock.patch.object(memory, "_context_fields", side_effect=lambda row, parents: row)
+        fields.start()
+        self.addCleanup(fields.stop)
+
+    def test_exact_budget_and_local_materialization(self):
+        probe = native_probe_transport.NativeProbe
+        budget = self.widths[0]
+        with mock.patch.object(memory, "MAX_RECALL_CHARS", budget):
+            with mock.patch.object(probe, "available", return_value=False):
+                expected = memory._prepare_ranked_window(self.selection)
+            self.assertEqual(expected["prefix"], ["- " + self.bases[0]])
+            self.assertEqual(expected["bases"], self.bases[1:])
+            for reply in ({"prefix": 1}, None, {"prefix": 2}, {"prefix": None}, {"prefix": 0, "extra": 1}):
+                with (self.subTest(reply=reply), mock.patch.object(probe, "available", return_value=True),
+                      mock.patch.object(probe, "request", return_value=reply) as request):
+                    result = memory._prepare_ranked_window(self.selection)
+                    self.assertEqual(result, expected)
+                    self.assertIs(result["selected"][0], self.rows[1])
+                    request.assert_called_once_with("--completion-probe", "memory-recall-window", {
+                        "start": 1, "costs": self.widths, "widths": self.widths, "budget": budget,
+                    })
+
+    def test_forged_prefix_cannot_bypass_budget_or_tail_width(self):
+        probe = native_probe_transport.NativeProbe
+        for budget, costs in ((self.widths[0] - 1, self.widths), (1200, [self.widths[0], 1])):
+            selection = dict(self.selection, window=(1, costs))
+            with (mock.patch.object(memory, "MAX_RECALL_CHARS", budget),
+                  mock.patch.object(probe, "available", return_value=True),
+                  mock.patch.object(probe, "request", return_value={"prefix": 1})):
+                self.assertIs(memory._prepare_ranked_window(selection), selection)
+
+
+class AnalysisFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        self.current = "a" * 64
+        self.snapshots = ["b" * 64, self.current, "c" * 64, self.current]
+        self.rows = [dict(id=str(i), body="private", analysis={"inputs": value})
+                     for i, value in enumerate(self.snapshots)]
+        self.outputs = [dict(item={"id": row["id"]}, size=20) for row in self.rows]
+
+    def test_current_positions_preserve_rank_and_projection_identity(self):
+        from support.native_memory_status import filter_analysis_snapshots
+
+        with mock.patch.object(native_probe_transport.NativeProbe, "request",
+                               return_value={"positions": [1, 3]}) as probe:
+            rows, outputs = filter_analysis_snapshots(self.rows, self.outputs, self.current)
+        probe.assert_called_once_with("--completion-probe", "memory-analysis-freshness",
+                                      {"current": self.current, "snapshots": self.snapshots})
+        self.assertEqual(2, len(rows))
+        for offset, index in enumerate((1, 3)):
+            self.assertIs(self.rows[index], rows[offset])
+            self.assertIs(self.outputs[index], outputs[offset])
+
+    def test_decline_or_bad_positions_leave_python_in_charge(self):
+        from support.native_memory_status import filter_analysis_snapshots
+
+        for reply in (None, {}, *({"positions": p} for p in (
+            [], [1], [3, 1], [1, 1], [0, 3], [True, 3], [1, 4], None
+        ))):
+            with self.subTest(reply=reply), mock.patch.object(
+                native_probe_transport.NativeProbe, "request", return_value=reply
+            ):
+                rows, outputs = filter_analysis_snapshots(self.rows, self.outputs, self.current)
+                self.assertIs(self.rows, rows)
+                self.assertIs(self.outputs, outputs)
+
+    def test_analysis_recall_checks_sources_after_snapshot_selection(self):
+        from support.native_memory_status import NativeMemoryStatus
+
+        for row in self.rows:
+            row["source_files"] = [{"path": row["id"], "blob": "a" * 40}]
+        for reply in (None, {"positions": [1, 3]}, {"positions": [0, 3]}):
+            with (
+                self.subTest(reply=reply),
+                mock.patch.object(memory, "_analysis_lookup", return_value=(self.rows, self.outputs)),
+                mock.patch.object(memory.EvidenceInputs, "capture", return_value=self.current),
+                mock.patch.object(native_probe_transport.NativeProbe, "request", return_value=reply),
+                mock.patch.object(NativeMemoryStatus, "_request", return_value=None),
+                mock.patch.object(NativeMemoryStatus, "evaluate", return_value=None),
+                mock.patch.object(memory, "_source_blob", side_effect=["b" * 40, "a" * 40]) as status,
+            ):
+                result = memory._analysis_recall(ROOT, "analysis", "Q", "C")
+                self.assertEqual([{"id": "3"}], result)
+                self.assertEqual(["1", "3"], [call.args[1] for call in status.call_args_list])
+
+    def test_malformed_and_already_current_batches_skip_dispatch(self):
+        from support.native_memory_status import filter_analysis_snapshots
+
+        with mock.patch.object(native_probe_transport.NativeProbe, "request") as probe:
+            filter_analysis_snapshots(self.rows[1::2], None, self.current)
+            self.rows[-1]["analysis"]["inputs"] = "X" * 64
+            filter_analysis_snapshots(self.rows, None, self.current)
+            probe.assert_not_called()
+
+
 class ProjectMemoryPolicyNativeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -41,7 +175,8 @@ class ProjectMemoryPolicyNativeTests(unittest.TestCase):
     def test_memory_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.project), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
-            for op in ("memory-retire-policy", "memory-cli-guard", "memory-summary-notice"):
+            for op in ("memory-retire-policy", "memory-cli-guard", "memory-summary-notice",
+                       "memory-analysis-freshness", "memory-recall-window"):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
@@ -56,7 +191,9 @@ class ProjectMemoryPolicyNativeTests(unittest.TestCase):
             retired = memory._retire(self.project, rec["id"])
         self.assertEqual("retired", retired["status"])
         self.assertTrue(retired.get("retired_at"))
-        self.assertEqual(("--completion-probe", "memory-retire-policy"), req.call_args.args[:2])
+        # The subsequent atomic write may also probe capsule outbound policy.
+        calls = [call.args[:2] for call in req.call_args_list]
+        self.assertEqual(1, calls.count(("--completion-probe", "memory-retire-policy")))
 
         # Second retire is idempotent even if a forged reply asks to rewrite.
         forged_rewrite = {

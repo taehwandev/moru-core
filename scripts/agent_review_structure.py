@@ -1494,23 +1494,38 @@ def net_deletion_findings(
     repo-configured exclude_paths are excluded.
     """
 
-    findings: list[dict[str, Any]] = []
-    for name in sorted(path_metadata):
+    findings: dict[int, dict[str, Any]] = {}
+    rows = []
+    probe = 0 < len(path_metadata) <= 2048 and NativeProbe.available()
+    for index, name in enumerate(sorted(path_metadata)):
         if is_excluded_asset_or_build_script(
             name, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
         ):
+            if probe:
+                rows.append([True, None, None])
             continue
         metadata = path_metadata[name]
         additions = metadata.get("additions")
         deletions = metadata.get("deletions")
         if not isinstance(additions, int) or not isinstance(deletions, int):
+            if probe:
+                rows.append([False, None, None])
             continue
+        if probe:
+            # Preserve Python's legacy treatment of bool and unbounded integer counts locally.
+            probe = all(type(n) is int and 0 <= n < 2**63 for n in (additions, deletions))
+            rows.append([False, additions, deletions])
         net = deletions - additions
         if net >= REVIEW_NET_DELETION_LIMIT:
-            findings.append(
-                {"path": name, "additions": additions, "deletions": deletions, "net": net}
-            )
-    return findings
+            findings[index] = {"path": name, "additions": additions, "deletions": deletions, "net": net}
+    if probe:
+        reply = NativeProbe.request("--completion-probe", "structure-deletion-selection", {
+            "rows": rows, "limit": REVIEW_NET_DELETION_LIMIT,
+        })
+        if (type(reply) is dict and reply == {"indices": list(findings)}
+                and all(type(i) is int for i in reply["indices"])):
+            return [findings[i] for i in reply["indices"]]
+    return list(findings.values())
 
 
 def _pathspec_args(review_paths: list[str] | None) -> list[str]:

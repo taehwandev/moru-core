@@ -5,7 +5,7 @@ Combines advisory triage routing and workspace-group mailbox delivery in one
 Python invocation instead of spawning two separate interpreters per prompt.
 
 Owner: Claude prompt hook; allowed imports: workflow, agent_mailbox_hook,
-agent_inprocess.
+agent_inprocess, support.native_probe_transport.
 Forbidden imports: none beyond existing hook modules.
 Callers/tests: moru-hook claude-prompt-hook; test_claude_prompt_hook.
 Verification: returns combined advisory + mailbox context in one process.
@@ -21,6 +21,27 @@ import sys
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+
+
+def _delivery_plan(text: dict[str, str], pending: dict[str, list]) -> dict[str, list[str]]:
+    parts = [name for name in ("advisory", "mailbox") if text[name]]
+    fallback = {"parts": parts, "receipts": [name for name in parts if pending[name]]}
+    if not any(pending.values()):
+        return fallback
+    from support.native_probe_transport import NativeProbe
+
+    try:
+        if NativeProbe.available():
+            reply = NativeProbe.request("--completion-probe", "claude-prompt-delivery", {
+                "advisory": bool(text["advisory"]), "mailbox": bool(text["mailbox"]),
+                "advisory_pending": bool(pending["advisory"]), "mailbox_pending": bool(pending["mailbox"]),
+            })
+            # Both fields contain only ordered lists of source names.
+            if type(reply) is dict and reply == fallback:
+                return reply
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return fallback
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,18 +67,19 @@ def main(argv: list[str] | None = None) -> int:
         ).strip()
     with capture_prompt_receipts() as mailbox_receipts:
         mailbox = _mailbox_context(payload)
-    parts = [part for part in (advisory, mailbox) if part]
-    if parts:
-        output = "\n\n".join(parts) + "\n"
+    text = {"advisory": advisory, "mailbox": mailbox}
+    pending = {"advisory": route_receipts, "mailbox": mailbox_receipts}
+    plan = _delivery_plan(text, pending)
+    if plan["parts"]:
+        output = "\n\n".join(text[name] for name in plan["parts"]) + "\n"
         if sys.stdout.write(output) != len(output):
             raise OSError("incomplete prompt output")
         sys.stdout.flush()
-        for part, receipts in ((advisory, route_receipts), (mailbox, mailbox_receipts)):
-            if part:
-                for record in receipts:
-                    # One failed cache or lease write must not suppress the others.
-                    with contextlib.suppress(Exception):
-                        record()
+        for name in plan["receipts"]:
+            for record in pending[name]:
+                # One failed cache or lease write must not suppress the others.
+                with contextlib.suppress(Exception):
+                    record()
     return 0
 
 

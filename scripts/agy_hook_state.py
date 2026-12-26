@@ -30,14 +30,66 @@ def session_id(payload: dict) -> str:
 
 MARKER_DIR = Path.home() / ".moru" / "agy-hook"
 MARKER_MAX_AGE_SECONDS = 7 * 24 * 3600
+MAX_SEEN_DIGESTS = 16
+_CANDIDATE_SCORE_RE = re.compile(r"^(-\s+.+?)\s+\(\d+\)\s*$")
+
+
+def canonical_project_entry(entry: str) -> str:
+    """Normalize prompt-dependent candidate scores in ``agent-entry.py`` output for stable dedupe.
+
+    When ``status: ambiguous``, candidate confidence scores (and score-induced ordering)
+    vary with every user prompt even when the exact same workspace candidates are listed.
+    Normalizing only the dedupe key keeps the first delivery intact while preventing
+    per-turn re-injection of identical candidate sets.
+    """
+
+    lines = entry.splitlines()
+    ambiguous = any(line.strip() == "status: ambiguous" for line in lines[:4])
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        out.append(line)
+        if line.strip() == "candidates:":
+            index += 1
+            cand_lines: list[str] = []
+            while index < len(lines) and lines[index].startswith("- "):
+                match = _CANDIDATE_SCORE_RE.match(lines[index])
+                cand_lines.append(match.group(1) if match else lines[index])
+                index += 1
+            if ambiguous:
+                cand_lines.sort()
+            out.extend(cand_lines)
+            continue
+        index += 1
+    return "\n".join(out)
+
+
+def _marker_path(conversation: str, kind: str) -> Path | None:
+    safe = "".join(ch for ch in conversation if ch.isalnum() or ch in "-_")
+    return MARKER_DIR / f"{safe}.{kind}.digest" if safe else None
 
 
 def _marker_target(conversation: str, text: str, kind: str) -> tuple[Path | None, str]:
-    safe = "".join(ch for ch in conversation if ch.isalnum() or ch in "-_")
-    if not safe:
+    marker = _marker_path(conversation, kind)
+    if marker is None:
         return None, ""
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return MARKER_DIR / f"{safe}.{kind}.digest", digest
+    return marker, digest
+
+
+def _read_digests(marker: Path) -> list[str]:
+    try:
+        return [line.strip() for line in marker.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def has_any_delivered(conversation: str, kind: str = "route") -> bool:
+    """Whether this conversation has already recorded at least one digest under ``kind``."""
+
+    marker = _marker_path(conversation, kind)
+    return bool(marker is not None and _read_digests(marker))
 
 
 def has_delivered(conversation: str, text: str, kind: str = "route") -> bool:
@@ -46,30 +98,27 @@ def has_delivered(conversation: str, text: str, kind: str = "route") -> bool:
     marker, digest = _marker_target(conversation, text, kind)
     if marker is None:
         return False
-    try:
-        return marker.read_text(encoding="utf-8") == digest
-    except OSError:
-        return False
+    return digest in _read_digests(marker)
 
 
 def already_delivered(conversation: str, text: str, kind: str = "route") -> bool:
-    """Whether this conversation already holds exactly this text; record it if not.
+    """Whether this conversation already holds ``text`` under ``kind``; record it if not.
 
-    The shared route cache only exists once a project has run a hook, so a new
-    workspace would otherwise be re-sent the same text on every model call.
+    Retains up to MAX_SEEN_DIGESTS recent digests per (conversation, kind) so alternating
+    payloads (e.g. normal vs answer_first turns, or switching projects) do not evict and
+    re-inject previously cached context.
     """
 
     marker, digest = _marker_target(conversation, text, kind)
     if marker is None:
         return False
-    try:
-        if marker.read_text(encoding="utf-8") == digest:
-            return True
-    except OSError:
-        pass
+    seen = _read_digests(marker)
+    if digest in seen:
+        return True
     try:
         MARKER_DIR.mkdir(parents=True, exist_ok=True)
-        marker.write_text(digest, encoding="utf-8")
+        updated = [*seen, digest][-MAX_SEEN_DIGESTS:]
+        marker.write_text("\n".join(updated), encoding="utf-8")
         cutoff = time.time() - MARKER_MAX_AGE_SECONDS
         for old in MARKER_DIR.glob("*.digest"):
             if old.stat().st_mtime < cutoff:
@@ -268,16 +317,6 @@ def _read_latest_transcript_steps(transcript: Path) -> list[dict]:
     return [latest[idx] for idx in order]
 
 
-def _settle_system_messages(content: str, running_tasks: set[str]) -> None:
-    if _SERVER_RESTART_NOTICE in content:
-        running_tasks.clear()
-        return
-    for match in _BG_TASK_DONE_RE.finditer(content):
-        running_tasks.discard(match.group(1).strip())
-    for match in _SYS_TASK_SENDER_RE.finditer(content):
-        running_tasks.discard(match.group(1).strip())
-
-
 def has_inflight_background_task(payload: dict) -> bool:
     """Whether AGY is yielding the turn only to wait on a non-daemon background task."""
 
@@ -291,31 +330,93 @@ def has_inflight_background_task(payload: dict) -> bool:
         steps = _read_latest_transcript_steps(transcript)
     except OSError:
         return False
-    pending_daemons: list[bool] = []
-    inflight_daemons: dict[int, bool] = {}
-    running_tasks: set[str] = set()
+    events = _task_events(steps)
+    if not any(kind == "result" and data is not None for kind, data in events):
+        return False
+    if len(events) <= 4096:
+        try:
+            from support.native_probe_transport import NativeProbe
+
+            reply = NativeProbe.request("--completion-probe", "agy-inflight", {"events": events})
+            if type(reply) is dict and set(reply) == {"running"}:
+                running = reply["running"]
+                if (type(running) is list and running and all(type(i) is int for i in running)
+                        and _live_task(events, running[-1])):
+                    return True
+        except Exception:  # noqa: BLE001 - a declined probe must not change Stop handling
+            pass
+    return bool(_running_tasks(events))
+
+
+def _live_task(events: list, task: int) -> bool:
+    """One live result proves deferral. Replay only back to its planner, else fall back."""
+    slot = None
+    for kind, data in reversed(events):
+        if slot is None:
+            if kind == "reset" or (kind == "done" and data == task):
+                return False
+            if kind == "result" and data == task:
+                slot = 0
+        elif kind == "result":
+            slot += 1
+        elif kind == "plan":
+            return slot >= len(data) or not data[slot]
+    return slot is not None
+
+
+def _task_events(steps: list[dict]) -> list:
+    """Latest steps have unique indices. Intern identifiers locally and omit transcript text."""
+    ids = {}
+    events = []
+
+    def settle(content: str) -> None:
+        if _SERVER_RESTART_NOTICE in content:
+            events.append(["reset", None])
+            return
+        for pattern in (_BG_TASK_DONE_RE, _SYS_TASK_SENDER_RE):
+            for match in pattern.finditer(content):
+                task = match.group(1).strip()
+                if task in ids:
+                    events.append(["done", ids[task]])
+
     for step in steps:
-        idx = int(step["step_index"])
         step_type = str(step.get("type") or "")
         content = str(step.get("content") or "")
         if step_type == "PLANNER_RESPONSE":
             calls = [item for item in (step.get("tool_calls") or []) if isinstance(item, dict)]
-            pending_daemons = [_call_is_daemon(call) for call in calls]
+            events.append(["plan", [_call_is_daemon(call) for call in calls]])
         elif step_type == "SYSTEM_MESSAGE":
-            _settle_system_messages(content, running_tasks)
+            settle(content)
         elif step_type not in {"USER_INPUT", "CHECKPOINT", "CONVERSATION_HISTORY"}:
             if str(step.get("source") or "") in {"USER_EXPLICIT", "SYSTEM", "SYSTEM_SDK"}:
                 continue
-            is_daemon = inflight_daemons[idx] if idx in inflight_daemons else (pending_daemons.pop(0) if pending_daemons else False)
             if str(step.get("status") or "DONE") in {"RUNNING", "ACTIVE"}:
-                inflight_daemons[idx] = is_daemon
                 match = _BG_TASK_RUNNING_RE.search(content)
-                if match and not is_daemon:
-                    running_tasks.add(match.group(1).strip())
+                task = ids.setdefault(match.group(1).strip(), len(ids)) if match else None
+                events.append(["result", task])
             else:
-                inflight_daemons.pop(idx, None)
+                events.append(["result", None])
                 for match in _BG_TASK_KILLED_RE.finditer(content):
-                    running_tasks.discard(match.group(1).strip())
+                    task = match.group(1).strip()
+                    if task in ids:
+                        events.append(["done", ids[task]])
                 if "<SYSTEM_MESSAGE>" in content:
-                    _settle_system_messages(content, running_tasks)
-    return bool(running_tasks)
+                    settle(content)
+    return events
+
+
+def _running_tasks(events: list) -> set[int]:
+    """Python reference for replay and for unsupported native profiles."""
+    pending = iter(())
+    running = set()
+    for kind, data in events:
+        if kind == "plan":
+            pending = iter(data)
+        elif kind == "result":
+            if not next(pending, False) and data is not None:
+                running.add(data)
+        elif kind == "done":
+            running.discard(data)
+        elif kind == "reset":
+            running.clear()
+    return running

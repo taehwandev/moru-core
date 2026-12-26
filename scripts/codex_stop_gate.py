@@ -105,6 +105,29 @@ def _report_pending(payload: dict, reason: str, *, publication: bool) -> int:
     return continue_closeout(reason)
 
 
+def _unresolved_stop(source: str, active: bool, reason: str) -> int:
+    """A repeated Stop must not issue another block. Verify the wire before printing once."""
+    if type(reason) is not str or not 0 < len(reason) <= 32768:
+        return _report_pending({"stop_hook_active": active}, reason, publication=source == "publication")
+    message = reason
+    if active:
+        prefix = "Moru Core closeout is still incomplete after one continuation. " if source == "legacy" else ""
+        message = prefix + "The turn was stopped without reporting completion. " + reason
+    try:
+        from support.native_probe_transport import NativeProbe
+        reply = NativeProbe.request("--completion-probe", "codex-stop-verdict", {
+            "source": source, "active": active, "reason": reason})
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        reply = None
+    if type(reply) is dict and set(reply) == {"output"}:
+        expected = ({"continue": False, "stopReason": message} if active
+                    else {"decision": "block", "reason": reason})
+        if reply["output"] == json.dumps(expected):
+            print(reply["output"])
+            return 0
+    return stop_incomplete(message) if active else continue_closeout(reason)
+
+
 def pending_publication_stop(root: Path, session_id: str, payload: dict, context=None) -> int:
     """A finished run's declared, unobserved publication outlives its Stop."""
     from agent_pending_publication import pending_session_reason
@@ -117,7 +140,7 @@ def pending_publication_stop(root: Path, session_id: str, payload: dict, context
     reason = pending_session_reason(root, identity)
     if not reason:
         return allow()
-    return _report_pending(payload, reason, publication=True)
+    return _unresolved_stop("publication", bool(payload.get("stop_hook_active")), reason)
 
 
 def closeout_reason(root: Path, evidence: Path) -> str:
@@ -199,7 +222,7 @@ def decide(payload: dict) -> int:
 
     if not stop_signal_ready({**payload, "stop_hook_active": False}, identity, context):
         return allow()
-    return _report_pending(payload, closeout_reason(root, evidence), publication=False)
+    return _unresolved_stop("legacy", bool(payload.get("stop_hook_active")), closeout_reason(root, evidence))
 
 
 def main() -> int:

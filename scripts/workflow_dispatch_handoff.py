@@ -45,9 +45,7 @@ def _json_string_truncate(value: str, max_bytes: int) -> str:
     return truncated
 
 
-def worker_output_paths(handoff_state: Mapping[str, object]) -> dict[str, str]:
-    """Return per-worker run-local paths for spooled logs and the bounded return packet."""
-
+def worker_output_location(handoff_state: Mapping[str, object]) -> tuple[Path, str]:
     parent_preflight = (
         Path(str(handoff_state.get("preflight_evidence") or ".moru/preflight.json"))
         .expanduser()
@@ -57,14 +55,24 @@ def worker_output_paths(handoff_state: Mapping[str, object]) -> dict[str, str]:
     raw_slot = (
         Path(str(worker_preflight)).parent.name if worker_preflight else "default"
     )
+    return parent_preflight.parent, raw_slot
+
+
+def worker_output_layout(raw_slot: str) -> dict[str, str]:
     slot = "".join(ch for ch in raw_slot if ch.isalnum() or ch in "-_") or "default"
-    output_dir = parent_preflight.parent / "worker-outputs" / slot
+    output_dir = Path("worker-outputs") / slot
     return {
         "last_message_path": str(output_dir / "worker-last-message.txt"),
         "result_path": str(output_dir / "worker-result.json"),
         "stream_log_path": str(output_dir / "worker-stream.log"),
         "details_path": str(output_dir / "worker-details.md"),
     }
+
+
+def worker_output_paths(handoff_state: Mapping[str, object]) -> dict[str, str]:
+    """Return per-worker run-local paths for spooled logs and the bounded return packet."""
+    root, slot = worker_output_location(handoff_state)
+    return {key: str(root / path) for key, path in worker_output_layout(slot).items()}
 
 
 def prepare_worker_output_dir(

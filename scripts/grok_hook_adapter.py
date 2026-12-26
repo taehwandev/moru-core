@@ -38,7 +38,8 @@ from pathlib import Path
 
 import adapter_gate_policy
 from grok_hook_state import (
-    clear_rate_limit, entry_already_delivered, queue_guidance, record_process_session, record_rate_limit, take_guidance,
+    clear_rate_limit, clear_stale_answer_first_pending, entry_already_delivered, has_any_route_delivered,
+    queue_guidance, record_process_session, record_rate_limit, route_already_delivered, take_guidance,
 )
 from support.native_probe_transport import NativeProbe
 
@@ -114,7 +115,7 @@ def prompt_guidance(payload: dict) -> str:
     prompt = str(payload.get("prompt") or payload.get("userPrompt") or payload.get("user_prompt") or "")
     claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
     route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd,
-                       {"MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
+                       {"SPILL_AI_TOOL": RUNTIME, "MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
     try:
         from agent_lead_keyword import deliver_lead_guidance
 
@@ -153,6 +154,12 @@ def prompt_guidance(payload: dict) -> str:
         entry = _trim_entry(entry, str(payload.get("workspaceRoot") or cwd))
         if entry and sid and entry_already_delivered(sid, entry):
             entry = ""
+    answer_first = "read-only answer_first" in route
+    if base and sid:
+        if answer_first and has_any_route_delivered(sid):
+            base = ""
+        elif route_already_delivered(sid, base):
+            base = ""
     parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text, mailbox_text) if part]
     return "\n\n".join(parts).strip()
 
@@ -165,6 +172,8 @@ def user_prompt_submit(payload: dict) -> dict:
     text = prompt_guidance(payload)
     if text:
         queue_guidance(sid, text)
+    else:
+        clear_stale_answer_first_pending(sid)
     return {}
 
 
@@ -236,6 +245,9 @@ def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
     cwd = workspace(payload)
     claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": claude_input,
               "hook_event_name": "PreToolUse"}
+    transcript = str(payload.get("transcriptPath") or payload.get("transcript_path") or "")
+    if transcript:
+        claude["transcript_path"] = transcript
     out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = str(specific.get("permissionDecision") or out.get("decision") or "allow")
@@ -269,14 +281,33 @@ def _pretool_response(decision: str, reason: str, guidance: str = "") -> dict:
     return reply if type(reply) is dict and reply == expected else expected
 
 
+def _pretool_fields(payload: dict) -> tuple[str, dict]:
+    # Names use truthiness, but an empty input object still wins over its alias.
+    flags = {
+        "toolName": bool(payload.get("toolName")),
+        "tool_name": bool(payload.get("tool_name")),
+        "toolInput": isinstance(payload.get("toolInput"), dict),
+        "tool_input": isinstance(payload.get("tool_input"), dict),
+    }
+    expected = {
+        "name": "toolName" if flags["toolName"] else "tool_name" if flags["tool_name"] else "",
+        "input": "toolInput" if flags["toolInput"] else "tool_input" if flags["tool_input"] else "",
+    }
+    try:
+        reply = NativeProbe.request("--completion-probe", "grok-pretool-fields", flags)
+    except Exception:  # noqa: BLE001 - probe failure must not skip the gate
+        reply = None
+    keys = reply if type(reply) is dict and reply == expected else expected
+    name = str(payload[keys["name"]]) if keys["name"] else ""
+    return name, payload[keys["input"]] if keys["input"] else {}
+
+
 def pre_tool(payload: dict) -> dict:
     sid = session_id(payload)
     record_process_session(sid)
     # A tool call is a model reply, so the plan is usable again.
     clear_rate_limit()
-    name = str(payload.get("toolName") or payload.get("tool_name") or "")
-    raw_input = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else payload.get("tool_input")
-    tool_input = raw_input if isinstance(raw_input, dict) else {}
+    name, tool_input = _pretool_fields(payload)
     # An HQ project leader only delegates; enforced even when the rest of the gate only advises.
     mapped = claude_tool(name, tool_input)
     if mapped is not None:

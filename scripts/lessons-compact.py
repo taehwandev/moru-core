@@ -117,6 +117,30 @@ def _record_path(inbox: Path, name: str) -> Path:
     return inbox / name
 
 
+def _merge_timeline(records):
+    times = []
+    for item in records:
+        created = str(item.get("created_at") or "")
+        times.append([created, str(item.get("first_seen_at") or created),
+                      str(item.get("last_seen_at") or created)])
+    first = min(row[1] for row in times)
+    last = max(row[2] for row in times)
+    if 2 <= len(times) <= 4096:
+        try:
+            reply = NativeProbe.request("--completion-probe", "lesson-compaction-timeline", {"times": times})
+        except (OSError, TypeError, ValueError, RuntimeError):
+            reply = None
+        if (type(reply) is dict and set(reply) == {"order", "first", "last"}
+                and reply["first"] == first and reply["last"] == last):
+            order = reply["order"]
+            # Strictly increasing (time, index) proves both uniqueness and stable ties.
+            if (type(order) is list and len(order) == len(times)
+                    and all(type(i) is int and 0 <= i < len(times) for i in order)
+                    and all((times[a][0], a) < (times[b][0], b) for a, b in zip(order, order[1:]))):
+                return reply
+    return {"order": sorted(range(len(times)), key=lambda i: times[i][0]), "first": first, "last": last}
+
+
 def merge_group(records: list[dict]) -> dict:
     """Merge one lesson's records the way the store's own writer would.
 
@@ -126,7 +150,10 @@ def merge_group(records: list[dict]) -> dict:
     the store's own helper.
     """
 
-    ordered = sorted(records, key=lambda item: str(item.get("created_at") or ""))
+    if not records:
+        raise IndexError("list index out of range")
+    timeline = _merge_timeline(records)
+    ordered = [records[i] for i in timeline["order"]]
     newest = ordered[-1]
     recency = {}
     if any(isinstance(item.get("recent_occurrences"), dict) for item in ordered):
@@ -134,14 +161,8 @@ def merge_group(records: list[dict]) -> dict:
         recency = {"recent_occurrences": merged_recent_occurrences(ordered)}
     return {
         **newest,
-        "first_seen_at": min(
-            str(item.get("first_seen_at") or item.get("created_at") or "")
-            for item in ordered
-        ),
-        "last_seen_at": max(
-            str(item.get("last_seen_at") or item.get("created_at") or "")
-            for item in ordered
-        ),
+        "first_seen_at": timeline["first"],
+        "last_seen_at": timeline["last"],
         "occurrence_count": sum(
             max(1, int(item.get("occurrence_count", 1)))
             for item in ordered
@@ -175,37 +196,58 @@ def _native_merges(groups, now: datetime | None) -> list[tuple[dict, bool]] | No
     return None
 
 
+def _select_groups(groups):
+    expected = {
+        "records": sum(count for count, _, _ in groups),
+        "folds": [i for i, (count, canonical, _) in enumerate(groups) if count != 1 or not canonical],
+        "stale": [i for i, (_, _, stale) in enumerate(groups) if stale],
+    }
+    if not groups or len(groups) > 4096:
+        return expected
+    try:
+        result = _safe_policy_probe("lesson-compaction-plan", {"groups": groups}, expected)
+    except OSError:
+        return expected
+    # Python equality alone accepts booleans and floats as integer indices.
+    if any(type(i) is not int for field in ("folds", "stale") for i in result[field]):
+        return expected
+    return result
+
+
 def plan(inbox: Path, now: datetime | None = None) -> dict:
     groups, unreadable = read_records(inbox)
     current = now or datetime.now(timezone.utc)
     ordered = sorted(groups.items())
     records = [[record for _, record in items] for _, items in ordered]
     merges = _native_merges(records, current)
-    folds = []
-    stale = []
+    facts = []
+    merged_records = []
     for index, (lesson_id, items) in enumerate(ordered):
         if merges is None:
             merged = merge_group(records[index])
             newly_stale = merged.get("status") != "stale" and is_stale(merged, current)
         else:
             merged, newly_stale = merges[index]
-        if newly_stale:
-            stale.append(lesson_id)
-        if len(items) == 1 and items[0][0].name == f"{lesson_id}.json":
-            continue
+        canonical = len(items) == 1 and items[0][0].name == f"{lesson_id}.json"
+        facts.append([len(items), canonical, newly_stale])
+        merged_records.append(merged)
+    selection = _select_groups(facts)
+    folds = []
+    for index in selection["folds"]:
+        lesson_id, items = ordered[index]
         folds.append(
             {
                 "lesson_id": lesson_id,
                 "paths": [path for path, _ in items],
-                "merged": merged,
+                "merged": merged_records[index],
             }
         )
     return {
-        "records": sum(len(items) for items in groups.values()),
+        "records": selection["records"],
         "lessons": len(groups),
         "unreadable": unreadable,
         "folds": folds,
-        "stale": stale,
+        "stale": [ordered[i][0] for i in selection["stale"]],
     }
 
 

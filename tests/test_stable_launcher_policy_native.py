@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -29,6 +30,99 @@ def _launcher_python_constants() -> tuple[dict[str, str], set[str]]:
 
 
 class StableLauncherPolicyNativeTests(unittest.TestCase):
+    def test_preview_exact_plan_and_environment(self):
+        from support.native_probe_transport import _process_environment
+        op = "stable-launcher-preview"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        facts = dict(exists=True, text_matches=True, executable=True, has_native=True,
+                     native_ok=False, pointer_exists=True, pointer_matches=True)
+        paths = (Path("/private/tool"), Path("/private/root"))
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = stable_launcher._preview_rows(facts, *paths)
+        self.assertEqual([row["status"] for row in expected], ["missing", "ok"])
+        self.assertEqual([row["path"] for row in expected], list(map(str, paths)))
+        rows = [dict(path=key, **{k: v for k, v in row.items() if k != "path"})
+                for key, row in zip(("launcher", "pointer"), expected)]
+        valid = dict(install_native=False, write_launcher=False, write_pointer=False, rows=rows)
+        for reply in (valid, None, OSError(), dict(valid, rows=rows[::-1]), dict(valid, extra=True),
+                      dict(valid, rows=[dict(rows[0], status="ok"), rows[1]], install_native=True)):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                result = stable_launcher._preview_rows(facts, *paths)
+                self.assertEqual(result, expected)
+                self.assertEqual(list(result[0]), ["tool", "hook", "status", "path"])
+                probe.assert_called_once_with("--completion-probe", op, facts)
+
+    def test_dry_run_cannot_write_or_override_downgrade(self):
+        with (patch.object(stable_launcher, "_root_guard_policy") as guard,
+              patch("support.native_launcher_install.artifact_plan", return_value=None) as artifact,
+              patch("support.native_launcher_install.install_native") as install,
+              patch.object(Path, "write_text") as write,
+              patch.object(Path, "exists", return_value=False),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"write_launcher": True}) as probe):
+            guard.return_value = {"downgrades": True, "detail": "blocked"}
+            self.assertEqual([r["status"] for r in stable_launcher.ensure_stable_launcher(ROOT, True)],
+                             ["blocked", "blocked"])
+            artifact.assert_not_called()
+            probe.assert_not_called()
+            guard.return_value = {"downgrades": False}
+            self.assertEqual([r["status"] for r in stable_launcher.ensure_stable_launcher(ROOT, True)],
+                             ["missing", "missing"])
+            probe.assert_called_once()
+            install.assert_not_called()
+            write.assert_not_called()
+
+    def test_status_environment(self):
+        from support.native_probe_transport import _process_environment
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "stable-launcher-status"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_status_after_doctor_decline(self):
+        launcher = Mock()
+        pointer = Mock()
+        setup = str(ROOT / "scripts" / "setup-agent-hooks.py")
+        for exists, executable, artifact, correct, issue in (
+            (False, False, False, False, "launcher"), (True, False, False, True, "launcher"),
+            (True, True, False, False, "launcher"), (True, True, True, False, "pointer"),
+            (True, True, True, True, ""),
+        ):
+            launcher.exists.return_value = exists
+            expected = stable_launcher._install_plan_policy("issue_classify", {
+                "launcher_ok": issue != "launcher", "pointer_ok": correct, "setup_script_path": setup,
+            }, native=False)
+            for reply in (expected, None, {"issue": "", "message": ""}, dict(expected, message="forged")):
+                with (self.subTest(issue=issue, reply=reply),
+                      patch.object(stable_launcher, "stable_launcher_path", return_value=launcher),
+                      patch.object(stable_launcher, "stable_root_pointer_path", return_value=pointer),
+                      patch.object(stable_launcher, "_launcher_script_text", return_value="script"),
+                      patch.object(stable_launcher, "_native_launcher_issue", return_value=None),
+                      patch.object(stable_launcher, "_is_executable", return_value=executable),
+                      patch.object(stable_launcher, "_read_text", side_effect={
+                          launcher: "script", pointer: f"{ROOT}\n" if correct else "",
+                      }.__getitem__),
+                      patch("support.native_launcher_install.artifact_plan", return_value={"source": "fixture"}),
+                      patch("support.native_launcher_install.installed_matches", return_value=artifact) as check,
+                      patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value=reply) as req):
+                    self.assertEqual(stable_launcher.stable_launcher_issue(ROOT, native_check=True),
+                                     expected["message"])
+                    self.assertEqual(check.called, executable)
+                    req.assert_called_once_with("--completion-probe", "stable-launcher-status", {
+                        "exists": exists, "text_matches": exists, "executable": executable,
+                        "artifact_ok": artifact, "pointer_ok": correct, "setup_script_path": setup,
+                    })
+
+    def test_status_unavailable_keeps_warning(self):
+        with (patch.object(NativeProbe, "available", return_value=False),
+              patch.object(NativeProbe, "request") as req):
+            expected = {"issue": "pointer", "message": "warning"}
+            self.assertIs(stable_launcher._exact_launcher_policy("stable-launcher-status", {}, expected), expected)
+            req.assert_not_called()
+
     def test_isolated_completion_operations_register_stable_launcher_policy_ops(self) -> None:
         for op in (
             "stable-launcher-alias-policy",

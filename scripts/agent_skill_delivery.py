@@ -1,6 +1,6 @@
 """Read-only skill delivery report. Run from the integration repository.
 
-Owner: verified skill delivery; allowed imports: skill state, bounded Git, stdlib;
+Owner: verified skill delivery; allowed imports: skill state, bounded Git, native probe transport, stdlib;
 forbidden imports: gate and mutation helpers; callers/tests: skill maintenance,
 CLI and test_agent_skill_retention; verification: temporary Git history tests.
 """
@@ -8,7 +8,8 @@ CLI and test_agent_skill_retention; verification: temporary Git history tests.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ import re
 
 from agent_skill_state import candidate_gap_types, observation_candidate_ids, read_json, valid_candidate_record
 from support.bounded_git import run_git
+from support.native_probe_transport import NativeProbe
 
 
 def _git(repo, *args):
@@ -81,6 +83,21 @@ def _match(repo, binding, tip):
     return "", changed
 
 
+@lru_cache(maxsize=16)
+def _delivery_state(matched: bool, changed: bool, local: bool, drift: bool) -> str:
+    """Cache only the decision for each flag combination, never Git evidence."""
+    if matched:
+        expected = "changed_since" if changed else "integrated"
+    else:
+        expected = "committed_here" if local and not drift else "unconfirmed"
+    reply = NativeProbe.request("--completion-probe", "skill-delivery-state", {
+        "matched": matched, "changed": changed, "local": local, "drift": drift,
+    })
+    if type(reply) is dict and reply == {"state": expected}:
+        return reply["state"]
+    return expected
+
+
 def _delivery(repo, binding, branch):
     if not isinstance(binding, dict) or not binding:
         return {"state": "unknown"}
@@ -93,14 +110,15 @@ def _delivery(repo, binding, branch):
         tip = _git(repo, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip()
         _git(repo, "cat-file", "-e", binding["base"] + "^{commit}")
         commit, changed = _match(repo, binding, tip)
-        if commit:
-            return {"state": "changed_since" if changed else "integrated", "commit": commit}
-        head = _git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
-        if head != tip:
-            local, drift = _match(repo, binding, head)
-            if local and not drift:
-                return {"state": "committed_here", "commit": local}
-        return {"state": "unconfirmed"}
+        local, drift = "", False
+        if not commit:
+            head = _git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
+            if head != tip:
+                local, drift = _match(repo, binding, head)
+        state = _delivery_state(bool(commit), changed, bool(local), drift)
+        if state == "unconfirmed":
+            return {"state": state}
+        return {"state": state, "commit": commit or local}
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return {"state": "unknown"}
 
@@ -123,20 +141,40 @@ def _observations(root):
     return latest
 
 
-def _seen_again(record, latest):
+def _observation_deltas(record, latest):
+    """None means unknown. An empty list means no matching observation."""
     try:
         done = datetime.fromisoformat(record["completed_at"])
         gaps = candidate_gap_types(record)
         if not gaps or not done.tzinfo:
             return None
-        return any(latest.get((record["candidate_id"], gap), done) > done for gap in gaps)
+        unit = timedelta(microseconds=1)
+        return [(stamp - done) // unit for gap in sorted(gaps)
+                if (stamp := latest.get((record["candidate_id"], gap))) is not None]
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _recurrence_flags(deltas):
+    expected = [None if row is None else any(value > 0 for value in row) for row in deltas]
+    if not 1 <= len(deltas) <= 4096 or sum(len(row) for row in deltas if row) > 32768:
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "skill-delivery-recurrence", {"deltas_us": deltas})
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    if type(reply) is dict and set(reply) == {"seen_again"}:
+        flags = reply["seen_again"]
+        if type(flags) is list and len(flags) == len(expected) and all(a is b for a, b in zip(flags, expected)):
+            return flags
+    return expected
 
 
 def report(root: Path, repo: Path, branch: str) -> list[dict]:
     """Historical backlog is advisory. Never write state or change finish."""
     rows = []
+    applied = []
+    deltas = []
     latest = _observations(root)
     for folder, statuses in (("review-queue", ("review_ready",)), ("staged", ("staged_patch",)),
                              ("completed", ("applied", "no_change", "rejected"))):
@@ -150,8 +188,11 @@ def report(root: Path, repo: Path, branch: str) -> list[dict]:
             row = {"candidate": path.stem, "skill": record["skill_id"], "state": status}
             if status == "applied":
                 row.update(_delivery(repo, record.get("delivery"), branch))
-                row["same_gap_observed_after_verification"] = _seen_again(record, latest)
+                applied.append(row)
+                deltas.append(_observation_deltas(record, latest))
             rows.append(row)
+    for row, flag in zip(applied, _recurrence_flags(deltas)):
+        row["same_gap_observed_after_verification"] = flag
     return rows
 
 

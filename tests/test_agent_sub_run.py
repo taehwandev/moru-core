@@ -194,7 +194,8 @@ class SubRunTests(unittest.TestCase):
         sub._write_atomic(self.hq / "archive/index.json",
                           {"schema": 1, "entries": [{"source": relative, "path": archived}]})
         args = ["--project", str(self.project), "inbox", "show", "--id", "a"]
-        with patch.object(NativeProbe, "request", side_effect=AssertionError("archive probed")), \
+        # Archive resolution has its own index probe. Never query live sub-run rows for an archive hit.
+        with patch.object(sub, "_native_read", side_effect=AssertionError("live inbox probed")), \
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(0, sub.main(args))
             self.assertEqual(item, json.loads(output.getvalue()))
@@ -2302,6 +2303,33 @@ class SubRunTests(unittest.TestCase):
             {"runId": "hqrun-b", "state": "done", "origin": "lead_sub", "sessionId": "lab-1"}))
         again = sub.request_followup(self.project, "hqrun-a", "확인", wait_seconds=0)
         self.assertEqual(("hqrun-b", "hqrun-a"), (again["previousRunId"], again["firstRunId"]))
+
+    def test_auto_start_leaves_provider_choice_to_control(self):
+        with patch.object(sys, "stdin", io.StringIO("가" * 3000)), redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "auto",
+                                          "--brief-file", "-", "--wait", "0", "--task-kind", "review"]))
+        request = json.loads(next((self.hq / "sub-requests").glob("subreq-*.json")).read_text())
+        self.assertEqual("auto", request["runtime"])
+        self.assertEqual("review", request["taskKind"])
+        self.assertNotIn("model", request)
+        self.assertNotIn("ownerOverride", request)
+        self.assertEqual({"totalTokens": 25_000_000, "modelCalls": 500}, request["usageBudget"])
+        self.assertEqual(9000, request["contextUsage"]["originalBytes"])
+        self.assertLessEqual(len(request["prompt"].encode()), 8192)
+
+    def test_routing_hints_are_checked_before_emitting(self):
+        for options in ({"owner_override": True}, {"owner_override": "false"},
+                        {"model": "opus"}, {"task_kind": "unknown"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                sub.request_sub_run(self.project, "auto", "brief", emit=dict, **options)
+        for runtime in ("claude", "codex", "agy", "grok"):
+            request = sub.request_sub_run(self.project, runtime, "brief", emit=dict, owner_override=True,
+                                          usage_budget=100, command="review")
+            self.assertIs(True, request["ownerOverride"])
+            self.assertEqual(runtime, request["runtime"])
+            self.assertEqual("readonly", request["isolation"])
+            self.assertNotIn("taskKind", request)
+            self.assertEqual({"totalTokens": 100, "modelCalls": 500}, request["usageBudget"])
 
     def test_start_model_is_written_to_the_request_and_checked_for_shape(self):
         with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):

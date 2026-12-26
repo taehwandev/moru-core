@@ -20,10 +20,87 @@ from support.native_probe_transport import NativeProbe
 
 
 class SubRunPolicyNativeTests(unittest.TestCase):
+    def test_delivery_replays_order_and_never_sends_run_identifiers(self):
+        runs = {
+            "private-a": ([], None),
+            "private-b": (["b"], None),
+            "private-c": (["c"], {"state": "permission_needed", "prompt": "private"}),
+            "private-d": (["d", "tip"], {"state": "done"}),
+            "private-e": (["e"], {"state": "done", "closeout": "unverified"}),
+            "private-f": (["f"], {"state": "failed"}),
+            "private-g": (["g"], {"state": "done"}),
+        }
+        reasons = ["not started yet", "status not published", "permission_needed",
+                   "closeout not published", "unverified", None, None]
+        expected = ["private-a (not started yet)", "b (status not published)", "c (permission_needed)",
+                    "tip (closeout not published)", "e (unverified)"]
+        for reply in (None, OSError(), {"reasons": reasons}, {"reasons": []}, {"reasons": reasons[::-1]},
+                      {"reasons": [None] * len(runs)}, {"reasons": [], "extra": True}):
+            with mock.patch.object(sub, "_processed_requests", return_value=[]), \
+                    mock.patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                self.assertEqual(expected, sub._unfinished_runs(ROOT, runs))
+                self.assertEqual(("--completion-probe", "sub-run-delivery"), probe.call_args.args[:2])
+                self.assertNotIn("private", json.dumps(probe.call_args.args[2]))
+
+    def test_last_known_isolation_controls_continued_closeout(self):
+        runs = {"a": (["a", "b"], {"state": "done", "closeout": "not_finished"})}
+        for isolation, expected in (("readonly", []), ("worktree", ["b (not_finished)"])):
+            records = [{"runId": "a", "isolation": "readonly"}, {"runId": "b", "isolation": isolation}]
+            with mock.patch.object(sub, "_processed_requests", return_value=[1, 2]), \
+                    mock.patch.object(sub, "_read", side_effect=records), \
+                    mock.patch.object(NativeProbe, "request", return_value={"reasons": [None]}):
+                self.assertEqual(expected, sub._unfinished_runs(ROOT, runs))
+
+    def test_stop_owner_exact_replies_and_fallback(self) -> None:
+        for session, parent, allowed in (("leader", "leader", True), ("leader", "other", False),
+                                         ("", None, False), ("../bad", "../bad", False)):
+            for reply in (None, OSError(), {"eligible": allowed}, {"eligible": not allowed},
+                          {"eligible": 1}, {"eligible": True, "extra": 1}):
+                with (
+                    mock.patch.dict(os.environ, MORU_SESSION_ID=session),
+                    mock.patch.object(NativeProbe, "request", side_effect=[reply]) as probe,
+                ):
+                    status = {"parentSessionId": parent, "prompt": "private"}
+                    if allowed:
+                        sub._require_run_owner(status)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "requesting session"):
+                            sub._require_run_owner(status)
+                    probe.assert_called_once_with("--completion-probe", "sub-run-stop-policy", {
+                        "kind": "owner", "valid_session": session == "leader", "bound": allowed,
+                    })
+
+    def test_shell_stop_requires_live_bound_status_even_with_forged_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, MORU_SESSION_ID="leader"):
+            project = Path(temp).resolve()
+            requests = project / ".moru/hq/sub-requests"
+            requests.mkdir(parents=True)
+            work = project / ".moru/worktrees/client"
+            shell = "a" * 32
+            receipt = {"runId": "r1", "workDir": str(work)}
+            (requests / "subreq-a.processed.json").write_text(json.dumps(receipt))
+            for owner, state, allowed in (("r1", "starting", True), ("r1", "running", True),
+                                          ("r2", "running", False), ("r1", "finished", False)):
+                records = [{"parentSessionId": "leader"}, receipt, {"hqRunId": owner, "state": state}]
+                with (
+                    mock.patch.object(sub, "_read", side_effect=records),
+                    mock.patch.object(sub, "_write_atomic") as write,
+                    mock.patch.object(NativeProbe, "request", side_effect=[None, {"eligible": not allowed}]) as probe,
+                ):
+                    if allowed:
+                        self.assertTrue(sub.stop_shell_run(project, "r1", shell)["stopRequested"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "no live tracked shell"):
+                            sub.stop_shell_run(project, "r1", shell)
+                    self.assertEqual(allowed, write.called)
+                    self.assertEqual("shell", probe.call_args.args[2]["kind"])
+
     def test_sub_run_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "sub-run-delivery",
+                "sub-run-stop-policy",
                 "sub-run-validate-effects",
                 "sub-run-validate-start",
                 "sub-run-followup-policy",

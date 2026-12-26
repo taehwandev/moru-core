@@ -302,6 +302,17 @@ class EnvelopeWiringTests(unittest.TestCase):
                 self.assertIn("--intent-envelope", helptext)
                 self.assertIn("--approval-record", helptext)
                 self.assertIn("--user-approval", helptext)
+                if action == "start":
+                    # Action help lists the start group only. The shared parser
+                    # registers session binding with resume and accepts it at start.
+                    spec = importlib.util.spec_from_file_location("hook_intent_test", ROOT / script)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    parser = module.build_parser()
+                    args = parser.parse_args(["start", "--runtime-session-id", "bound-session"])
+                    self.assertEqual("start", args.hook)
+                    self.assertEqual("bound-session", args.runtime_session_id)
+                    helptext = parser.format_help()
                 self.assertIn("--runtime-session-id", helptext)
 
     def test_preflight_in_process_routing_consumes_the_bound_envelope(self) -> None:

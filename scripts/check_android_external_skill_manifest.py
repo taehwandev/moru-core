@@ -43,7 +43,7 @@ def _exact_android_policy(operation: str, payload: dict[str, Any], fallback: dic
     if not native or not NativeProbe.available():
         return fallback
     try:
-        json.dumps(payload, allow_nan=False)
+        json.dumps(payload, allow_nan=False, ensure_ascii=False).encode("utf-8")
     except (TypeError, ValueError):
         return fallback
     reply = NativeProbe.request("--completion-probe", operation, payload)
@@ -196,6 +196,37 @@ def try_native() -> int | None:
     return checked["exit_code"]
 
 
+def _compact_inventory(snapshots: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    sources = []
+    matched = False
+    for source in snapshots:
+        if not source["exists"]:
+            sources.append(source)
+            continue
+        positions = {path: index for index, path in enumerate(source["actual"])}
+        listed = [positions.get(path, path) for path in source["listed"]]
+        matched = matched or any(type(item) is int for item in listed)
+        sources.append({**source, "listed": listed})
+    return sources if matched else None
+
+
+def _manifest_output(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
+    payload = {"sources": snapshots}
+    report = _drift_report_policy(payload, native=False)
+    lines = [[stream, line] for stream in ("stderr", "stdout")
+             for line in report[f"{stream}_lines"]]
+    fallback = {"lines": lines, "exit_code": report["exit_code"]}
+    if not NativeProbe.available():
+        return fallback
+    compact = _compact_inventory(snapshots)
+    try:
+        if compact is not None:
+            return _exact_android_policy("android-manifest-inventory", {"sources": compact}, fallback)
+        return _exact_android_policy("android-manifest-output", payload, fallback)
+    except (OSError, RuntimeError, ValueError):
+        return fallback
+
+
 def main() -> int:
     guard = _delegation_policy("entry_guard", {
         "native_attempt": os.environ.get(NATIVE_ATTEMPT),
@@ -223,12 +254,10 @@ def main() -> int:
             "actual": sorted(actual_files(source_root)),
             "listed": sorted(listed_files(text, source_root)),
         })
-    report = _drift_report_policy({"sources": snapshots}, native=False)
-    for line in report["stderr_lines"]:
-        print(line, file=sys.stderr)
-    for line in report["stdout_lines"]:
-        print(line)
-    return report["exit_code"]
+    output = _manifest_output(snapshots)
+    for stream, line in output["lines"]:
+        print(line, file=sys.stderr if stream == "stderr" else sys.stdout)
+    return output["exit_code"]
 
 
 def actual_files(source_root: Path) -> set[str]:

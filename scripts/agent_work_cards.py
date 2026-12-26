@@ -330,6 +330,27 @@ def _settle_card_pairs(project: Path, pairs) -> None:
         pass  # Settling is housekeeping; the listing already excludes them.
 
 
+def _liveness_plan(work_ids: list[str], current: str) -> dict[str, Any]:
+    indices = []
+    unchecked = 0
+    for index, wid in enumerate(work_ids):
+        if wid == current:
+            continue
+        if len(indices) < MAX_LIVENESS_CHECKS:
+            indices.append(index)
+        else:
+            unchecked += 1
+    expected = {"indices": indices, "unchecked": unchecked}
+    if not indices or len(work_ids) > 512:
+        return expected
+    reply = NativeProbe.request("--completion-probe", "work-cards-liveness-plan", {
+        "work_ids": work_ids, "current_work_id": current, "limit": MAX_LIVENESS_CHECKS,
+    })
+    plan = _exact_card_reply(reply, expected)
+    # JSON booleans and floats can compare equal to integer positions.
+    return plan if all(type(i) is int for i in plan["indices"]) else expected
+
+
 def open_card_lines(project: Path, current_work_id: str, *, settle_stale: bool = False) -> list[str]:
     """Name other unfinished work in this repository as reference context.
 
@@ -340,16 +361,18 @@ def open_card_lines(project: Path, current_work_id: str, *, settle_stale: bool =
     if native is not None:
         _settle_card_pairs(project, native["stale"] if settle_stale else ())
         return native["lines"]
-    others = [card for card in list_cards(project) if card["work_id"] != current_work_id]
-    if not others:
+    cards = list_cards(project)
+    plan = _liveness_plan([card["work_id"] for card in cards], current_work_id)
+    unchecked = plan["unchecked"]
+    if not plan["indices"] and not unchecked:
         return []
     cache: dict[Path, dict[str, str]] = {}
     live, stale = [], []
-    for card in others[:MAX_LIVENESS_CHECKS]:
+    for index in plan["indices"]:
+        card = cards[index]
         settled = _stale_state(card, cache)
         (stale if settled else live).append((card, settled))
     _settle_card_pairs(project, ((card["work_id"], state) for card, state in stale) if settle_stale else ())
-    unchecked = max(0, len(others) - MAX_LIVENESS_CHECKS)
     if not live and not unchecked:
         expected_lines: list[str] = []
         hidden = 0

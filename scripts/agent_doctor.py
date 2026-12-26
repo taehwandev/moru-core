@@ -319,6 +319,24 @@ def _doctor_checks(project: Path, output: dict[str, Any]) -> _DoctorChecks | Non
     return None
 
 
+def _fact_retries(native: dict, files_valid: bool, *, batched: bool) -> list[str]:
+    states = {"files": "valid" if files_valid else "invalid"}
+    for key in ("permissions", "active_runs"):
+        count = native[key]
+        states[key] = "valid" if type(count) is int and count >= 0 else "invalid"
+    # Only a batched check may explicitly decline individual fields.
+    if batched:
+        for key in states:
+            if native[key] is None:
+                states[key] = "missing"
+    if "missing" not in states.values():
+        return list(states) if "invalid" in states.values() else []
+    retry = list(states) if "invalid" in states.values() else [
+        key for key, state in states.items() if state == "missing"
+    ]
+    return _exact_doctor_policy("doctor-fact-recovery", states, {"retry": retry})["retry"]
+
+
 def _project_facts(
     project: Path, checks: _DoctorChecks | None = None,
 ) -> tuple[tuple[list[str], bool, bool], int, int]:
@@ -329,18 +347,14 @@ def _project_facts(
         if isinstance(native, dict) and set(native) == {"files", "permissions", "active_runs"}:
             files = _decode_project_files(native["files"])
             permissions, runs = native["permissions"], native["active_runs"]
-            file_declined = checks is not None and native["files"] is None
-            if (files is not None or file_declined) and all(
-                (checks is not None and count is None) or (type(count) is int and count >= 0)
-                for count in (permissions, runs)
-            ):
-                if files is None:
-                    files = _inspect_project_files(project)
-                if permissions is None:
-                    permissions = _permission_count(project)
-                if runs is None:
-                    runs = _active_run_count(project)
-                return files, permissions, runs
+            retry = _fact_retries(native, files is not None, batched=checks is not None)
+            if "files" in retry:
+                files = _inspect_project_files(project)
+            if "permissions" in retry:
+                permissions = _permission_count(project)
+            if "active_runs" in retry:
+                runs = _active_run_count(project)
+            return files, permissions, runs
     return _inspect_project_files(project), _permission_count(project), _active_run_count(project)
 
 

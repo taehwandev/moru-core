@@ -65,6 +65,17 @@ def _exact_statusline_policy(operation: str, payload: dict[str, Any], fallback: 
     return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
 
 
+def _chained_output_plan(operation: str, mine: str, chained: str) -> dict:
+    line = "  ".join(part for part in (mine, chained) if part)
+    fallback = {"line": line, "write_stdout": bool(line), "exit_code": 0}
+    if not chained:
+        return fallback
+    try:
+        return _exact_statusline_policy(operation, {"mine": mine, "chained": chained}, fallback)
+    except (OSError, ValueError, RuntimeError):
+        return fallback
+
+
 def _render_policy_python(payload: dict[str, Any]) -> dict[str, Any]:
     parsed = parse(payload["payload_text"])
     home_str = payload["home"]

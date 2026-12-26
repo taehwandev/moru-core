@@ -143,6 +143,41 @@ def _surface_graph_note(project: Path, preflight: dict, work: dict) -> str:
         return ""
 
 
+def _packet_action(runtime: str, preflight: dict, packet: dict) -> str:
+    """Only admitted packets reach here. Verify the proposed action before a retry or stop."""
+    phase = packet.get("phase")
+    active = phase in {"scoped", "acting", "verifying", "reviewing"}
+    work = packet.get("work") or {}
+    remaining = active and bool(work.get("remaining_work"))
+    if runtime in ("claude", "codex") and isinstance(work, dict):
+        from support.native_probe_transport import NativeProbe
+
+        command = preflight["route"].get("command")
+        objective = work.get("objective")
+        if (type(phase) is str and type(command) is str
+                and (objective is None or type(objective) is str and len(objective) <= 4096)):
+            try:
+                reply = NativeProbe.request("--completion-probe", f"{runtime}-stop-continuation", {
+                    "phase": phase, "command": command, "objective": objective,
+                    "remaining": bool(work.get("remaining_work")),
+                    "criteria": bool(work.get("acceptance_criteria")),
+                })
+            except (OSError, ValueError, RuntimeError):
+                reply = None
+            if type(reply) is dict and set(reply) == {"action"}:
+                action = reply["action"]
+                if action == "stop" and not active or action == "continue" and remaining:
+                    return action
+                if active and not remaining and action in ("reconcile", "coverage"):
+                    if (action == "reconcile") == scope_unreconciled(preflight, packet):
+                        return action
+    if not active:
+        return "stop"
+    if remaining:
+        return "continue"
+    return "reconcile" if scope_unreconciled(preflight, packet) else "coverage"
+
+
 def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Path | None = None,
                         context: StopContext | None = None) -> str | None:
     """Recorded work is the signal; absence of recorded activity proves nothing."""
@@ -176,12 +211,12 @@ def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Pa
             exhaustive_note := exhaustive_stop_continuation_note(evidence)
         ):
             return exhaustive_note
-        if not packet or packet.get("phase") not in {"scoped", "acting", "verifying", "reviewing"}:
+        if not packet or (action := _packet_action(runtime, preflight, packet)) == "stop":
             return None
         from agent_completion_checks import coverage_observation, progress_note
         work = packet.get("work") or {}
         coverage_note = ""
-        if not (work.get("remaining_work") or scope_unreconciled(preflight, packet)):
+        if action == "coverage":
             observed = coverage_observation(project, evidence, work, route)
             if not observed or not observed.get("failures"):
                 return None  # Unknown native state cannot supply an executable retry.

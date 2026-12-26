@@ -35,6 +35,27 @@ status_cli = _load_status_cli()
 
 
 class OsStatusPhase2NativeTests(unittest.TestCase):
+    def test_catalog_single_probe_preserves_json_order(self):
+        with mock.patch.object(api.NativeProbe, "request", return_value=None):
+            reference = api.runtime_adapter_catalog()
+        reply = json.loads(json.dumps({"catalog": reference}, sort_keys=True))
+        with mock.patch.object(api.NativeProbe, "request", return_value=reply) as request:
+            self.assertEqual(json.dumps(api.runtime_adapter_catalog()), json.dumps(reference))
+            request.assert_called_once_with("--completion-probe", "os-status-adapter-catalog",
+                                            {"runtimes": list(api.SUPPORTED_RUNTIMES)})
+
+    def test_catalog_rejects_forged_status_order_and_numeric_aliases(self):
+        with mock.patch.object(api.NativeProbe, "request", return_value=None):
+            rows = api.runtime_adapter_catalog()
+        for change in ({"integration_status": "connected"}, {"contract_version": True},
+                       {"capabilities": dict(rows[0]["capabilities"], read_only=1)}):
+            forged = [rows[0] | change, *rows[1:]]
+            with mock.patch.object(api.NativeProbe, "request", return_value={"catalog": forged}):
+                self.assertEqual(json.dumps(api.runtime_adapter_catalog()), json.dumps(rows))
+        for reply in ({}, {"catalog": rows[::-1]}, {"catalog": rows[:-1]}, {"catalog": None}):
+            with mock.patch.object(api.NativeProbe, "request", return_value=reply):
+                self.assertEqual(api.runtime_adapter_catalog(), rows)
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -43,7 +64,8 @@ class OsStatusPhase2NativeTests(unittest.TestCase):
     def test_phase2_status_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
-            for op in ("os-status-cli-policy", "os-status-goal-usage-policy", "os-status-trend-helpers"):
+            for op in ("os-status-cli-policy", "os-status-goal-usage-policy", "os-status-trend-helpers",
+                       "os-status-adapter-catalog"):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))

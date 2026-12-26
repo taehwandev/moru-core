@@ -19,6 +19,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_structure_rule_config as cfg_mod  # noqa: E402
+from support import native_probe_transport  # noqa: E402
 from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 
@@ -59,6 +60,83 @@ def _init_repo(root: Path, rules_text: str | None = None) -> None:
 
 
 class StructureCheckPolicyNativeTests(unittest.TestCase):
+    def test_deletion_selection_preserves_exclusions_order_and_inclusive_limit(self):
+        import agent_review_structure as review
+
+        op = "structure-deletion-selection"
+        with patch.dict(os.environ, {"HOME": "/tmp", "GH_TOKEN": "private"}, clear=True):
+            self.assertNotIn("GH_TOKEN", native_probe_transport._process_environment("--completion-probe", op))
+        data = {name: {"additions": 1, "deletions": n} for name, n in
+                (("z.py", 52), ("a.py", 51), ("b.md", 100), ("c.py", 50), ("d.py", None))}
+        with patch.object(review.NativeProbe, "available", return_value=False):
+            expected = review.net_deletion_findings(data, exclude_paths=["b.md", "a.py"])
+        self.assertEqual([("a.py", 50), ("z.py", 51)], [(r["path"], r["net"]) for r in expected])
+        for reply in (None, {}, {"indices": [0, 4]}, {"indices": [0]}, {"indices": [4, 0]},
+                      {"indices": [False, 4]}, {"indices": [0, 1, 4]}, {"indices": [], "extra": True}):
+            with patch.object(review.NativeProbe, "available", return_value=True), patch.object(
+                review.NativeProbe, "request", return_value=reply,
+            ) as probe:
+                self.assertEqual(expected, review.net_deletion_findings(data, exclude_paths=["b.md", "a.py"]))
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "limit": 50, "rows": [[False, 1, 51], [True, None, None], [False, 1, 50],
+                                           [False, None, None], [False, 1, 52]]})
+
+    def test_unsupported_deletion_counts_stay_local(self):
+        import agent_review_structure as review
+
+        with patch.object(review.NativeProbe, "available", return_value=True), patch.object(
+            review.NativeProbe, "request",
+        ) as probe:
+            for added in (True, -1, 2**65):
+                result = review.net_deletion_findings({"x.py": {"additions": added, "deletions": added + 50}})
+                self.assertEqual(50, result[0]["net"])
+            probe.assert_not_called()
+
+    def test_preview_isolated_and_exact_even_for_matching_exit_code(self):
+        cli = _load_structure_check_module()
+        operation = "structure-check-preview"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", operation)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        for failures in ([], ["blocked"]):
+            fields = {"checked_paths": ["한.py"], "failures": failures, "warnings": ["large"],
+                      "boundary_note_requirements": [], "net_deletions": []}
+            report = dict(fields, checked_path_count=1, discovery={"private": True})
+            code = int(bool(failures))
+            expected = json.dumps({
+                "status": "FAIL" if failures else "SUCCESS",
+                "scope": "Structural preview only; not behavior verification or review approval",
+                **fields,
+            }, indent=2, ensure_ascii=False)
+            valid = {"text": expected, "exit_code": code}
+            for reply in (valid, None, FileNotFoundError(), dict(valid, text='{"status":"SUCCESS"}'),
+                          dict(valid, exit_code=bool(code)), dict(valid, approval=True), []):
+                with (
+                    patch.object(cli.NativeProbe, "available", return_value=True),
+                    patch.object(cli.NativeProbe, "request", side_effect=[None, reply]) as probe,
+                    patch.object(cli, "structure_review", return_value=report),
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    result = cli.main([])
+                probe.assert_called_with("--completion-probe", operation, {
+                    "mode": "cli", "fields": fields, "checked_path_count": 1,
+                })
+                self.assertIs(type(result), int)
+                self.assertEqual(result, code)
+                self.assertEqual(output.getvalue(), expected + "\n")
+
+    def test_missing_binary_preserves_error_json(self):
+        cli = _load_structure_check_module()
+        with (
+            patch.object(cli.NativeProbe, "available", return_value=False),
+            patch.object(cli.NativeProbe, "request") as probe,
+            patch.object(cli, "structure_review", side_effect=ValueError("한\n")),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(cli.main([]), 1)
+        probe.assert_not_called()
+        self.assertEqual(output.getvalue(), json.dumps({"status": "FAIL", "error": "한\n"}) + "\n")
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "structure-check-cli-parse",

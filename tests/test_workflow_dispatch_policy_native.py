@@ -58,8 +58,67 @@ class WorkflowDispatchPolicyNativeTests(unittest.TestCase):
             "dispatch-capability-validate",
             "dispatch-parent-route-reuse",
             "dispatch-manifest-validate",
+            "dispatch-manifest-argv",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_manifest_argv_binds_paths_without_sending_prompt(self):
+        project = Path("/project space")
+        worktree = Path("/isolated 한글")
+        profile = {"codex_model": "model", "reasoning_effort": "medium"}
+        for isolated, sandbox, output in (
+            (False, "read-only", None),
+            (True, "workspace-write", Path("~/result file")),
+        ):
+            cd = worktree if isolated else project
+            expected = wd._codex_argv(project, profile, sandbox, "private", cd, output_last_message=output)
+            with (
+                self.subTest(isolated=isolated),
+                patch.object(wd, "build_handoff_prompt", return_value="private"),
+                patch.object(wd, "_new_worktree_path", return_value=worktree),
+                patch.object(wd, "_codex_argv", side_effect=AssertionError("unexpected fallback")),
+                patch.object(NativeProbe, "available", return_value=True),
+                patch.object(NativeProbe, "request", return_value={"argv": expected[:-1]}) as probe,
+            ):
+                actual = wd._worker_invocation(
+                    command="feature", request="private request", selected_kind="review",
+                    handoff_state={"worker_output_paths": {"last_message_path": output}},
+                    continuation_scope="", project=project, profile=profile, sandbox_mode=sandbox,
+                    capability={"working_dir_kind": "worktree" if isolated else "project"},
+                )
+            self.assertEqual((str(worktree) if isolated else "", expected), actual)
+            probe.assert_called_once_with("--completion-probe", "dispatch-manifest-argv", {
+                "project": str(project), "worktree": str(worktree) if isolated else None,
+                "model": "model", "effort": "medium", "sandbox": sandbox,
+                "output": str(output.expanduser()) if output else None,
+            })
+
+    def test_decline_or_forged_arguments_rebuild_from_local_authority(self):
+        profile = {"codex_model": "model", "reasoning_effort": "low"}
+        expected = wd._codex_argv(ROOT, profile, "read-only", "private")
+        prefix = expected[:-1]
+        for available, reply in (
+            (False, None), (True, None), (True, {}),
+            (True, {"argv": prefix + ["--config", "extra"]}),
+            (True, {"argv": prefix[:-1] + ["/elsewhere"]}),
+            (True, {"argv": prefix[:7] + ["workspace-write"] + prefix[8:]}),
+            (True, {"argv": prefix + ["-o", "/other"]}),
+        ):
+            with (
+                self.subTest(reply=reply, available=available),
+                patch.object(wd, "build_handoff_prompt", return_value="private"),
+                patch.object(NativeProbe, "available", return_value=available),
+                patch.object(NativeProbe, "request", return_value=reply) as probe,
+                patch.object(wd, "_codex_argv", wraps=wd._codex_argv) as fallback,
+            ):
+                result = wd._worker_invocation(
+                    command="review", request="request", selected_kind="review", handoff_state={},
+                    continuation_scope="", capability={}, project=ROOT, profile=profile,
+                    sandbox_mode="read-only",
+                )
+                self.assertEqual(("", expected), result)
+                fallback.assert_called_once()
+                self.assertEqual(int(available), probe.call_count)
 
     def test_work_kind_selection_dispatches_and_rejects_forged_luna_authoring(self) -> None:
         ok_reply = {

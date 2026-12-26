@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -15,18 +16,83 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import run_smoke_checks as smoke  # noqa: E402
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 
 class RunSmokeChecksPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_smoke_checks_policy_ops(self) -> None:
         expected = {
+            "smoke-checks-suite-outcome",
             "smoke-checks-cli-parse",
             "smoke-checks-eval-assertion",
             "smoke-checks-validate-fixture",
             "smoke-checks-project-report",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_hook_command(self):
+        op = "smoke-hook-command"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for batch, stage, tail in (
+            (None, "finish", ["--allow-vibeguard-review", "E2E testing in temporary directory"]),
+            ("gate file", "gate-batch", ["--gate-json", "gate file"]),
+        ):
+            args = [stage, "--project", "a b", "--rules", str(ROOT), "--evidence", "경로", *tail]
+            expected = [sys.executable, str(ROOT / "scripts" / "agent-hook.py"), *args]
+            with mock.patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual(expected, smoke._hook_command("a b", "경로", batch))
+            for reply in (None, OSError(), {"args": args}, {"args": args + ["--force"]},
+                          {"args": args[:-1] + ["other"]}, {"args": args, "extra": True}):
+                with (mock.patch.object(NativeProbe, "available", return_value=True),
+                      mock.patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                    self.assertEqual(expected, smoke._hook_command("a b", "경로", batch))
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "project": "a b", "rules": str(ROOT), "evidence": "경로", "batch": batch})
+
+    def test_suite_replay_only_on_decline_and_isolated_environment(self):
+        op = "smoke-checks-suite-outcome"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for code, expected in ((125, None), (-9, 1), (0, 0), (1, 1), (2, 2), (126, 126)):
+            for reply in ({"exit_code": expected}, None, OSError(), {"exit_code": None},
+                          {"exit_code": False}, {"exit_code": 0, "extra": True}):
+                with mock.patch.object(NativeProbe, "available", return_value=True), mock.patch.object(
+                    NativeProbe, "request", side_effect=[reply]
+                ) as probe, mock.patch.object(smoke.subprocess, "run", return_value=mock.Mock(returncode=code)):
+                    actual = smoke._native_suite()
+                    self.assertEqual(expected, actual)
+                    self.assertIs(type(actual), type(expected))
+                    probe.assert_called_once_with("--completion-probe", op, {"returncode": code})
+
+    def test_terminal_output_preserves_empty_and_multiline_errors(self):
+        for message in (None, "", "private\n진단"):
+            failed = message is not None
+            prefix = "\n❌ Smoke check failed: " if failed else "\n" + "=" * 50 + (
+                "\n✅ All E2E smoke checks passed successfully!\n" + "=" * 50)
+            with mock.patch.object(NativeProbe, "available", return_value=False):
+                expected = smoke._suite_outcome({"assertion_failed": failed})
+                self.assertEqual({"exit_code": int(failed), "prefix": prefix}, expected)
+            with contextlib.ExitStack() as stack:
+                for name in ("_native_suite", "run_command", "test_start_hook", "test_gate_validation_failures",
+                             "test_gate_validation_success", "test_finish_hook", "test_workflow_query"):
+                    stack.enter_context(mock.patch.object(smoke, name, return_value=None))
+                stack.enter_context(mock.patch.object(smoke.shutil, "copy"))
+                if failed:
+                    smoke.test_start_hook.side_effect = AssertionError(message)
+                stack.enter_context(mock.patch.object(NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(mock.patch.object(NativeProbe, "request", return_value={
+                    "exit_code": 0, "prefix": "forged"}))
+                output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                self.assertEqual(int(failed), smoke.main([]))
+                self.assertTrue(output.getvalue().endswith(prefix + (message or "") + "\n"))
+                probe.assert_called_once_with("--completion-probe", "smoke-checks-suite-outcome",
+                                              {"assertion_failed": failed})
+                if failed:
+                    smoke.test_finish_hook.assert_not_called()
 
     def test_cli_parse_handles_run_help_errors_forgeries_and_main_wiring(self) -> None:
         for argv, action, code in (

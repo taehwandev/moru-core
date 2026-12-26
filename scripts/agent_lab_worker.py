@@ -54,7 +54,7 @@ class WorkerError(Exception):
 def _exact_policy_reply(operation: str, payload: dict, expected: dict) -> dict:
     try:
         reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         return expected
     if (
         isinstance(reply, dict) and reply == expected
@@ -342,7 +342,10 @@ def _reusable_from_rows(rows: list[dict], registry: _Registry, runtime: str, mod
     user's own sessions, a Lab from before workers became terminals, or a one-off worker."""
 
     batch = registry.link(rows)
-    matched: list[tuple[str, dict]] = []
+    candidates: list[tuple[str, dict]] = []
+    # Keep the verified link batch on its single-probe path.
+    project_flags = batch is None and 2 <= len(registry.labs) <= 256
+    flags, indices = [], []
     for run_id, lab in registry.labs.items():
         if not lab.get("terminal") or lab.get("once") or lab.get("runtime") != runtime:
             continue
@@ -350,11 +353,24 @@ def _reusable_from_rows(rows: list[dict], registry: _Registry, runtime: str, mod
             continue
         row = batch[run_id] if batch is not None else _row_for(rows, run_id, lab)
         # A terminal whose agent exited lists as "terminal": typing the prompt there would run it in the shell.
-        if row is None or row.get("lab") or row.get("agent") != runtime or row.get("state") != "idle" \
-                or row.get("typing"):
+        if row is None:
             continue
-        matched.append((run_id, lab))
-    return matched
+        legacy, typing = bool(row.get("lab")), bool(row.get("typing"))
+        matches, idle = row.get("agent") == runtime, row.get("state") == "idle"
+        eligible = not legacy and matches and idle and not typing
+        if project_flags:
+            if eligible:
+                indices.append(len(flags))
+            flags.append({"lab": legacy, "agent_matches": matches, "idle": idle, "typing": typing})
+        if project_flags or eligible:
+            candidates.append((run_id, lab))
+    if not project_flags:
+        return candidates
+    if len(flags) >= 2:
+        plan = _exact_policy_reply("lab-worker-eligibility", {"rows": flags}, {"indices": indices})
+        if all(type(i) is int for i in plan["indices"]):
+            indices = plan["indices"]
+    return [candidates[i] for i in indices]
 
 
 def _best_reusable(candidates: list[tuple[str, dict]], prompt: str, model: str | None,
@@ -449,12 +465,19 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
 
 def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None,
           task: str | None = None) -> str:
-    args = ["task", "run", "--project", context["project"], "--task", task or context["task"],
+    target = task or context["task"]
+    args = ["task", "run", "--project", context["project"], "--task", target,
             "--runtime", runtime, "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", folder]
     if model:
         args += ["--model", model]
+    args = _exact_policy_reply(
+        "lab-worker-launch-argv",
+        {"project": context["project"], "task": target, "runtime": runtime,
+         "folder": folder or "", "model": model or ""},
+        {"argv": args},
+    )["argv"]
     try:
         result = _ade(context, args, stdin=prompt)
     except WorkerError as error:
