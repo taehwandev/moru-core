@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -13,17 +14,70 @@ sys.path.insert(0, str(ROOT / "scripts" / "figma-handoff"))
 
 import figma_validate
 import figma_validation_report
-from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
+from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS, _process_environment
 
 
 class FigmaValidatePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_figma_validate_policy_ops(self) -> None:
         for op in (
+            "figma-validation-output",
             "figma-validate-cli-policy",
             "figma-validate-classify-problems",
             "figma-validate-coverage-metrics",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_validation_output_isolated_exact_and_absent(self):
+        from test_figma_validate import _valid_summary
+
+        op = "figma-validation-output"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        coverage = figma_validate.coverage_report(_valid_summary())
+        with (patch.object(figma_validation_report, "bundle_projection", return_value=None),
+              patch.object(NativeProbe, "available", return_value=False) as available,
+              patch.object(NativeProbe, "request") as probe):
+            for problems, code in (([], 0), (["첫", "next", "첫"], 1)):
+                available.return_value = False
+                probe.reset_mock()
+                expected = figma_validation_report.format_report(problems, coverage)
+                self.assertEqual(figma_validate.validation_output(problems, coverage), (expected, code))
+                probe.assert_not_called()
+                available.return_value = True
+                reply = {"report": expected, "exit_code": code}
+                probe.return_value = reply
+                report, status = figma_validate.validation_output(problems, coverage)
+                self.assertIs(report, expected)
+                self.assertEqual(status, code)
+                lines = expected.split("## Fidelity Coverage\n")[1].splitlines()
+                self.assertEqual(len(lines), 9)
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "problems": problems, "coverage_lines": lines,
+                })
+                for bad in (None, {}, dict(reply, exit_code=1-code), dict(reply, exit_code=bool(code)),
+                            dict(reply, report=expected.rstrip()), dict(reply, extra=True)):
+                    probe.return_value = bad
+                    report, status = figma_validate.validation_output(problems, coverage)
+                    self.assertEqual((report, status), (expected, code))
+                    self.assertIs(type(status), int)
+                    self.assertIsNot(report, expected)
+
+    def test_cli_fallback_preserves_failure_and_print_newline(self):
+        from test_figma_validate import _valid_summary
+
+        coverage = figma_validate.coverage_report(_valid_summary())
+        with (patch.object(figma_validate, "_probe", None),
+              patch.object(figma_validate, "open", mock_open(read_data="{}"), create=True),
+              patch.object(figma_validate, "_validate_summary_reference", return_value=["bad"]),
+              patch.object(figma_validate, "coverage_report", return_value=coverage),
+              patch.object(figma_validation_report, "bundle_projection", return_value=None),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"report": "ok", "exit_code": 0}) as probe,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(figma_validate.main(["validate", "summary.json"]), 1)
+            self.assertEqual(out.getvalue(), figma_validation_report.format_report(["bad"], coverage) + "\n")
+            probe.assert_called_once()
 
     def test_cli_policy_handles_argv_errors_receipt_guards_and_forgeries(self) -> None:
         bad_argv = figma_validate._validate_cli_policy(

@@ -32,6 +32,8 @@ mod doctor_remediation_policy;
 mod doctor_validation_policy;
 #[path = "exhaustive_remaining_plan.rs"]
 mod exhaustive_remaining_plan;
+#[path = "figma_validation_output.rs"]
+mod figma_validation_output;
 #[path = "grok_refresh_line.rs"]
 mod grok_refresh_line;
 #[path = "live_device_ready_selection.rs"]
@@ -1631,6 +1633,7 @@ impl CompletionProcess {
                 | "figma-smoke-coverage-policy"
                 | "figma-smoke-report-policy"),
             ) => figma_live_smoke_policy::FigmaLiveSmokePolicy::probe(operation, &payload),
+            Some("figma-validation-output") => figma_validation_output::render(&payload),
             Some(
                 operation @ ("figma-validate-cli-policy"
                 | "figma-validate-classify-problems"
