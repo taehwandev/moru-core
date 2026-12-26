@@ -105,6 +105,7 @@ class RequiredDocDriftReceiptTests(unittest.TestCase):
     def finish(self, name: str) -> tuple[subprocess.CompletedProcess, dict]:
         output = self.root / f"{name}.json"
         result = self.hook("finish", "--output", str(output))
+        self.assertTrue(output.is_file(), result.stdout + result.stderr)
         return result, json.loads(output.read_text(encoding="utf-8"))
 
     def run_state(self) -> str:
@@ -121,6 +122,9 @@ class RequiredDocDriftReceiptTests(unittest.TestCase):
         self.assertIn(str(evidence), started.stdout)
         docs = json.loads(evidence.read_text(encoding="utf-8"))["route"]["required_docs"]
         self.assertTrue(docs)
+        # A stale review cannot supply the implicit scope reconciliation at finish.
+        self.ok("checkpoint", "--checkpoint-kind", "decision",
+                "--work-json", json.dumps({"objective": "Rewrite the fixture README.md"}))
         (self.project / "README.md").write_text("Updated readme.\n", encoding="utf-8")
         recorded = self.ok("gate-batch", "--gate-record", json.dumps([
             _gate("source docs", required_docs=", ".join(docs),
