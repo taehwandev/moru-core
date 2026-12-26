@@ -1528,6 +1528,7 @@
     "scripts/support/marketing_catalog.py",
     "scripts/support/native_bundle.py",
     "scripts/support/native_card_write.py",
+    "scripts/support/lifecycle_probes.py",
     "scripts/support/native_cards.py",
     "scripts/support/native_doc_transcript.py",
     "scripts/support/native_launcher_install.py",

@@ -363,7 +363,8 @@ class NativeSmokeSuiteTests(unittest.TestCase):
             entry = home / ".moru/bin/moru-hook"
             root = base / "source"
             root.mkdir()
-            (root / "scripts").symlink_to(PROJECT / "scripts", target_is_directory=True)
+            # Native source checks refuse a linked directory, so use real files.
+            shutil.copytree(PROJECT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
             for filename in ("AGENTS.md", "index.md", ".vibeguard.json"):
                 shutil.copyfile(PROJECT / filename, root / filename)
             fixture = root / GATE_FIXTURE
@@ -385,3 +386,9 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 else:
                     self.assertIn(b"Start hook failed", done.stdout)
                 self.assertEqual(list(base.glob("tmp*")), [])
+            fixture.write_bytes(content)
+            (root / "scripts").rename(root / "copied")
+            (root / "scripts").symlink_to(root / "copied", target_is_directory=True)
+            linked = subprocess.run(args, stdin=subprocess.DEVNULL, env=env, cwd=base,
+                                    capture_output=True, timeout=25)
+            self.assertEqual((linked.returncode, linked.stdout, linked.stderr), (125, b"", b""))
