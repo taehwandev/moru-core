@@ -25,12 +25,39 @@ class LiveDevicePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_live_device_policy_ops(self) -> None:
         expected = {
             "live-device-cli-parse",
+            "live-device-active",
             "live-device-ready-selection",
             "live-device-outcome-policy",
             "live-device-describe-policy",
             "live-device-arm-policy",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_active_devices_keep_histories_and_reject_forged_indices(self):
+        op = "live-device-active"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        entries = [{"platform": "ios", "device": name, "event": {"event": kind, "private": "omit"}}
+                   for name, kind in [("A", "stopped"), ("B", "ready"), ("C", "failed"),
+                                      ("B", "stopped"), ("A", "ready")]]
+        expected = {"ios A": [entries[0], entries[4]], "ios C": [entries[2]]}
+        with (mock.patch.object(live_device.NativeProbe, "available", return_value=False) as available,
+              mock.patch.object(live_device.NativeProbe, "request") as probe):
+            self.assertEqual(live_device.live_devices(entries), expected)
+            probe.assert_not_called()
+            available.return_value = True
+            probe.return_value = {"indices": [0, 2]}
+            result = live_device.live_devices(entries)
+            self.assertEqual(list(result.items()), list(expected.items()))
+            self.assertIs(result["ios A"][1], entries[4])
+            probe.assert_called_once_with("--completion-probe", op, {"stopped": [False, True, False]})
+            for reply in (None, {}, {"indices": [2, 0]}, {"indices": [0, 1]}, {"indices": [0, 0]},
+                          {"indices": [0, 3]}, {"indices": [0, 2], "extra": True}, {"indices": [0.0, 2]}):
+                probe.return_value = reply
+                self.assertEqual(list(live_device.live_devices(entries).items()), list(expected.items()))
+            probe.side_effect = OSError("probe unavailable")
+            self.assertEqual(live_device.live_devices(entries), expected)
 
     def test_cli_parse_covers_subcommands_abbreviations_errors_and_declines(self) -> None:
         cases = [

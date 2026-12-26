@@ -208,6 +208,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "lesson-compaction-validate-report", "lesson-compaction-validate-resume",
     "lesson-compaction-write-receipt", "lesson-repair-selection",
     "kotlin-literal-mask", "structure-action-delta",
+    "live-device-active",
     "live-device-ready-selection",
     "live-device-arm-policy", "live-device-check-selection", "live-device-cli-parse",
     "live-device-describe-policy", "live-device-outcome-policy", "live-device-status-snapshot",

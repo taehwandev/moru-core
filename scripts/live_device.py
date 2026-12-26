@@ -349,7 +349,23 @@ def by_device(entries: list[dict]) -> dict[str, list[dict]]:
 
 def live_devices(entries: list[dict]) -> dict[str, list[dict]]:
     """Devices whose last event is not ``stopped``, with their events."""
-    return {name: items for name, items in by_device(entries).items() if _kind(items[-1]) != "stopped"}
+    groups = by_device(entries)
+    if not 1 < len(groups) <= MAX_PROBE_ROWS:
+        return {name: items for name, items in groups.items() if _kind(items[-1]) != "stopped"}
+    stopped = [_kind(items[-1]) == "stopped" for items in groups.values()]
+    if not any(stopped):
+        return groups
+    if all(stopped):
+        return {}
+    expected = [i for i, ended in enumerate(stopped) if not ended]
+    try:
+        indices = _exact_live_device_policy(
+            "live-device-active", {"stopped": stopped}, {"indices": expected},
+        )["indices"]
+    except OSError:
+        indices = expected
+    names = list(groups)
+    return {names[i]: groups[names[i]] for i in indices}
 
 
 def _preparation_result(items: list[dict]) -> Optional[dict]:

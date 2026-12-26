@@ -68,6 +68,8 @@ mod finish_required_signals;
 mod grok_pretool_response;
 #[path = "grok_refresh_line.rs"]
 mod grok_refresh_line;
+#[path = "live_device_active.rs"]
+mod live_device_active;
 #[path = "live_device_ready_selection.rs"]
 mod live_device_ready_selection;
 #[path = "loop_attempt_totals.rs"]
@@ -1650,6 +1652,7 @@ impl CompletionProcess {
             Some("live-device-check-selection") => {
                 live_device_report::LiveDeviceReport::check(&payload)
             }
+            Some("live-device-active") => live_device_active::select(&payload),
             Some("live-device-ready-selection") => live_device_ready_selection::select(&payload),
             Some(
                 operation @ ("live-device-cli-parse"
