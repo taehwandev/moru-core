@@ -33,7 +33,16 @@ class CoreProfileEvalTests(unittest.TestCase):
         self.assertTrue(core["first_pass_local_change_no_manual_ledger"])
         self.assertFalse(std["first_pass_local_change_no_manual_ledger"])
         self.assertTrue(core["deterministic_status_next"])
-        self.assertGreaterEqual(report["guidance_byte_reduction_pct"], 85.0)
+        # 2360be2a measured the 85% budget against the original routing template.
+        # 70ec9af0 compacted standard independently, without changing the checklist.
+        original_standard_bytes = 17_540
+        self.assertEqual(std["guidance_bytes"], (REPO_ROOT / "templates/repo-agents-routing.md").stat().st_size)
+        self.assertEqual(core["guidance_bytes"], (REPO_ROOT / "templates/core-agents-checklist.md").stat().st_size)
+        self.assertGreaterEqual(100 * (1 - core["guidance_bytes"] / original_standard_bytes), 85.0)
+        self.assertLessEqual(core["guidance_bytes"], 1_815)  # Original checklist byte budget.
+        self.assertLess(core["guidance_bytes"], std["guidance_bytes"])
+        self.assertEqual(report["guidance_byte_reduction_pct"],
+                         round(100 * (1 - core["guidance_bytes"] / std["guidance_bytes"]), 1))
         self.assertLess(core["start_output_lines"], std["start_output_lines"])
 
         md = format_markdown(report)
