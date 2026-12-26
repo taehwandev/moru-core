@@ -437,6 +437,9 @@ class VerificationHookTests(unittest.TestCase):
         self.write_test("__import__('os').kill(__import__('os').getppid(), "
                         "__import__('signal').SIGINT); time.sleep(30)")
         admitted = []
+        # A shell's background job starts with SIGINT ignored, so Python never
+        # installs the handler that raises KeyboardInterrupt.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         with self.assertRaises(KeyboardInterrupt):
             verify.execute_unittest(verify.unittest_command(self.args), self.project, 5,
                                      process_admission=admitted.append)
