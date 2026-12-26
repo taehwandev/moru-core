@@ -38,6 +38,8 @@ mod preflight_gate_outcome;
 mod preflight_policy;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
+#[path = "workflow_validation_report.rs"]
+mod workflow_validation_report;
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -2095,6 +2097,7 @@ impl CompletionProcess {
                 | "workflow-effect-ranks"
                 | "workflow-dual-run-compare"),
             ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
+            Some("workflow-validation-report") => workflow_validation_report::report(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
