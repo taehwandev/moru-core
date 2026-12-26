@@ -96,7 +96,7 @@ def removed_cli_option_failures(relative: Path, text: str) -> list[str]:
     if "--gate" not in text:
         return []
     line_numbers = None
-    if len(text) <= 65536 and not _UNICODE_GATE_SUFFIX.search(text):
+    if not NativeProbe.suppressed() and len(text) <= 65536 and not _UNICODE_GATE_SUFFIX.search(text):
         reply = NativeProbe.request(
             "--workflow-query-probe", "removed-doc-cli-option", {"text": text}
         )
@@ -140,7 +140,7 @@ def validate_route_contracts() -> list[str]:
     routes = {command: resolve_docs(command, None, [], request_classified=True) for command in COMMANDS}
     expected = {command: _expected_route_contract(command) for command in routes}
     docs, reading = _route_reading(routes)
-    checked, budget = _probe_route_contracts(routes, expected, reading)
+    checked, budget = ({}, None) if NativeProbe.suppressed() else _probe_route_contracts(routes, expected, reading)
     lifecycle = {
         "repair_cycle_limit": REPAIR_CYCLE_LIMIT, "repair_policy": REPAIR_POLICY,
         "resume_scope": RESUME_SCOPE, "stop_condition": REPAIR_STOP_CONDITION,
@@ -152,7 +152,7 @@ def validate_route_contracts() -> list[str]:
         "required_validators": sorted(MULTI_AGENT_VALIDATED_GATES) if command == "multi-agent" else [],
         **{key: route[key] for key in lifecycle},
     } for command, route in routes.items()]
-    policies = probe_route_policies(rows, lifecycle, VALIDATED_GATES)
+    policies = {} if NativeProbe.suppressed() else probe_route_policies(rows, lifecycle, VALIDATED_GATES)
     for row in rows:
         command = row["command"]
         route = routes[command]
@@ -447,9 +447,10 @@ def _retrospective_policy_failures(
     if invalid is None:
         payload = _retrospective_input(route)
         flags = [hook_required.get(name) for name in _OPTIONAL_HOOKS]
-        payload["optional_hooks"] = flags
-        reply = NativeProbe.request("--workflow-query-probe", "retrospective-policy", payload)
-        invalid = reply.get("invalid") if reply is not None and set(reply) == {"invalid"} else None
+        if not NativeProbe.suppressed():
+            payload["optional_hooks"] = flags
+            reply = NativeProbe.request("--workflow-query-probe", "retrospective-policy", payload)
+            invalid = reply.get("invalid") if reply is not None and set(reply) == {"invalid"} else None
         if not _valid_retrospective(invalid):
             values = payload["feedback"]
             passed = [flag is False for flag in flags] + [
@@ -561,7 +562,7 @@ def _threshold_followup_contradictions(
         return []
     prose = _route_prose(route)
     texts = [text for _, text in prose]
-    if texts and len(texts) <= 128 and all(text.isascii() and len(text) <= 4096 for text in texts):
+    if not NativeProbe.suppressed() and texts and len(texts) <= 128 and all(text.isascii() and len(text) <= 4096 for text in texts):
         reply = NativeProbe.request("--workflow-query-probe", "threshold-followup-prose", {"texts": texts})
         if reply is not None and set(reply) == {"phrases"}:
             phrases = reply["phrases"]
@@ -841,6 +842,8 @@ def _frontmatter_row(row):
 
 
 def _markdown_probe(operation, values, valid, *, field="texts"):
+    if NativeProbe.suppressed():
+        return {}
     admitted = {i: value for i, value in enumerate(values) if value is not None and len(value) <= 8192}
     if not admitted:
         return {}
@@ -914,6 +917,8 @@ def _markdown_groups(texts, *, long):
 
 def _markdown_batches(texts, unsupported):
     """Try one mixed request first. A declined mode only disables that mode for this validation."""
+    if NativeProbe.suppressed():
+        return
     eligible = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 65536}
     lengths = list(map(len, eligible.values()))
     if "long_texts" not in unsupported and lengths and min(lengths) <= 8192 < max(lengths):

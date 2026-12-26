@@ -82,7 +82,7 @@ def expand_doc_matches(
 def graph_required_docs(matches: Iterable[dict[str, object]]) -> list[str]:
     """Return docs connected by relations that promote them to required reading."""
     promoting = (*PROMOTING_RELATIONS, VERIFICATION_RELATION)
-    if type(matches) is list and 0 < len(matches) <= 4096 and all(
+    if not NativeProbe.suppressed() and type(matches) is list and 0 < len(matches) <= 4096 and all(
         type(match) is dict
         and type(match.get("relation")) is str
         and type(match.get("path")) is str
@@ -124,9 +124,10 @@ def expand_required_doc_matches(
     """
 
     seeds = _seed_docs(root, seed_docs)
-    native = _required_walk(root, seeds, max_depth, max_docs, include_verification)
-    if native is not None:
-        return native
+    if not NativeProbe.suppressed():
+        native = _required_walk(root, seeds, max_depth, max_docs, include_verification)
+        if native is not None:
+            return native
     seen = set(seeds)
     queue: list[tuple[str, int]] = [(seed, 0) for seed in seeds]
     matches: list[dict[str, object]] = []

@@ -129,7 +129,7 @@ def _label_coverage(commands, routes, actions):
         ("missing_action", REQUIRED_SPILL_ACTION_LABELS),
     )
     reply = None
-    if max(map(len, (commands, routes, actions, REQUIRED_SPILL_ACTION_LABELS))) <= 256:
+    if not NativeProbe.suppressed() and max(map(len, (commands, routes, actions, REQUIRED_SPILL_ACTION_LABELS))) <= 256:
         reply = NativeProbe.request("--workflow-query-probe", "static-spill-label-coverage", {
             "commands": sorted(commands), "routes": sorted(routes), "actions": sorted(actions),
             "required_actions": sorted(REQUIRED_SPILL_ACTION_LABELS),

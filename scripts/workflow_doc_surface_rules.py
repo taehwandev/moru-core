@@ -91,7 +91,7 @@ def surface_rule_doc_refs(rules: dict[str, Any]) -> tuple[list[str], list[str]]:
 
 def _unknown_doc_sets(doc_sets, references):
     names = [name for _, name in references]
-    if names and len(names) <= 2048 and len(doc_sets) <= 1024:
+    if not NativeProbe.suppressed() and names and len(names) <= 2048 and len(doc_sets) <= 1024:
         reply = NativeProbe.request("--workflow-query-probe", "surface-doc-set-refs", {
             "defined": list(doc_sets), "references": names,
         })

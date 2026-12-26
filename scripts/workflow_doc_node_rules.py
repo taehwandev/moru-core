@@ -59,7 +59,7 @@ def node_graph_failures(
     referenced: set[str] = set(entry_docs)
 
     nodes = [doc for doc in texts if is_node_doc(doc)]
-    native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes), markdown_refs)
+    native_refs, anatomy = ({}, {}) if NativeProbe.suppressed() else _probe_raw_document_refs(texts, set(nodes), markdown_refs)
     grouped = {}
     resolve = _snapshot_resolver(root, doc_set, texts, native_refs, grouped=grouped)
     for doc, text in texts.items():
@@ -99,7 +99,8 @@ def node_graph_failures(
             if target:
                 referenced.add(target)
 
-    anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
+    if not NativeProbe.suppressed():
+        anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
     contracts = [_node_contract(texts[doc], anatomy.get(doc)) for doc in nodes]
     orphans, masks, cycles = _node_diagnostics(nodes, referenced, contracts, promoting)
     for i, doc in enumerate(nodes):
@@ -291,7 +292,7 @@ def _node_diagnostics(nodes, referenced, contracts, edges):
         | (int(row["body_lines"] > NODE_MAX_BODY_LINES) << 2) | (int(not row["verification"]) << 3)
         for row in facts
     ]
-    if nodes and len(nodes) <= 1024 and len(referenced) <= 2048:
+    if not NativeProbe.suppressed() and nodes and len(nodes) <= 1024 and len(referenced) <= 2048:
         payload = {"nodes": nodes, "referenced": sorted(referenced), "contracts": facts,
                    "line_limit": NODE_MAX_BODY_LINES}
         if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
@@ -385,7 +386,7 @@ def _valid_postorder(edges, order):
 def _cycle_failures(edges: dict[str, list[str]], prepared) -> list[str]:
     """Report each `requires`/`refines` cycle once, by its smallest member."""
 
-    if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
+    if not NativeProbe.suppressed() and 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
         reply = (prepared if prepared is not None else
                  NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges}))
         if (type(reply) is dict and reply.get("cycles") == []
