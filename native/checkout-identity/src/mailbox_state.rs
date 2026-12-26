@@ -206,11 +206,10 @@ impl Mailboxes {
         } else {
             Self::outside_workspace_groups(project)?;
         }
-        let proof = Self::claude_repository(project, reference)?;
+        let mut proof = Self::claude_repository(project, reference)?;
         for peer in &peers {
             peer.verify_mailbox_locks()?;
         }
-        proof.verify_mailbox_locks()?;
         proof.prompt_ready(core, "claude", session)?;
         let mut result = input.clone();
         result["idle"] = Value::Bool(true);
@@ -322,7 +321,9 @@ impl Mailboxes {
         locks.next().is_none().then_some(())
     }
 
-    pub(crate) fn prompt_ready(mut self, core: &Path, runtime: &str, session: &str) -> Option<()> {
+    // Keep mailbox and task locks in the caller until prompt recording ends.
+    pub(crate) fn prompt_ready(&mut self, core: &Path, runtime: &str, session: &str) -> Option<()> {
+        self.verify_mailbox_locks()?;
         self.check_tasks(None)?;
         self.guidance_ready(core, runtime, session)
     }

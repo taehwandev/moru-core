@@ -30,17 +30,30 @@ const ALIGNMENT: [&str; 2] = [
 const AMBIGUITY: &str = "workflows/skills/ambiguity-gate/SKILL.md";
 const SOURCE: &str = "common/skills/source-driven-development/SKILL.md";
 
-pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
-    let command = advisory_command(args)?;
-    let root = CallbackGuard::root(launcher, "workflow")?;
-    let core = core_profile()?;
-    let count = references(&root, command, core)?;
-    let output = render(command, core, count)?;
-    let mut stdout = io::stdout().lock();
-    let written = stdout
-        .write_all(output.as_bytes())
-        .and_then(|_| stdout.flush());
-    Some(i32::from(written.is_err()))
+pub(crate) struct Advisory;
+
+impl Advisory {
+    // The unified hook can suppress only the same warm route, including its
+    // reference count and profile. A cold pointer cache needs Python's write.
+    pub(crate) fn prompt_digest(root: &Path) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let core = core_profile()?;
+        let text = render("triage", core, references(root, "triage", core)?)?;
+        Some(format!("{:x}", Sha256::digest(text.as_bytes())))
+    }
+
+    pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
+        let command = advisory_command(args)?;
+        let root = CallbackGuard::root(launcher, "workflow")?;
+        let core = core_profile()?;
+        let count = references(&root, command, core)?;
+        let output = render(command, core, count)?;
+        let mut stdout = io::stdout().lock();
+        let written = stdout
+            .write_all(output.as_bytes())
+            .and_then(|_| stdout.flush());
+        Some(i32::from(written.is_err()))
+    }
 }
 
 // No stdin is consumed. A decline falls through to the original exec, including

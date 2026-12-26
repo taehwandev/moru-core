@@ -26,7 +26,8 @@ impl StatuslineProcess {
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
         let encoding = env::var_os("PYTHONIOENCODING");
-        if env::var("PYTHONUTF8").is_ok_and(|s| s == "0") || !Self::same_root(launcher, &home, args)
+        if env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
+            || !Self::same_root(launcher, &home, &args[0])
         {
             crate::exec_python(launcher, args)
         }
@@ -307,7 +308,7 @@ impl StatuslineProcess {
         }
     }
 
-    fn same_root(launcher: &OsStr, home: &str, args: &[OsString]) -> bool {
+    fn same_root(launcher: &OsStr, home: &str, alias: &OsStr) -> bool {
         let Some(base) = Path::new(launcher).parent().and_then(Path::parent) else {
             return false;
         };
@@ -342,7 +343,7 @@ impl StatuslineProcess {
                     })
             }
         };
-        selected && CallbackGuard::statusline_sources_current(&root, args)
+        selected && CallbackGuard::statusline_sources_current(&root, alias)
     }
 
     pub(crate) fn newlines(text: Cow<'_, str>) -> Cow<'_, str> {

@@ -355,7 +355,6 @@ def _closure(root, sources, entry, edges):
 def emit_membership(root, sources, rows):
     """Emit per-alias references to existing digests without importing gate code."""
     edges = {}
-    display = set()
     for name, entry in (
         ("CLAUDE_PRETOOL", "scripts/claude_pretool_gate.py"),
         ("CODEX_PRETOOL", "scripts/codex_pretool_gate.py"),
@@ -369,39 +368,9 @@ def emit_membership(root, sources, rows):
         except (SyntaxError, ValueError):
             rows.append(f"pub(super) const {name}: &[super::Source] = SOURCES;")
             continue
-        if name.endswith("_STATUSLINE"):
-            display.update(owned)
         rows.append(f"pub(super) const {name}: &[super::Source] = &[")
         rows.extend(f"SOURCES[{i}]," for i, path in enumerate(sources) if path in owned)
         rows.append("];")
-    return display
-
-
-def emit_display_stamps(root, display, sources, directories, caches, rows):
-    """Only plain text rendering may reuse the build checkout's metadata."""
-    def known(child):
-        # Leave symlinks and possible import shadows to source_directory_matches.
-        name = child.relative_to(root).as_posix()
-        if child.is_symlink() or child.name.endswith((".pyc", ".pyo", ".so", ".pyd", ".dll", ".dylib")):
-            return False
-        if child.name.endswith(".py") and name not in sources:
-            return False
-        if child.is_dir():
-            return child.name in caches or name in directories
-        return True
-
-    rows.append("pub(super) fn display_stamp(path: &str) -> Option<(i64, i64, i64, i64)> { match path {")
-    for relative in sorted(display.union(directories)):
-        path = root / relative
-        stamp = path.stat()
-        if relative in sources:
-            if hashlib.sha256(path.read_bytes()).digest() != sources[relative][0]:
-                raise RuntimeError("renderer changed during contract generation")
-        elif not all(map(known, path.iterdir())):
-            continue
-        times = (*divmod(stamp.st_mtime_ns, 10**9), *divmod(stamp.st_ctime_ns, 10**9))
-        rows.append(f"{json.dumps(relative, ensure_ascii=False)} => Some({times}),")
-    rows.append("_ => None, } }")
 
 
 def emit(output):
@@ -443,8 +412,7 @@ def emit(output):
     rows = ["pub(super) const SOURCES: &[(&str, &[u8], u64)] = &["]
     rows.extend(f"({json.dumps(path, ensure_ascii=False)}, &{list(digest)}, {size})," for path, (digest, size) in sources.items())
     rows.append("];")
-    display = emit_membership(root, sources, rows)
-    emit_display_stamps(root, display, sources, directories, CACHE_DIRECTORIES, rows)
+    emit_membership(root, sources, rows)
     rows.append("pub(super) const DIRECTORIES: &[&str] = &[")
     rows.extend(json.dumps(path, ensure_ascii=False) + "," for path in directories)
     rows.append("];")
