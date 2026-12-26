@@ -743,6 +743,8 @@ mod project_memory_policy;
 mod work_cards_policy;
 #[path = "watchdog_worker_routes.rs"]
 mod watchdog_worker_routes;
+#[path = "watchdog_requeue_target.rs"]
+mod watchdog_requeue_target;
 #[path = "work_cards_lifecycle_policy.rs"]
 mod work_cards_lifecycle_policy;
 #[path = "work_cards_liveness_plan.rs"]
@@ -1375,6 +1377,7 @@ impl CompletionProcess {
                 watchdog_owner_policy::WatchdogOwnerPolicy::probe(&payload)
             }
             Some("watchdog-worker-routes") => watchdog_worker_routes::project(&payload),
+            Some("watchdog-requeue-target") => watchdog_requeue_target::select(&payload),
             Some("watchdog-ipc-policy") => watchdog_ipc_policy::WatchdogIpcPolicy::probe(&payload),
             Some("watchdog-scheduler-state-policy") => {
                 watchdog_scheduler_state_policy::WatchdogSchedulerStatePolicy::probe(&payload)

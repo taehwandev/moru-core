@@ -364,6 +364,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "verification-receipt-binding", "verification-receipt-selection", "verification-target-changed",
     "verification-target-resolve", "watchdog-cli-health-policy", "watchdog-cycle-plan",
     "watchdog-worker-routes",
+    "watchdog-requeue-target",
     "watchdog-cycle-summary", "watchdog-ipc-policy", "watchdog-maintenance-roots",
     "watchdog-owner-policy", "watchdog-scheduler-policy", "watchdog-scheduler-state-policy",
     "work-cards-cli-close", "work-cards-context-lines", "work-cards-lifecycle-policy",
