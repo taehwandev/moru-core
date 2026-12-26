@@ -193,7 +193,6 @@ def _process_environment(protocol, operation):
     if (
         isolated_completion or isolated_setup or isolated_workflow_query
         or isolated_registry or isolated_memory or isolated_cards or protocol == "--review-packet-probe"
-        or (protocol, operation) == ("--dispatch-context-probe", "select")
         or (protocol, operation) == ("--decision-cache-probe", "encode-request")
         or (protocol, operation) == ("--registry-read-probe", "completed-session-evidence")
     ):
@@ -240,7 +239,7 @@ class NativeProbe:
     ) -> dict | None:
         if _PYTHON_ONLY.get():
             return None
-        if protocol not in {"--dispatch-context-probe", "--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
+        if protocol not in {"--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
             return None
         if verified_launcher is not None and (protocol, operation) != ("--completion-probe", "doctor-launcher"):
             return None
