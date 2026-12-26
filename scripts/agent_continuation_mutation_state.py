@@ -65,10 +65,12 @@ class _MutationCaptureState:
         cls,
         project: Path,
         declared_paths: list[str],
+        *,
+        porcelain: bytes | None = None,
     ) -> dict[str, Any]:
         """Capture states plus path-opaque ownership for declared boundaries."""
 
-        states, paths = cls._capture_with_paths(project)
+        states, paths = cls._capture_with_paths(project, porcelain=porcelain)
         path_boundaries: dict[str, str] = {}
         for key, path in paths.items():
             matching = [
@@ -88,11 +90,13 @@ class _MutationCaptureState:
     def _capture_with_paths(
         cls,
         project: Path,
+        *,
+        porcelain: bytes | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Capture hashed states while retaining paths only for this call."""
 
         records = (
-            cls._git_changed_records(project)
+            cls._git_changed_records(project, porcelain)
             if not is_non_git_workspace(project)
             else {path: b"" for path in cls._local_paths(project)}
         )
@@ -167,20 +171,21 @@ class _MutationScopeState:
     def merge_changed_scope(
         cls,
         project: Path,
-        run_id: str,
+        baseline: dict[str, Any],
         base: dict[str, Any],
         update: dict[str, Any],
+        *,
+        porcelain: bytes | None = None,
     ) -> dict[str, Any]:
         """Add only declared paths whose bytes really changed after the tool."""
 
         pending = (base.get("checkpoint") or {}).get("mutation_pending")
         if not isinstance(pending, dict):
             return update
-        baseline = cls._read(project, run_id)
         before = baseline.get("states")
         if not isinstance(before, dict):
             return update
-        current, current_paths = cls._capture_with_paths(project)
+        current, current_paths = cls._capture_with_paths(project, porcelain=porcelain)
         changed = {
             key
             for key in set(before) | set(current)
@@ -345,17 +350,19 @@ class _MutationScanState:
     """Provide bounded Git and non-Git file discovery for capture."""
 
     @staticmethod
-    def _git_changed_records(project: Path) -> dict[Path, bytes]:
-        completed = run_git(
-            ["git", "status", "--porcelain=v2", "-z", "--untracked-files=all"],
-            cwd=project,
-            check=False,
-            stdout=subprocess.PIPE,
-        )
-        if completed.returncode != 0:
-            raise RuntimeError("cannot capture mutation baseline: git status failed")
+    def _git_changed_records(project: Path, porcelain: bytes | None = None) -> dict[Path, bytes]:
+        if porcelain is None:
+            completed = run_git(
+                ["git", "status", "--porcelain=v2", "-z", "--untracked-files=all"],
+                cwd=project,
+                check=False,
+                stdout=subprocess.PIPE,
+            )
+            if completed.returncode != 0:
+                raise RuntimeError("cannot capture mutation baseline: git status failed")
+            porcelain = completed.stdout
         records: dict[Path, bytes] = {}
-        items = [item for item in completed.stdout.split(b"\0") if item]
+        items = [item for item in porcelain.split(b"\0") if item]
         index = 0
         while index < len(items):
             record = items[index]

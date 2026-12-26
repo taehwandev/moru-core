@@ -15,6 +15,7 @@ from typing import Any
 
 from agent_continuation_drift import capture_drift_state, required_docs_digest, verify_drift
 from agent_continuation_fields import failure
+from agent_continuation_git import mutation_snapshot, opening_status
 from agent_continuation_mutation_state import MutationCheckpointState
 from agent_continuation_packet import (
     CONTINUATION_SCHEMA_VERSION,
@@ -129,28 +130,27 @@ def _write_continuation_checkpoint(
         requirement_update(work_update["requirements"], (base.get("work") or {}).get("requirements"))
     if kind == "reconcile":
         _validate_reconciliation(project, rules, record, binding_payload, base, work_update, phase)
+    if kind == "post_mutation" and "verification" in work_update:
+        raise ContinuationPacketError(
+            [failure("post_mutation_verification_not_allowed", "/work/verification")]
+        )
+    prior = MutationCheckpointState._read(project, run_id) if kind == "post_mutation" and previous else {}
+    opening = opening_status(project, rules) if kind in ("pre_mutation", "post_mutation") else None
     if kind == "post_mutation":
-        if "verification" in work_update:
-            raise ContinuationPacketError(
-                [
-                    failure(
-                        "post_mutation_verification_not_allowed",
-                        "/work/verification",
-                    )
-                ]
-            )
         work_update = MutationCheckpointState.merge_changed_scope(
-            project, run_id, base, work_update
+            project, prior, base, work_update, porcelain=opening,
         )
         # A successful check describes the bytes that existed before this
         # mutation.  The refreshed packet is authoritative for the new bytes,
         # so it must not carry those successes forward as reusable evidence.
         work_update["verification"] = []
+    observed = mutation_snapshot(project, opening, rules=rules) if opening else None
     drift = capture_drift_state(
         project,
         rules,
         str((base.get("drift") or {}).get("required_docs_sha256") or "")
         or required_docs_digest(binding_required_docs(binding_payload)),
+        git_states=observed.states if observed else None,
     )
     pending = _pending(kind, base, mutation, drift)
     packet = {
@@ -186,7 +186,9 @@ def _write_continuation_checkpoint(
     # inside a declared directory had no boundary to be attributed to and came
     # back as an undeclared changed path. Declaring a directory is exactly the
     # case the boundary map exists for, and it was never reached.
-    baseline = _baseline_for(project, run_id, kind, base, pending, mutation)
+    baseline = _baseline_for(
+        project, run_id, kind, base, pending, mutation, porcelain=observed.closing if observed else None
+    )
     _write_owned_checkpoint(
         project,
         run_id,
@@ -209,6 +211,8 @@ def _baseline_for(
     base: dict[str, Any],
     pending: dict[str, Any] | None,
     mutation: dict[str, Any] | None,
+    *,
+    porcelain: bytes | None = None,
 ) -> dict[str, Any] | None:
     """The baseline sidecar this checkpoint writes, or None to leave/remove it.
 
@@ -227,7 +231,7 @@ def _baseline_for(
         if kind != "pre_mutation":
             return None
         return MutationCheckpointState.capture_baseline(
-            project, [str(path) for path in (mutation or {}).get("paths") or []]
+            project, [str(path) for path in (mutation or {}).get("paths") or []], porcelain=porcelain,
         )
     kept = MutationCheckpointState._read(project, run_id)
     if not isinstance(kept.get("states"), dict) or kept.get("packet_generation") != base.get("generation"):
