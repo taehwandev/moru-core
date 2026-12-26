@@ -1,8 +1,9 @@
-//! owner: ClaudeStatuslinePolicy; allowed imports: serde_json, crate::python_text::PythonText, crate::statusline::Renderer;
+//! owner: ClaudeStatuslinePolicy; allowed imports: serde_json, crate::python_text::PythonText, crate::statusline::Renderer, StatuslineOutput;
 //! forbidden imports: filesystem reads/writes, network, subprocesses, environment, or clocks;
 //! callers/tests: scripts/claude_statusline.py, scripts/support/claude_setup.py, claude_statusline_policy_tests.rs, test_claude_statusline_policy_native.py;
 //! verification: rustfmt --check and python3 -m unittest tests.test_claude_statusline tests.test_statusline tests.test_claude_statusline_policy_native.
 
+use super::statusline_output::StatuslineOutput;
 use crate::python_text::PythonText;
 use crate::statusline::Renderer;
 use serde_json::{json, Value};
@@ -31,12 +32,7 @@ fn render_policy(payload: &Value) -> Option<Value> {
     let color = obj.get("color")?.as_bool()?;
     let chained = obj.get("chained_output")?.as_str()?;
     let mine = Renderer::render(payload_text, home, color)?;
-    let line = match (mine.is_empty(), chained.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => mine.clone(),
-        (true, false) => chained.to_owned(),
-        (false, false) => format!("{mine}  {chained}"),
-    };
+    let line = StatuslineOutput::compose(&mine, chained);
     Some(json!({
         "mine": mine,
         "line": line,
@@ -179,10 +175,7 @@ fn cli_policy(payload: &Value) -> Option<Value> {
         }
         "output_plan" => {
             let line = obj.get("line")?.as_str()?;
-            Some(json!({
-                "write_stdout": !line.is_empty(),
-                "exit_code": 0,
-            }))
+            Some(StatuslineOutput::admission(line))
         }
         _ => None,
     }

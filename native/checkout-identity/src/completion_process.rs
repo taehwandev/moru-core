@@ -479,8 +479,8 @@ mod react_rn_manifest_policy;
 mod codex_statusline_policy;
 #[path = "build_runtime_policy.rs"]
 mod build_runtime_policy;
-#[path = "agy_statusline_output.rs"]
-mod agy_statusline_output;
+#[path = "statusline_output.rs"]
+mod statusline_output;
 #[path = "agy_statusline_policy.rs"]
 mod agy_statusline_policy;
 #[path = "claude_statusline_policy.rs"]
@@ -1705,8 +1705,8 @@ impl CompletionProcess {
                 | "build-runtime-source-inputs"
                 | "build-runtime-receipt-project"),
             ) => build_runtime_policy::BuildRuntimePolicy::probe(operation, &payload),
-            Some("agy-statusline-output") => {
-                agy_statusline_output::AgyStatuslineOutput::plan(&payload)
+            Some("agy-statusline-output" | "claude-statusline-output") => {
+                statusline_output::StatuslineOutput::plan(&payload)
             }
             Some(
                 operation @ ("agy-statusline-render-policy"

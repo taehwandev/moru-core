@@ -1,13 +1,13 @@
-// owner: AGY statusline output; allowed imports: serde_json;
+// owner: Claude and AGY statusline output; allowed imports: serde_json;
 // forbidden imports: filesystem, network, subprocess, environment;
-// callers/tests: completion_process.rs, agy_statusline_policy.rs, test_agy_statusline_policy_native.py;
-// verification: python3 -m unittest discover -s tests -p 'test_agy_statusline*.py'
+// callers/tests: completion_process.rs, Claude and AGY statusline policies and tests;
+// verification: python3 -m unittest discover -s tests -p 'test_*statusline*.py'
 
 use serde_json::{json, Value};
 
-pub(super) struct AgyStatuslineOutput;
+pub(super) struct StatuslineOutput;
 
-impl AgyStatuslineOutput {
+impl StatuslineOutput {
     pub(super) fn compose(mine: &str, chained: &str) -> String {
         match (mine.is_empty(), chained.is_empty()) {
             (true, _) => chained.to_owned(),
@@ -40,12 +40,12 @@ mod tests {
 
     #[test]
     fn exact_separator_and_no_implicit_newline() {
-        assert_eq!(AgyStatuslineOutput::compose("모델", "a\nb"), "모델  a\nb");
-        assert_eq!(AgyStatuslineOutput::compose("", "only"), "only");
+        assert_eq!(StatuslineOutput::compose("모델", "a\nb"), "모델  a\nb");
+        assert_eq!(StatuslineOutput::compose("", "only"), "only");
         assert_eq!(
-            AgyStatuslineOutput::plan(&json!({"mine":"","chained":""})),
+            StatuslineOutput::plan(&json!({"mine":"","chained":""})),
             Some(json!({"line":"","write_stdout":false,"exit_code":0}))
         );
-        assert!(AgyStatuslineOutput::plan(&json!({"mine":"","chained":false})).is_none());
+        assert!(StatuslineOutput::plan(&json!({"mine":"","chained":false})).is_none());
     }
 }

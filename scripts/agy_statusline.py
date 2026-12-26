@@ -15,7 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support.statusline import _exact_statusline_policy, color_enabled, render, run_chained  # noqa: E402
+from support.statusline import (  # noqa: E402
+    _chained_output_plan, _exact_statusline_policy, color_enabled, render, run_chained,
+)
 
 
 def _is_chain_flag(flag: str) -> bool:
@@ -71,16 +73,7 @@ def _cli_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
 
 
 def _output_plan(mine: str, chained: str) -> dict:
-    line = "  ".join(part for part in (mine, chained) if part)
-    fallback = {"line": line, **_cli_policy_python("output_plan", {"line": line})}
-    if not chained:
-        return fallback
-    try:
-        return _exact_statusline_policy(
-            "agy-statusline-output", {"mine": mine, "chained": chained}, fallback,
-        )
-    except (OSError, ValueError, RuntimeError):
-        return fallback
+    return _chained_output_plan("agy-statusline-output", mine, chained)
 
 
 def main(argv: list[str] | None = None) -> int:

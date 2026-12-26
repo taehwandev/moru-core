@@ -16,10 +16,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support.statusline import (  # noqa: E402
+    _chained_output_plan,
     _exact_statusline_policy,
     _render_policy_python,
     color_enabled,
     render,
+    run_chained,
 )
 
 
@@ -106,10 +108,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         chain = parser.parse_args(raw_args).chain
 
-    line = render(_read_stdin(), chain, color=color_enabled())
-    outcome = _cli_policy("output_plan", {"line": line}, native=False)
+    raw = _read_stdin()
+    color = color_enabled()
+    chained = run_chained(chain, raw) if chain else ""
+    outcome = _chained_output_plan("claude-statusline-output", render(raw, color=color), chained)
     if outcome["write_stdout"]:
-        sys.stdout.write(line)
+        sys.stdout.write(outcome["line"])
     return outcome["exit_code"]
 
 

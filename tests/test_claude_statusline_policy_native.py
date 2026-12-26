@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -9,18 +11,51 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import claude_statusline
-from support import claude_setup
+from support import claude_setup, native_probe_transport, statusline
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class ClaudeStatuslinePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_claude_statusline_policy_ops(self) -> None:
         for op in (
+            "claude-statusline-output",
             "claude-statusline-render-policy",
             "claude-statusline-merge-policy",
             "claude-statusline-cli-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_chained_cli_dispatches_only_rendered_parts_and_runs_chain_once(self):
+        op = "claude-statusline-output"
+        raw = '{"model":{"display_name":"모델"},"other":"private"}\n'
+        expected = {"line": "모델  a\nb", "write_stdout": True, "exit_code": 0}
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for reply in (expected, None, OSError(), dict(expected, line="forged"),
+                      dict(expected, write_stdout=False), dict(expected, exit_code=2)):
+            with patch.object(claude_statusline, "run_chained", return_value="a\nb") as chain, \
+                    patch.object(sys, "stdin", io.StringIO(raw)), patch.object(sys, "stdout", io.StringIO()) as out, \
+                    patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                self.assertEqual(0, claude_statusline.main(["--chain=private-command"]))
+                chain.assert_called_once_with("private-command", raw)
+                self.assertEqual(expected["line"], out.getvalue())
+                probe.assert_called_once_with("--completion-probe", op, {"mine": "모델", "chained": "a\nb"})
+
+    def test_output_exact_types_no_chain_and_missing_binary(self):
+        op = "claude-statusline-output"
+        for available, tail in ((True, ""), (False, "tail")):
+            with patch.object(NativeProbe, "available", return_value=available), patch.object(NativeProbe, "request") as probe:
+                self.assertEqual(tail, statusline._chained_output_plan(op, "", tail)["line"])
+                probe.assert_not_called()
+        expected = {"line": "tail", "write_stdout": True, "exit_code": 0}
+        for reply in (dict(expected, exit_code=False), dict(expected, write_stdout=1), dict(expected, extra=True)):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request", return_value=reply):
+                result = statusline._chained_output_plan(op, "", "tail")
+                self.assertEqual(expected, result)
+                self.assertIs(result["write_stdout"], True)
+                self.assertIs(type(result["exit_code"]), int)
 
     def test_render_policy_composes_segments_and_rejects_forgeries(self) -> None:
         payload = {
