@@ -1472,13 +1472,7 @@ def _retire_replaced_draft(project, root, work, branch, head, record, stopped, c
 
 def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool = False,
                              replacement_commit: str | None = None) -> dict[str, Any]:
-    """Remove a finished sub run's worktree and branch when nothing in them would be lost.
-
-    Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
-    checkout once the HQ attempt has settled. A stale inner run in an untouched
-    checkout is abandoned and archived before retirement.
-    A dirty stopped checkout requires verified publication of its replacement.
-    """
+    """Retire only integrated, inactive checkouts. Dirty stopped drafts require a verified replacement."""
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
         ordered_chain, status = _status_record(project, run_id)
@@ -1529,8 +1523,13 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             return {"runId": run_id, "worktreeRemoved": removed, **details}
         if inspect_only:
             return kept(reason or "retirement deferred")
+        from agent_aux_worktrees import nested_retention_reason
+        if nested := nested_retention_reason(work_dir):
+            return kept(nested)
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
         _sweep_archives(target_root)
+        if not removed and work_dir.is_dir() and _checkout_leftovers(work_dir):
+            return kept("local changes or ignored files lack safe retirement proof")
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except _OutsideLeaderProject:
         return kept("checkout verification failed: outside the leader project. "
