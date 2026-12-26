@@ -45,6 +45,12 @@ def _surface_text(path: Path) -> str:
     filename that a legitimate split moves.
     """
 
+    if path == ROOT / "AGENTS.md":
+        entry = path.read_text(encoding="utf-8")
+        lifecycle = "common/skills/agent-operating-skill/references/entrypoint-lifecycle.md"
+        if f"]({lifecycle})" in entry:
+            return entry + "\n" + (ROOT / lifecycle).read_text(encoding="utf-8")
+        return entry
     if path.parent.name != "references":
         return path.read_text(encoding="utf-8")
     return "\n".join(
@@ -426,6 +432,11 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
         for relative in surface_paths:
             with self.subTest(surface=relative):
                 text = _surface_text(ROOT / relative)
+                if relative == "AGENTS.md":
+                    entry = (ROOT / relative).read_text(encoding="utf-8")
+                    self.assertIn("<MORU_LAUNCHER> start", entry)
+                    self.assertIn("required_docs", entry)
+                    self.assertIn("](common/skills/agent-operating-skill/references/entrypoint-lifecycle.md)", entry)
                 normalized = " ".join(text.lower().split())
 
                 # Agent-facing docs carry the launcher placeholder so nothing
@@ -489,7 +500,8 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
             "workflows/skills/scripted-agent-workflow/references/current-guidance.md",
         ):
             with self.subTest(surface=relative):
-                text = (ROOT / relative).read_text(encoding="utf-8")
+                path = ROOT / relative
+                text = _surface_text(path) if relative == "AGENTS.md" else path.read_text(encoding="utf-8")
                 normalized = " ".join(text.lower().split())
 
                 self.assertIn("required_docs", normalized)

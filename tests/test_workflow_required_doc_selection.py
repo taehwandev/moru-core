@@ -63,7 +63,7 @@ class EntrypointResolutionTests(unittest.TestCase):
         entry = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         catalog = (ROOT / "index.md").read_text(encoding="utf-8")
         self.assertNotIn("Use `index.md` or the workflow router", entry)
-        self.assertIn("fallback catalog, not an", entry)
+        self.assertIn("bounded direct search first, `index.md` fallback", entry)
         self.assertIn("not an additional startup requirement", catalog)
 
     def test_pointer_vote_excludes_project_runtime_skill_copies(self) -> None:
