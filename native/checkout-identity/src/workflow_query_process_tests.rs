@@ -305,24 +305,6 @@ fn dependency_cycle_is_rotated_and_reported_once() {
     assert!(query(op, json!({"edges":{"a":["b",false]}})).is_none());
 }
 
-// test_required_projection_sends_only_admitted_relation_flags
-#[test]
-fn required_rows_retain_promoting_ordinals() {
-    let op = "doc-graph-required-rows";
-    let input = json!({"promoting":[true,false,true,true]});
-    assert_eq!(query(op, input), Some(json!({"rows":[0,2,3]})));
-    assert!(query(op, json!({"promoting":[true,1]})).is_none());
-}
-
-// test_expanded_docs_keep_first_occurrence_with_exact_fallback
-#[test]
-fn expanded_docs_keep_first_encounter_order() {
-    let op = "doc-first-seen";
-    let input = json!({"ids":[1,0,0,1,0]});
-    assert_eq!(query(op, input), Some(json!({"ids":[1,0]})));
-    assert!(query(op, json!({"ids":[0,2]})).is_none());
-}
-
 // test_surface_doc_set_transport_preserves_unknown_order_and_document_order
 #[test]
 fn missing_doc_sets_retain_duplicate_positions() {

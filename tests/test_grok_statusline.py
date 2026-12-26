@@ -99,14 +99,27 @@ class GrokStatuslineTests(unittest.TestCase):
         with self.assertRaises(OverflowError):
             grok_statusline.context_segment(payload)
 
-    def test_launcher_renders_ordinary_status_without_python(self):
+    def prepare_launcher(self, base):
         from native_launcher_support import NATIVE
-        from native_pretool_support import invoke, prepare, result
+        from native_pretool_support import prepare
+        from support.stable_launcher import _launcher_script_text
 
-        if not NATIVE.is_file():
+        debug = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / ".moru/cargo")) / "debug/moru-native-launcher"
+        if not (debug.is_file() or NATIVE.is_file()):
             self.skipTest("source-bound native test fixture unavailable")
-        base = self.home.resolve()
         launcher, project = prepare(base)
+        if debug.is_file():
+            launcher.write_text(_launcher_script_text(native=True))
+            binary = launcher.with_name("moru-hook-native")
+            binary.unlink(missing_ok=True)
+            binary.symlink_to(debug.resolve())
+        return launcher, project
+
+    def test_launcher_renders_ordinary_status_without_python(self):
+        from native_pretool_support import invoke, result
+
+        base = self.home.resolve()
+        launcher, project = self.prepare_launcher(base)
         empty = base / "empty-path"
         empty.mkdir()
         session = base / "session"
@@ -148,6 +161,11 @@ class GrokStatuslineTests(unittest.TestCase):
         large = base / "large"
         large.mkdir()
         (large / "usage.json").write_text(" " * (128 * 1024) + "{}")
+        # A timer with a possible fetch must defer before running the command.
+        executable = base / "home/.grok/bin/grok"
+        executable.parent.mkdir(parents=True)
+        executable.write_text("#!/bin/sh\nexit 1\n")
+        executable.chmod(0o700)
         for payload in (self.payload(trigger="refresh_interval"),
                         self.payload(context_window={"used_percentage": float("inf")}),
                         self.payload(cost={}, transcript_path=str(large / "updates.jsonl"))):
@@ -186,13 +204,10 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertEqual(result(expected), result(observed))
 
     def test_relative_session_and_invalid_utf8_snapshots_without_python(self):
-        from native_launcher_support import NATIVE
-        from native_pretool_support import invoke, prepare, result
+        from native_pretool_support import invoke, result
 
-        if not NATIVE.is_file():
-            self.skipTest("source-bound native test fixture unavailable")
         base = self.home.resolve()
-        launcher, project = prepare(base)
+        launcher, project = self.prepare_launcher(base)
         empty = base / "empty-path"
         empty.mkdir()
         session = project / "한글 session"

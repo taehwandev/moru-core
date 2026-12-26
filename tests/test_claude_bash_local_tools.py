@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import json
+import os
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -136,18 +141,28 @@ class NodeTestAndLookupClassification(_Fixture):
                 self.assertEqual("mutating", self._kind(command))
 
     def test_gate_keeps_node_runs_into_another_project_governed(self) -> None:
-        for command in (
-            f"npm test -- {self.project}",
-            f"npx tsc --noEmit -p {self.project}",
-            f"echo ready && cd {self.project} && npm test",
-            f"sample 1 5 -file {self.project / 'sample.txt'}",
+        for command, admitted in (
+            (f"npm test -- {self.project}", "deny"),
+            (f"npx tsc --noEmit -p {self.project}", "deny"),
+            (f"echo ready && cd {self.project} && npm test", "defer"),
         ):
             with self.subTest(command=command):
-                # The compound line cannot be read, so it defers instead.
-                self.assertEqual(
-                    "defer" if "&&" in command else "deny",
-                    self._bash(command, cwd=self.bench),
-                )
+                with redirect_stdout(io.StringIO()) as output:
+                    gate.decide({"session_id": "temp-checkout-scratch", "tool_name": "Bash",
+                                 "cwd": str(self.bench), "tool_input": {"command": command}})
+                verdict = json.loads(output.getvalue())["hookSpecificOutput"]
+                self.assertEqual("deny", verdict["permissionDecision"])
+                reason = verdict["permissionDecisionReason"]
+                if admitted == "defer":
+                    self.assertIn("agent_shell_run.py start", reason)
+                    self.assertIn(command, reason)
+                else:
+                    self.assertIn("protected path named", reason)
+                    self.assertIn(str(self.project), reason)
+                # Only the admitted compound line defers to the runtime.
+                with patch.dict(os.environ, MORU_SHELL_RUN_DIR=str(self.base / "runner")):
+                    self.assertEqual(admitted, self._bash(command, cwd=self.bench))
+        self.assertEqual("deny", self._bash(f"sample 1 5 -file {self.project / 'sample.txt'}", cwd=self.bench))
 
     def test_gate_scope_reads_the_measured_commands_as_read_only(self) -> None:
         """The gate allows a read_only scope before any run or worktree check."""

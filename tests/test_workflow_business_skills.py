@@ -106,24 +106,34 @@ class BusinessSkillRoutingTests(unittest.TestCase):
         for skill, request in REQUESTS[::2]:
             with self.subTest(skill=skill), tempfile.TemporaryDirectory() as directory:
                 project = Path(directory).resolve()
-                run = project / ".moru/runs" / ("a" * 32)
-                run.mkdir(parents=True)
+                (project / ".moru").mkdir()
                 (project / ".moru/run-registry.json").write_text("{}")
                 route = resolve_docs("docs", None, [skill], request_classified=True,
                                      request_text=request)
-                evidence = run / "preflight.json"
-                evidence.write_text(json.dumps({"project": str(project), "rules": str(ROOT),
-                    "timestamp": "2026-10-26T00:00:00+00:00", "route": route}))
                 transcript = project / "synthetic-transcript.jsonl"
                 transcript.write_text("")
                 payload = {"cwd": str(project), "transcript_path": str(transcript),
                            "tool_input": {"file_path": str(project / "proposal.md")}}
-                first = delivery_text(payload, lambda root: evidence)
-                for doc in skill_docs(skill) | {HANDOFF}:
-                    self.assertIn(f"=== {doc} ===", first)
-                    body = (ROOT / doc).read_text().split("---", 2)[-1].strip()
-                    self.assertIn(body, first)
-                self.assertEqual("", delivery_text(payload, lambda root: evidence))
+                # Each unread group fits the inline budget on its own. Exercise
+                # the full route too, where overflow must identify the file.
+                for key, unread in (("a", None), ("b", skill_docs(skill)), ("c", {HANDOFF})):
+                    run = project / ".moru/runs" / (key * 32)
+                    run.mkdir(parents=True)
+                    evidence = run / "preflight.json"
+                    evidence.write_text(json.dumps({"project": str(project), "rules": str(ROOT),
+                        "timestamp": "2026-10-26T00:00:00+00:00", "route": route}))
+                    reader = None if unread is None else lambda _, rules, texts: set(texts) - unread
+                    first = delivery_text(payload, lambda root: evidence, reader)
+                    for doc in skill_docs(skill) | {HANDOFF}:
+                        header = f"=== {doc} ==="
+                        body = (ROOT / doc).read_text().split("---", 2)[-1].strip()
+                        if unread is not None and doc not in unread:
+                            self.assertNotIn(header, first)
+                        elif unread is None and header not in first:
+                            self.assertIn(f"{ROOT / doc} ({len(body.encode())} bytes)", first)
+                        else:
+                            self.assertIn(f"{header}\n{body}", first)
+                    self.assertEqual("", delivery_text(payload, lambda root: evidence, reader))
 
 
 if __name__ == "__main__":

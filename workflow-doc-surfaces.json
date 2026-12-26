@@ -75,10 +75,10 @@
       "common/skills/performance-verification/SKILL.md"
     ],
     "ios_ui": [
-      "common/nodes/ui-state-render-boundary.md",
       "common/skills/minimal-visual-design/SKILL.md",
       "platforms/ios/skills/ios-swiftui-ui/SKILL.md",
       "platforms/ios/skills/ios-uikit-ui/SKILL.md",
+      "common/nodes/ui-state-render-boundary.md",
       "platforms/ios/skills/ios-module-structure/SKILL.md",
       "platforms/ios/skills/ios-state-concurrency/SKILL.md",
       "platforms/ios/skills/ios-review/SKILL.md",
@@ -88,9 +88,9 @@
       "common/skills/performance-verification/SKILL.md"
     ],
     "ios_swiftui": [
-      "common/nodes/ui-state-render-boundary.md",
       "common/skills/minimal-visual-design/SKILL.md",
       "platforms/ios/skills/ios-swiftui-ui/SKILL.md",
+      "common/nodes/ui-state-render-boundary.md",
       "platforms/ios/skills/ios-module-structure/SKILL.md",
       "platforms/ios/skills/ios-state-concurrency/SKILL.md",
       "platforms/ios/skills/ios-review/SKILL.md",
@@ -100,9 +100,9 @@
       "common/skills/performance-verification/SKILL.md"
     ],
     "ios_uikit": [
-      "common/nodes/ui-state-render-boundary.md",
       "common/skills/minimal-visual-design/SKILL.md",
       "platforms/ios/skills/ios-uikit-ui/SKILL.md",
+      "common/nodes/ui-state-render-boundary.md",
       "platforms/ios/skills/ios-module-structure/SKILL.md",
       "platforms/ios/skills/ios-state-concurrency/SKILL.md",
       "platforms/ios/skills/ios-review/SKILL.md",

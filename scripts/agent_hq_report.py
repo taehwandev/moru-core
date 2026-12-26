@@ -69,14 +69,10 @@ def _resolve_hq_run_id(preflight: Mapping[str, Any], environ: Mapping[str, str],
         candidate = _one_line(agent_id)
     if not candidate:
         return None
-    fields = {"env_id": env_id, "preflight_id": preflight_id, "origin": origin, "agent_id": agent_id}
-    if all(value is None or type(value) is str for value in fields.values()):
-        if assembly is not None:
+    if assembly is not None:
+        fields = {"env_id": env_id, "preflight_id": preflight_id, "origin": origin, "agent_id": agent_id}
+        if all(value is None or type(value) is str for value in fields.values()):
             assembly["run_source"] = fields
-        else:
-            reply = NativeProbe.request("--completion-probe", "hq-report-run-id", fields)
-            if type(reply) is dict and reply == {"run_id": candidate} and type(reply["run_id"]) is str:
-                candidate = reply["run_id"]
     return candidate if _is_safe_run_id(candidate) else None
 
 

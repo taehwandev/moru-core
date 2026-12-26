@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_docs import validated_required_doc_update_receipt
-from agent_gate_evidence import (SCHEMA_VERSION, gate_evidence_path_for_preflight,
-                                 ledger_matches_snapshot, read_gate_evidence_ledger)
+from agent_gate_evidence import gate_evidence_path_for_preflight, ledger_matches_snapshot, read_gate_evidence_ledger
 from agent_route_state import preflight_evidence_sha256, required_docs_for_route
 from support.native_probe_transport import NativeProbe
 
@@ -35,33 +34,6 @@ def documented_required_doc_updates(
             return {}
     except (OSError, RuntimeError, ValueError):
         return {}
-    # Never serialize unrelated execution logs, snapshots or documentation prose.
-    compact = {key: ledger[key] for key in (
-        "schema_version", "preflight_evidence", "preflight_evidence_sha256", "route_fingerprint",
-    )}
-    compact["entries"] = [{"gate": "documentation", "status": "SUCCESS", "fields": fields}
-                          for fields in candidates.values()]
-    try:
-        native = NativeProbe.request(
-            "--completion-probe",
-            "finish-doc-required-updates",
-            {
-                "ledger": compact,
-                "required_docs": sorted(candidates),
-                "expected_schema_version": SCHEMA_VERSION,
-                "expected_preflight_path": str(evidence_path.resolve()),
-                "expected_preflight_sha256": digest,
-                "expected_route_fingerprint": compact["route_fingerprint"],
-            },
-        )
-    except (OSError, RuntimeError, ValueError):
-        native = None
-    # A stale probe must not authorize a different target, version or final byte sequence.
-    updates = native.get("updates") if type(native) is dict and set(native) == {"updates"} else None
-    if (type(updates) is dict and updates.keys() == candidates.keys()
-            and all(type(updates[path]) is dict and updates[path] == validated_required_doc_update_receipt(fields)
-                    for path, fields in candidates.items())):
-        return updates
     return {path: receipt for path, fields in candidates.items()
             if (receipt := validated_required_doc_update_receipt(fields)) is not None}
 

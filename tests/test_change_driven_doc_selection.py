@@ -551,12 +551,15 @@ class NamedFrameworkExcludesTheOtherTests(unittest.TestCase):
     def assert_framework(self, route, *, must, must_not):
         required = set(route["required_docs"])
         reachable = required | set(route["reference_docs"])
+        self.assertIn("common/skills/minimal-visual-design/SKILL.md", required)
+        self.assertIn("common/nodes/ui-state-render-boundary.md", required)
+        self.assertNotIn(must_not, required)
         for doc in resolved([must]):
             self.assertIn(doc, required)
         for doc in resolved([must_not]):
             self.assertNotIn(doc, required)
-            # An explicitly selected framework makes the other framework an
-            # unrelated candidate, not an on-demand reading queue entry.
+            # Ecosystem pointers may remain, but do not queue the other
+            # framework's detailed guidance for a named framework.
             self.assertNotIn(doc, reachable)
 
     def test_a_swiftui_request_is_not_required_to_read_uikit(self):
@@ -586,6 +589,7 @@ class NamedFrameworkExcludesTheOtherTests(unittest.TestCase):
 
         route = route_for("feature", "ios", "즐겨찾기 화면을 만들어줘")
         reachable = set(route["required_docs"]) | set(route["reference_docs"])
+        self.assertIn("common/nodes/ui-state-render-boundary.md", route["required_docs"])
 
         for doc in resolved([self.SWIFTUI, self.UIKIT]):
             self.assertIn(doc, reachable)

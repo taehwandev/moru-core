@@ -869,7 +869,7 @@ class WorkflowDispatchTests(unittest.TestCase):
             self.assertFalse(manifest["handoff_state"]["worker_evidence_reserved"])
             self.assertFalse((project / ".moru" / "workers").exists())
 
-    def test_native_dispatch_constrains_mode_and_profile_before_acceptance(self):
+    def test_dispatch_respects_isolation_and_profile_in_both_phases(self):
         import workflow_dispatch as dispatch
 
         profile = {"codex_model": "model", "reasoning_effort": "low"}
@@ -877,40 +877,27 @@ class WorkflowDispatchTests(unittest.TestCase):
                     parent_model="model", parent_reasoning_effort="low", parent_sandbox_mode="workspace-write",
                     isolation_required=True)
         with (patch.object(dispatch, "select_work_kind", return_value=("implementation", "fixture")),
-              patch.object(dispatch, "profile_for_work_kind", return_value=profile),
-              patch.object(dispatch.NativeProbe, "request") as probe):
+              patch.object(dispatch, "profile_for_work_kind", return_value=profile)):
             def choose(**changes):
                 return dispatch._select_execution_context("feature", {}, **{**args, **changes})[3:]
 
-            probe.return_value = {"value": ["child", True, "native fixture"]}
-            self.assertEqual(choose(), ("child", True, "fixture; native fixture"))
-            self.assertTrue(probe.call_args.args[2]["isolated"])
-            for changes in ({}, {"isolation_required": False}, {"parent_model": ""},
-                            {"execution_phase": "mechanical", "isolation_required": False,
-                             "parent_reasoning_effort": "high"}):
-                probe.return_value = None
-                expected = choose(**changes)
-                mode, same, _ = expected
-                for bad in (["unwrapped"], {"value": [mode, same, "wrong"], "extra": True},
-                            {"value": [mode, int(same), "wrong"]}, {"value": [mode, not same, "wrong"]},
-                            *({"value": [other, same, "wrong"]} for other in ("child", "native", "inline")
-                              if other != mode)):
-                    probe.return_value = bad
-                    self.assertEqual(choose(**changes), expected)
-            probe.reset_mock()
-            with self.assertRaisesRegex(ValueError, "Mechanical dispatch"):
-                choose(execution_phase="mechanical", parent_model="")
-            probe.assert_not_called()
-
-    def test_dispatch_probe_uses_only_guard_environment(self):
-        from support.native_probe_transport import _process_environment
-
-        with patch.dict(os.environ, {"HOME": "/fixture", "AMBIENT_VALUE": "fixture"}, clear=True):
-            env = _process_environment("--dispatch-context-probe", "select")
-            self.assertEqual(env["HOME"], "/fixture")
-            self.assertNotIn("AMBIENT_VALUE", env)
-            os.environ["PYTHONPATH"] = "/fixture"
-            self.assertIsNone(_process_environment("--dispatch-context-probe", "select"))
+            self.assertEqual(choose(), ("child", True, "fixture; explicit isolation requires a child process"))
+            self.assertEqual(choose(parent_model="")[:2], ("child", False))
+            for changes, expected in (
+                ({}, ("inline", True, "fixture; parent profile matches; continue inline")),
+                ({"parent_model": ""}, ("inline", False, "fixture; parent profile is incomplete; continue inline")),
+                ({"parent_model": "other"}, ("inline", False,
+                 "fixture; parent profile differs; continue inline without a nested Codex process")),
+            ):
+                self.assertEqual(choose(isolation_required=False, **changes), expected)
+            reason = "resolved mechanical phase inherits the current model with low worker reasoning"
+            for isolated, effort, expected in ((True, "low", "child"), (True, "high", "child"),
+                                               (False, "low", "inline"), (False, "high", "native")):
+                self.assertEqual(choose(execution_phase="mechanical", isolation_required=isolated,
+                                        parent_reasoning_effort=effort), (expected, effort == "low", reason))
+            for phase in ("mechanical", "unsupported"):
+                with self.assertRaises(ValueError):
+                    choose(execution_phase=phase, parent_model="")
 
     def test_dispatch_requires_child_when_isolation_is_explicit(self) -> None:
         manifest = build_dispatch_manifest(

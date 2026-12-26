@@ -119,15 +119,19 @@ def add_resume_arguments(parser: argparse.ArgumentParser) -> None:
             "whichever session wrote last"
         ),
     )
-    resume.add_argument(
+
+
+def add_runtime_arguments(parser: argparse.ArgumentParser) -> None:
+    binding = parser.add_argument_group("runtime session")
+    binding.add_argument(
         "--runtime",
         default="",
-        help="runtime name for an exact session binding after a successful claim",
+        help="runtime name for an exact session binding on start or resume",
     )
-    resume.add_argument(
+    binding.add_argument(
         "--runtime-session-id",
         default="",
-        help="opaque runtime session id to bind after a successful claim",
+        help="opaque session ID of the executing runtime",
     )
 
 

@@ -3,7 +3,7 @@
 //! callers/tests: verify_project, CLI, AGY stop hook and test_page_verify_output_batches;
 //! verification: pointer settlement before normalization, round table order, unchecked items and notice priority.
 
-use crate::page_verify_offline::{disclosure_slots, probe as offline, slot_table};
+use crate::page_verify_offline::probe as offline;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -107,11 +107,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("skipped", 5) => skipped(payload),
         ("finalized", 4) => finalized(payload),
         ("verdict_groups" | "blocked_verdicts", 4) => verdict_groups::resolve(payload),
-        ("cli_plan" | "cli_slots", 2) => {
-            cli_plan(payload.get("rows")?.as_array()?, mode == "cli_slots")
-        }
         ("archive_row", 2) => archive_row::render(payload.get("shape")?.as_array()?),
-        ("round_slots", 2) => slotted_round(payload.get("rows")?.as_array()?),
         ("large_round" | "round" | "cli" | "retry" | "final", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             match (mode, rows.len()) {
@@ -125,63 +121,6 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     if let Some(report) = occlusion {
         result["report"] = report;
     }
-    Some(result)
-}
-
-fn cli_plan(rows: &[Value], include_table: bool) -> Option<Value> {
-    if !(1..=4096).contains(&rows.len()) {
-        return None;
-    }
-    let mut indices = Vec::new();
-    let mut blocked = false;
-    let mut failures = Vec::with_capacity(if include_table { rows.len() } else { 0 });
-    for (index, row) in rows.iter().enumerate() {
-        let [fail, unverified, unchecked, observer] = row.as_array()?.as_slice() else {
-            return None;
-        };
-        let fail = fail.as_bool()?;
-        let unverified = unverified.as_bool()?;
-        let unchecked = unchecked.as_bool()?;
-        let observer = observer.as_bool()?;
-        if unverified && unchecked {
-            return None;
-        }
-        if include_table {
-            failures.push(fail);
-        }
-        if fail && unverified {
-            indices.push(index);
-            blocked |= observer;
-        } else if fail && !unchecked {
-            blocked = true;
-        }
-    }
-    let failed = blocked || indices.len() == rows.len();
-    let mut result = json!({"indices":indices, "failed":failed});
-    if include_table {
-        result["table"] = Value::String(slot_table(failures.into_iter())?);
-        result["summary"] = if indices.is_empty() {
-            json!("")
-        } else {
-            Value::String(disclosure_slots(result["indices"].as_array()?, None)?)
-        };
-    }
-    Some(result)
-}
-
-fn slotted_round(effects: &[Value]) -> Option<Value> {
-    if !(1..=4096).contains(&effects.len())
-        || effects.iter().any(|v| !v.is_null() && !v.is_string())
-    {
-        return None;
-    }
-    // Use the same effect buckets and table renderer as a literal report.
-    // Only the verdict and its position are needed for either projection.
-    let summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
-    let table = slot_table(effects.iter().map(|basis| !basis.is_null()))?;
-    let mut result = json!({});
-    result["table"] = Value::String(table);
-    result["summary"] = summary;
     Some(result)
 }
 
@@ -384,123 +323,6 @@ mod finalized_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn both_slot_modes_match_literal_tables_across_round_sizes() {
-        for count in [1, 1024, 1025, 4096] {
-            let mut literals = Vec::new();
-            let mut effects = Vec::new();
-            let mut signals = Vec::new();
-            for i in 0..count {
-                let fail = i % 4 != 0;
-                let verdict = if fail { "fail" } else { "pass" };
-                literals.push(json!({"id":"\0","verdict":verdict,"reason":"\0"}));
-                effects.push(match i % 4 {
-                    0 => Value::Null,
-                    1 => json!("contradicted"),
-                    2 => json!("unverified"),
-                    _ => json!("unchecked"),
-                });
-                signals.push(json!([fail, i % 4 == 2, i % 4 == 3, false]));
-            }
-            let expected = table_text(&literals).unwrap();
-            let round = probe(&json!({"mode":"round_slots","rows":effects})).unwrap();
-            let cli = probe(&json!({"mode":"cli_slots","rows":signals})).unwrap();
-            assert_eq!(round["table"], expected);
-            assert_eq!(cli["table"], expected);
-            let plan = probe(&json!({"mode":"cli_plan","rows":signals})).unwrap();
-            assert_eq!(cli["indices"], plan["indices"]);
-            assert_eq!(cli["failed"], plan["failed"]);
-        }
-    }
-
-    #[test]
-    fn both_cli_modes_require_four_boolean_signals_even_for_passes() {
-        for mode in ["cli_plan", "cli_slots"] {
-            for bad in [
-                json!([false, false, false]),
-                json!([false, false, false, false, false]),
-                json!([false, false, false, 0]),
-                json!([false, true, true, false]),
-                Value::Null,
-            ] {
-                assert!(
-                    probe(&json!({"mode":mode,"rows":[[true,false,false,false],bad]})).is_none()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn cli_slots_share_order_and_status_across_both_reports() {
-        let run = |rows: Value| probe(&json!({"mode":"cli_slots","rows":rows}));
-        let pass = json!([false, false, false, true]);
-        let unknown = json!([true, true, false, false]);
-        let skipped = json!([true, false, true, true]);
-        let result = run(json!([pass, unknown, skipped])).unwrap();
-        assert_eq!(result["indices"], json!([1]));
-        assert_eq!(result["failed"], false);
-        assert!(result["table"]
-            .as_str()
-            .unwrap()
-            .ends_with("\n| \0 | pass | \0 |\n| \0 | fail | \0 |\n| \0 | fail | \0 |"));
-        assert!(result["summary"]
-            .as_str()
-            .unwrap()
-            .contains("\n- \0: \0 (\0)\n"));
-        assert_eq!(run(json!([pass])).unwrap()["summary"], "");
-        let full = run(json!(vec![unknown; 4096])).unwrap();
-        assert_eq!(full["failed"], true);
-        let summary = full["summary"].as_str().unwrap();
-        assert_eq!(summary.matches('\0').count(), 4096 * 3);
-        assert!(run(json!(vec![pass; 4097])).is_none());
-        assert!(run(json!([[true, true, true, false]])).is_none());
-    }
-
-    #[test]
-    fn compact_cli_preserves_observer_and_unchecked_precedence() {
-        let plan = |rows: Value| probe(&json!({"mode":"cli_plan","rows":rows}));
-        let unknown = json!([true, true, false, false]);
-        let skipped = json!([true, false, true, true]);
-        assert_eq!(
-            plan(json!([skipped, unknown])),
-            Some(json!({"indices":[1],"failed":false}))
-        );
-        assert_eq!(plan(json!([unknown])).unwrap()["failed"], true);
-        for row in [
-            json!([true, true, false, true]),
-            json!([true, false, false, false]),
-        ] {
-            assert_eq!(plan(json!([skipped, row])).unwrap()["failed"], true);
-        }
-        for row in [
-            json!([true, true, true, false]),
-            json!([0, false, false, false]),
-        ] {
-            assert!(plan(json!([row])).is_none());
-        }
-        assert!(plan(json!(vec![unknown; 4097])).is_none());
-    }
-
-    #[test]
-    fn slotted_tables_keep_positions_and_buckets_without_source_text() {
-        let run = |rows: Value| probe(&json!({"mode":"round_slots","rows":rows}));
-        let result = run(json!([null, "unchecked"])).unwrap();
-        assert_eq!(result["summary"], json!({"counts":[1,0,0,1],"failing":[1]}));
-        assert!(result["table"]
-            .as_str()
-            .unwrap()
-            .ends_with("\n| \0 | pass | \0 |\n| \0 | fail | \0 |"));
-        assert!(run(json!(vec![Value::Null; 4096])).is_some());
-        for rows in [
-            json!([]),
-            json!([[null, null]]),
-            json!(["pass"]),
-            json!(vec![Value::Null; 4097]),
-        ] {
-            assert!(run(rows).is_none());
-        }
-    }
 
     fn round(rows: Value) -> Option<Value> {
         probe(&json!({"mode":"round", "rows":rows}))

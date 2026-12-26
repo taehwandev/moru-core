@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from agent_live_verification import LiveVerification
+
 EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
 EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 APPROVAL_REQUIRED_FROM = "git_write"
@@ -214,6 +216,8 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
         from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE
 
         lines.extend(PUSH_CLOSEOUT_GUIDANCE)
+    if handoff.get("liveVerification"):
+        lines.append(LiveVerification.instruction(handoff["liveVerification"]))
     lines.extend(["", prompt])
     return "\n".join(lines)
 
@@ -295,6 +299,7 @@ def _bind_discard(marker: Path, run_id: str, worktrees: dict[str, Any]) -> None:
 
 
 def _request_excerpt(prompt: str) -> str:
+    prompt = LiveVerification.carry(prompt)
     # The extra character detects truncation, including a CRLF straddling the limit.
     request = "".join(prompt[:401].splitlines(keepends=True)[:3])
     # A truncated line must not look like a complete discard directive.
@@ -426,6 +431,8 @@ def prepare_sub_run_preflight(
         handoff["rawAgentsGrantPath"] = grant_info["grantPath"]
         handoff["rawAgentsGrantTokenFile"] = grant_info["tokenPath"]
         handoff["rawAgentsGrantExpiresAt"] = grant_info["expiresAt"]
+    if app_eff != "read" and (targets := LiveVerification.targets(prompt)):
+        handoff["liveVerification"] = targets
     handoff["prompt"], handoff["contextUsage"] = _worker_brief(prompt, handoff, resolved_evidence.parent / "context")
     return handoff
 

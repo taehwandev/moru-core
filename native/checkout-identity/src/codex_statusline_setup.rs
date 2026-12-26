@@ -23,7 +23,7 @@ impl CodexStatusLine {
             eprintln!("{USAGE}");
             return Some(2);
         }
-        if CallbackGuard::root(launcher, "codex-statusline-setup").is_none() {
+        if !CallbackGuard::codex_statusline_ready(launcher) {
             return None;
         }
         let target = Self::config_target(false)?;

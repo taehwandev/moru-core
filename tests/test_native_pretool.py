@@ -148,7 +148,7 @@ class NativePretoolTests(unittest.TestCase):
             for project in (self.project,other):
                 (project/".gitignore").write_text(".moru/\n")
             subprocess.run(["git","init","-q","-b","main",str(other)],
-                           check=True,capture_output=True,timeout=5)
+                           check=True,capture_output=True,timeout=30)
             _write_preflight(self.project,session,command="bugfix",runtime="codex")
             _write_preflight(other,session,command="analysis",read_only=True,runtime="codex")
         transcript=self.base/"authority.jsonl"

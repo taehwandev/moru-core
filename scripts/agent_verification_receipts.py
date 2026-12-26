@@ -249,7 +249,7 @@ def _project_fact(data, snapshot, fields, *, native, required):
     observed = {'id': data['id'], 'exit_code': data.get('exit_code'),
                 'tests_run': data.get('tests_run', 0)}
     fact = {**fields, **observed, 'inputs_sha256': hashlib.sha256(snapshot_json.encode()).hexdigest()}
-    if not native:
+    if not native or not required:
         return fact
     prefix = 'passed' if fields['successful'] else 'failed'
     ids = fields[prefix + '_ids'] + fields[prefix + '_selectors']
@@ -283,11 +283,6 @@ def _covers(ids, selectors):
 def _selection_covers(fact, selector, ids):
     return (_covers(ids, [selector]) and (not fact['selectors']
             or any(selector == chosen or selector.startswith(chosen + '.') for chosen in fact['selectors'])))
-
-
-def covered_executions(facts, selectors, test_directory):
-    """Map currently verified selectors to their last passing execution IDs."""
-    return covered_execution_plan(facts, selectors, test_directory, None)[0]
 
 
 def _pairing_patterns(rows):
@@ -428,29 +423,25 @@ def _overlapping_pass_sets(sets, *, include_labels=False):
     return None
 
 
-def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_newest=False):
+def covered_executions(facts, selectors, test_directory, *, admitted_newest=False):
     """Pair newest-first admissions, or consume an already paired oldest-first history."""
     if NativeProbe.available():
         if not isinstance(facts, list):
             facts = list(facts)
         request = {'facts': facts, 'selectors': selectors, 'test_directory': test_directory}
-        if batch is not None:
-            request['batch'] = batch
         operation = 'verification-receipt-selection' if admitted_newest else 'verification-coverage'
         if admitted_newest:
             request['include_terminals'] = True
         result = NativeProbe.request('--completion-probe', operation, _coverage_payload(request))
         keys = {'coverage', 'terminals'} if admitted_newest else {'coverage'}
-        if batch is not None:
-            keys.add('batch')
         if isinstance(result, dict) and 'coverage' in result and set(result) <= keys:
             newest = _selection_history(facts, result) if admitted_newest else reversed(facts)
             covered = _bound_coverage(result['coverage'], newest, selectors, test_directory)
             if covered is not None:
-                return covered, result.get('batch')
+                return covered
     if admitted_newest:
         facts = (fact for _, fact in _pair_timeline(enumerate(facts)))
-    return _local_coverage(facts, selectors, test_directory), None
+    return _local_coverage(facts, selectors, test_directory)
 
 
 def _local_coverage(facts, selectors, test_directory):
@@ -646,24 +637,9 @@ def _selection_history(rows, result):
 
 
 def _selection_verdict(facts, selectors, directory):
-    """Pair and fold the admitted ledger in one request, without rereading live inputs."""
-    if facts and NativeProbe.available():
-        rows = [fact for _, fact in facts]
-        result = NativeProbe.request('--completion-probe', 'verification-receipt-selection', _coverage_payload({
-            'include_verdict': True, 'include_terminals': True, 'facts': rows,
-            'selectors': selectors, 'test_directory': directory,
-        }))
-        if isinstance(result, dict) and 'coverage' in result and set(result) <= {'coverage', 'verdict', 'terminals'}:
-            paired = _selection_history(rows, result)
-            covered = _bound_coverage(result['coverage'], paired, selectors, directory)
-            if covered is not None:
-                expected = _coverage_verdict(covered, selectors)
-                verdict = result.get('verdict')
-                if type(verdict) is dict and type(verdict.get('ok')) is bool and verdict == expected:
-                    return verdict
-                return expected
-    paired = (fact for _, fact in _pair_timeline(facts))
-    return _coverage_verdict(_local_coverage(paired, selectors, directory), selectors)
+    rows = [fact for _, fact in facts]
+    covered = covered_executions(rows, selectors, directory, admitted_newest=True) if rows else {}
+    return _coverage_verdict(covered, selectors)
 
 
 def _matched_success_labels(candidates, fact):

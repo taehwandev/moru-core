@@ -186,7 +186,7 @@ class AgentNextActionTests(unittest.TestCase):
         rendered = next_action.render_next_markdown(info)
         self.assertIn("remaining test selectors beyond 64-selector batch (4)", rendered)
 
-    def test_active_discovery_checks_advice_and_does_not_retry_legacy_or_declined_replies(self):
+    def test_active_discovery_keeps_advice_local_and_does_not_repeat_status(self):
         import agent_next_verification as verification
 
         (self.project / "tests").mkdir()
@@ -197,7 +197,6 @@ class AgentNextActionTests(unittest.TestCase):
         preflight = {"rules": rules, "route": {"gates": ["tests", "review hook"], "required_docs": []}}
         evidence.write_text(json.dumps(preflight), encoding="utf-8")
         status = "R  old.py -> tests/test_one.py\n?? .moru/local.py\n"
-        context = {"launcher": "local hook", "rules": rules, "evidence_path": str(evidence.resolve())}
         with mock.patch.object(next_action, "stable_launcher_path", return_value="local hook"), \
              mock.patch.object(next_action, "_read_status", return_value=status) as read, \
              mock.patch.object(verification, "NativeProbe") as probe:
@@ -208,22 +207,13 @@ class AgentNextActionTests(unittest.TestCase):
             command = expected["copyable_command"]
             self.assertIn("'local hook' verify", command)
             self.assertIn("--test-selector test_one", command)
-            commands = expected["verification"]["suggested_commands"]
-            advice = {"verify_command": command, "suggested_commands": commands, "batch_status": None}
-            combined = dict(plain, advice=advice)
             probe.available.return_value = True
-            probe.request.return_value = combined
-            with mock.patch.object(verification, "_local_targets", side_effect=AssertionError), \
-                 mock.patch.object(verification, "apply_active_verify_advice",
-                                   wraps=verification.apply_active_verify_advice) as apply:
+            probe.request.return_value = plain
+            with mock.patch.object(verification, "_local_targets", side_effect=AssertionError):
                 self.assertEqual(expected, next_action.inspect_next_action(self.project, evidence=evidence))
                 probe.request.assert_called_once()
-                self.assertEqual(advice, apply.call_args.kwargs["prepared"])
-            for reply in (plain, None, dict(plain, advice=None), dict(plain, advice=["bad"]),
-                          dict(combined, changed_paths=["old.py"]), dict(combined, next_verify_batch=[]),
-                          dict(plain, advice=dict(advice, verify_command=command + " --other")),
-                          dict(plain, advice=dict(advice, suggested_commands=[command])),
-                          dict(plain, advice=dict(advice, batch_status="stale"))):
+            for reply in (plain, None, dict(plain, changed_paths=["old.py"]), dict(plain, next_verify_batch=[]),
+                          dict(plain, advice={"verify_command": command + " --other"})):
                 with self.subTest(reply=reply):
                     read.reset_mock()
                     probe.request.reset_mock()
@@ -231,7 +221,7 @@ class AgentNextActionTests(unittest.TestCase):
                     self.assertEqual(expected, next_action.inspect_next_action(self.project, evidence=evidence))
                     read.assert_called_once_with(self.project.resolve())
                     probe.request.assert_called_once_with("--completion-probe", "next-verification-targets", {
-                        "project": str(self.project.resolve()), "porcelain": status, "active": context,
+                        "project": str(self.project.resolve()), "porcelain": status,
                     })
             # An existing tests receipt keeps its scope even when tests are discoverable.
             with mock.patch("agent_gate_evidence.merge_gate_evidence_from_ledger",

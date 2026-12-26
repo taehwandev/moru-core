@@ -255,15 +255,12 @@ class GateEvidenceLedgerTests(unittest.TestCase):
                        for i, gate in enumerate(("a", "b", "a"))]
             with patch.object(agent_gate_evidence, "read_gate_evidence_ledger", return_value={"entries": entries}), \
                     patch.object(agent_gate_evidence, "_ledger_matches_route", return_value=True), \
-                    patch.object(agent_gate_evidence.NativeProbe, "available", return_value=True), \
-                    patch.object(agent_gate_evidence.NativeProbe, "request") as probe:
-                for indexes in ([0, 1, 2], [1, 2]):
-                    probe.return_value = {"indexes": indexes, "missing": [[] for _ in indexes]}
-                    _, diagnostics = merge_gate_evidence_from_ledger(
-                        route={"gates": ["a", "b"]}, evidence_path=Path("preflight.json"))
-                    self.assertEqual(["a", "b"], list(diagnostics[key]))
-                    if status == "FAIL":
-                        self.assertEqual("2", diagnostics[key]["a"]["evidence"])
+                    patch("support.native_probe_transport.NativeProbe.request", side_effect=AssertionError):
+                _, diagnostics = merge_gate_evidence_from_ledger(
+                    route={"gates": ["a", "b"]}, evidence_path=Path("preflight.json"))
+                self.assertEqual(["a", "b"], list(diagnostics[key]))
+                if status == "FAIL":
+                    self.assertEqual("2", diagnostics[key]["a"]["evidence"])
 
     def test_fold_cannot_drop_failure_attempt_or_partial_test_counts(self):
         entries = [
@@ -278,23 +275,22 @@ class GateEvidenceLedgerTests(unittest.TestCase):
 
         with patch.object(agent_gate_evidence, "read_gate_evidence_ledger", return_value={"entries": entries}), \
                 patch.object(agent_gate_evidence, "_ledger_matches_route", return_value=True), \
-                patch.object(agent_gate_evidence.NativeProbe, "available", return_value=True), \
-                patch.object(agent_gate_evidence.NativeProbe, "request") as probe:
-            for indexes in ([0, 1, 2], [0, 2], [0, 1], [2], [False, 2], []):
-                probe.return_value = {"indexes": indexes, "missing": [[] for _ in indexes]}
-                merged, diagnostics = merge()
-                self.assertEqual({}, merged)
-                self.assertIn("tests", diagnostics["failed_gates"])
-                self.assertTrue(diagnostics["has_observed_test_attempt"])
-                self.assertNotIn("private-payload", repr(probe.call_args))
+                patch("support.native_probe_transport.NativeProbe.request", side_effect=AssertionError):
+            merged, diagnostics = merge()
+            self.assertEqual({}, merged)
+            self.assertIn("tests", diagnostics["failed_gates"])
+            self.assertTrue(diagnostics["has_observed_test_attempt"])
             entries[-1] = {"gate": "tests", "status": "SUCCESS",
                            "fields": {"check": "run", "passed": 1, "result": "ok"}}
-            expected = ["executed", "failed", "skipped", "exit_code"]
-            for names in (expected, [], ["result"]):
-                probe.return_value = {"indexes": [0, 2], "missing": [[], names]}
-                merged, diagnostics = merge()
-                self.assertEqual({}, merged)
-                self.assertEqual(expected, diagnostics["missing_fields"]["tests"])
+            merged, diagnostics = merge()
+            self.assertEqual({}, merged)
+            self.assertEqual(["executed", "failed", "skipped", "exit_code"], diagnostics["missing_fields"]["tests"])
+            self.assertTrue(diagnostics["has_observed_test_attempt"])
+            entries.append({"gate": "tests", "status": "INVALID"})
+            merged, diagnostics = merge()
+            self.assertEqual({}, merged)
+            self.assertEqual({"tests": "INVALID"}, diagnostics["invalid_statuses"])
+            self.assertEqual({}, diagnostics["missing_fields"])
 
     def test_gate_evidence_ledger_synthesizes_structured_finish_evidence(self) -> None:
         route = {

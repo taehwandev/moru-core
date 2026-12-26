@@ -210,7 +210,7 @@ class StructuredGateFieldAdvertisement(unittest.TestCase):
         gate = "retrospective check"
         rendered = self.lines([gate])
         self.assertTrue(rendered[0].startswith("Gates requiring named fields"))
-        body = [line for line in rendered[1:] if line.strip().startswith(gate)]
+        body = [line for line in rendered[1:] if line.startswith(f"  {gate}: ")]
         self.assertEqual(len(body), 1)
         for field in self.requirements[gate]:
             self.assertIn(field, body[0])
@@ -232,10 +232,14 @@ class StructuredGateFieldAdvertisement(unittest.TestCase):
             line for line in rendered[1:]
             if len(line) - len(line.lstrip(" ")) > 2
         ]
-        self.assertEqual(len(gate_lines), len(gates))
-        # Nothing in the block is unaccounted for: header, one line per gate,
-        # and advice hanging under a gate.
-        self.assertEqual(len(rendered), 1 + len(gate_lines) + len(advice_lines))
+        self.assertEqual([line.strip().partition(":")[0] for line in gate_lines], gates)
+        # The copyable tests example is a separate line, also used by the
+        # compact renderer. It must immediately follow the tests fields.
+        example = rendered[rendered.index(gate_lines[gates.index("tests")]) + 1]
+        self.assertTrue(example.startswith("Observed counts only (including skips), example: "))
+        self.assertIn("gate-batch --gate-record", example)
+        self.assertIn('"skipped":2', example)
+        self.assertEqual(len(rendered), 2 + len(gate_lines) + len(advice_lines))
         self.assertGreaterEqual(
             len(advice_lines), sum(len(gate_wording_hints(gate)) for gate in gates)
         )
@@ -248,9 +252,12 @@ class StructuredGateFieldAdvertisement(unittest.TestCase):
     def test_sub_lines_are_indented_not_dashed(self):
         # The harness prefixes each detail with "- "; a leading dash here
         # rendered as "- - gate: ...".
-        for line in self.lines(["retrospective check", "tests"])[1:]:
+        lines = self.lines(["retrospective check", "tests"])[1:]
+        self.assertEqual(1, sum(line.startswith("Observed counts only ") for line in lines))
+        for line in lines:
             self.assertFalse(line.lstrip().startswith("-"))
-            self.assertTrue(line.startswith("  "))
+            if not line.startswith("Observed counts only "):
+                self.assertTrue(line.startswith("  "))
 
 
 class CloseoutGateAdvertisement(unittest.TestCase):
@@ -293,10 +300,10 @@ class GateBatchPerformanceAdvertisement(unittest.TestCase):
         )
 
         self.assertEqual(len(rendered), 1)
-        self.assertIn("simultaneously-ready", rendered[0])
+        self.assertIn("batch ready gates", rendered[0])
         self.assertIn("the hook writes its checkpoint automatically", rendered[0])
         self.assertIn("do not add a manual checkpoint", rendered[0])
-        self.assertIn("different phases", rendered[0])
+        self.assertIn("separate phases and failed batches", rendered[0])
 
     def test_one_agent_owned_gate_does_not_advertise_batching(self):
         self.assertEqual(

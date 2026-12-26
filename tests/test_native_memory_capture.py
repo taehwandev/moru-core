@@ -348,7 +348,16 @@ class NativeMemoryCaptureTests(unittest.TestCase):
                     # Force the original native binding to decline, preserving the custom reference.
                     with patch.object(NativeMemoryAnalysis,"binding",return_value=None):row = self.analysis_capture()
                 else:row = self.analysis_capture()
-                self.assertEqual({**custom,"inputs":"b"*64},row["analysis"])
+                # A transport reply cannot replace the caller's question or context.
+                # A custom binding owner, in contrast, defines the binding itself.
+                if name == "_request":
+                    changed.assert_called_once_with("analysis-binding", {
+                        "question": " Why 한글? ", "context": " Keep NOT X ",
+                    })
+                    expected = {"question": "Why 한글?", "context": "Keep NOT X"}
+                else:
+                    expected = custom
+                self.assertEqual({**expected,"inputs":"b"*64},row["analysis"])
                 self.assertEqual(1,changed.call_count)
                 self.assertNotIn("analysis",probe.call_args_list[0].args[2])
         original = source._analysis_binding
