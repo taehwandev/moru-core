@@ -143,7 +143,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "review-attestation-inputs", "review-attestation-shape", "review-boundary-policy",
     "review-doc-frontmatter",
     "review-doc-frontmatter-batch", "review-doc-link-scan", "review-doc-orphan-scan",
-    "review-doc-path-roles", "review-findings-normalize", "review-findings-summary",
+    "review-doc-path-roles", "review-findings-normalize",
     "review-generated-attrs-eval", "review-hook-input-policy", "review-hook-scope-policy",
     "review-hook-verdict-details", "review-integration-reuse-match", "review-journal-binding",
     "review-journal-update", "review-packet-context-plan", "review-packet-contracts-plan",

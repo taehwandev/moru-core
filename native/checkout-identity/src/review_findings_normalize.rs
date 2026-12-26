@@ -1,5 +1,5 @@
 //! owner: review finding batch normalization, deterministic ID hashing, and source binding.
-//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review resolution, context and packet transport.
+//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review resolution and packet transport.
 //! forbidden imports: filesystem, git/process execution, network, and gate mutation.
 //! callers/tests: scripts/agent_review_findings.py and tests/test_agent_review_findings.py.
 //! verification: deterministic IDs, UTF-8 byte truncation, observed-only closure, and inline tests.
@@ -13,17 +13,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 const MAX_FINDINGS_LIMIT: usize = 256;
-
-pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
-    match operation {
-        "review-findings-normalize" => normalize_batch(payload),
-        "review-findings-summary" if payload.get("summary_rows").is_some() => {
-            crate::review_finding_context::project(payload)
-        }
-        "review-findings-summary" => FindingResolution::build_summary(payload),
-        _ => None,
-    }
-}
 
 fn utf8_truncate(value: &str, max_bytes: usize) -> &str {
     if value.len() <= max_bytes {
@@ -239,40 +228,9 @@ fn normalize_one(
     Some(entry)
 }
 
-fn observed_packet(payload: &Value) -> Option<Value> {
-    let mut findings = payload.get("findings")?.as_array()?.clone();
-    let observations = payload.get("observations")?.as_object()?;
-    if findings.len() > MAX_FINDINGS_LIMIT || observations.len() > findings.len() {
-        return None;
-    }
-    let mut decisions = Vec::new();
-    for finding in &mut findings {
-        let entry = finding.as_object_mut()?;
-        let id = entry.get("id")?.as_str()?;
-        let facts = observations.get(id).and_then(Value::as_object);
-        let (state, reason) = FindingResolution::resolve(entry, facts);
-        decisions.push(json!([state, reason]));
-        entry.insert("state".into(), json!(state));
-    }
-    let summary = packet_summary(&findings, payload.get("changed_repo_paths")?)?;
-    Some(json!({"decisions": decisions, "summary": summary}))
-}
-
-fn packet_summary(findings: &[Value], changed_repo_paths: &Value) -> Option<Value> {
-    FindingResolution::build_summary(&json!({
-        "findings": findings,
-        "provenance": "registered_observations_and_caller_claims",
-        "changed_repo_paths": changed_repo_paths,
-    }))
-}
-
-fn normalize_batch(payload: &Value) -> Option<Value> {
-    if payload.get("mode").and_then(Value::as_str) == Some("observed_packet") {
-        return observed_packet(payload);
-    }
+pub(super) fn normalize_batch(payload: &Value) -> Option<Value> {
     let map = payload.as_object()?;
-    let packet_paths = map.get("packet_changed_paths");
-    if map.len() != 6 + usize::from(packet_paths.is_some()) {
+    if map.len() != 6 {
         return None;
     }
     let decoded;
@@ -289,16 +247,6 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
     let compact = map.get("compact")?.as_bool()?;
     let snapshots = map.get("source_snapshots")?.as_object()?;
     let observations = map.get("observations")?.as_object()?;
-    if let Some(paths) = packet_paths {
-        if compact || !observations.is_empty() || paths.as_array()?.len() > snapshots.len() {
-            return None;
-        }
-        for path in paths.as_array()? {
-            if !snapshots.contains_key(path.as_str()?) {
-                return None;
-            }
-        }
-    }
     if max_findings > MAX_FINDINGS_LIMIT || raw.len() > MAX_FINDINGS_LIMIT {
         return None;
     }
@@ -323,11 +271,6 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
             return Some(json!({"error": "duplicate finding identity"}));
         }
         out.push(Value::Object(entry));
-    }
-    if let Some(paths) = packet_paths {
-        // Provisional only. The caller still checks every claimed closure against receipts.
-        let summary = packet_summary(&out, paths)?;
-        return Some(json!({"findings": out, "summary": summary}));
     }
     Some(json!({"findings": out}))
 }
@@ -389,35 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn packet_summary_uses_only_admitted_paths_and_defers_receipts() {
-        let mut payload = json!({
-            "raw_findings": [
-                {"id":"one","file":"a"}, {"id":"two","file":"a"},
-                {"id":"three","file":"gone"}
-            ],
-            "source_snapshots":{"a":{"sha256":"a".repeat(64)}, "gone":{"status":"deleted"}},
-            "claim_bytes":300, "max_findings":50, "compact":false, "observations":{},
-            "packet_changed_paths":["a"]
-        });
-        let result = normalize_batch(&payload).unwrap();
-        assert_eq!(result["summary"]["changed_paths"], json!(["a", "gone"]));
-        assert_eq!(result["summary"]["stale_ids"], json!(["three"]));
-        assert_eq!(result["summary"]["counts"]["open"], 2);
-        payload["raw_findings"][0]["state"] = json!("fixed");
-        let result = normalize_batch(&payload).unwrap();
-        assert_eq!(result["findings"][0]["state"], "reopened");
-        assert_eq!(
-            result["findings"][0]["reopen_reason"],
-            "unobserved_verification"
-        );
-        assert_eq!(result["summary"]["reopened_ids"], json!(["one"]));
-        assert_eq!(result["summary"]["counts"]["resolved"], 0);
-        assert_eq!(result["summary"]["changed_paths"], json!(["a", "gone"]));
-        payload["packet_changed_paths"] = json!(["unrelated"]);
-        assert!(normalize_batch(&payload).is_none());
-    }
-
-    #[test]
     fn normalizes_and_enforces_observed_closure_and_duplicates() {
         let sha_a = "a".repeat(64);
         let sha_b = "b".repeat(64);
@@ -426,13 +340,13 @@ mod tests {
             "verification": {"execution_id": "c".repeat(32)}});
         let snaps = json!({"app.py": {"sha256": sha_b, "status": "modified"}});
         let obs = json!({"F-1": {"after_pass": {"ok": true, "id": "c".repeat(32), "successful": true, "tests_run": 1}}});
-        let res = evaluate("review-findings-normalize", &json!({
+        let res = normalize_batch(&json!({
             "raw_findings": [finding], "claim_bytes": 240, "max_findings": 50,
             "compact": false, "source_snapshots": snaps, "observations": obs,
         })).unwrap();
         assert_eq!(res["findings"][0]["state"], json!("resolved"));
         assert_eq!(res["findings"][0]["resolution_evidence"]["id"], json!("c".repeat(32)));
-        let dup = evaluate("review-findings-normalize", &json!({
+        let dup = normalize_batch(&json!({
             "raw_findings": [{"id": "F-1", "claim": "a"}, {"id": "F-1", "claim": "b"}],
             "claim_bytes": 240, "max_findings": 50, "compact": false,
             "source_snapshots": {}, "observations": {},

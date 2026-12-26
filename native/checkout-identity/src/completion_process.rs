@@ -886,9 +886,7 @@ impl CompletionProcess {
             Some(operation @ ("review-attestation-shape" | "review-attestation-inputs")) => {
                 review_attestation_policy::evaluate(operation, &payload)
             }
-            Some(operation @ ("review-findings-normalize" | "review-findings-summary")) => {
-                review_findings_normalize::evaluate(operation, &payload)
-            }
+            Some("review-findings-normalize") => review_findings_normalize::normalize_batch(&payload),
             Some("review-generated-attrs-eval") => review_generated_attrs::evaluate(&payload),
             Some("review-integration-reuse-match") => review_integration_reuse::evaluate(&payload),
             Some(operation @ ("review-doc-link-scan" | "review-doc-orphan-scan")) => {

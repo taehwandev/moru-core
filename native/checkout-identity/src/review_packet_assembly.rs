@@ -5,7 +5,7 @@
 //! verification: exact bytes, whole sections and omissions in priority order.
 use crate::{
     doc_reference_summary, pretool_guard::CallbackGuard,
-    review_finding_context, review_packet_diff, review_packet_output::ReviewPacketOutput,
+    review_packet_diff, review_packet_output::ReviewPacketOutput,
     review_packet_snapshot::ReviewPacketSnapshot, route_advisory_markdown, scoped_review_digest,
 };
 use serde::Serialize;
@@ -67,7 +67,6 @@ impl ReviewPacketAssembly {
                         | "route-advisory-markdown"
                         | "scoped-input-digest"
                         | "unified-diff"
-                        | "finding-context"
                         | "contract-groups"
                 )
             )
@@ -100,9 +99,6 @@ impl ReviewPacketAssembly {
                 .as_ref()
                 .and_then(review_packet_diff::render),
             Some("contract-groups") => Self::read_json().as_ref().and_then(ContractGroups::project),
-            Some("finding-context") => Self::read_json()
-                .as_ref()
-                .and_then(review_finding_context::project),
             Some("render-packet") => Self::read_json()
                 .filter(integral_json)
                 .and_then(render)

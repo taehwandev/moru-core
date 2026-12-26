@@ -27,7 +27,6 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
             "review-attestation-shape",
             "review-attestation-inputs",
             "review-findings-normalize",
-            "review-findings-summary",
             "review-generated-attrs-eval",
             "review-integration-reuse-match",
         )
@@ -115,7 +114,6 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
         raw = [{"id": "F-1", "file": "app.py", "claim": "bug"}]
         with patch.object(NativeProbe, "available", return_value=False):
             expected = findings.normalize_findings(raw)
-            expected_summary = findings.build_re_review_summary(expected, provenance="caller")
 
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={"findings": expected}
@@ -128,18 +126,6 @@ class ReviewInputsBatch1NativeTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "duplicate finding identity"):
                 findings.normalize_findings(raw)
-
-        # Malformed native summary falls back to Python.
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request", return_value={"provenance": "wrong"}
-        ):
-            self.assertEqual(expected_summary, findings.build_re_review_summary(expected, provenance="caller"))
-
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request", return_value=expected_summary
-        ) as probe:
-            self.assertEqual(expected_summary, findings.build_re_review_summary(expected, provenance="caller"))
-        self.assertEqual("review-findings-summary", probe.call_args.args[1])
 
     def test_generated_attrs_native_short_circuit_and_snapshot_fallback(self) -> None:
         gen_attrs.linguist_generated_path.cache_clear()
