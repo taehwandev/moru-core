@@ -32,8 +32,10 @@ from pathlib import Path
 
 from agy_hook_state import (
     already_delivered,
+    canonical_project_entry,
     continuations_for,
     count_continuation,
+    has_any_delivered,
     has_delivered,
     has_inflight_background_task,
     record_process_session,
@@ -214,11 +216,16 @@ def _prompt_guidance_steps(payload: dict, context: agy_required_docs_hook.Invoca
                            "--request", prompt], "", cwd).strip()
     if entry:
         entry = _trim_autoloaded_workspace_entry(entry, payload)
-        if entry and sid and already_delivered(sid, entry, "project_entry"):
+        if entry and sid and already_delivered(sid, canonical_project_entry(entry), "project_entry"):
             entry = ""
     if sid and prompt.strip():
         already_delivered(sid, input_key, "input")
     base = "" if unchanged else route
+    if base and sid:
+        if answer_first and has_any_delivered(sid, "advisory_route"):
+            base = ""
+        elif already_delivered(sid, base, "advisory_route"):
+            base = ""
     parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text, mailbox_text) if part]
     text = "\n\n".join(parts).strip()
     if not text:
@@ -425,6 +432,9 @@ def pre_tool(payload: dict) -> dict:
         return {"decision": "deny", "reason": leader}
     claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": tool_input,
               "hook_event_name": "PreToolUse"}
+    transcript = str(payload.get("transcriptPath") or "")
+    if transcript:
+        claude["transcript_path"] = transcript
     try:
         out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
     except Exception as error:  # noqa: BLE001 - a gate that could not run allows, visibly

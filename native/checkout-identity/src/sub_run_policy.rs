@@ -93,7 +93,15 @@ impl SubRunPolicy {
     }
 
     fn validate_start(payload: &Value) -> Option<Value> {
-        let obj = payload.as_object().filter(|o| o.len() == 9)?;
+        let obj = payload.as_object()?;
+        let (task_kind, owner_override) = match obj.len() {
+            9 => (None, false),
+            11 => (
+                opt_str(obj.get("task_kind")?)?,
+                obj.get("owner_override")?.as_bool()?,
+            ),
+            _ => return None,
+        };
         let runtime = obj.get("runtime")?.as_str()?;
         let isolation = obj.get("isolation")?.as_str()?;
         let prompt_len = obj.get("prompt_len")?.as_u64()?;
@@ -103,8 +111,15 @@ impl SubRunPolicy {
         let requested_effect = opt_str(obj.get("requested_effect")?)?;
         let approved_effect = opt_str(obj.get("approved_effect")?)?;
         let command = opt_str(obj.get("command")?)?;
-        let error = if !valid_runtime(runtime) {
-            Some(RUNTIME_ERROR)
+        let error = if runtime != "auto" && !valid_runtime(runtime) {
+            Some("runtime must be one of claude, codex, agy, grok, auto")
+        } else if !matches!(
+            task_kind,
+            None | Some("explore" | "implement" | "review" | "design" | "ops" | "general")
+        ) {
+            Some("invalid task kind")
+        } else if runtime == "auto" && (model.is_some() || owner_override) {
+            Some("--model and --owner-override require an explicit runtime")
         } else if !matches!(isolation, "worktree" | "readonly" | "shared") {
             Some("isolation must be one of worktree, readonly, shared")
         } else if prompt_len == 0 || prompt_len > 20_000 || prompt_blank {
