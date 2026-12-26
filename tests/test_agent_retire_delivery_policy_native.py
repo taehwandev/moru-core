@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -13,18 +14,61 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_retire_delivery as rd
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class RetireDeliveryPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "retire-delivery-plan",
             "retire-delivery-cli-validate",
             "retire-delivery-validate-target",
             "retire-delivery-forge-remote-policy",
             "retire-delivery-registered-checkout",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_plan_mode_matrix_and_environment(self):
+        op = "retire-delivery-plan"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        for state in ("attached", "absent", "locked", "partial"):
+            for mode in ("default", "delete_remote", "local_only", "integrate"):
+                flags = {key: key == mode for key in ("delete_remote", "local_only", "integrate")}
+                with patch.object(NativeProbe, "available", return_value=False):
+                    expected = rd._retirement_plan(state, **flags)
+                self.assertEqual(state == "attached" or (state == "absent" and mode == "delete_remote"),
+                                 expected["allowed"])
+                self.assertEqual(mode in ("local_only", "integrate"), expected["explicit_local"])
+                self.assertEqual(mode == "delete_remote", "and remote removal" in expected["summary"])
+                with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                    NativeProbe, "request", return_value=expected
+                ) as request:
+                    self.assertIs(expected, rd._retirement_plan(state, **flags))
+                    request.assert_called_once_with("--completion-probe", op, {"state": state, **flags})
+
+    def test_locked_checkout_cannot_be_approved_by_probe(self):
+        expected = {"allowed": False, "attached": False, "explicit_local": False,
+                    "summary": "verified local removal and remote removal"}
+        for reply in (None, OSError(), dict(expected, allowed=True), dict(expected, attached=0),
+                      dict(expected, explicit_local=True), dict(expected, extra=True)):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=[reply]
+            ):
+                result = rd._retirement_plan("locked", True, False, False)
+                self.assertEqual(expected, result)
+                self.assertIs(result["attached"], False)
+
+    def test_retire_stops_before_remote_followup_on_locked_checkout(self):
+        with patch.object(rd, "validate_delivery_target", return_value={"allowed": True}), \
+                patch.object(rd, "_git", side_effect=[b"", b"refs/heads/main", b"", b"url"]), \
+                patch.object(rd, "_forge"), patch.object(rd, "inspect_checkout", return_value="locked"), \
+                patch.object(rd, "_remote") as remote, patch.object(NativeProbe, "available", return_value=False):
+            with self.assertRaisesRegex(ValueError, "checkout locked"):
+                rd.retire(ROOT, ROOT / "task", "owner/fix/task", "a" * 40, delete_remote=True)
+            remote.assert_not_called()
 
     def test_cli_validate_enforces_no_abbrev_mutual_exclusion_and_fallback(self) -> None:
         tip = "a" * 40

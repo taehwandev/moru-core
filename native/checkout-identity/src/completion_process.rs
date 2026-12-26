@@ -182,6 +182,8 @@ mod sub_run_stop_policy;
 mod checkout_retirement;
 #[path = "retire_archives_policy.rs"]
 mod retire_archives_policy;
+#[path = "retire_delivery_plan.rs"]
+mod retire_delivery_plan;
 #[path = "retire_delivery_policy.rs"]
 mod retire_delivery_policy;
 #[path = "aux_worktree_inspection.rs"]
@@ -1131,6 +1133,9 @@ impl CompletionProcess {
                 | "retire-archives-runtime-proof"
                 | "retire-archives-project-report"),
             ) => retire_archives_policy::RetireArchivesPolicy::probe(operation, &payload),
+            Some("retire-delivery-plan") => {
+                retire_delivery_plan::RetirementPlan::evaluate(&payload)
+            }
             Some(
                 operation @ ("retire-delivery-cli-validate"
                 | "retire-delivery-validate-target"

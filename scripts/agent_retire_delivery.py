@@ -318,6 +318,23 @@ def _check_local_base(root, work, base, tip, expected):
         raise ValueError("primary checkout tracks files inside task checkout")
 
 
+def _retirement_plan(state, delete_remote, local_only, integrate):
+    """Project validated modes and checkout state without granting mutation authority."""
+    attached = state == "attached"
+    fallback = {
+        "allowed": attached or (state == "absent" and bool(delete_remote)),
+        "attached": attached,
+        "explicit_local": bool(local_only or integrate),
+        "summary": "verified local removal" + (" and remote removal" if delete_remote else ""),
+    }
+    try:
+        return _exact_delivery_policy("retire-delivery-plan", {
+            "state": state, "delete_remote": delete_remote, "local_only": local_only, "integrate": integrate,
+        }, fallback)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return fallback
+
+
 def retire(root, work, branch, tip, delete_remote=False, local_only=False, integrate=False):
     pre = validate_delivery_target(branch, tip, delete_remote=delete_remote,
                                    local_only=local_only, integrate=integrate)
@@ -348,15 +365,16 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         raise ValueError(url_check["error"])
     _forge(root, url, branch, base.split("/")[-1], tip)
     state = inspect_checkout(root, work, branch, _git)
-    if state == "attached":
-        _clean(root, work, branch, tip)
-    elif state != "absent" or not delete_remote:
+    plan = _retirement_plan(state, delete_remote, local_only, integrate)
+    if not plan["allowed"]:
         raise ValueError("checkout locked, mismatched or partially removed")
+    if plan["attached"]:
+        _clean(root, work, branch, tip)
     if integrate:
         _git(root, "merge", "--ff-only", tip)
         if _git(root, "rev-parse", "HEAD").decode().strip() != tip or _git(root, "status", "--porcelain"):
             raise ValueError("integration did not finish cleanly at the reviewed tip")
-    explicit_local = local_only or integrate
+    explicit_local = plan["explicit_local"]
     if explicit_local and not retirement_allowed(root, tip, base, branch=branch):
         raise ValueError("branch is not integrated or explicitly approved for discard")
     if not explicit_local:
@@ -366,14 +384,14 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         if ref in remote and remote[ref] != tip:
             raise ValueError("remote branch moved")
     print(f"integrated\t{branch}\t{tip}\t{base}", flush=True)
-    if state == "attached":
+    if plan["attached"]:
         if anchor:
             _check_local_base(root, work, base, tip, anchor)
         _archive(root, work)
         _clean(root, work, branch, tip)
     if delete_remote:
         _delete_remote(root, url, remote, ref, base, tip)
-    if state == "attached":
+    if plan["attached"]:
         _clean(root, work, branch, tip)
         if anchor:
             _check_local_base(root, work, base, tip, anchor)
@@ -393,7 +411,7 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _git(root, "update-ref", "-d", ref, tip)
     if inspect_checkout(root, work, branch, _git) != "absent":
         raise ValueError("local checkout or reference remains")
-    print("verified local removal" + (" and remote removal" if delete_remote else ""))
+    print(plan["summary"])
 
 
 def registered_checkout(root, branch, tip):
