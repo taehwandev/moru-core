@@ -414,6 +414,30 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
     print(plan["summary"])
 
 
+def _byte_registration(raw_blocks, branch, tip):
+    branch_field = os.fsencode("branch refs/heads/" + branch)
+    tip_field = os.fsencode("HEAD " + tip)
+    flags = []
+    matches = []
+    for index, block in enumerate(raw_blocks):
+        fields = block.split(b"\0")
+        on_branch = branch_field in fields
+        if on_branch:
+            matches.append(index)
+        flags.append([on_branch, tip_field in fields])
+    selected = matches[0] if len(matches) == 1 and flags[matches[0]][1] else None
+    if 1 <= len(flags) <= 4096:
+        try:
+            selected = _exact_delivery_policy(
+                "retire-delivery-byte-registration", {"matches": flags}, {"index": selected},
+            )["index"]
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+    if selected is None:
+        raise ValueError("expected one registered checkout at the reviewed branch tip")
+    return raw_blocks[selected].partition(b"\0")[0].removeprefix(b"worktree ")
+
+
 def registered_checkout(root, branch, tip):
     """Resolve the unique linked checkout from Git, never a guessed directory."""
     raw_blocks = _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
@@ -427,11 +451,7 @@ def registered_checkout(root, branch, tip):
             raise ValueError(selected["error"])
         path = Path(selected["worktree"])
     else:
-        matches = [block.split(b"\0") for block in raw_blocks
-                   if os.fsencode("branch refs/heads/" + branch) in block.split(b"\0")]
-        if len(matches) != 1 or os.fsencode("HEAD " + tip) not in matches[0]:
-            raise ValueError("expected one registered checkout at the reviewed branch tip")
-        path = Path(os.fsdecode(matches[0][0].removeprefix(b"worktree ")))
+        path = Path(os.fsdecode(_byte_registration(raw_blocks, branch, tip)))
     if not path.is_absolute() or path.resolve() != path or path == root:
         raise ValueError("unsafe checkout registration")
     return path

@@ -198,6 +198,8 @@ mod sub_run_stop_policy;
 mod checkout_retirement;
 #[path = "retire_archives_policy.rs"]
 mod retire_archives_policy;
+#[path = "retire_delivery_byte_registration.rs"]
+mod retire_delivery_byte_registration;
 #[path = "retire_delivery_plan.rs"]
 mod retire_delivery_plan;
 #[path = "retire_delivery_policy.rs"]
@@ -1214,6 +1216,9 @@ impl CompletionProcess {
                 | "retire-archives-runtime-proof"
                 | "retire-archives-project-report"),
             ) => retire_archives_policy::RetireArchivesPolicy::probe(operation, &payload),
+            Some("retire-delivery-byte-registration") => {
+                retire_delivery_byte_registration::select(&payload)
+            }
             Some("retire-delivery-plan") => {
                 retire_delivery_plan::RetirementPlan::evaluate(&payload)
             }

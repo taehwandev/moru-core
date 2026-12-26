@@ -21,6 +21,7 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 class RetireDeliveryPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "retire-delivery-byte-registration",
             "retire-delivery-plan",
             "retire-delivery-cli-validate",
             "retire-delivery-validate-target",
@@ -28,6 +29,40 @@ class RetireDeliveryPolicyNativeTests(unittest.TestCase):
             "retire-delivery-registered-checkout",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_byte_registration_keeps_paths_local_and_rejects_forged_indices(self):
+        op = "retire-delivery-byte-registration"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        raw = b"/private-task-\xff"
+        other = b"worktree /other\0HEAD abc\0branch refs/heads/task-old"
+        task = b"worktree " + raw + b"\0HEAD abc\0branch refs/heads/task"
+        with patch.object(NativeProbe, "available", return_value=False):
+            self.assertEqual(raw, rd._byte_registration([other, task], "task", "abc"))
+        for reply in ({"index": 1}, None, FileNotFoundError(), {"index": 0}, {"index": -1},
+                      {"index": None}, {"index": 99}, {"index": 0, "extra": True}):
+            with (patch.object(rd, "_git", return_value=other + b"\0\0" + task),
+                  patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                path = rd.registered_checkout(ROOT, "task", "abc")
+            self.assertEqual(raw, os.fsencode(path))
+            probe.assert_called_once_with("--completion-probe", op, {
+                "matches": [[False, True], [True, True]],
+            })
+
+    def test_byte_registration_requires_unique_branch_even_with_one_correct_head(self):
+        good = b"worktree /task-\xff\0HEAD abc\0branch refs/heads/task"
+        moved = good.replace(b"HEAD abc", b"HEAD abcd")
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"index": 0}) as probe):
+            for blocks in ([good, moved], [moved, good], [moved], [good, good], [b"worktree /other"]):
+                with self.assertRaisesRegex(ValueError, "expected one registered checkout"):
+                    rd._byte_registration(blocks, "task", "abc")
+            probe.reset_mock()
+            self.assertEqual(b"/task-\xff", rd._byte_registration([b""] * 4096 + [good], "task", "abc"))
+            probe.assert_not_called()
 
     def test_plan_mode_matrix_and_environment(self):
         op = "retire-delivery-plan"
