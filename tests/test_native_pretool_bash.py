@@ -63,6 +63,14 @@ PROJECTIONS = (
     "jq -c '.items[]? | select(.kind != null) | [.kind, .tags[0]] | @csv' notes",
     """jq -s 'map(select(.fruit | test("apple|pear"))) | length' src/*.json""",
 )
+HISTORY = (
+    "git log --oneline -7 main", "git log --format='%h %s' main..HEAD",
+    "git -C src log --stat HEAD~2...origin/main", "git log master -- notes",
+    "git rev-parse --verify refs/heads/main", "git rev-parse origin/master",
+    "git show abcdef1:src/fruit", "git show 'main:seed names'",
+    "git diff --name-only origin/main...HEAD", "git diff main HEAD --stat",
+    "git -C . diff --check HEAD~1..abcdef1 -- notes",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -85,8 +93,16 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS
+) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY
 UNSAFE = (
+    "git branch main", "git tag origin/main", "git show --stat main",
+    "git log main...-Otool", "git log main..--output=written", "git log HEAD....main",
+    "git log 'main'..HEAD", "git log main..HEAD --out=written", "git show main:../notes",
+    "git show main:--output", "git show main:$(touch written)", "git show main:src/*",
+    "git diff main..HEAD --ext-diff", "git diff origin/main HEAD --textconv",
+    "git diff main..HEAD abcdef1", "git log '--oneline' main",
+    "git log --oneline main || git push", "git rev-parse --verify -Otool",
+    "git log main -- --output=written", "git show 'main:src/fruit' >written",
     "jq -sc 'map(input) | last' notes", "jq -s 'include \"tool\"; .a' notes",
     "jq -L src 'map(.leaf)' notes", "jq -sf tool notes", "jq --run-tests notes",
     "jq -s 'map(.x)' --arg name value notes", "jq -s 'map(.x)' -f tool",
@@ -258,6 +274,15 @@ class NativeBashTests(unittest.TestCase):
                         "cd linked && jq -s 'map(.x)' ./*.json", "jq -s 'map(.x)' missing"):
                 self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
 
+    def test_history_keeps_directory_and_program_checks(self):
+        (self.project / "circle").symlink_to("circle")
+        (self.project / "linked").symlink_to("src")
+        (self.project / "src/git").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd in ("git -C circle log main", "cd linked && git log main..HEAD",
+                        "cd src && git diff origin/main...HEAD", "git -C missing show main:notes"):
+                self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
     def test_pattern_readers_require_safe_prefix_arguments_and_environment(self):
         (self.project / "cycle").symlink_to("cycle")
         (self.project / "src/--pre=tool").touch()
@@ -320,7 +345,7 @@ class NativeBashTests(unittest.TestCase):
             self.assertEqual(before, self.gate_state())
             for session in (alias, "another-session"):
                 for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
-                                "jq -s 'map(.fruit) | last' notes"):
+                                "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))
