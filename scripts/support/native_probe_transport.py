@@ -280,6 +280,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "pretool-finish-readiness-policy", "pretool-publication-policy",
     "pretool-worktree-policy-eval", "pretool-worktree-policy-validate",
     "project-discover-format-output", "project-discover-match-name",
+    "project-discover-cli-roots",
     "project-discover-normalize-registry", "project-discover-rank-candidates",
     "react-rn-manifest-delegation-policy", "react-rn-manifest-provenance-policy",
     "react-rn-manifest-report-policy",

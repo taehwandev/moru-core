@@ -76,6 +76,29 @@ def _format_cli_output(result, fmt: str, format_text) -> tuple[str, int]:
     return format_text(result), expected_code
 
 
+def _cli_roots(args: argparse.Namespace) -> dict:
+    from support.native_probe_transport import NativeProbe
+
+    include = args.include_default_search_roots
+    exclude = args.no_default_search_roots
+    expected = {
+        "roots": list(dict.fromkeys(str(Path(item)) for item in args.search_root)),
+        "include_defaults": include and not exclude,
+    }
+    if os.name != "posix" or not args.search_root:
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "project-discover-cli-roots", {
+            "roots": args.search_root, "include": include, "exclude": exclude,
+        })
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return expected
+    if (type(reply) is dict and reply == expected
+            and reply["include_defaults"] is expected["include_defaults"]):
+        return reply
+    return expected
+
+
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     native = _native_cli(argv)
@@ -83,13 +106,14 @@ def main(argv: list[str]) -> int:
         return native
     from agent_project_discovery import discover_projects, format_discovery_text
 
+    plan = _cli_roots(args)
     result = discover_projects(
         args.request,
         Path(args.cwd),
-        search_roots=[Path(item) for item in args.search_root],
+        search_roots=[Path(item) for item in plan["roots"]],
         registry_path=Path(args.registry) if args.registry else None,
         max_depth=args.max_depth,
-        include_default_search_roots=args.include_default_search_roots and not args.no_default_search_roots,
+        include_default_search_roots=plan["include_defaults"],
     )
     rendered, code = _format_cli_output(result, args.format, format_discovery_text)
     print(rendered)

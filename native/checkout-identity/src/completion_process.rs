@@ -561,6 +561,8 @@ mod loop_candidate_acceptance;
 mod loop_frozen_selection;
 #[path = "loop_lifecycle_policy.rs"]
 mod loop_lifecycle_policy;
+#[path = "discovery_cli_roots.rs"]
+mod discovery_cli_roots;
 #[path = "discovery_policy_probe.rs"]
 mod discovery_policy_probe;
 #[path = "unittest_discovery_validation.rs"]
@@ -1469,6 +1471,7 @@ impl CompletionProcess {
                 | "lab-worker-turn-policy"
                 | "lab-worker-open-report"),
             ) => lab_worker_policy::LabWorkerPolicy::probe(operation, &payload),
+            Some("project-discover-cli-roots") => discovery_cli_roots::plan(&payload),
             Some("bg-worker-runner-failure") => bg_worker_failure::project(&payload),
             Some("bg-worker-start-plan") => bg_worker_start::plan(&payload),
             Some(

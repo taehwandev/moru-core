@@ -39,10 +39,37 @@ class ProjectDiscoverPolicyNativeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
+    def test_cli_roots_exact_order_and_fallback(self) -> None:
+        raw = ["", ".", "//host/./한글/", "///host/한글", "a//../b", "a/../b", "~"]
+        argv = ["--request", "private", "--include-default-search-roots", "--no-default-search-roots"]
+        for root in raw:
+            argv.extend(["--search-root", root])
+        args = discover_cli.build_parser().parse_args(argv)
+        roots = [".", "//host/한글", "/host/한글", "a/../b", "~"]
+        exact = {"roots": roots, "include_defaults": False}
+        for reply in (exact, None, FileNotFoundError(), dict(exact, extra=True),
+                      dict(exact, roots=roots[::-1]), dict(exact, roots=["/"]),
+                      dict(exact, include_defaults=0), dict(exact, include_defaults=True)):
+            with mock.patch.object(types.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = discover_cli._cli_roots(args)
+            probe.assert_called_once_with("--completion-probe", "project-discover-cli-roots",
+                                          {"roots": raw, "include": True, "exclude": True})
+            self.assertEqual(exact, result)
+            self.assertIs(False, result["include_defaults"])
+            if reply is exact:
+                self.assertIs(result, exact)
+
+    def test_empty_roots_skip_probe_and_keep_opt_in(self) -> None:
+        args = discover_cli.build_parser().parse_args(["--request", "x", "--include-default-search-roots"])
+        with mock.patch.object(types.NativeProbe, "request") as probe:
+            self.assertEqual({"roots": [], "include_defaults": True}, discover_cli._cli_roots(args))
+            probe.assert_not_called()
+
     def test_new_project_discover_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "project-discover-cli-roots",
                 "project-discover-normalize-registry",
                 "project-discover-match-name",
                 "project-discover-rank-candidates",
