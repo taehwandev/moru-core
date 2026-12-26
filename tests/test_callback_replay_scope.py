@@ -135,6 +135,91 @@ class CallbackScope(unittest.TestCase):
                                    capture_output=True, timeout=15)
                 self.assertEqual((73, raw, b""), result(p))
                 calls = [] if args[0].endswith("pretool-gate") else ["active"]
-                if args[0] == "mailbox-hook" or args[-1] == "pre-invocation":
+                if args[0] == "mailbox-hook":
                     calls.insert(0, "bindings")
                 self.assertEqual([*calls, "child:auto"], self.log.read_text().splitlines())
+
+    def test_pre_invocation_keeps_session_matching_and_delivery_transactions(self):
+        from contextlib import ExitStack
+        import agy_required_docs_hook as docs
+        from support.native_doc_transcript import local_agy_discovery
+        from test_agy_required_docs_hook import AgyHookTests
+
+        fixture = AgyHookTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        evidence = fixture.evidence
+        data = json.loads(evidence.read_bytes())
+        data["runtime_session"] = {"runtime": "antigravity", "session_id": "registered"}
+        evidence.write_text(json.dumps(data))
+        state = fixture.project / ".moru"
+        for lock in self.locks:
+            (state / lock.name).touch()
+        row = dict(run_id=evidence.parent.name, state="running", evidence_name=evidence.name,
+                   evidence_key=evidence_binding_key(fixture.project, evidence))
+        (state / "run-registry.json").write_text(json.dumps(dict(schema_version=1, runs=[row])))
+        nested = fixture.project / "한글"
+        nested.mkdir()
+        initial = self.base / "initial"
+        shutil.copytree(state, initial)
+        outcomes = []
+        for local in (False, True):
+            if local:
+                shutil.rmtree(state)
+                shutil.copytree(initial, state)
+            self.log.write_bytes(b"")
+            outputs = []
+            with patch.dict(os.environ, self.env, clear=True), ExitStack() as stack:
+                if local:
+                    stack.enter_context(callback_bindings())
+                    stack.enter_context(local_agy_discovery())
+                for sid in ("other", "registered", "registered"):
+                    outputs.append(docs.respond(dict(
+                        conversationId=sid, workspacePaths=[str(nested)],
+                        transcriptPath=str(fixture.transcript))))
+            self.assertEqual(({}, {}), (outputs[0], outputs[2]))
+            self.assertIn("Keep state immutable.", fixture._text(outputs[1]))
+            self.assertTrue(evidence.with_name("required-docs-delivered.json").is_file())
+            calls = self.log.read_text().splitlines()
+            for operation in ("agy-delivery-request", "nearest-registry-project", "bindings"):
+                self.assertEqual(not local, operation in calls, operation)
+            self.assertIn("evidence-session-matches", calls)
+            self.assertIn("agy-redelivery", calls)
+            outcomes.append((outputs, {p.relative_to(state): (p.stat().st_mode, p.read_bytes())
+                                        for p in state.rglob("*") if p.is_file()}))
+        self.assertEqual(*outcomes)
+
+    def test_pre_invocation_discovery_preserves_defaults_and_lexical_ancestors(self):
+        import agy_required_docs_hook as docs
+        from agent_required_doc_delivery import _session_run
+        from support.native_doc_transcript import agy_delivery_request, local_agy_discovery, nearest_registry_project
+
+        self.registry.write_text('{"schema_version":1,"runs":[]}')
+        nested = self.project / "nested"
+        (nested / ".moru").mkdir(parents=True)
+        link = nested / ".moru/run-registry.json"
+        link.symlink_to(self.registry)
+        paths = [str(nested), str(self.project), str(nested)]
+
+        def observe(payload):
+            edits = []
+            with patch("agent_required_doc_delivery.delivery_text", side_effect=lambda edit, *a, **kw: edits.append(edit)):
+                docs.respond(payload, lambda _: None)
+            return edits
+
+        with patch.dict(os.environ, self.env, clear=True):
+            for payload in ({}, {"conversationId": None, "workspacePaths": []},
+                            dict(conversationId="한글", workspacePaths=paths, transcriptPath="trace"),
+                            dict(conversationId="x", workspacePaths=[1, None]),
+                            dict(conversationId="x", workspacePaths=paths, transcriptPath=1)):
+                expected = observe(payload)
+                with local_agy_discovery():
+                    self.assertIsNone(agy_delivery_request(payload=payload))
+                    self.assertEqual(expected, observe(payload))
+            for ancestor in (nested, self.project):
+                path = nested / "file"
+                self.assertEqual((ancestor,), nearest_registry_project(path))
+                with local_agy_discovery():
+                    self.assertIsNone(nearest_registry_project(path))
+                    self.assertEqual(ancestor, _session_run({"tool_input": {"path": str(path)}}, lambda p: p))
+                link.unlink(missing_ok=True)
