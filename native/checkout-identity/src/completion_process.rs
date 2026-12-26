@@ -46,6 +46,8 @@ mod pending_publication_notice;
 mod preflight_policy;
 #[path = "retire_archive_batches.rs"]
 mod retire_archive_batches;
+#[path = "unittest_empty_receipt.rs"]
+mod unittest_empty_receipt;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
 use self::capsule_doc_drift::CapsuleDocDrift;
@@ -1458,6 +1460,7 @@ impl CompletionProcess {
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
+            Some("unittest-empty-receipt") => unittest_empty_receipt::project(&payload),
             Some(
                 operation @ ("unittest-result-cli-validate"
                 | "unittest-result-sys-path-filter"

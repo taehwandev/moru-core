@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -19,12 +22,59 @@ from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # no
 class UnittestResultPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "unittest-empty-receipt",
             "unittest-result-cli-validate",
             "unittest-result-sys-path-filter",
             "unittest-result-verdict",
             "unittest-result-bound-report",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_empty_receipt_counts_and_exact_fallback(self):
+        for run, skipped, expected, ok, success in (
+            (0, 0, 0, True, False), (2, 1, 1, True, False),
+            (2, 0, 1, True, True), (1, 0, 0, False, False),
+        ):
+            with patch.object(runner, "_report_command", return_value=["local"]):
+                result = runner._ProofResult(io.StringIO(), False, 0, selected_names=["private"])
+            result.testsRun = run
+            result.skipped_methods = skipped
+            result.skipped = [None] * 3
+            result.expectedFailures = [None] * expected
+            if not ok:
+                result.unexpectedSuccesses.append(None)
+            receipt = dict(successful=success, passed_ids=[], failed_ids=[], passed_selectors=[],
+                           failed_selectors=[], ids_complete=True, passed_count=0, skip_events=3)
+            with patch.object(runner, "_completion_probe", return_value=receipt) as probe:
+                self.assertIs(runner._receipt_evidence(result), receipt)
+                probe.assert_called_once_with("unittest-empty-receipt", {
+                    "tests_run": run, "was_successful": ok, "expected_failures": expected,
+                    "skip_events": 3, "skipped_methods": skipped,
+                })
+                for reply in (None, {}, dict(receipt, successful=not success), dict(receipt, extra=1),
+                              dict(receipt, passed_count=False), dict(receipt, passed_ids=["fake"])):
+                    probe.return_value = reply
+                    actual = runner._receipt_evidence(result)
+                    self.assertEqual(actual, receipt)
+                    self.assertIsNot(actual, reply)
+                probe.reset_mock()
+                result.selected_names = ["x"] * 65
+                self.assertEqual(runner._receipt_evidence(result), receipt)
+                probe.assert_not_called()
+
+    def test_empty_receipt_transport_isolated_and_absent(self):
+        op = "unittest-empty-receipt"
+        env = {"HOME": "/fixture", "PRIVATE": "omit", "CODEX_PROJECT_DIR": "/project"}
+        with patch.dict(os.environ, env, clear=True), patch.object(Path, "is_file", return_value=False) as binary, \
+                patch.object(runner.subprocess, "run") as invoke:
+            self.assertIsNone(runner._completion_probe(op, {}))
+            invoke.assert_not_called()
+            binary.return_value = True
+            for version in (True, 1):
+                raw = json.dumps({"schema_version": version, "result": {}})
+                invoke.return_value = subprocess.CompletedProcess([], 0, raw, "")
+                self.assertEqual(runner._completion_probe(op, {}), None if version is True else {})
+                self.assertEqual(invoke.call_args.kwargs["env"], {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
 
     def test_cli_validate_dispatch_selectors_admission_and_forged_rejection(self) -> None:
         argv = ["/repo", "/repo/tests", '@selectors:["suite.Case","끝.사례"]', "/tmp/r.json"]
