@@ -47,7 +47,10 @@ def _exact_structure_check_policy(
 ) -> dict[str, Any]:
     if not NativeProbe.available():
         return fallback
-    reply = NativeProbe.request("--completion-probe", operation, payload)
+    try:
+        reply = NativeProbe.request("--completion-probe", operation, payload)
+    except (OSError, TypeError, ValueError):
+        return fallback
     return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
 
 
@@ -156,26 +159,26 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (OSError, RuntimeError, ValueError) as error:
         text = str(error)
-        return _print_report({"mode": "error", "error": text}, 1, {"status": "FAIL", "error": text})
+        return _print_report({"mode": "error", "error": text}, 1, json.dumps({"status": "FAIL", "error": text}))
     fields = {key: report[key] for key in _REPORT_FIELDS}
-    return _print_report({"mode": "cli", "fields": fields}, int(bool(fields["failures"])), fields)
-
-
-def _print_report(payload: dict, status: int, fields: dict) -> int:
-    native = NativeProbe.request("--completion-probe", "structure-report", payload)
-    if (native is not None and isinstance(native.get("text"), str)
-            and type(native.get("exit_code")) is int and native["exit_code"] == status):
-        print(native["text"])
-        return status
-    if payload["mode"] == "error":
-        print(json.dumps(fields))
-        return status
-    print(json.dumps({
+    status = int(bool(fields["failures"]))
+    text = json.dumps({
         "status": "FAIL" if status else "SUCCESS",
         "scope": "Structural preview only; not behavior verification or review approval",
         **fields,
-    }, indent=2, ensure_ascii=False))
-    return status
+    }, indent=2, ensure_ascii=False)
+    payload = {"mode": "cli", "fields": fields}
+    if "checked_path_count" in report:
+        payload["checked_path_count"] = report["checked_path_count"]
+    return _print_report(payload, status, text)
+
+
+def _print_report(payload: dict, status: int, text: str) -> int:
+    # Legacy reports and errors lack discovery counts. Validate both renderers byte for byte.
+    operation = "structure-check-preview" if "checked_path_count" in payload else "structure-report"
+    result = _exact_structure_check_policy(operation, payload, {"text": text, "exit_code": status})
+    print(result["text"])
+    return result["exit_code"]
 
 
 if __name__ == "__main__":

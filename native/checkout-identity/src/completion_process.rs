@@ -321,6 +321,8 @@ mod review_packet_guard_load;
 mod review_packet_contracts_plan;
 #[path = "review_packet_context_plan.rs"]
 mod review_packet_context_plan;
+#[path = "structure_check_preview.rs"]
+mod structure_check_preview;
 #[path = "structure_report.rs"]
 mod structure_report;
 #[path = "structure_action_delta.rs"]
@@ -1536,6 +1538,7 @@ impl CompletionProcess {
                 review_hook_policy::evaluate(operation, &payload)
             }
             Some("review-hook-verdict-details") => review_hook_details::evaluate(&payload),
+            Some("structure-check-preview") => structure_check_preview::project(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some(
                 operation @ ("structure-check-cli-parse"
