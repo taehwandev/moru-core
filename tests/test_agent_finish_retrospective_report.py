@@ -31,29 +31,22 @@ class FinishRetrospectiveReportTests(unittest.TestCase):
             finish.print_result(Path("unused.json"), required, "Ready", result)
         return output.getvalue()
 
-    def test_console_sends_one_batch_and_falls_back_on_invalid_reply(self):
-        signals = [{"gate": "retrospective check", "signal": "SUCCESS", "evidence": "private"}]
-        with patch.object(NativeProbe, "available", return_value=False):
-            expected = self.report(["retrospective check"], signals)
-        for reply in ({"lines": expected.splitlines()}, {"lines": ["invalid"]}, None):
-            with patch.object(NativeProbe, "available", return_value=True), patch.object(
-                NativeProbe, "request", return_value=reply
-            ) as probe:
-                self.assertEqual(expected, self.report(["retrospective check"], signals))
-            probe.assert_called_once()
-            _, operation, dto = probe.call_args.args
-            self.assertEqual(operation, "finish-console-report")
-            self.assertNotIn("evidence", dto["signals"][0])
+    def test_console_preserves_order_and_omits_private_gate_evidence(self):
+        signals = [{"gate": gate, "signal": status, "evidence": "private"}
+                   for gate, status in [("tests", "FAIL"), ("retrospective check", "SUCCESS")]]
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            text = self.report(["retrospective check"], signals)
+        self.assertNotIn("private", text)
+        self.assertLess(text.index("gate: tests"), text.index("gate: retrospective check"))
 
-    def test_friction_rejects_boolean_count_and_reads_local_fallback(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_friction_counts_only_failed_calls_and_reports_unknown_on_invalid_input(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(NativeProbe, "request", side_effect=AssertionError):
             evidence = Path(tmp) / "preflight.json"
-            evidence.with_name("timings.jsonl").write_text('{"status":"FAIL"}\n', encoding="utf-8")
-            for reply, count in (({"failures": True}, 1), ({"failures": 2}, 2)):
-                with patch.object(NativeProbe, "request", return_value=reply) as probe:
-                    self.assertTrue(friction_summary(evidence).endswith(f"failures={count}"))
-                probe.assert_called_once_with("--completion-probe", "finish-friction-report",
-                                              {"path": str(evidence.with_name("timings.jsonl"))})
+            self.assertIn("unavailable", friction_summary(evidence))
+            for rows, tail in (('{"status":"FAIL"}\n{"status":"SUCCESS"}\n', "failures=1"),
+                               ('{"status":true}\n', "failures=0"), ("{}", "unavailable"), ("{", "unavailable")):
+                evidence.with_name("timings.jsonl").write_text(rows, encoding="utf-8")
+                self.assertTrue(friction_summary(evidence).endswith(tail))
 
     def test_hq_signal_batch_declines_to_ordered_python_evidence(self):
         signals = [{"gate": gate, "signal": status, "evidence": "private"}

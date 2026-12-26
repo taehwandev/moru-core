@@ -12,7 +12,7 @@ impl LiteralArgs {
         let mut rest = command.trim_matches([' ', '\t']);
         let mut words: Vec<String> = Vec::new();
         while !rest.is_empty() {
-            let prefix = ["--format=", "--pretty=", "--glob="]
+            let prefix = ["--format=", "--pretty=", "--glob=", "--include="]
                 .into_iter()
                 .find(|prefix| {
                     rest.strip_prefix(*prefix)

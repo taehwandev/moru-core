@@ -1,8 +1,8 @@
-//! owner: review hook status-line path extraction, clean-scope priority, and base-drift intersection.
+//! owner: review hook clean-scope priority, and base-drift intersection.
 //! allowed imports: serde_json, std::collections::BTreeSet.
 //! forbidden imports: filesystem, subprocesses, writes, network, and gate ledger mutation.
 //! callers/tests: review_hook_policy.rs and scripts/agent_review_hook.py.
-//! verification: exact status path stripping, clean-scope priority order, and base-drift intersection.
+//! verification: clean-scope priority order, and base-drift intersection.
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -16,39 +16,11 @@ impl HookScopePolicy {
     pub(super) fn evaluate(payload: &Value) -> Option<Value> {
         let map = payload.as_object()?;
         match map.get("mode")?.as_str()? {
-            "status-paths" => status_paths(map),
             "clean-scope" => clean_scope(map),
             "base-drift" => eval_base_drift(map),
             _ => None,
         }
     }
-}
-
-fn status_paths(map: &Map<String, Value>) -> Option<Value> {
-    if map.len() != 2 {
-        return None;
-    }
-    let lines = map.get("lines")?.as_array()?;
-    if lines.len() > MAX_LINES {
-        return None;
-    }
-    let mut paths = Vec::with_capacity(lines.len());
-    for item in lines {
-        let line = item.as_str()?;
-        let mut text = if line.len() >= 4 && line.as_bytes().get(2) == Some(&b' ') && line.is_char_boundary(3) {
-            line[3..].trim()
-        } else {
-            line.trim()
-        };
-        if let Some((_, dest)) = text.split_once(" -> ") {
-            text = dest.trim();
-        }
-        if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
-            text = &text[1..text.len() - 1];
-        }
-        paths.push(text);
-    }
-    Some(json!({"paths": paths}))
 }
 
 fn clean_scope(map: &Map<String, Value>) -> Option<Value> {

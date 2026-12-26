@@ -20,20 +20,18 @@ class VerificationAdmissionNativeCallersTest(unittest.TestCase):
         self.args = SimpleNamespace(project=self.project, test_directory="tests",
                                     test_pattern="test_*.py", test_selector=[], verify_timeout=10)
 
-    def test_discovery_probes_and_retains_directory_and_glob_fallback(self):
-        with patch.object(NativeProbe, "request", return_value={"valid": True}) as probe:
+    def test_discovery_applies_local_directory_and_glob_checks_before_launch(self):
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
             self.assertEqual(unittest_command(self.args)[-2:], [str(self.directory), "test_*.py"])
-            probe.assert_called_once_with("--completion-probe", "unittest-discovery-validate", {
-                "project": str(self.project), "directory": str(self.directory), "pattern": "test_*.py",
-            })
-            self.args.test_pattern = "../bad.py"
-            for decline in (None, {"valid": False}, {"valid": 1}):
-                probe.return_value = decline
+            for pattern in ("", "tests", "../bad.py", "dir\\bad.py", "bad\nname.py"):
+                self.args.test_pattern = pattern
                 with self.assertRaisesRegex(ValueError, "Python filename glob"):
                     unittest_command(self.args)
-            self.args.test_directory = ".."
-            with self.assertRaisesRegex(ValueError, "inside the project"):
-                unittest_command(self.args)
+            (self.project / "escape").symlink_to(self.project.parent)
+            for directory in ("..", "missing", "escape"):
+                self.args.test_directory = directory
+                with self.assertRaisesRegex(ValueError, "inside the project"):
+                    unittest_command(self.args)
 
     def test_named_selection_probes_without_importing_and_preserves_child_format(self):
         (self.directory / "test_flat.py").write_text("raise RuntimeError('imports are not admitted yet')\n")

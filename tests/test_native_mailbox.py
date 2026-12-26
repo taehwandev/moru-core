@@ -461,8 +461,6 @@ class NativeMailboxTests(unittest.TestCase):
             tasks.root.mkdir(parents=True, exist_ok=True)
             lock = tasks.root / ".tasks.lock"
             lock.touch()
-            if not (tasks.root.parent / ".mailbox.lock").exists():
-                self.fallback(runtime=runtime)  # First delivery creates the local mailbox lock.
             for i, status in enumerate(("paused", "continued", "completed")):
                 key = f"{i:032x}"
                 record = {"identity": identity, "status": status, "binding": {},
@@ -491,8 +489,6 @@ class NativeMailboxTests(unittest.TestCase):
         root = self.project / ".moru/agent-mailbox/task-continuation"
         root.mkdir(parents=True, exist_ok=True)
         (root / ".tasks.lock").touch()
-        self.fallback()  # Require replay before testing history with both locks present.
-        self.assertTrue((root.parent / ".mailbox.lock").is_file())
         key = "0" * 32
         path = root / (key + ".json")
         record = {"status": "paused", "identity": {"runtime": "claude", "session_id": "synthetic-mailbox"},

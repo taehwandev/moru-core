@@ -1,4 +1,5 @@
-//! Read-only Stop proof. Python owns every interruption and delivery effect.
+//! Prove quiet history under lock before any single-project turn boundary.
+mod active;
 mod checkouts;
 use checkouts::Checkouts;
 
@@ -26,7 +27,7 @@ impl StopState {
         let mut records = 0;
         for (index, entry) in fs::read_dir(directory).ok()?.enumerate() {
             let entry = entry.ok()?;
-            if index >= 512 {
+            if index >= 1024 {
                 return None;
             }
             if !entry.file_name().to_str()?.ends_with(".json") {
@@ -51,26 +52,13 @@ impl StopState {
 
     // Advisory before the source scan; only rejects. Quiet admission rechecks
     // this exact condition under the existing project and registry locks.
-    pub(crate) fn candidate(root: &Path, identity: Option<(&str, &str)>, peer: bool) -> Option<()> {
-        let mut remaining = 1024 * 1024;
-        let mut checked = 0;
-        for run in &registry_runs(root)? {
-            match run.get("state")?.as_str()? {
-                "cancelled" | "failed" => continue,
-                "completed" => {}
-                // Python only looks for completed delivery in a peer.
-                "running" if peer => {}
-                _ => return None,
-            }
-            if let Some((runtime, session)) = identity {
-                checked += 1;
-                if checked > 64 {
-                    return None;
-                }
-                quiet_claim(root, run, runtime, session, &mut remaining)?;
-            }
-        }
-        Some(())
+    pub(crate) fn candidate(
+        root: &Path,
+        identity: Option<(&str, &str)>,
+        allow_running: bool,
+    ) -> Option<()> {
+        let registry = read_registry(root)?;
+        check_history(root, &registry, identity, allow_running)
     }
 
     // Reject unsupported layouts before the source scan and Git identity lookup.
@@ -98,15 +86,19 @@ impl StopState {
         Checkouts::entries(&git).map(|_| ())
     }
 
-    fn locked_history(root: &Path, runtime: &str, session: &str) -> Option<Vec<fs::File>> {
+    fn locked_history(root: &Path, runtime: &str, session: &str) -> Option<(Vec<fs::File>, Value)> {
         let peers = Checkouts::registered(root)?;
         let mut locks = Vec::new();
         for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
             locks.extend(history_locks(path)?);
-            Self::candidate(path, Some((runtime, session)), path != root)?;
+            if path != root {
+                Self::candidate(path, Some((runtime, session)), true)?;
+            }
         }
+        let registry = read_registry(root)?;
+        check_history(root, &registry, Some((runtime, session)), true)?;
         // A newly registered checkout or a newly created registry can add debt.
-        (peers == Checkouts::registered(root)?).then_some(locks)
+        (peers == Checkouts::registered(root)?).then_some((locks, registry))
     }
 
     // Unlike Stop, workflow_followup_hint visits only the session index and
@@ -209,6 +201,7 @@ impl StopState {
     pub(crate) fn quiet(
         project: &Path,
         state: &Path,
+        core: &Path,
         runtime: &str,
         session: &str,
         repeated_claude_stop: bool,
@@ -254,12 +247,27 @@ impl StopState {
                 }
             }
         }
+        let single = roots.len() == 1;
         for root in roots {
-            let _locks = Self::locked_history(&root, runtime, session)?;
+            let (_locks, registry) = Self::locked_history(&root, runtime, session)?;
+            let running = registry["runs"]
+                .as_array()?
+                .iter()
+                .any(|run| run["state"] == "running");
             // Claude suppresses a second legacy reminder. Still validate the
             // markers before applying this exception and check every root.
-            if runtime == "claude" && !legacy_quiet(&root, session)? && !repeated_claude_stop {
+            if (runtime == "claude" || running)
+                && !legacy_quiet(&root, session)?
+                && !repeated_claude_stop
+            {
                 return None;
+            }
+            if running {
+                // No other project may produce a later reminder after we write.
+                if !single {
+                    return None;
+                }
+                return active::interrupt(&root, core, runtime, session, registry);
             }
         }
         Some(())
@@ -288,16 +296,44 @@ fn history_locks(root: &Path) -> Option<[fs::File; 2]> {
 }
 
 fn registry_runs(root: &Path) -> Option<Vec<Value>> {
+    let mut value = read_registry(root)?;
+    Some(std::mem::take(value.get_mut("runs")?.as_array_mut()?))
+}
+
+fn read_registry(root: &Path) -> Option<Value> {
     let registry = root.join(".moru/run-registry.json");
     State::safe_path(root, &registry)?;
     if missing(&registry)? {
-        return Some(Vec::new());
+        return Some(serde_json::json!({"schema_version": 1, "runs": []}));
     }
-    let mut value: Value = serde_json::from_str(&State::read(&registry, 1048576)?).ok()?;
-    if value["schema_version"].as_u64()? != 1 {
-        return None;
+    let value: Value = serde_json::from_str(&State::read(&registry, 1048576)?).ok()?;
+    (value.get("schema_version")?.as_u64()? == 1).then_some(value)
+}
+
+fn check_history(
+    root: &Path,
+    registry: &Value,
+    identity: Option<(&str, &str)>,
+    allow_running: bool,
+) -> Option<()> {
+    let mut remaining = 1024 * 1024;
+    let mut checked = 0;
+    for run in registry.get("runs")?.as_array()? {
+        match run.get("state")?.as_str()? {
+            "cancelled" | "failed" => continue,
+            "completed" => {}
+            "running" if allow_running => {}
+            _ => return None,
+        }
+        if let Some((runtime, session)) = identity {
+            checked += 1;
+            if checked > 64 {
+                return None;
+            }
+            quiet_claim(root, run, runtime, session, &mut remaining)?;
+        }
     }
-    Some(std::mem::take(value.get_mut("runs")?.as_array_mut()?))
+    Some(())
 }
 
 fn claim_path(root: &Path, run: &Value) -> Option<PathBuf> {

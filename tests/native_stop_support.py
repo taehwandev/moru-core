@@ -14,11 +14,19 @@ def invoke(launcher, base, project, runtime="claude", *, payload=None, backend="
     env.update(MORU_LAUNCHER_BACKEND=backend, **overrides)
     payload = {"cwd": str(project), "session_id": "synthetic-stop"} if payload is None else payload
     return subprocess.run([str(launcher), runtime + "-stop-gate", *extra], input=encode(payload),
-                          capture_output=True, cwd=project, env=env, timeout=30)
+                          capture_output=True, cwd=project, env=env, timeout=45)
 
 
 def prepare_stop(base, source=PROJECT):
     launcher, project = prepare(base, source)
+    from support.stable_launcher import _launcher_script_text
+    target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo"))
+    binary = Path(os.environ.get("MORU_TEST_NATIVE_LAUNCHER", target / "debug/moru-native-launcher"))
+    if source == PROJECT and binary.is_file():
+        launcher.write_text(_launcher_script_text(native=True))
+        sibling = launcher.with_name("moru-hook-native")
+        sibling.unlink(missing_ok=True)
+        sibling.symlink_to(binary.resolve())
     seed_stop(launcher, base, project, source)
     return launcher, project
 

@@ -112,6 +112,7 @@ mod memory_review;
 mod manifest_process;
 mod next_process;
 mod next_verification;
+mod observed_test_runners;
 mod overhead_aggregate;
 mod overhead_cli;
 mod overhead_clock;

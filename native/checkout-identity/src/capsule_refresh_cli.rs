@@ -95,7 +95,7 @@ impl CapsuleRefresh {
         Some(Self::report(&result, output_text, &path_json))
     }
 
-    fn observe_root(path: &Path) -> Option<Value> {
+    pub(crate) fn observe_root(path: &Path) -> Option<Value> {
         let (root, code) = WorktreeSignature::git(path, &["rev-parse", "--show-toplevel"], 4096)?;
         if code == 128 && root.is_empty() {
             return CapsuleDirectory::observe(path);

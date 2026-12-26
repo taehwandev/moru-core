@@ -84,6 +84,8 @@ def context_nudge(session: dict[str, str], run_id: str, *, threshold: int = DEFA
         return ""
     try:
         config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+        if not (config / "projects").is_dir():
+            return ""
         if Path.open is _REAL_PATH_OPEN and type(threshold) is int and threshold >= 0:
             native = NativeProbe.request(
                 "--completion-probe",

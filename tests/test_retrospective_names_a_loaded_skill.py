@@ -92,28 +92,10 @@ class SkillIdsFromDocPathsTests(unittest.TestCase):
             normalize_skill_id("common/skills/agent-operating-skill/references/small-change.md"),
         )
 
-    def test_native_probe_doc_paths_is_used_when_valid_and_falls_back_when_invalid(self) -> None:
-        with patch("agent_skill_catalog.NativeProbe.available", return_value=True), \
-             patch(
-                 "agent_skill_catalog.NativeProbe.request",
-                 return_value={"ids": ["agent_task_lifecycle", "ambiguity_gate"]},
-             ) as probe:
-            self.assertEqual(
-                {"agent_task_lifecycle", "ambiguity_gate"},
-                skill_ids_from_doc_paths(ROUTE_DOCS),
-            )
-        probe.assert_called_once_with(
-            "--completion-probe",
-            "skill-catalog-doc-paths",
-            {"paths": list(ROUTE_DOCS)},
-        )
-        for payload in (None, {"ids": ["bad-slug"]}, {"wrong": []}):
-            with patch("agent_skill_catalog.NativeProbe.available", return_value=True), \
-                 patch("agent_skill_catalog.NativeProbe.request", return_value=payload):
-                self.assertEqual(
-                    {"agent_task_lifecycle", "ambiguity_gate"},
-                    skill_ids_from_doc_paths(ROUTE_DOCS),
-                )
+    def test_document_paths_are_projected_locally(self) -> None:
+        with patch("agent_skill_catalog.NativeProbe.request", side_effect=AssertionError):
+            self.assertEqual({"agent_task_lifecycle", "ambiguity_gate"}, skill_ids_from_doc_paths(ROUTE_DOCS))
+            self.assertEqual(set(), skill_ids_from_doc_paths(["skills/", "skills/../invalid", "random.md"]))
 
 
 class RetrospectiveNamesALoadedSkillTests(unittest.TestCase):

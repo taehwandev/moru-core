@@ -16,6 +16,7 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
         return None;
     }
     let mut directory = cwd.to_owned();
+    let mut check_origin = false;
     let mut first = None;
     let mut previous = "";
     let mut rest = command;
@@ -29,14 +30,19 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             continue;
         }
         let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
-            // Python normalizes only a leading cd joined with &&. Later or
-            // conditional directory changes leave more than one possible cwd.
-            if !matches!(separator, "&&" | "") || !unshadowed(cwd, "cd") {
+            // Only && normalizes Python's cwd. After a bare absolute cd
+            // followed by ; the shell may still be in the original cwd.
+            check_origin =
+                separator == ";" && part.trim_start_matches([' ', '\t']).starts_with("cd /");
+            if (!check_origin && !matches!(separator, "&&" | "")) || !unshadowed(cwd, "cd") {
                 return None;
             }
             directory = cd_target(part, cwd)?;
             "cd"
         } else {
+            if check_origin {
+                read_stage(part, cwd, previous == "|", separator == "#")?;
+            }
             read_stage(part, &directory, previous == "|", separator == "#")?
         };
         first.get_or_insert(program);

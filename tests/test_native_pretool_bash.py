@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import statistics
@@ -17,6 +18,31 @@ from native_pretool_support import encode, environment, invoke, prepare_bash, re
 
 ALIASES = ("claude-pretool-gate", "codex-pretool-gate")
 SILENT = (0, b"", b"")
+FREQUENT = (
+    "cat notes | head -17 | cut -c1-23", "tail -11 notes | head -7",
+    "nl -ba notes | sed -n '2,9p'", "grep -n -A4 -B 2 'seed|fern' notes | head -12",
+    "rg -in 'fern|leaf' notes | tail -14", "ls -lt src | head -c 317",
+    "head -23 notes", "cat notes | tail -c 231", "cat notes | nl -ba | tail -8",
+    "cut -c-19 notes", "cut -c3- notes", "cut -b1,4-7 notes", "cat notes | cut -f2,4",
+    "ls -lat src", "ls -ld src", "ls -t .", "ls -A src", "ls -1 src",
+    "grep -oE 'acorn|bark' notes", "grep -rn --include='*.seed' acorn src",
+    "grep -C 3 -m2 twig notes 2>/dev/null | head -41 || true",
+    "rg -n -i -g '*.seed' 'acorn|fern' src", "rg 'twig|bark' notes",
+    "rg -l twig src", "rg -o 'acorn|fern' notes | sort -u",
+    "rg -i --context=3 acorn notes", "cat notes | rg -iv twig",
+    "sleep 3; ls -lat . | head -37", "ps -p 431 -o pid,ppid,etime",
+    "ps -o stat=,comm= -p 472", "ps -axo pid,%cpu,rss | head -11",
+    "jq -c '.[] | {sprout, count}' notes", "jq -rc '.items[] | select(.ripe == true)' notes",
+    """jq -r '.[] | select(.type == "berry") | .fruit // empty' notes""",
+)
+ABSENT_READS = (
+    "cat grove/fruit", "ls -lt grove/baskets | head -7", "cat grove/fruit notes",
+    "sed -n '1,4p' grove/fruit", "rg -in acorn grove/baskets 2>/dev/null || true",
+    "cat notes 'grove/red plum' | wc -l", "cd src && cat grove/fruit",
+    "nl -ba grove/baskets/fruit", "find grove/trees -type f -name '*.seed'",
+    "grep -En 'twig|leaf' grove/fruit || cat grove/bark",
+    "jq -r '.items[]' grove/catalog", "du -sh grove/baskets", "tail -8 grove/fruit",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -39,8 +65,28 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-)
+) + FREQUENT + ABSENT_READS
 UNSAFE = (
+    "cat grove/fruit | tee written", "cat grove/fruit && touch written",
+    "cat grove/fruit || cat .env", "ls grove/.env.local", "cat grove/../notes",
+    "cat notes/child/fruit", "cat grove/fruit missing", "ls grove/baskets >written",
+    "git -C grove/baskets status", "cd grove/baskets && pwd", "uniq notes grove/fruit",
+    "rg --pre=tool twig grove/fruit", "find grove/baskets -exec touch written +",
+    "head -1000001 notes", "tail -1f notes", "cat notes | tail -c -1",
+    "cat notes | head -c 5 notes", "nl -ba missing", "nl -ba notes | sed -i x",
+    "ls -lt src | cut -c1-3 >written", "cut -c5-2 notes", "cut -f1,,2 notes",
+    "cut -c0 notes", "ls -d *", "ls -t . && touch written",
+    "rg -i --pre=tool acorn notes", "rg -ni --pr tool acorn notes",
+    "rg -in -g --pre=tool acorn notes", "rg --pre=tool", "rg -i -z acorn notes",
+    "cat notes | rg -i acorn --pre tool", "rg -in acorn missing",
+    "grep -n -A --output=written x notes", "grep -m2 -f tool notes",
+    "grep -rn --include=\"$(touch written)\" x src", "grep -o '&&' touch written",
+    "nl -ba notes # brief\ntouch written", "tail -7 .env", "rg -i acorn .env",
+    "ps -p 437 -o command=bad", "ps -axo pid | xargs kill", "ps -p $PID -o rss",
+    "sleep 1; touch written", "sleep 2 & ls", "sleep $SECONDS",
+    "jq -rc 'import \"tool\" as tool; tool::apply' notes", "jq -f tool notes",
+    "jq '.[] | select(.a == input)' notes", "jq '{a, env.X}' notes",
+    "jq '.[] // (input)' notes", "jq -r '.[] | select(.a == \"x\")' notes >written",
     "git -C . branch new", "git branch -D main", "git -C . worktree remove src",
     "git log --out=written", "git show --ext-dif", "git diff -Otool", "git ls-files --exec=tool",
     "git branch 2>/dev/null", "uniq notes 2>/dev/null", "ls | awk '{print $1}' 2>/dev/null",
@@ -126,12 +172,118 @@ class NativeBashTests(unittest.TestCase):
                     raw = b" " + encode(request(self.project, cmd)) + b"\n"
                     self.assertFalse(self.native(alias, raw))
 
+    def test_reader_options_keep_operand_and_pipeline_shadow_checks(self):
+        (self.project / "link").symlink_to("link")
+        (self.project / "src/cut").symlink_to(self.launcher)
+        (self.project / "nl").write_text("fixture")
+        for alias in ALIASES:
+            for cmd in ("head -13 link", "rg -i sprout link", "cat notes | nl -ba",
+                        "cd src && ls -lt | cut -c1-18"):
+                with self.subTest(alias=alias, command=cmd):
+                    raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
+                    self.assertFalse(self.native(alias, raw))
+
+    def test_absent_subtree_requires_a_resolvable_directory_and_every_stage(self):
+        (self.project / "loop").symlink_to("loop")
+        (self.project / "dangling").symlink_to("grove")
+        (self.project / "cut").symlink_to(self.launcher)
+        (self.project / "linked").symlink_to("src")
+        for alias in ALIASES:
+            for cmd in ("cat loop/dir/fruit", "ls dangling/dir/fruit", "cat grove/fruit loop",
+                        "cat grove/fruit | cut -c1-3", "cat linked/fruit", "cat grove/./",
+                        "cat grove/" + "w" * 256, "cat " + "w" * 256 + "/fruit"):
+                with self.subTest(alias=alias, command=cmd):
+                    raw = b" " + encode(request(self.project, cmd)) + b"\n"
+                    self.assertFalse(self.native(alias, raw))
+            query = encode(request(self.project, "cat linked/grove/fruit"))
+            self.assertTrue(self.native(alias, query))
+            self.assertEqual(SILENT, self.call(alias, query, backend="python"))
+        # Creating only the parent moves the target back to a live directory.
+        (self.project / "src/grove").mkdir()
+        for alias in ALIASES:
+            self.assertFalse(self.native(alias, query))
+
+    def gate_state(self):
+        return {p: p.read_bytes() for root in (self.project / ".moru", self.base / "state")
+                for p in root.rglob("*") if p.is_file()}
+
+    def test_absent_subtree_does_not_change_active_read_only_run(self):
+        from test_claude_pretool_gate import _write_preflight
+
+        (self.project / ".gitignore").write_text(".moru/\n")
+        for alias in ALIASES:
+            with patch.dict(os.environ, environment(self.base), clear=True):
+                _write_preflight(self.project, alias, command="analysis", read_only=True,
+                                 runtime=alias.split("-")[0])
+            before = self.gate_state()
+            self.assertTrue(before)
+            raw = encode(request(self.project, "cat grove/fruit", session_id=alias))
+            self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+            self.assertEqual(before, self.gate_state())
+            self.assertTrue(self.native(alias, raw))
+            self.assertEqual(before, self.gate_state())
+            write = encode(request(self.project, "cat grove/fruit || touch written", session_id=alias))
+            self.assertFalse(self.native(alias, write))
+            self.assertEqual(before, self.gate_state())
+
+    def test_absolute_byte_counts_and_both_possible_cd_directories(self):
+        other = self.base / "orchard"
+        other.mkdir()
+        sample = other / "fruit"
+        sample.write_text("berry\n")
+        (other / "tail").symlink_to(self.launcher)
+        (self.project / "cut").symlink_to(self.launcher)
+        for cmd, native in (
+            (f"head -c 139 '{sample}'", True), (f"tail -c 273 '{sample}'", True),
+            (f"head -c 217 '{other}/bin/fruit'", True), (f"tail -c 91 '{other}/bin/fruit'", True),
+            (f"cd {other}; ls -lt | head -23", True),
+            (f"cd {other}; nl -ba '{sample}' | head -3", True),
+            (f"cd {other}; head -7 fruit", False), (f"cd {other}; head -3 notes", False),
+            (f"cd {other}; ls | tail -4", False), (f"cd {other}; ls | cut -c1-4", False),
+            (f"cd {other}; ls || touch written", False), ("cd src; ls -lt", False),
+            (f"head -c 42 '{sample}' >written", False), (f"tail -c 41 '{other}/missing'", False),
+            (f"head -c 1000001 '{sample}'", False),
+        ):
+            for alias in ALIASES:
+                with self.subTest(alias=alias, command=cmd):
+                    raw = b" " + encode(request(self.project, cmd)) + b"\n"
+                    self.assertEqual(native, self.native(alias, raw))
+                    if native:
+                        self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+
+    def test_escaped_codex_command_can_only_shortcut_without_workdir(self):
+        transcript = self.base / "batch.jsonl"
+        alias = ALIASES[1]
+        for cmd, workdir, native in (
+            ('grep -o "bud" notes | head -17', None, True),
+            ("ls -lt\nnl -ba notes", None, True),
+            ("ls -lt\ntouch written", None, False),
+            ('grep -o "bud" notes', str(self.project / "src"), False),
+            ("ls -lt\ncat notes", str(self.project), False),
+        ):
+            args = {"cmd": cmd}
+            if workdir:
+                args["workdir"] = workdir
+            code = "tools.exec_command(" + json.dumps(args) + ")"
+            record = {"type": "custom_tool_call", "input": code}
+            transcript.write_text(json.dumps({"payload": record}) + "\n")
+            raw = b" " + encode(request(self.project, cmd, transcript_path=str(transcript))) + b"\n"
+            self.assertEqual(native, self.native(alias, raw))
+            self.assertEqual(self.call(alias, raw, backend="python"), self.call(alias, raw))
+
     def test_generated_commands_never_hide_python_output(self):
         # Reuse imports for the full Python gate. Separate launcher tests check
         # fresh processes, state and malformed input with the forced backend.
         env = environment(self.base)
         env.update(MORU_LAUNCHER_BACKEND="python", MORU_SCOPE_FIREWALL="1")
-        commands = corpus()
+        sample = self.project / "notes"
+        commands = sorted(set(corpus()) | {
+            prefix + command
+            for prefix in (f"cd {self.base}; ", f"head -c 163 '{sample}' | ",
+                           f"tail -c 149 '{sample}' && ", f"head -c 153 '{self.base}/grove/fruit' || ")
+            for command in FREQUENT + UNSAFE + ABSENT_READS
+        })
+        transcript = self.base / "synthetic-batch.jsonl"
         self.assertGreaterEqual(len(commands), 2000)
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.project)
@@ -141,8 +293,15 @@ class NativeBashTests(unittest.TestCase):
             for index, cmd in enumerate(commands):
                 alias = ALIASES[index % 2]
                 os.environ["MORU_PRETOOL_RUNTIME"] = alias.split("-")[0]
-                raw = encode(request(self.project, cmd))
+                payload = request(self.project, cmd)
+                if alias == ALIASES[1]:
+                    code = "tools.exec_command(" + json.dumps({"cmd": cmd}) + ")"
+                    record = {"type": "custom_tool_call", "input": code}
+                    transcript.write_text(json.dumps({"payload": record}) + "\n")
+                    payload["transcript_path"] = str(transcript)
+                raw = encode(payload)
                 out, err = io.StringIO(), io.StringIO()
+                before = self.gate_state()
                 with patch.object(sys, "stdin", io.StringIO(raw.decode())), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = claude_pretool_gate.main()
@@ -151,6 +310,7 @@ class NativeBashTests(unittest.TestCase):
                 if self.native(alias, raw):
                     answered += 1
                     self.assertTrue(quiet, (alias, cmd))
+                    self.assertEqual(before, self.gate_state(), (alias, cmd))
                 elif cmd in READS:
                     self.fail((alias, cmd))
         self.assertGreater(visible, 500)
@@ -164,7 +324,13 @@ def benchmark():
         try:
             case.setUp()
             samples = {"auto": [], "python": []}
-            inputs = [encode(request(case.project, cmd)) for cmd in READS[:6]]
+            commands = FREQUENT[:6] + (f"head -c 183 '{case.project / 'notes'}'",
+                                       f"cd {case.base}; ls -lat | head -23")
+            if sys.argv[1:] == ["--benchmark-absent"]:
+                sample = case.base / "grove/fruit"
+                commands = (f"head -c 173 '{sample}'", f"cat '{sample}'",
+                            f"tail -c 253 '{sample}'", f"ls -lt '{sample}'") + ABSENT_READS[:5]
+            inputs = [encode(request(case.project, cmd)) for cmd in commands]
             for raw in inputs:
                 case.assertTrue(case.native(alias, raw))
             for round_number in range(10):
@@ -186,7 +352,7 @@ def benchmark():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--benchmark"]:
+    if sys.argv[1:] in (["--benchmark"], ["--benchmark-absent"]):
         benchmark()
     else:
         unittest.main()

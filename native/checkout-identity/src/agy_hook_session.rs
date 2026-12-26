@@ -119,24 +119,73 @@ fn refresh_existing(state: &Path, id: &str, sid: &str) -> Option<()> {
     if !meta.is_file() || meta.nlink() != 1 || meta.len() != 0 {
         return None;
     }
-    // Python prunes marks older than seven days. Defer near the boundary too.
-    let cutoff = SystemTime::now() - Duration::from_secs(7 * 86400 - 60);
-    let mut budget = 256usize;
-    for entry in fs::read_dir(processes).ok()? {
-        budget = budget.checked_sub(1)?;
+    // release_process_session removes the mark but leaves its process directory.
+    // Bound those scans separately so retired processes don't exhaust the mark
+    // budget. Every live mark still has to pass Python's seven-day expiry check.
+    let mut marks_left = 256usize;
+    let mut oldest = meta.modified().ok()?;
+    for (index, entry) in fs::read_dir(processes).ok()?.enumerate() {
         let dir = entry.ok()?;
-        if !dir.file_type().ok()?.is_dir() {
+        if index >= 4096 || !dir.file_type().ok()?.is_dir() {
             return None;
         }
         for item in fs::read_dir(dir.path()).ok()? {
-            budget = budget.checked_sub(1)?;
+            marks_left = marks_left.checked_sub(1)?;
             let info = item.ok()?.metadata().ok()?;
-            if !info.is_file() || info.modified().ok()? < cutoff {
+            if !info.is_file() {
                 return None;
             }
+            oldest = oldest.min(info.modified().ok()?);
         }
     }
+    // Check at the end of the scan and leave near-expiry cleanup to Python.
     let now = SystemTime::now();
+    if oldest < now - Duration::from_secs(7 * 86400 - 60) {
+        return None;
+    }
     file.set_times(fs::FileTimes::new().set_accessed(now).set_modified(now))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_processes_do_not_hide_live_or_expired_marks() {
+        let state = env::temp_dir().join(format!("agy-marks-{}", std::process::id()));
+        fs::create_dir(&state).unwrap();
+        let processes = state.join("process");
+        let active = processes.join("active");
+        fs::create_dir_all(&active).unwrap();
+        for i in 0..400 {
+            fs::create_dir(processes.join(i.to_string())).unwrap();
+        }
+        let mark = active.join("sid");
+        let earlier = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::create(&mark)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+        let before = fs::metadata(&mark).unwrap().modified().unwrap();
+        assert_eq!(refresh_existing(&state, "active", "sid"), Some(()));
+        let refreshed = fs::metadata(&mark).unwrap().modified().unwrap();
+        assert!(refreshed > before);
+
+        let peer = processes.join("399/peer");
+        let expired = SystemTime::now() - Duration::from_secs(8 * 86400);
+        let file = fs::File::create(&peer).unwrap();
+        file.set_modified(expired).unwrap();
+        assert_eq!(refresh_existing(&state, "active", "sid"), None);
+        assert_eq!(fs::metadata(&mark).unwrap().modified().unwrap(), refreshed);
+        assert!(peer.exists());
+
+        file.set_modified(earlier).unwrap();
+        for i in 0..255 {
+            fs::File::create(active.join(i.to_string())).unwrap();
+        }
+        assert_eq!(refresh_existing(&state, "active", "sid"), None);
+        assert_eq!(fs::metadata(&mark).unwrap().modified().unwrap(), refreshed);
+        fs::remove_dir_all(state).unwrap();
+    }
 }

@@ -148,14 +148,12 @@ def _snapshot(preflight, candidate):
     return record
 
 
-def unittest_command(args, *, native_discovery: bool = True) -> list[str]:
+def unittest_command(args) -> list[str]:
     directory = (args.project / args.test_directory).resolve()
     pattern = args.test_pattern
     selectors = getattr(args, 'test_selector', [])
     project = args.project.resolve()
-    discovery_checked = native_discovery and not selectors and type(pattern) is str and _native_selection_valid(
-        "unittest-discovery-validate", {"project": str(project), "directory": str(directory), "pattern": pattern})
-    if not discovery_checked and (not directory.is_relative_to(project) or not directory.is_dir()):
+    if not directory.is_relative_to(project) or not directory.is_dir():
         raise ValueError("test directory must exist inside the project")
     if selectors:
         from agent_unittest_selection import UnittestSelection
@@ -169,7 +167,7 @@ def unittest_command(args, *, native_discovery: bool = True) -> list[str]:
             pattern = UnittestSelection.PREFIX + json.dumps(list(dict.fromkeys(selectors)), separators=(',', ':'))
         else:
             pattern = UnittestSelection.encode(directory, selectors)
-    if not selectors and not discovery_checked and (
+    if not selectors and (
             not pattern or any(char in pattern for char in ("/", "\\", "\n")) or not pattern.endswith(".py")):
         raise ValueError("test pattern must be a Python filename glob")
     if args.verify_timeout <= 0:

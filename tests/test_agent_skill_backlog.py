@@ -39,6 +39,8 @@ class SkillBacklogTests(unittest.TestCase):
         self.assertEqual("", format_skill_backlog(summary))
 
     def test_missing_state_directories_report_empty_rather_than_raise(self) -> None:
+        with patch("agent_skill_backlog.NativeProbe.request", side_effect=AssertionError):
+            self.assertEqual("", skill_backlog_notice(self.root / "nothing-here"))
         summary = skill_backlog_summary(self.root / "nothing-here")
         self.assertEqual(
             {"observed": 0, "queued": 0, "staged": 0, "waiting": 0}, {
