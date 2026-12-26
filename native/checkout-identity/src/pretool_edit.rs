@@ -1,6 +1,10 @@
-//! owner: isolated Edit/Write deferral; allowed imports: local guards, std, serde;
-//! forbidden imports: subprocesses or writes; callers/tests: PretoolProcess, test_native_pretool_edits;
+//! owner: isolated Edit/Write approval; allowed imports: local guards, std, serde;
+//! forbidden imports: subprocesses; callers/tests: PretoolProcess, test_native_pretool_edits;
 //! verification: generated launcher parity and failing Python on PATH.
+#[path = "pretool_edit_delivery.rs"]
+mod delivery;
+#[path = "pretool_edit_records.rs"]
+mod records;
 #[path = "pretool_edit_run.rs"]
 mod run;
 use crate::statusline::Renderer;
@@ -34,12 +38,18 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     }
     let target = target_path(root, payload)?;
     // Reject unsupported checkouts before hashing sources. Recheck under lock.
-    isolated(root)?;
+    // All admitted Claude runs use run-local evidence. Their pre-mutation
+    // checkpoint can itself deny the request, before the activity marker.
+    let required = isolated(root)?;
+    if required && runtime != "codex" {
+        return None;
+    }
     CallbackGuard::root(launcher, "pretool-edit")?;
     let state = root.join(".moru");
-    State::safe_path(root, &state)?;
-    let _project = State::lock(&state.join(".state.lock.lock"))?;
-    let _registry = State::lock(&state.join(".run-registry.json.lock"))?;
+    // state_lock resolves the logical path before deriving the lock name.
+    State::safe_path(root, &state.join(".state.lock"))?;
+    let _project = lock(&state.join(".state.lock.lock"))?;
+    let _registry = lock(&state.join(".run-registry.json.lock"))?;
     if env::var_os("MORU_SESSION_ID").is_some() {
         for dir in root.ancestors().take(12) {
             absent(&dir.join(".moru/hq/owner.json"))?;
@@ -53,10 +63,24 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let staged = global.join("skill-learning/staged");
     State::safe_path(Path::new("/"), &staged)?;
     State::empty(&staged)?;
-    run::admitted(root, runtime, session, payload)?;
-    isolated(root)?;
-    ordinary(root, &target, payload["tool_name"] == "Write")?;
-    State::empty(&state.join("claims"))
+    let dir = run::admitted(root, runtime, session)?;
+    if isolated(root)? != required {
+        return None;
+    }
+    let new = ordinary(root, &target, payload["tool_name"] == "Write")?;
+    let core = core_profile(root)?;
+    let writes = if required {
+        records::Record::activity(root, &global, session, &target, new && !core)?
+    } else {
+        Vec::new()
+    };
+    State::empty(&state.join("claims"))?;
+    // Last compatibility decision. Never replay after committing any record.
+    delivery::settled(&dir, payload, core)?;
+    for write in writes {
+        write.apply();
+    }
+    Some(())
 }
 
 fn identifier(text: &str) -> bool {
@@ -90,7 +114,8 @@ fn target_path(root: &Path, payload: &Value) -> Option<PathBuf> {
         "rs", "py", "md", "txt", "ts", "tsx", "js", "jsx", "kt", "swift", "go",
     ];
     let sensitive = "secret credential token password private key template env sample example id_";
-    if !extensions.contains(&relative.extension()?.to_str()?)
+    if target.components().collect::<PathBuf>().as_os_str() != target.as_os_str()
+        || !extensions.contains(&relative.extension()?.to_str()?)
         || !name.split(['/', '.']).all(identifier)
         || sensitive.split_whitespace().any(|term| name.contains(term))
     {
@@ -105,7 +130,7 @@ fn absent(path: &Path) -> Option<()> {
         .then_some(())
 }
 
-fn ordinary(root: &Path, path: &Path, write: bool) -> Option<()> {
+fn ordinary(root: &Path, path: &Path, write: bool) -> Option<bool> {
     State::safe_path(root, path)?;
     let parent = path.parent()?;
     if !parent.is_dir() || parent.canonicalize().ok()?.as_os_str() != parent.as_os_str() {
@@ -116,14 +141,13 @@ fn ordinary(root: &Path, path: &Path, write: bool) -> Option<()> {
         absent(&nested.join(".moru"))?;
     }
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && meta.nlink() == 1 => Some(()),
-        Err(e) if write && e.kind() == ErrorKind::NotFound => Some(()),
+        Ok(meta) if meta.is_file() && meta.nlink() == 1 => Some(false),
+        Err(e) if write && e.kind() == ErrorKind::NotFound => Some(true),
         _ => None,
     }
 }
 
-// Only the closed, simple policy that reaches _isolated_no_workflow_verdict.
-// Entry-required policies can owe a checkpoint, activity record or file budget.
+// Ticketed branches and any extensions to the policy remain Python-owned.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
@@ -134,14 +158,15 @@ struct Policy {
     require_workflow_entry: bool,
 }
 
-fn isolated(root: &Path) -> Option<()> {
+fn isolated(root: &Path) -> Option<bool> {
     let policy = root.join(".agents/shared/worktree-policy.json");
     State::safe_path(root, &policy)?;
-    let policy: Policy = serde_json::from_str(&State::read(&policy, 16384)?).ok()?;
-    if policy.schema_version != 1
-        || policy.require_workflow_entry
-        || policy.protected_branches.is_empty()
-    {
+    // Serde also accepts positional structs. Python treats arrays as an
+    // invalid declaration and falls back to protected checkout defaults.
+    let text = State::read(&policy, 16384)?;
+    text.trim_start().strip_prefix('{')?;
+    let policy: Policy = serde_json::from_str(&text).ok()?;
+    if policy.schema_version != 1 || policy.protected_branches.is_empty() {
         return None;
     }
     let marker = root.join(".git");
@@ -169,6 +194,9 @@ fn isolated(root: &Path) -> Option<()> {
     if !fs::symlink_metadata(common.join("objects")).ok()?.is_dir() {
         return None;
     }
+    if policy.require_workflow_entry {
+        governed(root, &git, &common)?;
+    }
     let head = State::read(&git.join("HEAD"), 1024)?;
     let branch = head.trim_end().strip_prefix("ref: refs/heads/")?;
     (!matches!(branch, "" | "main" | "master" | "develop")
@@ -177,5 +205,69 @@ fn isolated(root: &Path) -> Option<()> {
             .protected_branches
             .iter()
             .all(|b| !b.is_empty() && b.is_ascii() && !b.bytes().any(|c| c <= 32) && b != branch))
-    .then_some(())
+    .then_some(policy.require_workflow_entry)
+}
+
+// Python discards disposable checkouts in temp anchored to a real repository.
+fn governed(root: &Path, git: &Path, common: &Path) -> Option<()> {
+    let fixed = "/tmp /private/tmp /var/folders /private/var/folders /var/tmp /usr/tmp";
+    let selected = ["TMPDIR", "TEMP", "TMP"]
+        .into_iter()
+        .filter_map(env::var_os);
+    for base in fixed
+        .split_whitespace()
+        .map(PathBuf::from)
+        .chain(selected.map(PathBuf::from))
+    {
+        let Ok(base) = base.canonicalize() else {
+            continue;
+        };
+        if root.starts_with(&base)
+            && (!common.starts_with(&base)
+                || (git == common && State::read(&git.join("config"), 65536)?.contains("url")))
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn core_profile(root: &Path) -> Option<bool> {
+    if let Some(value) = env::var_os("MORU_WORKFLOW_PROFILE") {
+        return match value.to_str()? {
+            "core" => Some(true),
+            "standard" => Some(false),
+            _ => None,
+        };
+    }
+    let file = root.join("AGENTS.md");
+    if absent(&file).is_some() {
+        return Some(false);
+    }
+    let text = State::read(&file, 65536)?;
+    let Some((_, body)) = text.split_once("<!-- BEGIN MANAGED MORU CORE ROUTING -->") else {
+        return Some(false);
+    };
+    let (block, _) = body.split_once("<!-- END MANAGED MORU CORE ROUTING -->")?;
+    match block.trim_start().lines().next() {
+        Some("<!-- moru-profile: core -->") => Some(true),
+        Some("<!-- moru-profile: standard -->") => Some(false),
+        _ => (!block.contains("<!--")).then_some(false),
+    }
+}
+
+fn lock(path: &Path) -> Option<fs::File> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    // Require Python's append access, without creating a missing lock on replay.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.permissions().readonly() {
+        return None;
+    }
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
 }
