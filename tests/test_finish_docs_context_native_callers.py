@@ -120,6 +120,9 @@ class FinishDocsAndContextNativeCallersTest(unittest.TestCase):
     def test_context_nudge_uses_native_and_falls_back_on_malformed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)
+            with patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(config)}), \
+                    patch.object(NativeProbe, "request", side_effect=AssertionError):
+                self.assertEqual("", context_nudge(SESSION, RUN_ID))
             transcript = config / "projects" / "proj" / "session-1.jsonl"
             transcript.parent.mkdir(parents=True)
             transcript.write_text(

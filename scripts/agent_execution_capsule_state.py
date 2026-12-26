@@ -96,7 +96,7 @@ def git_state(
         return dict(recorded)
     if strong is not None:
         return dict(strong)
-    if not _is_reusable_git_state(recorded) and not NativeProbe.available():
+    if not _is_reusable_git_state(recorded):
         head, snapshot = capture_head_and_state(path, scoped)
         state = {"head": head, "worktree_fingerprint": snapshot.fingerprint,
                  "worktree_signature": snapshot.signature}
@@ -267,12 +267,6 @@ def native_capsule_probe(operation: str, payload: dict[str, Any]) -> dict | None
     return NativeProbe.request("--completion-probe", operation, payload)
 
 
-def _native_binding(kind: str, payload: dict[str, Any]) -> str | None:
-    result = native_capsule_probe("capsule-binding", {"kind": kind, "record": payload})
-    digest = result.get("sha256") if result is not None else None
-    return digest if is_sha256(digest) else None
-
-
 def execution_capsule_binding_fingerprint(capsule: dict[str, Any]) -> str | None:
     """Return the stable route/doc identity that gate evidence may reference.
 
@@ -296,9 +290,6 @@ def execution_capsule_binding_fingerprint(capsule: dict[str, Any]) -> str | None
     if capsule.get("phase") != "ready":
         return None
     payload = {field: capsule[field] for field in required}
-    native = _native_binding("capsule", payload)
-    if native is not None:
-        return native
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -323,9 +314,6 @@ def preflight_snapshot_binding_fingerprint(snapshot: dict[str, Any]) -> str | No
     if snapshot.get("schema_version") != PREFLIGHT_SNAPSHOT_SCHEMA_VERSION:
         return None
     payload = {field: snapshot[field] for field in required}
-    native = _native_binding("preflight", payload)
-    if native is not None:
-        return native
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 

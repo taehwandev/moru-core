@@ -81,11 +81,9 @@ class ReviewInputsBatch3NativeTests(unittest.TestCase):
         self.assertEqual({"docs": ["path"]}, scoped["missing_fields"])
 
     def test_scope_policy_status_paths_clean_scope_and_base_drift(self) -> None:
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request", return_value={"paths": ["b.py", "c.py"]}
-        ) as probe:
-            self.assertEqual(["b.py", "c.py"], hook._status_line_paths(["R  a.py -> b.py", "M  c.py"]))
-        self.assertEqual("review-hook-scope-policy", probe.call_args.args[1])
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            self.assertEqual(["b.py", "c.py", "two words.md", ""], hook._status_line_paths(
+                ["R  a.py -> b.py", "M  c.py", '?? "two words.md"', ""]))
 
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={"key": "integration_only_scope", "reason": "merged"}
@@ -144,16 +142,16 @@ class ReviewInputsBatch3NativeTests(unittest.TestCase):
             self.assertTrue(hook.review_input_invocation_failure(["VibeGuard overall is Needs review"]))
         self.assertEqual("review-hook-verdict-details", probe.call_args.args[1])
 
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(
-            NativeProbe, "request", return_value={"details": ["review scope: working-tree", "ok"]}
-        ):
-            self.assertEqual(
-                ["review scope: working-tree", "ok"],
-                hook.review_success_details(
-                    {"scope": "changed files", "checked_path_count": 1, "warnings": [], "net_deletions": []},
-                    "working-tree",
-                ),
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            details = hook.review_success_details(
+                {"scope": "changed files", "checked_path_count": 1,
+                 "warnings": ["structure rules: info"], "net_deletions": []},
+                "working-tree", "Needs review", "reviewed",
             )
+        self.assertIn("review scope: working-tree", details)
+        self.assertTrue(any("accepted under the reason" in line for line in details))
+        self.assertTrue(any("pass --allow-vibeguard-review" in line for line in details))
+        self.assertEqual("warning: structure rules: info", details[-1])
 
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={"detail": "workflow validate failed: broken"}

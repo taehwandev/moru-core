@@ -87,8 +87,7 @@ class LoopCheck:
         # Keep local path, glob and interpreter checks before that probe.
         return {kind: unittest_command(SimpleNamespace(
             project=self.project, test_directory=directory,
-            test_pattern=self.config.get(f"{kind}_pattern"), verify_timeout=timeout),
-            native_discovery=False)
+            test_pattern=self.config.get(f"{kind}_pattern"), verify_timeout=timeout))
             for kind in ("regression", "goal")}
 
     def _validate_selection(self, inputs: LoopInputs) -> dict:

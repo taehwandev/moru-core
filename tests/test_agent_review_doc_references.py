@@ -387,7 +387,6 @@ class DocReferenceCheckTests(unittest.TestCase):
             "other.py": {"status": "M"},
         }}}
         responses = {
-            "review-doc-path-roles": {"roles": [5, 0]},
             "review-doc-frontmatter": {"invalid": ["status", "keyflow_id"]},
         }
 
@@ -401,9 +400,6 @@ class DocReferenceCheckTests(unittest.TestCase):
             side_effect=lambda _, operation, payload: responses.get(operation),
         ) as request:
             self.assertEqual(expected, review())
-            request.assert_any_call("--completion-probe", "review-doc-path-roles", {
-                "rows": [[True, False, True], [False, False, False]],
-            })
             request.assert_any_call("--completion-probe", "review-doc-frontmatter", {
                 "status": "planning", "kind": "human-reviewed-needed", "identifier": False,
             })
@@ -411,7 +407,7 @@ class DocReferenceCheckTests(unittest.TestCase):
         self.assertTrue(any("lowercase identifier" in item for item in expected))
         with patch(
             "agent_review_doc_references.NativeProbe.request",
-            return_value={"roles": [True, 0], "invalid": ["type", "status"]},
+            return_value={"invalid": ["type", "status"]},
         ):
             self.assertEqual(expected, review())
 
