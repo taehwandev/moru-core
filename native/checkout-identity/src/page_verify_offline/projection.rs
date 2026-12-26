@@ -342,10 +342,6 @@ fn append_result(table: &mut String, id: &str, verdict: &str, reason: &str) -> O
     write!(table, "\n| {id} | {verdict} | {reason} |").ok()
 }
 
-#[path = "slot_table.rs"]
-mod slots;
-pub(crate) use slots::slot_table;
-
 fn result_table(rows: Vec<ResultRow>) -> Option<String> {
     let mut table = TABLE_HEADER.to_owned();
     for (index, row) in rows.iter().enumerate() {
@@ -371,9 +367,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slot_and_literal_tables_keep_row_and_byte_boundaries() {
-        assert!(slot_table(std::iter::empty()).is_none());
-        assert!(slot_table(vec![false; 4097].into_iter()).is_none());
+    fn literal_tables_keep_row_and_byte_boundaries() {
         let mut table = TABLE_HEADER.to_owned();
         let reason = "x".repeat(MAX_INPUT - TABLE_HEADER.len() - 17);
         append_result(&mut table, "id", "pass", &reason).unwrap();

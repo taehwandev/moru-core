@@ -422,7 +422,7 @@ class DocValidationTransportTests(unittest.TestCase):
             {"unknown": [0, 2]}, {"unknown": [2, 0]},
         )
 
-    def test_orphan_node_transport_keeps_diagnostic_adjacent_to_node_anatomy(self):
+    def test_orphan_node_keeps_diagnostic_adjacent_to_node_anatomy(self):
         a, b = "docs/nodes/a.md", "docs/nodes/b.md"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -437,25 +437,6 @@ class DocValidationTransportTests(unittest.TestCase):
                     f"{a}: orphan node; no route rule or document reaches it",
                     f"{b}: node needs a `## Verification` section",
                 ], failures)
-
-                def invoke(protocol, operation, payload, *_args, **_kwargs):
-                    if operation != "guidance-node-orphans":
-                        return None
-                    calls.append((protocol, payload))
-                    if mode == "deferred":
-                        return None
-                    result = {"orphans": [0] if mode == "accepted" else [True], "masks": [8, 8]}
-                    output = json.dumps({"schema_version": 1, "result": result}).encode()
-                    return subprocess.CompletedProcess([], 0, output, b"")
-
-                for mode in ("accepted", "deferred", "malformed"):
-                    with self.subTest(mode=mode), patch.object(workflow_validate.NativeProbe, "_invoke", side_effect=invoke):
-                        calls = []
-                        self.assertEqual(failures, workflow_validate.node_graph_failures(root, [b, a], [b]))
-                        facts = {"use_when": True, "skip_when": True, "verification": False, "body_lines": 0}
-                        self.assertEqual([("--workflow-query-probe", {
-                            "nodes": [a, b], "referenced": [b], "contracts": [facts, facts], "line_limit": 120,
-                        })], calls)
 
     def test_threshold_prose_transport_preserves_policy_order_and_scope(self):
         texts = [

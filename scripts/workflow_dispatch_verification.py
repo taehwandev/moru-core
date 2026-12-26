@@ -146,30 +146,6 @@ def _combined_plan(packet, declaration, prepared, working_dir):
     return classification, *bound, reply["plan"]
 
 
-def _native_assessment_plan(classification, required, spec, prepared, working_dir):
-    if not NativeProbe.available():
-        return None
-    return NativeProbe.request("--completion-probe", "dispatch-verification-plan", {
-        "classification": classification, "required": required, "spec": spec,
-        **_planning_context(prepared, working_dir),
-    })
-
-
-def _native_assessment_verdict(classification, candidates):
-    if not NativeProbe.available():
-        return None
-    reply = NativeProbe.request("--completion-probe", "dispatch-verification-verdict", {
-        "classification": classification,
-        "candidates": candidates,
-    })
-    if not isinstance(reply, dict) or not isinstance(reply.get("verdict"), dict):
-        return None
-    retry_path = reply.get("retry_evidence_path")
-    if retry_path is not None and not isinstance(retry_path, str):
-        return None
-    return reply["verdict"], retry_path
-
-
 def assess_completion_verification(packet, *, prepared=None, required_verification=None,
                                   allow_findings=False, working_dir=None, authoring_policy=""):
     batch = _combined_plan(packet, required_verification, prepared, working_dir)
@@ -177,7 +153,7 @@ def assess_completion_verification(packet, *, prepared=None, required_verificati
         classification = classify_worker_checks(packet)
         required, spec = requires_verification(prepared, allow_findings=allow_findings,
             required_verification=required_verification, authoring_policy=authoring_policy)
-        planned = _native_assessment_plan(classification, required, spec, prepared, working_dir)
+        planned = None
     else:
         classification, required, spec, planned = batch
     # An early reply cannot substitute for observed verification.
@@ -203,14 +179,7 @@ def assess_completion_verification(packet, *, prepared=None, required_verificati
         candidates.append({"evidence_path": raw_evidence, "observed": observed})
         if observed["ok"]:
             break
-    native = _native_assessment_verdict(classification, candidates)
-    expected, retry = _observed_verdict(result, candidates)
-    if (native is not None and native[0] == expected and native[1] == retry
-            and native[0]["satisfied"] is expected["satisfied"]
-            and native[0]["verification_required"] is True):
-        verdict = dict(native[0])
-    else:
-        verdict = expected
+    verdict, retry = _observed_verdict(result, candidates)
     if retry:
         verdict["retry_command"] = build_verify_command(
             str(stable_launcher_path()), Path(working_dir), prepared["rules"],
@@ -219,7 +188,7 @@ def assess_completion_verification(packet, *, prepared=None, required_verificati
 
 
 def _observed_verdict(result, candidates):
-    """Bind the native decision to inspected receipts before using a retry path."""
+    """Prefer observed success, then the smallest missing set with its own retry path."""
     best = retry = None
     for row in candidates:
         observed = row["observed"]

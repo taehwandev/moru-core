@@ -23,8 +23,6 @@ MANIFEST_FILENAME = "exhaustive-manifest.json"
 VALID_STATUSES = ("unexamined", "verified_done", "preserved", "blocked")
 _NATIVE_MAX_STDOUT_BYTES = 262_144
 _NATIVE_MAX_ENTRIES = 4_096
-_NATIVE_MAX_ITEM_ID_BYTES = 1_024
-_NATIVE_MAX_STATUS_BYTES = 32
 EXHAUSTIVE_KEYWORDS = (
     "전부",
     "모두",
@@ -79,30 +77,6 @@ def _native_merged_branches(stdout: str, *, marked: bool = False) -> list[str] |
     # decline both exact Git formats instead of returning incomplete lists.
     key = "branch_lines" if marked else "merged_z" if "\0" in stdout else "stdout"
     return _native_string_list("exhaustive-merged-branches", {key: stdout}, "branches")
-
-
-def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
-    if cap < 1 or cap > _NATIVE_MAX_ENTRIES or len(items) > _NATIVE_MAX_ENTRIES:
-        return None
-    entries: list[list[str]] = []
-    expected: list[str] = []
-    for item_id, entry in items.items():
-        if not isinstance(item_id, str) or len(item_id.encode("utf-8")) > _NATIVE_MAX_ITEM_ID_BYTES:
-            return None
-        if isinstance(entry, dict):
-            status = entry.get("status")
-            if isinstance(status, str):
-                if len(status.encode("utf-8")) > _NATIVE_MAX_STATUS_BYTES:
-                    return None
-                entries.append([item_id, status])
-                if status == "unexamined" and len(expected) < cap:
-                    expected.append(item_id)
-    batch = _native_string_list(
-        "exhaustive-manifest-batch",
-        {"entries": entries, "limit": cap},
-        "batch",
-    )
-    return batch if batch == expected else None
 
 
 def enumerate_worktrees(project: Path) -> list[str]:
@@ -312,14 +286,6 @@ def next_batch(evidence: Path, limit: int | None = None) -> list[str]:
 def unexamined_batch(items: dict, limit: int | None = None) -> list[str]:
     """Select from an already loaded manifest. Without a limit, include every pending item."""
     cap = len(items) if limit is None else limit
-    # Avoid launching a new process for --remaining within one default four-item batch.
-    if limit is not None or len(items) > 4:
-        try:
-            native = _native_manifest_batch(items, cap)
-        except UnicodeEncodeError:
-            native = None
-        if native is not None:
-            return native
     return [
         item_id
         for item_id, entry in items.items()

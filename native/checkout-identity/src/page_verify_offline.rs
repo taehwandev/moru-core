@@ -26,12 +26,9 @@ pub(crate) mod normalize;
 mod observer_error;
 mod pointer_occlusion;
 mod projection;
-pub(crate) use projection::slot_table;
 mod screenshot_sample;
 mod timeline;
-mod unverified_plan;
 mod unverified_report;
-pub(crate) use unverified_report::disclosure_slots;
 
 #[cfg(test)]
 mod tests;
@@ -53,9 +50,6 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "page-verify-evidence-view" => return evidence_view::prepare(input),
         "page-verify-failure-lines" => return feedback::project(input),
         "page-verify-unverified-plan" => {
-            if input.len() == 1 && input.contains_key("rows") {
-                return unverified_plan::plan(input.get("rows")?.as_array()?);
-            }
             return unverified_report::project(input);
         }
         "page-verify-menu-coverage" => return menu_coverage::flags(input),

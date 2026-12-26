@@ -121,7 +121,7 @@ class AgentNextVerificationTests(unittest.TestCase):
                 "mixed_status": {"porcelain": status, "python_paths": targets},
             })
 
-    def test_framework_status_preserves_inventory_marker_priority_and_exact_replay(self):
+    def test_framework_status_preserves_inventory_and_marker_priority(self):
         import agent_next_action as action
 
         docs = [f"docs/{n:04}.md" for n in range(512)]
@@ -133,32 +133,16 @@ class AgentNextVerificationTests(unittest.TestCase):
         with patch.object(next_ver.NativeProbe, "available", return_value=False):
             reference = next_ver.discover_verification_targets(self.project, paths)
         self.assertEqual(reference["suggested_commands"], ["npm test"])
-        valid = dict(reference)
-        for reply in (valid, None, dict(valid, changed_paths=docs), dict(valid, changed_paths=paths[::-1]),
-                      dict(valid, suggested_commands=["go test ./..."]), dict(valid, test_selectors=["test_other"]),
-                      dict(valid, coverage_note="verified"), dict(valid, omissions=[{"kind": "unsupported_test_file"}])):
-            with (patch.object(action, "run_git", return_value=subprocess.CompletedProcess([], 0, status)) as git,
-                  patch.object(next_ver.NativeProbe, "available", return_value=True),
-                  patch.object(next_ver.NativeProbe, "request", return_value=reply) as probe):
-                result = action.suggest_verification_targets(self.project)
+        with (patch.object(action, "run_git", return_value=subprocess.CompletedProcess([], 0, status)) as git,
+              patch.object(next_ver.NativeProbe, "available", return_value=True),
+              patch.object(next_ver.NativeProbe, "request", side_effect=AssertionError)):
+            self.assertEqual(action.suggest_verification_targets(self.project), reference)
             git.assert_called_once()
-            probe.assert_called_once_with("--completion-probe", "next-verification-targets", {
-                "project": str(self.project), "framework_status": status,
-            })
-            self.assertEqual(result, reference)
-            self.assertEqual(result is reply, reply is valid)
-
-    def test_framework_status_requires_a_bounded_lexical_snapshot(self):
-        paths = [f"docs/{i:04}.md" for i in range(513)]
-        status = "".join(f"?? {p}\n" for p in paths).ljust(65_536, "\n")
-        with (patch.object(next_ver.NativeProbe, "available", return_value=True),
-              patch.object(next_ver.NativeProbe, "request", return_value=None) as probe):
-            for items, raw in ((paths, None), (paths, status + "\n"), (paths[::-1], status),
-                               (paths + [paths[-1]], status), (["../outside.md", *paths], status)):
-                self.assertIsNone(next_ver._discover_native_targets(self.project, items, raw))
-            probe.assert_not_called()
-            next_ver._discover_native_targets(self.project, paths, status)
-            probe.assert_called_once()
+            for items in (paths, paths[::-1], paths + [paths[-1]], ["../outside.md", *paths]):
+                result = next_ver.discover_verification_targets(self.project, items, porcelain=status)
+                self.assertEqual(result["changed_paths"], items)
+                self.assertEqual(result["suggested_commands"], ["npm test"])
+                self.assertEqual(result["test_selectors"], [])
 
     def test_mixed_status_keeps_path_and_snapshot_limits(self):
         docs = [f"d{i}.md" for i in range(513)]
@@ -274,14 +258,12 @@ class AgentNextVerificationTests(unittest.TestCase):
         res = next_ver.discover_verification_targets(self.project, ["src/lib.rs"])
         self.assertEqual(["cargo test"], res["suggested_commands"])
 
-    def test_active_planning_returns_bound_advice_in_one_call(self):
+    def test_active_planning_binds_coverage_then_builds_commands_locally(self):
         selectors = ["t" + str(i) for i in range(65)]
         evidence = self.project / "evidence path"
         context = dict(project=self.project, rules=self.project, evidence_path=evidence, launcher="local tool")
         with patch.object(next_ver.NativeProbe, "available", return_value=False):
             command = next_ver.build_verify_command("local tool", self.project, self.project, evidence, selectors[1:])
-        advice = dict(verify_command=command, batch_status=None, suggested_commands=["keep", command])
-        plan = dict(next=selectors[1:], remaining=[], commands=["keep"], complete=False, limit=None)
         with patch("agent_verification_receipts.ExecutionReceipts") as reader, patch.object(
                 next_ver.NativeProbe, "available", return_value=True), patch.object(
                 next_ver.NativeProbe, "request") as probe:
@@ -292,64 +274,41 @@ class AgentNextVerificationTests(unittest.TestCase):
             # Pending starts carry pairing metadata, never successful test witnesses.
             sent_start = {k: v for k, v in start.items() if k not in ("passed_ids", "passed_selectors")}
             reader.return_value.history.return_value = [terminal, start]
-            for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[]),
-                             dict(advice, suggested_commands=[command, "keep"])):
-                probe.reset_mock()
-                probe.return_value = dict(coverage=[["t0", "a" * 32]], batch=dict(plan, advice=response))
-                state = dict(test_selectors=selectors, omissions=[], suggested_commands=["keep"])
-                self.assertTrue(next_ver.reconcile_verify_batches(state, **context))
-                self.assertEqual(command, state["verify_command"])
-                self.assertEqual(["keep", command], state["suggested_commands"])
-                self.assertEqual(1, probe.call_count)
-                self.assertEqual("verification-receipt-selection", probe.call_args.args[1])
-                self.assertEqual([terminal, sent_start], probe.call_args.args[2]["facts"])
-                self.assertEqual(["t0.case"], start["passed_ids"])
-                self.assertEqual("local tool", probe.call_args.args[2]["batch"]["advice"]["launcher"])
+            probe.return_value = dict(coverage=[["t0", "a" * 32]])
+            state = dict(test_selectors=selectors, omissions=[], suggested_commands=["keep"])
+            self.assertTrue(next_ver.reconcile_verify_batches(state, **context))
+            self.assertEqual(command, state["verify_command"])
+            self.assertEqual(["keep", command], state["suggested_commands"])
+            self.assertEqual(1, probe.call_count)
+            self.assertEqual("verification-receipt-selection", probe.call_args.args[1])
+            self.assertEqual([terminal, sent_start], probe.call_args.args[2]["facts"])
+            self.assertEqual(["t0.case"], start["passed_ids"])
+            self.assertNotIn("batch", probe.call_args.args[2])
 
-            from agent_verification_receipts import covered_execution_plan
+            from agent_verification_receipts import covered_executions
             for facts, expected in (([terminal, start], {"t0": terminal["id"]}),
                                     ([start, terminal], {}), ([None, terminal], {})):
-                probe.return_value = {"coverage": [["t0", "b" * 32]], "batch": plan}
-                self.assertEqual(covered_execution_plan(
-                    facts, selectors, terminal["test_directory"], {}, admitted_newest=True), (expected, None))
+                probe.return_value = {"coverage": [["t0", "b" * 32]]}
+                self.assertEqual(covered_executions(
+                    facts, selectors, terminal["test_directory"], admitted_newest=True), expected)
 
-    def test_verify_advice_and_command_dispatch_native_and_reject_malformed(self) -> None:
-        evidence = self.project / ".moru" / "preflight.json"
-        with (
-            patch.object(next_ver.NativeProbe, "available", return_value=True),
-            patch.object(next_ver.NativeProbe, "request", return_value={"command": "native-verify-cmd"}) as probe,
-        ):
-            cmd = next_ver.build_verify_command("/bin/moru-hook", self.project, self.project, evidence, ["test_a"])
-            self.assertIn("--test-selector test_a", cmd)
-            self.assertEqual(("--completion-probe", "next-verification-advice"), probe.call_args.args[:2])
-            self.assertEqual("build_verify_command", probe.call_args.args[2]["kind"])
-            probe.return_value = {"command": ""}
-            fallback = next_ver.build_verify_command("/bin/moru-hook", self.project, self.project, evidence, ["test_a"])
-            self.assertIn("--test-selector test_a", fallback)
+    def test_verify_advice_quotes_and_limits_selectors_without_dispatch(self):
+        import shlex
 
-        verification = {
-            "test_selectors": ["test_a", "test_b"],
-            "next_verify_batch": ["test_a"],
-            "remaining_test_selectors": ["test_b"],
-            "suggested_commands": ["PYTHONPATH=tests:scripts python3 -B -m unittest tests.test_a"],
-        }
-        native_advice = {
-            "verify_command": "native-cmd",
-            "suggested_commands": ["native-cmd"],
-            "batch_status": "bounded batch 1 (1 of 2 selectors); 1 remaining selectors must also be verified before the tests gate is complete",
-        }
-        with (
-            patch.object(next_ver.NativeProbe, "available", return_value=True),
-            patch.object(next_ver.NativeProbe, "request", return_value=native_advice) as probe,
-        ):
-            out = next_ver.apply_active_verify_advice(
-                verification, launcher="/bin/moru-hook", project=self.project, rules=self.project, evidence_path=evidence,
-            )
-            self.assertEqual(fallback, out)
-            self.assertEqual(fallback, verification["verify_command"])
-            self.assertEqual([fallback], verification["suggested_commands"])
-            self.assertEqual(native_advice["batch_status"], verification["batch_status"])
-            self.assertEqual("apply_active_verify_advice", probe.call_args.args[2]["kind"])
+        with patch.object(next_ver.NativeProbe, "request", side_effect=AssertionError):
+            command = next_ver.build_verify_command("tool", Path("한 글"), "", Path("a''b"),
+                                                     ["a.b"] * 64 + ["overflow"], test_directory="$(literal)")
+            self.assertEqual(shlex.split(command), ["tool", "verify", "--project", "한 글", "--rules", "",
+                                                   "--evidence", "a''b", "--test-directory", "$(literal)"]
+                             + ["--test-selector", "a.b"] * 64)
+            verification = dict(test_selectors=["a", "b"], next_verify_batch=["a"], remaining_test_selectors=["b"],
+                                suggested_commands=["keep", "PYTHONPATH=tests:scripts python3 -B -m unittest old"])
+            cmd = next_ver.apply_active_verify_advice(
+                verification, launcher="tool", project=self.project, rules=self.project, evidence_path=Path("e"))
+            self.assertEqual(verification["verify_command"], cmd)
+            self.assertEqual(verification["suggested_commands"], ["keep", cmd])
+            self.assertEqual(verification["batch_status"], "bounded batch 1 (1 of 2 selectors); "
+                             "1 remaining selectors must also be verified before the tests gate is complete")
 
 
 if __name__ == "__main__":

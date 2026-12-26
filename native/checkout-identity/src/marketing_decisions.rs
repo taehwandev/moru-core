@@ -7,8 +7,6 @@ use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
-#[path = "marketing_campaigns.rs"]
-mod campaigns;
 #[path = "marketing_dual_funnel.rs"]
 mod dual_funnel;
 #[path = "marketing_funnel_rates.rs"]
@@ -40,8 +38,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         // Admit the version and its exact envelope together. Dispatch below
         // only chooses the representation within this checked version set.
         ("marketing-copy-claims", Some(version)) => match version.as_u64()? {
-            2 => 2,
-            3..=9 => 4,
+            5..=9 => 4,
             _ => return None,
         },
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
@@ -95,36 +92,6 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(result)
         }
-        "marketing-bot-score" if matches!(payload["version"].as_u64(), Some(2 | 3)) => {
-            let flags: [bool; 8] = serde_json::from_value(payload.get("signals")?.clone()).ok()?;
-            let mut scores = [0u16; 2];
-            let mut missing = Vec::new();
-            for (i, weight) in [14u16, 18, 14, 14, 10, 10, 10, 10].into_iter().enumerate() {
-                if flags[i] {
-                    scores[usize::from(i >= 5)] += weight;
-                } else {
-                    missing.push(i);
-                }
-            }
-            let mut result = json!({"scores":scores,"missing":missing});
-            if payload["version"] == 3 {
-                // Percentage in tenths is score * 100 / 7, with no half ties.
-                result["tenths"] = json!((scores[0] * 100 + 3) / 7);
-                result["total"] = json!(scores[0] + scores[1]);
-            }
-            Some(result)
-        }
-        "marketing-bot-score" if payload.get("cohorts").is_none() => {
-            let on_page: [u8; 5] = serde_json::from_value(payload.get("on_page")?.clone()).ok()?;
-            let off_page: [u8; 3] =
-                serde_json::from_value(payload.get("off_page")?.clone()).ok()?;
-            let on_score: u16 = on_page.into_iter().map(u16::from).sum();
-            let off_score: u16 = off_page.into_iter().map(u16::from).sum();
-            if on_score > 70 || off_score > 30 {
-                return None;
-            }
-            Some(json!({"scores": [on_score, off_score]}))
-        }
         "marketing-copy-claims" if payload.get("version").is_some() => {
             let version = payload.get("version")?.as_u64()?;
             let rows = payload.get("fields")?.as_array()?;
@@ -152,29 +119,17 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 }
                 issues.push(mask);
             }
-            if version != 2 {
-                if version < 6 && payload.get("claims")?.as_array()?.len() != rows.len() {
-                    return None;
-                }
-                let mut result = if version >= 5 {
-                    NumericRuns::check_copy(payload)?
-                } else {
-                    copy_claims(payload)?
-                };
-                result["issues"] = json!(issues);
-                return Some(result);
+            if version == 5 && payload.get("claims")?.as_array()?.len() != rows.len() {
+                return None;
             }
-            Some(json!({"issues": issues}))
-        }
-        "marketing-copy-claims" => copy_claims(payload),
-        "marketing-profile-ledger" if payload.get("version") == Some(&json!(2)) => {
-            Some(json!({"kind":profile_kind(payload.get("signals")?)?}))
+            let mut result = NumericRuns::check_copy(payload)?;
+            result["issues"] = json!(issues);
+            Some(result)
         }
         "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=7)) => {
             profile_layout(payload)
         }
         "marketing-profile-ledger" => profile_ledger(payload),
-        "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
     }
 }
@@ -301,10 +256,7 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
     let counts = payload.get("counts")?.as_array()?;
     let thresholds = payload.get("thresholds")?.as_array()?;
     if !counts.first()?.is_array() {
-        if payload.get("allocation").is_some() || payload.get("version").is_some() {
-            return None;
-        }
-        return Some(json!({"stage": funnel_stage(&payload["counts"], &payload["thresholds"])?}));
+        return None;
     }
     if counts.len() > 512 || counts.len() != thresholds.len() {
         return None;
@@ -497,29 +449,14 @@ fn claim_slots(rows: usize, ledger: usize) -> Option<usize> {
     Some(4096.min(capacity.checked_sub(ledger)?))
 }
 
-fn copy_claims(payload: &Value) -> Option<Value> {
-    let claims = payload.get("claims")?.as_array()?;
-    let verified = payload.get("verified")?.as_array()?;
-    let masked = payload.get("version") == Some(&json!(4));
-    let mixed = masked || payload.get("version") == Some(&json!(3));
-    if !mixed && claims.len() > 64 {
-        return None;
-    }
-    // Charge every wire entry before deduplicating for membership checks.
-    let slots = claim_slots(claims.len(), verified.len())?;
-    check_claim_tokens(claims, verified, masked, mixed, slots)
-}
-
 fn check_claim_tokens(
     claims: &[Value],
     verified: &[Value],
-    masked: bool,
-    mixed: bool,
     mut remaining: usize,
 ) -> Option<Value> {
     let verified = verified
         .iter()
-        .filter(|value| !masked || !value.is_null())
+        .filter(|value| !value.is_null())
         .map(number_token)
         .collect::<Option<HashSet<_>>>()?;
     let mut rejected = Vec::with_capacity(claims.len());
@@ -529,9 +466,6 @@ fn check_claim_tokens(
         let mut indices = Vec::new();
         for (index, value) in row.iter().enumerate() {
             if value.as_str()?.chars().nth(32).is_some() {
-                if !mixed {
-                    return None;
-                }
                 remaining = remaining.checked_sub(1)?;
             }
             if !verified.contains(grouped_claim(value)?.as_str()) {
@@ -543,103 +477,9 @@ fn check_claim_tokens(
     Some(json!({"rejected": rejected}))
 }
 
-fn keyword_tags(value: &Value) -> Option<[&str; 2]> {
-    let [tier, lang] = value.as_array()?.as_slice() else {
-        return None;
-    };
-    let tags = [tier.as_str()?, lang.as_str()?];
-    tags.iter()
-        .all(|tag| tag.len() <= 32 && tag.is_ascii())
-        .then_some(tags)
-}
-
-fn keyword_templates(payload: &Value) -> Option<Value> {
-    if let Some(pairs) = payload.get("pairs") {
-        let pairs = pairs.as_array()?;
-        if !(1..=512).contains(&pairs.len()) {
-            return None;
-        }
-        let [tier, lang]: [u64; 2] = serde_json::from_value(payload.get("match")?.clone()).ok()?;
-        let mut next = 1;
-        let mut selected = Vec::new();
-        for (index, pair) in pairs.iter().enumerate() {
-            let [kind, locale]: [u64; 2] = serde_json::from_value(pair.clone()).ok()?;
-            for id in [kind, locale] {
-                if id > next {
-                    return None;
-                }
-                if id == next {
-                    next += 1;
-                }
-            }
-            if (tier == 0 || kind == tier) && (lang == 0 || locale == lang) {
-                selected.push(index);
-            }
-        }
-        // Either filter may introduce a previously unseen tag.
-        if tier > next || lang > next + u64::from(tier == next) {
-            return None;
-        }
-        return Some(json!({"selected":selected}));
-    }
-    let [tier, lang] = keyword_tags(payload.get("filters")?)?;
-    let campaign = payload.get("campaign");
-    if payload.get("catalog").is_some() || campaign.is_some() {
-        if payload.get("tags").is_some()
-            || (campaign.is_none() && payload.get("catalog")?.as_u64()? != 1)
-            || (campaign.is_some() && payload.get("catalog").is_some())
-        {
-            return None;
-        }
-        let mut selected = Vec::new();
-        for (i, kind) in ["pain_point", "workflow", "comparison", "activation"]
-            .into_iter()
-            .enumerate()
-        {
-            if tier != "all" && tier != kind {
-                continue;
-            }
-            for (j, locale) in ["en", "ko"].into_iter().enumerate() {
-                if lang == "all" || lang == locale {
-                    selected.push(2 * i + j);
-                }
-            }
-        }
-        if let Some(keys) = campaign {
-            return Some(json!({"selected":selected, "order":campaigns::merge(keys)?}));
-        }
-        return Some(json!({"selected": selected}));
-    }
-    let tags = payload.get("tags")?.as_array()?;
-    if tags.len() > 32 {
-        return None;
-    }
-    let mut selected = Vec::new();
-    for (index, row) in tags.iter().enumerate() {
-        let [row_tier, row_lang] = keyword_tags(row)?;
-        if (tier == "all" || row_tier == tier) && (lang == "all" || row_lang == lang) {
-            selected.push(index);
-        }
-    }
-    Some(json!({"selected": selected}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn opaque_keyword_pairs_preserve_duplicates_and_filter_only_wildcards() {
-        let mut input = json!({"pairs":[[1,2],[1,3],[1,2],[0,2]],"match":[1,0]});
-        assert_eq!(keyword_templates(&input), Some(json!({"selected":[0,1,2]})));
-        input["match"] = json!([4, 5]);
-        assert_eq!(keyword_templates(&input), Some(json!({"selected":[]})));
-        input["match"] = json!([0, 5]);
-        assert_eq!(keyword_templates(&input), None);
-        input["match"] = json!([0, 0]);
-        input["pairs"][0] = json!([2, 1]);
-        assert_eq!(keyword_templates(&input), None);
-    }
 
     #[test]
     fn exploration_caps_the_minimum_and_accounts_for_every_draw() {
@@ -688,49 +528,6 @@ mod tests {
         for invalid in [json!([]), json!([[1, true]]), json!([[1u64 << 53, 0]])] {
             assert!(project(invalid).is_none());
         }
-    }
-
-    #[test]
-    fn extended_copy_rows_share_space_with_duplicate_ledger_entries() {
-        let mut input = json!({
-            "version": 3,
-            "fields": vec![[1,1,-1,-1,-1,-1,-1,-1]; 128],
-            "claims": vec![vec!["7"]; 128],
-            "verified": vec!["7"; 3712],
-        });
-        let result = probe("marketing-copy-claims", &input).unwrap();
-        assert_eq!(result["issues"], json!(vec![0; 128]));
-        assert_eq!(result["rejected"], json!(vec![Vec::<usize>::new(); 128]));
-        input["verified"].as_array_mut().unwrap().push(json!("7"));
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-    }
-
-    #[test]
-    fn copy_fields_keep_catalog_order_and_reject_invalid_lengths() {
-        let mut input =
-            json!({"version":2,"fields":[[0,0,0,-1,-1,-1,-1,7],[1,2,-1,-1,-1,-1,-1,-1]]});
-        assert_eq!(
-            probe("marketing-copy-claims", &input),
-            Some(json!({"issues":[135,0]}))
-        );
-        input["version"] = json!(3);
-        input["verified"] = json!(["5"]);
-        input["claims"] = json!([["5", "7"], []]);
-        assert_eq!(
-            probe("marketing-copy-claims", &input),
-            Some(json!({"issues":[135,0],"rejected":[[1],[]]}))
-        );
-        input["extra"] = json!(true);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-        input.as_object_mut().unwrap().remove("extra");
-        input["claims"] = json!([[]]);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-        input["version"] = json!(2);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-        input.as_object_mut().unwrap().remove("claims");
-        input.as_object_mut().unwrap().remove("verified");
-        input["fields"][0][0] = json!(-1);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
     }
 
     #[test]
@@ -895,68 +692,6 @@ mod tests {
     }
 
     #[test]
-    fn profile_precedence() {
-        let classify = |signals: Value| {
-            probe(
-                "marketing-profile-ledger",
-                &json!({"version":2,"signals":signals}),
-            )
-        };
-        assert_eq!(
-            classify(json!([true, true, true, true, true, true])),
-            Some(json!({"kind":0}))
-        );
-        assert_eq!(
-            classify(json!([false, false, true, false, true, true])),
-            Some(json!({"kind":4}))
-        );
-        assert_eq!(
-            classify(json!([false, false, true, true, true, false])),
-            Some(json!({"kind":2}))
-        );
-        assert!(classify(json!([false, false, true, false, false, true])).is_none());
-        assert!(classify(json!([1, 0, 0, 0, 0, 0])).is_none());
-    }
-
-    #[test]
-    fn bot_signals() {
-        let score = |signals: Value| {
-            probe(
-                "marketing-bot-score",
-                &json!({"version":2,"signals":signals}),
-            )
-        };
-        assert_eq!(
-            score(json!([
-                true, false, false, false, false, false, false, true
-            ])),
-            Some(json!({"scores":[14,10],"missing":[1,2,3,4,5,6]}))
-        );
-        assert_eq!(
-            score(json!(vec![true; 8])),
-            Some(json!({"scores":[70,30],"missing":[]}))
-        );
-        assert!(score(json!([true])).is_none());
-        assert!(score(json!([1, false, false, false, false, false, false, true])).is_none());
-    }
-
-    #[test]
-    fn readiness_reports_integer_tenths_for_every_signal_set() {
-        for mask in 0..256 {
-            let flags: Vec<_> = (0..8).map(|bit| mask & (1 << bit) != 0).collect();
-            let score =
-                probe("marketing-bot-score", &json!({"version":3,"signals":flags})).unwrap();
-            let on = score["scores"][0].as_u64().unwrap();
-            let off = score["scores"][1].as_u64().unwrap();
-            assert_eq!(score["total"], json!(on + off));
-            assert_eq!(
-                score["tenths"],
-                json!((on as f64 / 70.0 * 1000.0).round() as u64)
-            );
-        }
-    }
-
-    #[test]
     fn funnel_stage_projection_preserves_order_and_per_row_thresholds() {
         let counts = json!([[200, 60, 25, 15], [200, 60, 25, 15], [100, 25, 7, 2]]);
         let floors = json!([[0.25, 0.28, 0.4], [0.35, 0.28, 0.4], [0.25, 0.28, 0.4]]);
@@ -1112,40 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn wide_grouped_claims_charge_two_slots_and_keep_exact_spelling() {
-        let wide = format!("١٢{}", ",٣٤٥".repeat(10));
-        let mut input = json!({
-            "version":3,"fields":[[1,1,-1,-1,-1,-1,-1,-1]],
-            "claims":[[wide, "7"]],"verified":vec![wide.replace(',', ""); 4349]
-        });
-        let op = "marketing-copy-claims";
-        assert_eq!(probe(op, &input).unwrap()["rejected"], json!([[1]]));
-        input["verified"].as_array_mut().unwrap().push(json!("7"));
-        assert!(probe(op, &input).is_none());
-        input["verified"] = json!([]);
-        input["claims"] = json!([[format!("{},000", "1".repeat(30))]]);
-        assert!(probe(op, &input).is_none());
-    }
-
-    #[test]
-    fn grouped_claims_keep_decimal_spelling_and_validate_groups() {
-        assert_eq!(
-            copy_claims(&json!({"claims":[["٤٢","١,٢٣٤","42"]],"verified":["١٢٣٤","42"]})),
-            Some(json!({"rejected":[[0]]}))
-        );
-        assert_eq!(
-            profile_ledger(&json!({"defaults":["42"],"tokens":["٤٢","42"]})),
-            Some(json!({"selected":[0,1]}))
-        );
-        let batch =
-            json!({"claims":[["1,000.50","1000.5","1,000.50","1234,000"]],"verified":["1000.50"]});
-        assert_eq!(copy_claims(&batch), Some(json!({"rejected":[[1,3]]})));
-        for bad in [",123", "1,23", "1,000.", "1.0.0", "1,000,"] {
-            assert_eq!(copy_claims(&json!({"claims":[[bad]],"verified":[]})), None);
-        }
-    }
-
-    #[test]
     fn numeric_table_counts_distinct_verified_spellings_only() {
         let mut data = json!({"version":6,"url_masks":[0],"prefixes":"#.",
             "markers":[true,true,false,false,false,false,false,false,false,false,false],
@@ -1188,125 +889,5 @@ mod tests {
         }
         data["prefixes"] = json!(".private");
         assert_eq!(probe("marketing-profile-ledger", &data), None);
-    }
-
-    #[test]
-    fn compact_variants_borrow_only_unused_numeric_slots() {
-        let mut input = json!({"version":3,
-            "fields":vec![[1,1,-1,-1,-1,-1,-1,-1];512],
-            "claims":vec![vec!["7"];512], "verified":vec!["7";256]});
-        let op = "marketing-copy-claims";
-        let result = probe(op, &input).unwrap();
-        assert_eq!(result["rejected"], json!(vec![Vec::<usize>::new(); 512]));
-        input["verified"].as_array_mut().unwrap().push(json!("8"));
-        assert!(probe(op, &input).is_none());
-        let fields = vec![[1, 1, -1, -1, -1, -1, -1, -1]; 513];
-        assert!(probe(op, &json!({"version":2,"fields":fields})).is_none());
-    }
-
-    #[test]
-    fn uneven_fields_share_one_character_budget_without_overflow() {
-        let mut input = json!({"version":2,"fields":[[12288,0,-1,-1,-1,-1,-1,-1]]});
-        assert_eq!(
-            probe("marketing-copy-claims", &input),
-            Some(json!({"issues":[2]}))
-        );
-        for bad in [12289, i32::MAX] {
-            input["fields"][0][0] = json!(bad);
-            input["fields"][0][1] = json!(1);
-            assert_eq!(probe("marketing-copy-claims", &input), None);
-        }
-        input["fields"][0][0] = json!(12288);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-    }
-
-    #[test]
-    fn masked_entries_cost_slots_but_do_not_verify_claims() {
-        let mut input = json!({"version":4,"fields":[[1,1,-1,-1,-1,-1,-1,-1]],
-            "verified":[null,"٤٢"],"claims":[["42","٤٢"]]});
-        assert_eq!(
-            probe("marketing-copy-claims", &input),
-            Some(json!({"issues":[0],"rejected":[[0]]}))
-        );
-        input["version"] = json!(3);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-        input["version"] = json!(4);
-        input["verified"] = json!([42]);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-        input["verified"] = json!(vec![Value::Null; 4351]);
-        assert_eq!(probe("marketing-copy-claims", &input), None);
-    }
-
-    #[test]
-    fn copy_claims_preserve_occurrence_order_and_defer_bad_tokens() {
-        let input =
-            json!({"claims": [["5", "1234.50", "1234.50"], [], ["5.0"]], "verified": ["5"]});
-        assert_eq!(
-            copy_claims(&input),
-            Some(json!({"rejected": [[1, 2], [], [0]]}))
-        );
-        assert_eq!(
-            copy_claims(&json!({"claims": [["²"]], "verified": []})),
-            None
-        );
-        assert_eq!(
-            copy_claims(&json!({"claims": [vec!["5"; 4095], ["6"]], "verified": ["5"]})),
-            Some(json!({"rejected": [[], [0]]}))
-        );
-        assert_eq!(
-            copy_claims(&json!({"claims": [vec!["5"; 4096], ["6"]], "verified": []})),
-            None
-        );
-    }
-
-    #[test]
-    fn large_ledger_shares_claim_capacity_and_keeps_exact_spelling() {
-        let mut ledger = vec!["5"; 4349];
-        ledger.push("١٢٣٤");
-        let mut input = json!({"claims":[["١,٢٣٤","1234"]],"verified":ledger});
-        assert_eq!(copy_claims(&input), Some(json!({"rejected":[[1]]})));
-        input["claims"][0] = json!(["5", "5", "5"]);
-        assert_eq!(copy_claims(&input), None);
-    }
-
-    #[test]
-    fn keyword_catalog_matches_explicit_rows() {
-        let mut tags = Vec::new();
-        for tier in ["pain_point", "workflow", "comparison", "activation"] {
-            tags.extend([[tier, "en"], [tier, "ko"]]);
-        }
-        for tier in [
-            "all",
-            "pain_point",
-            "workflow",
-            "comparison",
-            "activation",
-            "other",
-        ] {
-            for lang in ["all", "en", "ko", "other"] {
-                let filters = [tier, lang];
-                assert_eq!(
-                    keyword_templates(&json!({"catalog":1,"filters":filters})),
-                    keyword_templates(&json!({"tags":tags,"filters":filters}))
-                );
-            }
-        }
-        assert!(keyword_templates(&json!({"catalog":2,"filters":["all","all"]})).is_none());
-    }
-
-    #[test]
-    fn keyword_templates_preserve_catalog_order_and_wildcards() {
-        let tags = json!([["workflow", "en"], ["comparison", "ko"], ["workflow", "ko"]]);
-        for (filters, selected) in [
-            (["all", "ko"], json!([1, 2])),
-            (["workflow", "ko"], json!([2])),
-            (["workflow", "all"], json!([0, 2])),
-            (["unknown", "all"], json!([])),
-        ] {
-            assert_eq!(
-                keyword_templates(&json!({"tags": tags, "filters": filters})),
-                Some(json!({"selected": selected})),
-            );
-        }
     }
 }

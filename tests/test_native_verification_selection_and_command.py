@@ -70,23 +70,14 @@ class NativeVerificationCommandTests(unittest.TestCase):
         from agent_next_verification import _verify_advice
 
         args = ("tool path", ROOT, ROOT, ROOT / "preflight.json", ["a"] * 65)
-        with patch.object(NativeProbe, "available", return_value=True), \
-                patch.object(NativeProbe, "request", return_value=None) as probe:
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
             for remaining, expected in ((None, None), (["review", "other"], ["tests", "review", "tests"]),
                                         (["tests"], ["tests", "tests"])):
                 pending = {"remaining": remaining, "route": ["tests", "review", "tests"], "count": 1}
-                probe.return_value = None
                 command, update = _verify_advice(*args, pending=pending)
-                self.assertEqual(expected, update["remaining_gates"])
+                self.assertEqual(dict(remaining_gates=expected, ledger_complete=False, pending_test_targets=1), update)
+                self.assertIs(update["ledger_complete"], False)
                 self.assertEqual(64, command.count("--test-selector"))
-                probe.return_value = {"command": command, "progress": update}
-                self.assertIs(update, _verify_advice(*args, pending=pending)[1])
-                for bad in (dict(update, ledger_complete=True), dict(update, pending_test_targets=True),
-                            dict(update, remaining_gates=[])):
-                    probe.return_value = {"command": command, "progress": bad}
-                    self.assertIsNot(bad, _verify_advice(*args, pending=pending)[1])
-                probe.return_value = {"command": "wrong"}
-                self.assertEqual((command, update), _verify_advice(*args, pending=pending))
 
     def test_non_git_change_requires_eligible_root_and_current_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -100,26 +91,19 @@ class NativeVerificationCommandTests(unittest.TestCase):
                     root, target, preflight=preflight, target_relative="doc.md")
             with patch.object(cmd_mod, "run_verification_command", return_value={"returncode": 1}), \
                     patch.object(NativeProbe, "available", return_value=True), \
-                    patch.object(NativeProbe, "request") as probe:
+                    patch.object(NativeProbe, "request", side_effect=AssertionError):
                 self.assertFalse(changed())
-                probe.assert_not_called()
                 preflight["git_status"] = {"review_only": True}
-                for reply in ({"changed": True}, {"changed": True, "timestamp": timestamp, "modified_ns": 0},
-                              {"changed": True, "timestamp": "old", "modified_ns": target.stat().st_mtime_ns}):
-                    probe.return_value = reply
-                    self.assertFalse(changed())
                 for stamp, expected in ((timestamp, False), ("1970-01-01T00:00:00Z", True),
+                                        ("1970-01-01T09:00:00+09:00", True),
+                                        ("2024-02-29T00:00:00Z", True),
+                                        ("2025-02-29T00:00:00Z", False),
+                                        ("2026-04-31T00:00:00Z", False),
+                                        ("2026-01-01T00:00:00+24:00", False),
                                         ("0001-01-01T00:00:00+01:00", False),
                                         ("9999-12-31T23:59:59-01:00", False)):
                     preflight["timestamp"] = stamp
-                    probe.return_value = {"changed": not expected, "timestamp": stamp,
-                                          "modified_ns": target.stat().st_mtime_ns}
                     self.assertEqual(expected, changed())
-                    probe.return_value = None
-                    self.assertEqual(expected, changed())
-                preflight["timestamp"] = "2025-02-29T00:00:00Z"
-                probe.return_value = None
-                self.assertFalse(changed())
 
     def test_skill_bundle_new_target_and_target_changed_probe_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,7 +154,7 @@ class NativeVerificationCommandTests(unittest.TestCase):
 
 
 class NativeVerificationHookReceiptTests(unittest.TestCase):
-    def test_receipt_read_and_evaluate_execution_probe_and_fallback(self) -> None:
+    def test_receipt_read_and_invalid_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             receipt = Path(tmp) / "result.json"
             receipt.write_text(json.dumps({
@@ -227,32 +211,25 @@ class NativeVerificationHookReceiptTests(unittest.TestCase):
                 probe.return_value = {"valid": False, "count": 0, "passed": False}
                 self.assertEqual((0, False), hook_mod._native_read_receipt(receipt, "test_*.py", observed))
 
-            binding = {"schema_version": 1, "id": "current", "snapshot": {"project": "local"}}
-            evaluate = hook_mod._evaluate_execution_verdict
-            with patch.object(NativeProbe, "available", return_value=False):
-                expected = evaluate(binding, 0, 1, True, True, 0.1, observed)
-            execution = json.loads(expected[2])
-            verdict = dict(success=True, result=expected[1], execution_json=json.dumps(execution, sort_keys=True),
-                           failure_signature_input=expected[3], fields=expected[4])
-            with patch.object(NativeProbe, "available", return_value=True), patch.object(
-                NativeProbe, "request", return_value=verdict
-            ) as probe:
-                out = evaluate(binding, 0, 1, True, True, 0.1, observed)
-                self.assertEqual(verdict["execution_json"], out[2])
-                self.assertIs(verdict["fields"], out[4])
-                self.assertTrue(probe.call_args.args[2]["include_fields"])
-                for changed in ({"id": "foreign"}, {"tests_run": True}, {"snapshot": {}}, {"passed_ids": []}):
-                    probe.return_value = dict(verdict, execution_json=json.dumps(dict(execution, **changed)))
-                    self.assertEqual(expected, evaluate(binding, 0, 1, True, True, 0.1, observed))
-                for invalid in (None, dict(verdict, fields={}), dict(verdict, execution_json="{"),
-                                {k: v for k, v in verdict.items() if k != "fields"}):
-                    probe.return_value = invalid
-                    self.assertEqual(expected, evaluate(binding, 0, 1, True, True, 0.1, observed))
-                probe.return_value = verdict
-                for args in ((1, 1, True, True), (0, 0, True, True), (0, 1, False, True), (0, 1, True, False)):
-                    out = evaluate(binding, *args, 0.1, observed)
-                    self.assertFalse(out[0])
-                    self.assertEqual({}, out[4])
+    def test_execution_binds_observations_and_never_upgrades_a_failure(self):
+        binding = {"schema_version": 1, "id": "current", "snapshot": {"project": "local"}}
+        observed = {"passed_ids": ["t.Case.test_a"], "passed_count": 2, "skip_events": 0}
+        evaluate = hook_mod._evaluate_execution_verdict
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            success, result, payload, signature, fields = evaluate(binding, 0, 2, True, True, 0.25, observed)
+            self.assertTrue(success)
+            self.assertEqual(result, "exit=0; tests=2; passed=2; skip_events=0; elapsed=0.250s; inputs_unchanged=True")
+            self.assertEqual(signature, "verify exit=0; tests=2; inputs_unchanged=True")
+            self.assertEqual(fields, dict(executed="2", passed="2", skipped="0", failed="0", exit_code="0"))
+            execution = json.loads(payload)
+            self.assertEqual(execution, dict(binding, **observed, tests_run=2, successful=True, exit_code=0,
+                                             inputs_unchanged=True, failed_ids=[], passed_selectors=[],
+                                             failed_selectors=[], ids_complete=False))
+            self.assertIs(type(execution["tests_run"]), int)
+            for args in ((1, 1, True, True), (0, 0, True, True), (0, 1, False, True), (0, 1, True, False)):
+                out = evaluate(binding, *args, 0.1, observed)
+                self.assertFalse(out[0])
+                self.assertEqual({}, out[4])
 
 
 if __name__ == "__main__":

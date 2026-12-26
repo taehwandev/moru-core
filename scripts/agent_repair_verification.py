@@ -36,19 +36,9 @@ from agent_verification_command import (
     verification_workdir,
 )
 from support.global_state import project_state_dir_target
-from support.native_probe_transport import NativeProbe
 
 
 SCHEMA_VERSION = 1
-
-
-def _native_receipt_core(core, before, missing_module, before_sha, before_signature):
-    if not NativeProbe.available():
-        return None
-    return NativeProbe.request("--completion-probe", "repair-verification-plan", {
-        "preflight_before": before_sha, "signature_before": before_signature,
-        **core, "kind": "receipt_core", "target_before": before, "missing_module": missing_module,
-    })
 
 
 def create_repair_receipt(
@@ -148,17 +138,11 @@ def create_repair_receipt(
     receipt_id = hashlib.sha256(
         json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()[:24]
-    projection = _native_receipt_core(core, target_before, missing_module, before_sha, before_signature)
     if before_sha != preflight_sha or before_signature != failure_sig:
         return {"created": False, "reason": "checkpoint_changed_during_verification"}
     if target_before != target_sha:
         return {"created": False, "reason": "target_changed_during_verification"}
     destination = output_path or state_dir / "repair-verification" / f"{receipt_id}.json"
-    failure_diagnostic = None
-    if (type(projection) is dict and set(projection) == {"receipt_id", "status", "diagnostic"}
-            and projection["receipt_id"] == receipt_id and projection["status"] == status
-            and type(projection["diagnostic"]) is str):
-        failure_diagnostic = projection["diagnostic"]
     payload = {
         **core,
         "receipt_id": receipt_id,
@@ -195,8 +179,6 @@ def create_repair_receipt(
         )
         if doc_receipt is not None:
             response["documentation_receipt"] = doc_receipt
-    elif failure_diagnostic is not None:
-        response["diagnostic"] = failure_diagnostic
     else:
         response["diagnostic"] = f"verification command failed with exit {returncode}"
         if missing_module:
@@ -232,21 +214,8 @@ def _record_repaired_required_doc_receipt(
     if target_scope != "rules" or not root_matches:
         return None
     req_docs = list(required_docs_for_route(route))
-    slot = None
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
-            "kind": "doc_receipt_plan",
-            "slot_only": True,
-            "target_scope": target_scope,
-            "target_root_matches_rules": root_matches,
-            "target_relative": target_relative,
-            "required_docs": req_docs,
-        })
-        if isinstance(reply, dict):
-            slot = reply.get("slot")
-    if not (type(slot) is int and 0 <= slot < len(req_docs) and req_docs[slot] == target_relative):
-        if target_relative not in req_docs:
-            return None
+    if target_relative not in req_docs:
+        return None
     if required_doc_baseline_sha256(evidence_path, preflight, target_relative) is None:
         return None
     current_sha = sha256_file(target_path)
@@ -307,25 +276,10 @@ def _record_structural_preflight_failure(
         _record_failed_gate_checkpoint(preflight, evidence_path, checkpoint)
         return
 
-    checks = {
-        name: {"returncode": int((preflight.get(name) or {}).get("returncode", 0))}
-        for name in ("route_command", "git_status", "vibeguard")
-    }
-    failed_checks = None
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
-            "kind": "failure_checkpoint_plan",
-            "checkpoint": "preflight",
-            "preflight": checks,
-        })
-        if isinstance(reply, dict) and reply.get("action") == "record_preflight":
-            names = reply.get("failed_checks")
-            if (isinstance(names, list) and all(type(name) is str for name in names)
-                    and len(names) == len(set(names))
-                    and set(names) == {k for k, v in checks.items() if v["returncode"]}):
-                failed_checks = names
-    if failed_checks is None:
-        failed_checks = [k for k, v in checks.items() if v["returncode"]]
+    failed_checks = [
+        name for name in ("route_command", "git_status", "vibeguard")
+        if int((preflight.get(name) or {}).get("returncode", 0))
+    ]
     if not failed_checks:
         return
 
@@ -353,19 +307,7 @@ def _record_failed_gate_checkpoint(
     if prior.get("repair_attempts") and prior.get("preflight_evidence_sha256") != preflight_evidence_sha256(evidence_path):
         return
     gate = "review hook" if checkpoint == "review" else checkpoint
-    failed = None
-    if NativeProbe.available():
-        names = list(failed_gates)
-        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
-            "kind": "failure_checkpoint_plan",
-            "checkpoint": checkpoint,
-            "failed_gate_names": names,
-        })
-        slot = reply.get("slot") if isinstance(reply, dict) else None
-        if type(slot) is int and 0 <= slot < len(names) and names[slot] == gate:
-            failed = failed_gates[names[slot]]
-    if failed is None:
-        failed = failed_gates.get(gate)
+    failed = failed_gates.get(gate)
     if not failed:
         return
     sig_input = f"{checkpoint}:{failed['source']}:{failed['evidence']}"

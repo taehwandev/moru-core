@@ -1,8 +1,8 @@
-//! owner: review hook status-line path extraction, clean-scope priority, base-drift intersection, and gate diagnostics scoping.
+//! owner: review hook status-line path extraction, clean-scope priority, and base-drift intersection.
 //! allowed imports: serde_json, std::collections::BTreeSet.
 //! forbidden imports: filesystem, subprocesses, writes, network, and gate ledger mutation.
 //! callers/tests: review_hook_policy.rs and scripts/agent_review_hook.py.
-//! verification: exact status path stripping, clean-scope priority order, base-drift intersection, and gate filtering.
+//! verification: exact status path stripping, clean-scope priority order, and base-drift intersection.
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -19,8 +19,6 @@ impl HookScopePolicy {
             "status-paths" => status_paths(map),
             "clean-scope" => clean_scope(map),
             "base-drift" => eval_base_drift(map),
-            "prerequisites" => prerequisites(map),
-            "gate-diagnostics" => eval_gate_diagnostics(map),
             _ => None,
         }
     }
@@ -117,59 +115,4 @@ fn eval_base_drift(map: &Map<String, Value>) -> Option<Value> {
         ))
     };
     Some(json!({"drifted_paths": drifted, "failure": failure}))
-}
-
-fn eval_gate_diagnostics(map: &Map<String, Value>) -> Option<Value> {
-    if map.len() != 3 {
-        return None;
-    }
-    let diagnostics = map.get("diagnostics")?.as_object()?;
-    let gates: BTreeSet<&str> = map.get("gates")?.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
-    let mut scoped = diagnostics.clone();
-    for field in ["invalid_statuses", "failed_gates", "missing_fields"] {
-        if let Some(Value::Object(values)) = diagnostics.get(field) {
-            let mut filtered = Map::new();
-            for (k, v) in values {
-                if gates.contains(k.as_str()) {
-                    filtered.insert(k.clone(), v.clone());
-                }
-            }
-            scoped.insert(field.to_string(), Value::Object(filtered));
-        }
-    }
-    Some(json!({"diagnostics": Value::Object(scoped)}))
-}
-
-fn prerequisites(map: &Map<String, Value>) -> Option<Value> {
-    if map.len() != 4 {
-        return None;
-    }
-    let gates = map.get("gates")?.as_array()?;
-    let present = map.get("present")?.as_array()?;
-    if gates.len() != present.len() || gates.len() > MAX_LINES {
-        return None;
-    }
-    let mut allowed = BTreeSet::new();
-    let mut missing = Vec::new();
-    for (gate, flag) in gates.iter().zip(present) {
-        allowed.insert(gate.as_str()?);
-        if !flag.as_bool()? {
-            missing.push(gate);
-        }
-    }
-    let groups = map.get("groups")?.as_array()?;
-    if groups.len() != 3 {
-        return None;
-    }
-    let mut selected = Vec::new();
-    for group in groups {
-        let mut indices = Vec::new();
-        for (index, name) in group.as_array()?.iter().enumerate() {
-            if allowed.contains(name.as_str()?) {
-                indices.push(index);
-            }
-        }
-        selected.push(indices);
-    }
-    Some(json!({"missing": missing, "selected": selected}))
 }

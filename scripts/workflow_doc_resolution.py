@@ -149,23 +149,6 @@ def _python_modal_digest(digests: list[str]) -> str:
 
 
 def _first_seen_docs(docs: list[str]) -> list[str]:
-    if len(docs) <= 1:
-        return list(docs)
-    paths = sorted(set(docs))
-    if len(paths) == len(docs):
-        return list(docs)
-    if not NativeProbe.suppressed() and len(docs) <= _MAX_PROBE_ROWS:
-        # IDs are assigned without disclosing paths or encoding their order.
-        ids = {path: index for index, path in enumerate(paths)}
-        reply = NativeProbe.request("--workflow-query-probe", "doc-first-seen", {
-            "ids": [ids[path] for path in docs],
-        })
-        if reply is not None and set(reply) == {"ids"}:
-            selected = reply["ids"]
-            if (type(selected) is list and len(selected) == len(paths)
-                    and all(type(index) is int and 0 <= index < len(paths) for index in selected)
-                    and selected == list(dict.fromkeys(ids[path] for path in docs))):
-                return [paths[index] for index in selected]
     return list(dict.fromkeys(docs))
 
 
@@ -431,8 +414,7 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
             resolved.append(doc)
         if action != "entrypoint":
             resolved.append(reference)
-    # An older launcher can return actions alone. Never replay a fused request.
-    return list(dict.fromkeys(resolved)) if plan is not None or mixed is not None else _first_seen_docs(resolved)
+    return _first_seen_docs(resolved)
 
 
 def doc_size(root: Path, path: str) -> int:

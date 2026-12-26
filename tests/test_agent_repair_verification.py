@@ -835,10 +835,7 @@ class RepairVerifyRequiredDocReceiptTests(unittest.TestCase):
                 ),
             )
 
-    def test_receipt_never_certifies_bytes_changed_by_runner_or_redirects_native_output(self):
-        from unittest.mock import patch
-        from support.native_probe_transport import NativeProbe
-
+    def test_receipt_rejects_changed_bytes_and_binds_failed_output(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project, rules, path, preflight, _ = self._setup_run(temp_dir)
             target = rules / "guide.md"
@@ -851,61 +848,27 @@ class RepairVerifyRequiredDocReceiptTests(unittest.TestCase):
                 target.write_text("other bytes")
                 return {"returncode": 0}
 
-            redirected = path.parent / "unrelated.json"
-
-            def probe(protocol, operation, payload):
-                if operation == "repair-verification-plan" and payload["kind"] == "receipt_core":
-                    self.assertNotIn("stderr", payload)
-                    self.assertNotIn("state_dir", payload)
-                    return {"core": {"returncode": 0}, "receipt_id": "a" * 24, "status": "SUCCESS",
-                            "destination_default": str(redirected), "diagnostic": None}
-                return None
-
-            with (patch.object(NativeProbe, "available", return_value=True),
-                  patch.object(NativeProbe, "request", side_effect=probe)):
-                self.assertEqual(create_repair_receipt(**options, runner=mutate),
-                                 {"created": False, "reason": "target_changed_during_verification"})
-                failed = create_repair_receipt(**options, runner=lambda *_: {"returncode": 7, "stderr": "private"})
+            self.assertEqual(create_repair_receipt(**options, runner=mutate),
+                             {"created": False, "reason": "target_changed_during_verification"})
+            failed = create_repair_receipt(**options, runner=lambda *_: {"returncode": 7, "stderr": "private"})
+            self.assertEqual(failed["diagnostic"], "verification command failed with exit 7")
+            receipt = Path(failed["receipt_path"])
+            self.assertEqual(receipt.name, failed["receipt_id"] + ".json")
+            self.assertEqual(receipt.parent.name, "repair-verification")
             self.assertEqual(failed["status"], "FAIL")
             self.assertEqual(json.loads(Path(failed["receipt_path"]).read_text())["returncode"], 7)
-            self.assertFalse(redirected.exists())
 
-    def test_repair_verification_plan_dispatches_native_and_rejects_malformed(self) -> None:
-        from unittest.mock import patch
-        from support.native_probe_transport import NativeProbe
-
+    def test_success_only_records_the_verified_document(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             project, rules, evidence_path, preflight, _ = self._setup_run(temp_dir)
             (rules / "guide.md").write_text("# Repaired Guide\n", encoding="utf-8")
-            seen_kinds: list[str] = []
-
-            def fake_probe(protocol: str, operation: str, payload: dict):
-                if operation == "repair-verification-plan":
-                    seen_kinds.append(payload["kind"])
-                    if payload["kind"] == "doc_receipt_plan":
-                        self.assertTrue(payload["slot_only"])
-                        self.assertNotIn("receipt_path", payload)
-                        return {"action": "record", "fields": {"target": "other.md"}, "slot": True}
-                return None
-
-            with (
-                patch.object(NativeProbe, "available", return_value=True),
-                patch.object(NativeProbe, "request", side_effect=fake_probe),
-            ):
-                receipt = create_repair_receipt(
-                    project=project,
-                    rules=rules,
-                    evidence_path=evidence_path,
-                    preflight=preflight,
-                    target=str(rules / "guide.md"),
-                    checkpoint="tests",
-                    verification_kind="unittest",
-                    test_selector="test_repair.RepairTest.test_ok",
-                )
+            receipt = create_repair_receipt(
+                project=project, rules=rules, evidence_path=evidence_path, preflight=preflight,
+                target=str(rules / "guide.md"), checkpoint="tests", verification_kind="unittest",
+                test_selector="test_repair.RepairTest.test_ok",
+            )
             self.assertTrue(receipt["created"])
             self.assertEqual("SUCCESS", receipt["status"])
-            self.assertIn("receipt_core", seen_kinds)
-            self.assertIn("doc_receipt_plan", seen_kinds)
             self.assertTrue(receipt["documentation_receipt"]["recorded"])
             self.assertEqual(receipt["documentation_receipt"]["target"], "guide.md")
 

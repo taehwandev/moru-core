@@ -124,9 +124,12 @@ def _claim_binding(item, file, snapshots):
         binding['original_sha256'] = original
     if current:
         binding['current_sha256'] = current
-    claimed = utf8_truncate(str(item.get('claimed_state') or item.get('resolution') or
-        item.get('state') or item.get('status') or 'open').lower(), 32)
-    return binding, claimed
+    return binding, _claimed_state(item)
+
+
+def _claimed_state(item):
+    return utf8_truncate(str(item.get('claimed_state') or item.get('resolution') or
+                             item.get('state') or item.get('status') or 'open').lower(), 32)
 
 
 def _normalize(item, snapshots, observed, claim_bytes, compact):
@@ -146,7 +149,15 @@ def _normalize(item, snapshots, observed, claim_bytes, compact):
     verification = _verification(item.get('verification'))
     if verification:
         entry['verification'] = verification
-    facts = observed.get(fid) or {}
+    _apply_resolution(entry, observed.get(fid) or {})
+    if compact and claimed == entry['state']:
+        entry.pop('claimed_state')
+    return entry
+
+
+def _apply_resolution(entry, facts):
+    entry.pop('reopen_reason', None)
+    entry.pop('resolution_evidence', None)
     state, reason = _resolution(entry, facts)
     entry['state'] = state
     if reason:
@@ -155,9 +166,6 @@ def _normalize(item, snapshots, observed, claim_bytes, compact):
         after = facts['after_pass']
         entry['resolution_evidence'] = {key: after[key] for key in
             ('id', 'kind', 'tests_run', 'inputs_sha256') if key in after}
-    if compact and claimed == state:
-        entry.pop('claimed_state')
-    return entry
 
 
 def _bound_finding(entry, raw, snapshots, observations, claim_bytes, compact):
@@ -227,8 +235,7 @@ def _pack_unicode_claims(payload):
         payload["raw_findings_b64"] = encoded
 
 
-def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations,
-                               packet_paths):
+def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations):
     if (
         not NativeProbe.available()
         or type(claim_bytes) is not int or claim_bytes < 0
@@ -244,16 +251,16 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
         "source_snapshots": dict(source_snapshots or {}),
         "observations": dict(observations or {}),
     }
-    if packet_paths is not None:
-        payload["packet_changed_paths"] = sorted(path for path in payload["source_snapshots"] if path in packet_paths)
+    # Closed claims require complete local normalization to bind the receipt.
+    if all(isinstance(row, Mapping) and _claimed_state(row) in _CLOSED for row in payload["raw_findings"]):
+        return None
     _pack_unicode_claims(payload)
     reply = NativeProbe.request("--completion-probe", "review-findings-normalize", payload)
     if type(reply) is not dict:
         return None
     if reply == {"error": "duplicate finding identity"}:
         raise ValueError("duplicate finding identity")
-    bundled = packet_paths is not None and set(reply) == {"findings", "summary"}
-    if (not bundled and set(reply) != {"findings"}) or type(reply["findings"]) is not list:
+    if set(reply) != {"findings"} or type(reply["findings"]) is not list:
         return None
     items = reply["findings"]
     expected_len = min(len(raw_findings), max_findings)
@@ -270,24 +277,17 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
         ):
             return None
         seen.add(entry["id"])
-    return items, reply.get("summary")
+    return items
 
 
 def normalize_findings(raw_findings, *, claim_bytes=240, max_findings=MAX_FINDINGS,
                        source_snapshots=None, compact=False, observations=None):
     """Normalize claims; only the caller's separately observed facts can close them."""
-    items, _ = _normalize_batch(raw_findings, claim_bytes=claim_bytes, max_findings=max_findings,
-                                source_snapshots=source_snapshots, compact=compact, observations=observations)
-    return items
-
-
-def _normalize_batch(raw_findings, *, claim_bytes, max_findings, source_snapshots,
-                     compact=False, observations=None, packet_paths=None):
     if not isinstance(raw_findings, (list, tuple)):
-        return [], None
+        return []
     native = _native_normalize_findings(
         raw_findings, claim_bytes=claim_bytes, max_findings=max_findings,
-        source_snapshots=source_snapshots, compact=compact, observations=observations, packet_paths=packet_paths,
+        source_snapshots=source_snapshots, compact=compact, observations=observations,
     )
     if native is not None:
         return native
@@ -299,33 +299,10 @@ def _normalize_batch(raw_findings, *, claim_bytes, max_findings, source_snapshot
             raise ValueError('duplicate finding identity')
         seen.add(entry['id'])
         result.append(entry)
-    return result, None
-
-
-def _native_build_re_review_summary(findings, *, provenance, changed_repo_paths):
-    if not NativeProbe.available() or len(findings) > MAX_FINDINGS or type(provenance) is not str:
-        return None
-    groups = {}
-    rows = []
-    for index, entry in enumerate(findings):
-        file = entry["file"]
-        status = (entry.get("source_binding") or {}).get("status") or ""
-        rows.append([entry["state"], status, groups.setdefault(file, index) if file else None,
-                     file in (changed_repo_paths or ())])
-    reply = NativeProbe.request("--completion-probe", "review-findings-summary", {"summary_rows": rows})
-    return _decode_context(findings, provenance, reply, changed_repo_paths)
+    return result
 
 
 def build_re_review_summary(findings, *, provenance, changed_repo_paths=None):
-    native = _native_build_re_review_summary(
-        findings, provenance=provenance, changed_repo_paths=changed_repo_paths,
-    )
-    if native is not None:
-        return native
-    return _local_summary(findings, provenance, changed_repo_paths)
-
-
-def _local_summary(findings, provenance, changed_repo_paths):
     counts = {key: 0 for key in ('open', 'reopened', 'stale', 'resolved')}
     unresolved, reopened, stale, paths = [], [], [], []
     for entry in findings:
@@ -346,55 +323,6 @@ def _local_summary(findings, provenance, changed_repo_paths):
             'stale_ids': stale, 'changed_paths': list(dict.fromkeys(paths))}
 
 
-def _project_packet_context(findings, changed_repo_paths):
-    provenance = 'registered_observations_and_caller_claims'
-    # Group repeated paths by their first row index. Keep actual paths local.
-    if len(findings) <= MAX_FINDINGS:
-        rows = []
-        path_groups = {}
-        for index, entry in enumerate(findings):
-            state, file = entry['state'], entry['file']
-            changed = entry['source_binding']['status'] in ('changed', 'missing_source')
-            include_path = state != 'resolved' and bool(file) and (
-                changed or file in (changed_repo_paths or set()))
-            path_group = path_groups.setdefault(file, index) if include_path else None
-            rows.append([state, changed, path_group])
-        reply = NativeProbe.request("--review-packet-probe", "finding-context", {"rows": rows})
-        if reply is not None:
-            summary = _decode_context(findings, provenance, reply, changed_repo_paths)
-            if summary is not None:
-                return summary
-    return build_re_review_summary(findings, provenance=provenance, changed_repo_paths=changed_repo_paths)
-
-
-def _decode_context(findings, provenance, reply, changed_repo_paths):
-    if type(reply) is not dict:
-        return None
-    counts = reply.get('counts')
-    states = ('open', 'reopened', 'stale', 'resolved')
-    groups = ('unresolved_ids', 'reopened_ids', 'stale_ids', 'changed_paths')
-    if (not isinstance(counts, list) or len(counts) != len(states)
-            or any(type(n) is not int or n < 0 for n in counts) or sum(counts) != len(findings)):
-        return None
-    summary = {'provenance': provenance, 'total': len(findings), 'counts': dict(zip(states, counts))}
-    if set(reply) != {'counts', *groups}:
-        return None
-    for group in groups:
-        indices = reply.get(group)
-        if (not isinstance(indices, list)
-                or any(type(i) is not int or not 0 <= i < len(findings) for i in indices)
-                or indices != sorted(set(indices))):
-            return None
-        field = 'file' if group == 'changed_paths' else 'id'
-        values = [findings[i][field] for i in indices]
-        if len(values) != len(set(values)) or (group == 'changed_paths' and '' in values):
-            return None
-        summary[group] = values
-    if summary != _local_summary(findings, provenance, changed_repo_paths):
-        return None
-    return summary
-
-
 def _observe(reader, project, entry, ref, *, before=False):
     from support.global_state import project_state_dir_target
     run_id = ref.get('receipt_ref', '')
@@ -408,56 +336,6 @@ def _observe(reader, project, entry, ref, *, before=False):
         return {'ok': False}
     return reader.inspect(path, execution_id=execution_id, selectors=[selector],
                           historical_failure=before)
-
-
-def _observed_packet(first, observations, changed_repo_paths):
-    if not NativeProbe.available() or len(first) > MAX_FINDINGS:
-        return None
-    # The Rust decision pass reads only these registered fact fields.
-    # Keep the full observations for independent validation and evidence.
-    decisions_input = {
-        fid: {phase: {key: fact[key] for key in ("ok", "id", "kind", "successful") if key in fact}
-              for phase, fact in facts.items()}
-        for fid, facts in observations.items()
-    }
-    reply = NativeProbe.request("--completion-probe", "review-findings-normalize", {
-        "mode": "observed_packet",
-        "findings": [{k: v for k, v in row.items() if k not in ("claim", "symbol")} for row in first],
-        "observations": decisions_input,
-        "changed_repo_paths": sorted({row["file"] for row in first if row["file"] in (changed_repo_paths or ())}),
-    })
-    if type(reply) is not dict or set(reply) != {"decisions", "summary"}:
-        return None
-    decisions = reply["decisions"]
-    if type(decisions) is not list or len(decisions) != len(first):
-        return None
-    findings = []
-    for row, decision in zip(first, decisions):
-        facts = observations.get(row["id"]) or {}
-        if decision != list(_resolution(row, facts)):
-            return None
-        state, reason = decision
-        entry = dict(row, state=state)
-        entry.pop("reopen_reason", None)
-        entry.pop("resolution_evidence", None)
-        if reason:
-            entry["reopen_reason"] = reason
-        if state == "resolved":
-            after = facts["after_pass"]
-            entry["resolution_evidence"] = {key: after[key] for key in
-                ("id", "kind", "tests_run", "inputs_sha256") if key in after}
-        findings.append(entry)
-    summary = reply["summary"]
-    if _matches_packet_summary(summary, findings, changed_repo_paths):
-        return findings, summary
-    return None
-
-
-def _matches_packet_summary(summary, findings, changed_repo_paths):
-    return (type(summary) is dict and type(summary.get("total")) is int
-            and type(summary.get("counts")) is dict
-            and all(type(n) is int for n in summary["counts"].values())
-            and summary == _local_summary(findings, "registered_observations_and_caller_claims", changed_repo_paths))
 
 
 def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_findings=50,
@@ -474,10 +352,9 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
     # Only the original packet caller counts omissions. Normalization,
     # duplicate detection and receipt lookup all use the same prefix.
     batch = admitted if type(max_findings) is int and 0 <= max_findings <= MAX_FINDINGS else raw
-    packet_paths = (changed_repo_paths or ()) if len(batch) <= MAX_FINDINGS else None
-    first, summary = _normalize_batch(batch, claim_bytes=claim_bytes, max_findings=max_findings,
-                                      source_snapshots=snapshots, packet_paths=packet_paths)
-    reader, observations = ExecutionReceipts(project), {}
+    first = normalize_findings(batch, claim_bytes=claim_bytes, max_findings=max_findings,
+                               source_snapshots=snapshots)
+    reader = ExecutionReceipts(project)
     for entry in first:
         if entry['claimed_state'] not in _CLOSED:
             continue
@@ -486,25 +363,7 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
         observation = {'after_pass': _observe(reader, Path(project), entry, after)}
         if 'before_fail' in verification:
             observation['before_fail'] = _observe(reader, Path(project), entry, verification['before_fail'], before=True)
-        observations[entry['id']] = observation
-    if not observations:
-        if _matches_packet_summary(summary, first, changed_repo_paths):
-            return first, summary
-        return first, _project_packet_context(first, changed_repo_paths)
-    # A provisional summary can describe failures, never prove closure. Read
-    # every receipt first and recheck each affected decision against its facts.
-    if (summary is not None
-            and all(type(fact) is dict and fact.get("ok") is False
-                    for phases in observations.values() for fact in phases.values())
-            and all(entry["state"] == "reopened"
-                    and _resolution(entry, observations[entry["id"]]) == ("reopened", entry.get("reopen_reason"))
-                    for entry in first if entry["id"] in observations)
-            and _matches_packet_summary(summary, first, changed_repo_paths)):
-        return first, summary
-    packet = _observed_packet(first, observations, changed_repo_paths)
-    if packet is not None:
-        return packet
-    normalized = normalize_findings(batch, claim_bytes=claim_bytes, max_findings=max_findings,
-                                   source_snapshots=snapshots, observations=observations)
-    summary = _project_packet_context(normalized, changed_repo_paths)
-    return normalized, summary
+        _apply_resolution(entry, observation)
+    return first, build_re_review_summary(
+        first, provenance="registered_observations_and_caller_claims", changed_repo_paths=changed_repo_paths,
+    )
