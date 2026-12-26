@@ -24,6 +24,7 @@ class AuxWorktreesPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "aux-worktree-inspection",
                 "aux-worktree-owner-policy",
                 "aux-worktree-guard-policy",
                 "aux-worktree-cwd-policy",
@@ -32,6 +33,36 @@ class AuxWorktreesPolicyNativeTests(unittest.TestCase):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_inspection_preserves_first_blocker_and_never_sends_paths(self):
+        expected = "dirty or ignored files"
+        for reply in ({"reason": expected}, None, OSError(), {"reason": ""}, {"reason": False},
+                      {"reason": "", "remove": True}):
+            with self.subTest(reply=reply), mock.patch.object(aux, "_git", return_value="private"), \
+                    mock.patch.object(aux, "checkout_removal_hazard") as hazard, \
+                    mock.patch.object(aux.NativeProbe, "request", side_effect=[reply]) as probe:
+                self.assertEqual((expected, None), aux._inspect(Path("private"), "tip", 1))
+                hazard.assert_not_called()
+                probe.assert_called_once_with("--completion-probe", "aux-worktree-inspection", {"clean": False})
+
+    def test_inspection_owner_age_and_cwd_precedence(self):
+        owner = ("/project", "run")
+        with mock.patch.multiple(aux, _git=mock.Mock(return_value=""),
+                                 checkout_removal_hazard=mock.Mock(return_value=False),
+                                 default_integration_ref=mock.Mock(return_value="main"),
+                                 integration_evidence=mock.Mock(return_value=True),
+                                 _cwd_paths=mock.Mock(return_value=[]),
+                                 _settled_owner=mock.Mock(side_effect=[False, None, owner, owner]),
+                                 _recent=mock.Mock(return_value=True),
+                                 _cwd_in_use=mock.Mock(side_effect=[True, False])), \
+                mock.patch.object(aux.NativeProbe, "request", return_value={"reason": ""}) as probe:
+            for expected in ("owning run is unsettled", "recent modification", "process cwd in use"):
+                self.assertEqual((expected, None), aux._inspect(Path("work"), "tip", 1))
+            self.assertEqual(("", owner), aux._inspect(Path("work"), "tip", 1, dry_run=True))
+            self.assertEqual(3, probe.call_count)
+            aux._recent.assert_called_once()
+            self.assertEqual({"clean": True, "safe": True, "merged": True, "owner_ok": True,
+                              "age_ok": True, "cwd_free": False}, probe.call_args.args[2])
 
     def test_owner_provenance_and_registry_reject_forged_settlement(self) -> None:
         seen: list[str] = []

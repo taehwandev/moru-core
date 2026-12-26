@@ -262,20 +262,37 @@ def _cwd_paths():
 
 
 def _inspect(work, tip, minimum_age, *, dry_run=False):
-    if _git(work, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
-        return 'dirty or ignored files', None
-    if checkout_removal_hazard(work):
-        return 'unsettled run or retained delivery', None
-    if not integration_evidence(work, tip, default_integration_ref(work)):
-        return 'HEAD is not merged into the default integration branch', None
+    # Send only the observed prefix. Never run a later check after a blocker.
+    checks = {}
+
+    def verdict(reason, binding=None):
+        if not dry_run:
+            try:
+                reason = _exact_aux_policy('aux-worktree-inspection', checks, {'reason': reason})['reason']
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass
+        return reason, binding
+
+    checks['clean'] = not _git(work, 'status', '--porcelain', '--untracked-files=all', '--ignored')
+    if not checks['clean']:
+        return verdict('dirty or ignored files')
+    checks['safe'] = not checkout_removal_hazard(work)
+    if not checks['safe']:
+        return verdict('unsettled run or retained delivery')
+    checks['merged'] = bool(integration_evidence(work, tip, default_integration_ref(work)))
+    if not checks['merged']:
+        return verdict('HEAD is not merged into the default integration branch')
     owner = _settled_owner(work)
-    if owner is False:
-        return 'owning run is unsettled', None
-    if owner is None and _recent(work, time.time() - minimum_age, dry_run=dry_run):
-        return 'recent modification', None
-    if _cwd_in_use(work, _cwd_paths(), use_probe=not dry_run):
-        return 'process cwd in use', None
-    return '', owner
+    checks['owner_ok'] = owner is not False
+    if not checks['owner_ok']:
+        return verdict('owning run is unsettled')
+    checks['age_ok'] = owner is not None or not _recent(work, time.time() - minimum_age, dry_run=dry_run)
+    if not checks['age_ok']:
+        return verdict('recent modification')
+    checks['cwd_free'] = not _cwd_in_use(work, _cwd_paths(), use_probe=not dry_run)
+    if not checks['cwd_free']:
+        return verdict('process cwd in use')
+    return verdict('', owner)
 
 
 def _checkout_identity(work):
