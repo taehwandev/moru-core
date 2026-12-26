@@ -61,25 +61,18 @@ MAX_REPORTED = 8
 
 def documentation_paths(metadata: dict) -> tuple[list[str], list[str]]:
     """Select review inputs from diff metadata without sending paths to Rust."""
-    if not metadata:
-        return [], []
-    paths = list(metadata)
-    previous = [str((metadata[path] or {}).get("previous_path") or "") for path in paths]
-    rows = [
-        [path.endswith(".md"), (metadata[path] or {}).get("status") == "D", old.endswith(".md")]
-        for path, old in zip(paths, previous)
-    ]
-    reply = NativeProbe.request("--completion-probe", "review-doc-path-roles", {"rows": rows})
-    roles = reply.get("roles") if reply else None
-    if not (
-        isinstance(roles, list) and len(roles) == len(rows)
-        and all(type(role) is int and role in (0, 1, 2, 4, 5, 6) for role in roles)
-    ):
-        roles = [(2 if deleted else 1) * markdown + 4 * renamed for markdown, deleted, renamed in rows]
-    changed = sorted(path for path, role in zip(paths, roles) if role & 1)
-    removed = {path for path, role in zip(paths, roles) if role & 2}
-    removed.update(path for path, role in zip(previous, roles) if role & 4)
-    return changed, sorted(removed)
+    changed, removed = [], set()
+    for path, details in metadata.items():
+        row = details or {}
+        if path.endswith(".md"):
+            if row.get("status") == "D":
+                removed.add(path)
+            else:
+                changed.append(path)
+        previous = str(row.get("previous_path") or "")
+        if previous.endswith(".md"):
+            removed.add(previous)
+    return sorted(changed), sorted(removed)
 
 
 def _python_frontmatter_issues(values: dict[str, str]) -> dict[str, list[str]]:

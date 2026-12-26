@@ -4,21 +4,18 @@ status: review
 type: ai-generated
 ---
 
-# Native quiet and settled Stop callbacks
+# Native quiet Stop callbacks
 
 ## Authority and state boundary
 
-The third ordered increment handles ordinary quiet `claude-stop-gate` and
-`codex-stop-gate` calls. Rust proves that no output or state change is required;
-it never continues, interrupts, settles or finishes a task. The current Python
-owners retain every active-run and work-continuity decision, including the
-new rule that recorded remaining work receives one bounded continuation.
-This adds partial coverage for inventory units 22 and 25, not full policy ports.
+Rust handles silent `claude-stop-gate` and `codex-stop-gate` calls for settled
+sessions and one narrow active case. Python still owns every block, bounded
+continuation, approval and delivery decision for inventory units 22 and 25.
 
 Native requires a valid source/environment snapshot, a canonical Git project,
 quiet project/reference mailbox state and existing nonblocking locks. Shared
 `LocalState` owns bounded regular-file reads, symlink rejection and compatible
-locks for mailbox and Stop consumers. No files or locks are created natively.
+locks for mailbox and Stop consumers. Missing locks require replay.
 Any queued message/lease, armed task, unmatched budget, missing or busy lock, source drift,
 unknown state or uncertain path replays raw input once to Python. Even a disabled
 Stop gate must acknowledge shown messages. A Claude gate with a different
@@ -37,29 +34,30 @@ defer to Python even when no message is waiting. A rejection can set a leader
 deadline, and an observed successful turn can clear it. A missing transcript
 alone cannot clear a live deadline for that leader.
 
-The exact registry must be absent or contain only terminal `completed`,
-`cancelled` or `failed` rows. Any other row, even for another session or an older
-claim, conservatively selects Python. A cheap preliminary history check only
-rejects candidates before the source scan; it cannot admit a native result.
-Admission repeats the history check under the existing project/registry locks.
-Active, paused, resuming, claiming, blocked, interrupted, reconciliation and
-unknown states therefore keep Python's current authority and effects.
+The preliminary registry check can only reject a candidate. Rust repeats it
+under the project and registry locks. In addition to terminal history, one
+`running` row can qualify in a single session project. Its runtime, session,
+generation, route, preflight and private checkpoint must agree. A scoped,
+acting, verifying or reviewing checkpoint needs a reconciled objective, empty
+remaining work and no blocker, pending mutation, requirements or exhaustive
+manifest. The project and rules Git snapshots must still match.
 
-Terminal status alone cannot prove that a session has finished delivery.
-Linked checkouts, repositories with registered worktrees, worker evidence and
-Git directory overrides defer to Python for cross-checkout inspection. With
-the Stop gate enabled, Rust checks the current checkout before scanning sources
-or resolving mailbox identity through Git. This check can only select replay.
-Rust checks every project again under both locks before allowing a silent Stop.
-A disabled gate skips the preliminary checkout check and retains the quota
-and mailbox checks. Under the registry lock, the standalone Rust path checks up to 64 completed claims
-and 1 MiB of preflights. It declines same-session records, unknown evidence
-layouts and ambiguous files. Python observes publication and issues the
-one-time cleanup notice. Stop never deletes a checkout.
+Rust takes the existing checkpoint transaction lock without waiting and
+rechecks the registry, preflight and checkpoint bytes before writing. It
+atomically replaces the private registry, changing only the selected row's
+state to `interrupted` and its UTC `updated_at`. Like Python's
+`record_turn_boundary`, a failed write permits turn end. Replay ends before
+the write attempt. Python handles checkpoint refresh and progress counters.
+
+Rust checks registered worktrees for delivery debt and repeats discovery
+under lock. The limits are 96 linked checkouts, 64 checked claims and 1 MiB
+of preflights per checkout, and 1,024 operator review directory entries
+including at most 128 JSON records. Overflow, worker evidence, Git directory
+overrides and ambiguous state select Python. Stop never deletes a checkout.
 
 Claude's legacy edit marker must be absent, already covered by a newer/equal
 finished/settled marker, or already reported by a newer/equal stop-blocked marker.
-New edits and the shared legacy finish-file fallback remain on Python. Indexed
+An exact repeated Claude Stop can suppress a duplicate legacy reminder. Indexed
 session projects are checked too, with an 8 KiB/eight-root native bound; ambiguous
 or noncanonical index entries select Python. Timestamps use monotonic ordering
 of the same filesystem values, without inventing a new completion receipt.
@@ -70,7 +68,18 @@ inputs/arguments preserve Python behavior. The selected project must have an
 ordinary local `.moru` directory, distinct from global state, proving it is the
 same opted-in nearest Git root selected by the Python adapters.
 
-## Verification
+## Active session verification
+
+Run `python3 -B -m unittest discover -s tests -p 'test_native_stop*.py'` with a
+current launcher. The active fixtures put a failing Python first on PATH and
+compare registry bytes with the Python writer at the same UTC instant.
+Forced Python disables the optional progress advisor. For reminders, the
+fixtures compare both backends without that helper, then compare replay and
+the direct Python entry with it available, including its counter and lock.
+`python3 -B tests/test_native_stop_active.py --benchmark` alternates ten pairs
+per alias and size, restoring the running claim before each callback.
+
+## Original settled session verification
 
 The affected run passed **151 Python tests and 10 Rust tests**. Eleven new
 methods invoke actual generated callbacks and compare exact output and resulting
@@ -95,7 +104,7 @@ All 11 affected Stop tests and 10 Rust tests passed again. The matching
 artifact measurement is recorded below;
 unchanged mailbox/legacy/continuity checks retain their completed evidence.
 
-## Measurement and delivery
+## Original settled session measurements
 
 Measurements use the same generated callback in auto and forced Python modes,
 balanced AB/BA pairs, prepared isolated bytecode, warm filesystem, serial child

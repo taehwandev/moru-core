@@ -28,13 +28,14 @@ pub(crate) fn cwd(payload: &Value, base: &Path, command: &str) -> Option<PathBuf
         };
     }
     let code = record.get("input")?.as_str()?;
-    // Keep the existing conservative profile; escaped or unbounded JS replays.
-    if code.contains('\\')
-        || code.contains('\0')
-        || code.len() > 16 * 1024
-        || code.matches('"').count() > 128
-    {
+    if code.contains('\0') || code.len() > 16 * 1024 || code.matches('"').count() > 128 {
         return None;
+    }
+    // Python searches the raw chunk for a literal workdir key before
+    // decoding strings. Without one, even an escaped cmd cannot select a
+    // different directory. Never guess an escaped workdir or its matching cmd.
+    if code.contains('\\') {
+        return (!code.contains("workdir")).then(|| base.to_owned());
     }
     let mut workdirs = BTreeSet::new();
     for chunk in code.split("exec_command(").skip(1) {

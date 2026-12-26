@@ -275,7 +275,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "mailbox-hook",
-      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
+      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Rust also records quiet Codex prompts when the project has no run history. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
       "verification": {}
     },
     {
@@ -375,7 +375,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Rust completes ordinary successful PostToolUse callbacks and the marked compact SessionStart. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python. Verify installed callback parity.",
+      "remaining": "Rust completes ordinary successful PostToolUse callbacks and the marked compact SessionStart. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python, which then runs edit callbacks without nested native probes. Verify installed callback parity.",
       "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
     },
     {
@@ -384,7 +384,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-pretool-gate",
-      "remaining": "Rust completes read queries, simple Bash compounds, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
+      "remaining": "Rust completes read queries, simple Bash compounds and pipelines with bounded read-only reader options, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. In a replay of 7 days of calls whose working directory still exists, 21 percent of Claude and 25 percent of Codex Bash calls finished natively. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
       "verification": {
         "diff_queries": "PASS:34 Python pretool/query cases,4 Rust grammar tests and199 transported macOS ARM64 checks. Plain/cached/literal-path diff classification matches Python without Python/Git on PATH; unsafe syntax, shadows and exceptional contexts retain replay. One bounded follow-up only; see native-pretool-diff.md. Full pretool migration remains open.",
         "staged_diff_queries": "Python pretool/query cases and Rust grammar tests cover --staged and cache/display selector reordering; the original Python policy is matched without Python/Git on PATH. Duplicate/conflicting selectors, unsafe options, shadows and invalid Codex transcript binding retain replay. Unit20 stays partial and no installed/Linux/performance claim is made. See native-pretool-diff.md.",
@@ -409,7 +409,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including linked-checkout scans. Port active-run continuation, interruption, close markers and mailbox acknowledgement.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
       "verification": {}
     },
     {
@@ -441,7 +441,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust completes quiet and settled Stop callbacks and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
       "verification": {}
     },
     {
@@ -500,7 +500,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agy-hook",
-      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks. Gated calls, evidence injection, Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
+      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks, scanning up to 4,096 process directories and 256 live session marks. Gated calls, evidence injection, Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
       "verification": {
         "doc_transcript": "Actual AGY CHECKPOINT delivery/whole-read marker flow compares source/native; native file scans and encoding/stream fallbacks are verified. See native-doc-transcript.md.",
         "callback_ingress": "PASS: source-bound macOS debug Rust handles bounded no-op pre-tool callbacks and malformed JSON with exact per-event fail-open bytes. The generated AGY PreToolUse command traverses the default shell launcher with empty PATH for ordinary file reads. Gated calls and unsupported or oversized input use one Python invocation with the full original stream. Prompt and stop retain the default Python path; no gate, stop or verifier authority moved.",
@@ -977,7 +977,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "grok-statusline; direct Python status line",
-      "remaining": "Rust renders ordinary Grok status lines and reads bounded local session usage, cached plan windows and rate-limit markers. Python retains refresh, exceptional inputs and compatibility paths. Verify native fallback, cache expiry and installed behavior on both hosts.",
+      "remaining": "Rust renders ordinary Grok status lines, including the refresh timer when no Grok binary exists, and reads bounded local session usage, cached plan windows and rate-limit markers. Python retains the usage refresh, exceptional inputs and compatibility paths. Verify native fallback, cache expiry and installed behavior on both hosts.",
       "verification": {
         "local": "Synthetic Grok statusline fixtures match the Python entrypoint with an empty PATH, including color and short-line output. Refresh, session-file lookup and local overlay fixtures confirm compatibility fallback."
       }
@@ -1024,7 +1024,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "claude-prompt-hook; direct Python CLI",
-      "remaining": "After request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
+      "remaining": "Rust records quiet non-question prompts after the route guidance was delivered, only in projects without run history. Otherwise, after request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
       "verification": {}
     },
     {
@@ -1172,6 +1172,7 @@
     "scripts/agent_lead_delegate.py",
     "scripts/agent_lead_keyword.py",
     "scripts/agent_leader_process.py",
+    "scripts/agent_live_verification.py",
     "scripts/agent_shared_memory_bridge.py",
     "scripts/claude_bash_plain_readers.py",
     "scripts/claude_prompt_hook.py",

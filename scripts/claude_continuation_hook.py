@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from agent_runtime_session import (
     resolve_runtime_evidence,
 )
 from support.global_state import is_project_state_dir, prefer_git_root, project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -214,9 +216,12 @@ def _observe_edit_post_tool(payload: dict[str, Any], session_id: str) -> None:
     operation = _edit_operation(payload, relative)
     if not operation:
         return
-    evidence = _session_evidence(root, session_id)
-    if is_run_local_continuation_evidence(root, evidence):
-        _checkpoint(root, evidence, "post_mutation", mutation=operation)
+    # Keep binding and reconciliation in the Python observer that owns the edit.
+    local = payload.get("tool_name") in ("Edit", "Write")
+    with NativeProbe.python_only() if local else nullcontext():
+        evidence = _session_evidence(root, session_id)
+        if is_run_local_continuation_evidence(root, evidence):
+            _checkpoint(root, evidence, "post_mutation", mutation=operation)
 
 
 def _observe_bash_post_tool(payload: dict[str, Any], root: Path, evidence: Path) -> None:

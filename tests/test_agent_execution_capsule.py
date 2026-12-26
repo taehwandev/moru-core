@@ -264,6 +264,13 @@ class ExecutionCapsuleTests(unittest.TestCase):
         )
         self.assertIn("execution capsule rules worktree status changed", failures)
 
+    def test_missing_optional_capsule_does_not_start_a_reader(self) -> None:
+        path = self.project / "runs" / ("a" * 32) / "execution-capsule.json"
+        with patch("agent_execution_capsule.native_capsule_probe", side_effect=AssertionError):
+            self.assertEqual({}, read_execution_capsule(path))
+            path.mkdir(parents=True)
+            self.assertEqual({"invalid_json": True}, read_execution_capsule(path))
+
     def test_validation_uses_one_shared_git_state_capture(self) -> None:
         capsule = refresh_execution_capsule(self.project, self.rules, self.evidence_path, self.route)
         capsule["rules_git"] = dict(capsule["project_git"])
