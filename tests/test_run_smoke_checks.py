@@ -148,7 +148,7 @@ class NativeSmokeSuiteTests(unittest.TestCase):
             native.write_text(
                 "#!/bin/sh\n"
                 'case "${2-}" in\n'
-                f"    smoke-checks|--smoke-hook-suite) printf '%s\\n' native >> {shlex.quote(str(native_trace))} ;;\n"
+                f"    smoke-checks|--smoke-hook-suite) printf '%s\\n' \"$2\" >> {shlex.quote(str(native_trace))} ;;\n"
                 "esac\n"
                 f'exec {shlex.quote(str(binary))} "$@"\n',
                 encoding="utf-8",
@@ -176,15 +176,14 @@ class NativeSmokeSuiteTests(unittest.TestCase):
                 ({"SMOKE_TEST_START_125": "1"}, 1, ["agent-hook.py"]),
             ):
                 with self.subTest(overrides=overrides):
+                    trace.write_text("")
+                    native_trace.write_text("")
                     done = subprocess.run([str(entry), "smoke-checks"], env={**env, **overrides},
                                           cwd=base, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
                     self.assertEqual(done.returncode, code, (done.stdout, done.stderr))
                     self.assertEqual(trace.read_text().splitlines(), steps)
-                    trace.unlink()
-                    expected_native = [] if overrides.get("MORU_LAUNCHER_BACKEND") == "python" else ["native"]
-                    seen_native = native_trace.read_text().splitlines() if native_trace.exists() else []
-                    self.assertEqual(seen_native, expected_native)
-                    native_trace.unlink(missing_ok=True)
+                    expected_native = [] if overrides.get("MORU_LAUNCHER_BACKEND") == "python" else ["smoke-checks"]
+                    self.assertEqual(native_trace.read_text().splitlines(), expected_native)
                     self.assertEqual(done.stdout.count(b"Starting E2E Hook Smoke Checks"), 1)
                     if code == 0:
                         self.assertIn(b"All E2E smoke checks passed", done.stdout)

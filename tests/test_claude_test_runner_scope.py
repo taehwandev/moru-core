@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -11,12 +12,32 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_claude_temp_checkout_scratch import _Fixture, _git
+from test_claude_pretool_gate import _decide, _decision_of, _reason
 import claude_bash_readonly as readonly
 import claude_pretool_finished_admission as finished
 import claude_pretool_gate as gate
 
 
 class NamedProjectTestRuns(_Fixture):
+    def _queued_bash(self, command: str, cwd: Path, *, single: bool = False) -> str:
+        code, output = _decide({
+            "tool_name": "Bash", "session_id": "temp-checkout-scratch",
+            "cwd": str(cwd), "tool_input": {"command": command},
+        })
+        self.assertEqual(0, code)
+        self.assertEqual("deny", _decision_of(output))
+        action = "run --passthrough" if single else "start"
+        self.assertIn(f"agent_shell_run.py {action}", _reason(output))
+        self.assertIn(shlex.quote(command), _reason(output))
+        with patch.dict(os.environ, MORU_SHELL_RUN_DIR=str(self.base / "runner")):
+            return self._bash(command, cwd=cwd)
+
+    def _assert_protected(self, command: str) -> None:
+        # A protected checkout stays denied even after queue admission.
+        self.assertEqual("deny", self._bash(command, cwd=self.bench))
+        with patch.dict(os.environ, MORU_SHELL_RUN_DIR=str(self.base / "runner")):
+            self.assertEqual("deny", self._bash(command, cwd=self.bench))
+
     def _kind(self, command: str, cwd: Path) -> str:
         payload = {"tool_input": {"command": command}}
         effective, tokens, simple = readonly.bash_invocation(payload, cwd)
@@ -29,7 +50,7 @@ class NamedProjectTestRuns(_Fixture):
             {"tool_name": "Bash", "tool_input": {"command": command}},
             "Bash", self.bench,
         ).roots)
-        self.assertEqual("deny", self._bash(command, cwd=self.bench))
+        self._assert_protected(command)
 
     def test_a_compound_test_run_cannot_hide_its_target(self) -> None:
         for command in (
@@ -43,7 +64,7 @@ class NamedProjectTestRuns(_Fixture):
         ):
             with self.subTest(command=command):
                 # The compound line cannot be read, so it defers, never approves.
-                self.assertEqual("defer", self._bash(command, cwd=self.bench))
+                self.assertEqual("defer", self._queued_bash(command, cwd=self.bench))
 
     def test_compound_local_test_runs_still_work(self) -> None:
         (self.project / "docs").mkdir()
@@ -52,8 +73,8 @@ class NamedProjectTestRuns(_Fixture):
             f"echo ready && cd {self.bench / 'docs'} && python3 -m unittest discover -s .",
         ):
             with self.subTest(command=command):
-                self.assertEqual("allow", self._bash(command, cwd=self.bench))
-        self.assertEqual("allow", self._bash(
+                self.assertEqual("allow", self._queued_bash(command, cwd=self.bench))
+        self.assertEqual("allow", self._queued_bash(
             f"echo ready && cd {self.project / 'docs'} && pytest .",
             cwd=self.project,
         ))
@@ -66,7 +87,7 @@ class NamedProjectTestRuns(_Fixture):
             f"echo ready && cd {self.bench} && cd {self.project} && pytest",
         ):
             with self.subTest(command=command):
-                self.assertEqual("defer", self._bash(command, cwd=self.bench))
+                self.assertEqual("defer", self._queued_bash(command, cwd=self.bench))
 
     def test_pytest_and_option_paths_into_real_project_are_governed(self) -> None:
         (self.bench / "real").symlink_to(self.project, target_is_directory=True)
@@ -82,7 +103,7 @@ class NamedProjectTestRuns(_Fixture):
         ):
             with self.subTest(command=command):
                 self.assertEqual("mutating", self._kind(command, self.bench))
-                self.assertEqual("deny", self._bash(command, cwd=self.bench))
+                self._assert_protected(command)
 
     def test_pytest_addopts_cannot_hide_another_projects_output(self) -> None:
         for command in (
@@ -92,11 +113,11 @@ class NamedProjectTestRuns(_Fixture):
         ):
             with self.subTest(command=command):
                 self.assertEqual("mutating", self._kind(command, self.bench))
-                self.assertEqual("deny", self._bash(command, cwd=self.bench))
+                self._assert_protected(command)
 
         local = f"python3 -m pytest -o addopts='-q --junitxml={self.bench / 'report.xml'}'"
         self.assertEqual("read_only", self._kind(local, self.bench))
-        self.assertEqual("allow", self._bash(local, cwd=self.bench))
+        self.assertEqual("allow", self._queued_bash(local, cwd=self.bench))
 
     def test_own_and_temp_test_targets_stay_run_free(self) -> None:
         for command in (
@@ -108,7 +129,9 @@ class NamedProjectTestRuns(_Fixture):
         ):
             with self.subTest(command=command):
                 self.assertEqual("read_only", self._kind(command, self.bench))
-                self.assertEqual("allow", self._bash(command, cwd=self.bench))
+                self.assertEqual("allow", self._queued_bash(
+                    command, cwd=self.bench, single=command == "python3 -m unittest tests.test_x",
+                ))
         self.assertEqual("read_only", self._kind(
             "python3 -m unittest discover -s .", self.project,
         ))
@@ -128,10 +151,10 @@ class NamedProjectTestRuns(_Fixture):
         other = self.base / "home" / "other"
         _git("worktree", "add", "-q", "-b", "work", str(other), cwd=origin)
         command = f"python3 -m unittest discover -s {other}"
-        self.assertEqual("defer", self._bash(command, cwd=self.bench))
+        self.assertEqual("defer", self._queued_bash(command, cwd=self.bench))
         _write_preflight(other, "temp-checkout-scratch")
         _write_preflight(self.bench, "temp-checkout-scratch")
-        self.assertEqual("allow", self._bash(command, cwd=self.bench))
+        self.assertEqual("allow", self._queued_bash(command, cwd=self.bench))
 
     def test_finish_does_not_admit_a_chained_external_test_run(self) -> None:
         def published(_root, _session, segment, _runs, _cwd):

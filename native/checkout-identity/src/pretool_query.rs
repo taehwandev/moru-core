@@ -1,8 +1,9 @@
 //! Closed plain-query grammar. No shell parsing, execution, or policy mutation.
+use crate::pretool_files::FileQuery;
 use std::path::Path;
 
-pub(crate) fn executable(command: &str) -> Option<&'static str> {
-    if let Some(query) = crate::pretool_files::FileQuery::command(command) {
+pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
+    if let Some(query) = FileQuery::command(command) {
         return Some(query.executable());
     }
     let parsed = crate::literal_args::LiteralArgs::parse(command)?;
@@ -13,45 +14,79 @@ pub(crate) fn executable(command: &str) -> Option<&'static str> {
     if tokens.first() != Some(&"git") {
         return None;
     }
-    let rest = if tokens.get(1) == Some(&"-C") {
-        let path = Path::new(tokens.get(2)?);
-        if !path.is_absolute() || !path.canonicalize().ok()?.is_dir() {
+    let mut rest = &tokens[1..];
+    if let ["-C", path, args @ ..] = rest {
+        if !FileQuery::literal_path(path) || !cwd.join(path).canonicalize().ok()?.is_dir() {
             return None;
         }
-        &tokens[3..]
-    } else {
-        &tokens[1..]
-    };
+        rest = args;
+    }
+    let rest = rest.strip_prefix(&["--no-pager"]).unwrap_or(rest);
     match rest {
         ["diff", args @ ..] if diff_args(args) => Some("git"),
-        ["status" | "log" | "show"]
+        ["branch", args @ ..] if branch_args(args) => Some("git"),
+        ["ls-files", args @ ..] if files_args(args) => Some("git"),
+        ["rev-parse", "--short" | "--verify" | "--abbrev-ref" | "--symbolic-full-name", rev]
+            if revision(rev) =>
+        {
+            Some("git")
+        }
+        ["rev-parse", "--git-dir"
+        | "--git-common-dir"
+        | "--show-prefix"
+        | "--is-inside-work-tree"
+        | "--absolute-git-dir"
+        | "--show-superproject-working-tree"]
+        | ["worktree", "list"]
+        | ["worktree", "list", "--porcelain" | "-v" | "--verbose"]
+        | ["worktree", "list", "--porcelain", "-z"] => Some("git"),
+        ["status"]
         | ["status", "-s" | "-sb" | "--short" | "--porcelain" | "--porcelain=v1"]
         | ["status", "--short" | "--porcelain" | "--porcelain=v1", "--branch"]
         | ["status", "--branch", "--short" | "--porcelain" | "--porcelain=v1"]
         | ["remote", "-v"]
         | ["rev-parse", "HEAD" | "--show-toplevel"]
-        | ["branch", "--show-current"]
-        | ["ls-files"]
-        | ["ls-files", "--cached" | "--stage"]
-        | ["ls-files", "--others", "--exclude-standard"]
-        | ["log", "--oneline"]
-        | ["show", "--stat" | "--name-only"]
         | ["tag", "--list"]
         | ["tag", "--list", "--sort=-version:refname"] => Some("git"),
-        ["log", args @ ..] if log_args(args) => Some("git"),
-        ["diff", before, after, "--stat" | "--check" | "--name-only" | "--name-status" | "--numstat"]
-            if revision(before) && revision(after) =>
-        {
-            Some("git")
-        }
-        ["show", rev] | ["show", "--stat" | "--name-only", rev] if revision(rev) => Some("git"),
+        ["log" | "show", args @ ..] if log_args(args) => Some("git"),
         _ => None,
     }
+}
+
+fn branch_args(args: &[&str]) -> bool {
+    match args {
+        ["--list", pattern] if !pattern.starts_with('-') => !pattern.is_empty(),
+        ["--contains" | "--merged" | "--no-merged", rev] => revision(rev) || *rev == "main",
+        _ => args.iter().all(|arg| match *arg {
+            "--list" | "--show-current" | "--merged" | "--no-merged" | "--contains" => true,
+            "--no-color" | "--sort=-committerdate" => true,
+            flag => flag
+                .strip_prefix('-')
+                .is_some_and(|s| !s.is_empty() && s.chars().all(|c| "arv".contains(c))),
+        }),
+    }
+}
+
+fn files_args(mut args: &[&str]) -> bool {
+    while let Some((arg, tail)) = args.split_first() {
+        match *arg {
+            "--cached" | "--stage" | "--others" | "--exclude-standard" | "--modified"
+            | "--deleted" | "--unmerged" | "--full-name" | "-z" | "-s" | "-m" | "-o" => args = tail,
+            "--" => return paths(tail),
+            _ => return paths(args),
+        }
+    }
+    true
+}
+
+fn paths(args: &[&str]) -> bool {
+    !args.is_empty() && args.iter().all(|path| FileQuery::literal_path(path))
 }
 
 fn diff_args(mut args: &[&str]) -> bool {
     let mut cached = false;
     let mut selector = false;
+    let mut revisions = 0;
     while let Some(word) = args.first() {
         match *word {
             "--cached" | "--staged" if !cached => cached = true,
@@ -61,36 +96,46 @@ fn diff_args(mut args: &[&str]) -> bool {
             {
                 selector = true
             }
-            "--" => break,
+            "--" => return paths(&args[1..]),
+            "--no-color" | "--no-ext-diff" | "--no-textconv" | "--quiet" | "-w" | "-p" => {}
+            s if s
+                .strip_prefix("-U")
+                .is_some_and(|n| n.parse::<u16>().is_ok()) => {}
+            rev if revisions < 2 && revision(rev) => revisions += 1,
             _ => return false,
         }
         args = &args[1..];
     }
-    if args.is_empty() {
-        return true;
-    }
-    let Some(paths) = args.strip_prefix(&["--"]) else {
-        return false;
-    };
-    !paths.is_empty()
-        && paths.iter().all(|path| {
-            !path.is_empty()
-                && !path.starts_with('-')
-                && path
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "_./- ".contains(c))
-                && !Path::new(path)
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-        })
+    true
 }
 
-fn log_args(args: &[&str]) -> bool {
+fn log_args(mut args: &[&str]) -> bool {
     let mut format = false;
     let mut count = false;
-    for word in args {
-        if log_count(word) && !count {
+    while let Some((word, tail)) = args.split_first() {
+        args = tail;
+        match *word {
+            "--" => return paths(tail),
+            "--decorate" | "--no-decorate" | "--graph" | "--all" | "--no-merges" => continue,
+            "--stat" | "--name-only" | "--name-status" | "--no-patch" | "--no-color" | "-p"
+            | "-s" => continue,
+            _ => {}
+        }
+        if *word == "-n" && !count && tail.first().is_some_and(|n| log_count(n)) {
+            args = &tail[1..];
             count = true;
+        } else if !count
+            && ["--max-count=", "-n", "-"]
+                .iter()
+                .any(|prefix| word.strip_prefix(prefix).is_some_and(log_count))
+        {
+            count = true;
+        } else if revision(word)
+            || word
+                .strip_prefix("HEAD:")
+                .is_some_and(FileQuery::literal_path)
+        {
+            continue;
         } else if !format
             && (*word == "--oneline"
                 || ["--format=", "--pretty="].iter().any(|prefix| {
@@ -103,7 +148,7 @@ fn log_args(args: &[&str]) -> bool {
             return false;
         }
     }
-    format
+    true
 }
 
 fn revision(word: &str) -> bool {
@@ -121,12 +166,8 @@ fn revision(word: &str) -> bool {
     })
 }
 
-fn log_count(word: &str) -> bool {
-    word.strip_prefix('-').is_some_and(|n| {
-        !n.is_empty()
-            && n.bytes().all(|b| b.is_ascii_digit())
-            && n.parse::<u32>().is_ok_and(|n| (1..=1000).contains(&n))
-    })
+fn log_count(n: &str) -> bool {
+    n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| (1..=1000).contains(&n))
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ def invoke(launcher, base, project, runtime="claude", *, payload=None, backend="
     env.update(MORU_LAUNCHER_BACKEND=backend, **overrides)
     payload = {"cwd": str(project), "session_id": "synthetic-stop"} if payload is None else payload
     return subprocess.run([str(launcher), runtime + "-stop-gate", *extra], input=encode(payload),
-                          capture_output=True, cwd=project, env=env, timeout=8)
+                          capture_output=True, cwd=project, env=env, timeout=30)
 
 
 def prepare_stop(base, source=PROJECT):

@@ -1282,21 +1282,25 @@ class PathClaimsCheckTests(unittest.TestCase):
             self.assertTrue(expected[0][1].endswith("errors 2: True; reload ok"))
             self.assertIn("\\ud55c.js", expected[1][1])
 
-            unsupported = ("--json", "--files", "Header.tsx", "--since", "20261015T091612")
-            with mock.patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
-                expected = self.check(*unsupported)
-            with mock.patch.object(live_web_checks, "read_checks", wraps=live_web_checks.read_checks) as read:
-                self.assertEqual(expected, self.check(*unsupported))
-                read.assert_called_once()
-
-            log.write_bytes(b'{"files":["Header.tsx"],"time":"20261015T091612"}\n')
-            with mock.patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
-                expected = self.check(*args[0])
-            with mock.patch.object(live_web_checks, "read_checks", wraps=live_web_checks.read_checks) as read:
-                self.assertEqual(expected, self.check(*args[0]))
-                read.assert_called_once()
-
+            # Legacy ISO parsers reject compact dates natively. An epoch beyond
+            # 2**53 microseconds always needs the Python precision fallback.
             moment = "2026-10-15T09:16:12Z"
+            compact = "20261015T091612"
+            for stamp, fallback in ((compact, live_web_checks._since_epoch(compact) is not None),
+                                    ("2500-10-15T09:16:12Z", True)):
+                for field in ("since", "time"):
+                    with self.subTest(stamp=stamp, field=field):
+                        self.write_checks({"files": ["Header.tsx"], "time": stamp if field == "time" else moment})
+                        argv = ("--json", "--files", "Header.tsx", "--since", stamp if field == "since" else moment)
+                        with mock.patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+                            expected = self.check(*argv)
+                        with mock.patch.object(live_web_checks, "read_checks", wraps=live_web_checks.read_checks) as read:
+                            self.assertEqual(expected, self.check(*argv))
+                            if fallback:
+                                read.assert_called_once()
+                            else:
+                                read.assert_not_called()
+
             mixed = {"files": [True, 42, None, ["alpha"], {"x": "src"}], "time": moment, "errors": ["selected"]}
             log.write_text(
                 "\n".join(map(json.dumps, [

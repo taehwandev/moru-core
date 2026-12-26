@@ -95,6 +95,10 @@ class PausedRunBeforePublicationTests(unittest.TestCase):
     def paused(self, state: str = "interrupted", session: str = SESSION) -> str:
         """Run A, left paused by a turn boundary or by a failed finish."""
         run = run_id(self.ok(start(self.main, ROOT, "src/module.py 의 가드를 고쳐줘", session=session)))
+        # An unreconciled scope keeps the run active at both finish and Stop.
+        self.ok(hook(self.main, ROOT, "checkpoint", "--checkpoint-kind", "decision",
+                     "--work-json", json.dumps({"objective": "the sample module and its check"}),
+                     session=session))
         if state == "failed":
             (self.main / "src" / "module.py").write_text("value = 2\n", encoding="utf-8")
             self.assertEqual(1, hook(self.main, ROOT, "finish", session=session).returncode)

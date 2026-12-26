@@ -136,7 +136,7 @@ def main():
         )
 
     os.environ.setdefault("MORU_HOME", str(root))
-    if script_alias == "agent-hq-report" or (
+    if script_alias in ("agent-hq-report", "smoke-checks") or (
         script_alias == "path-claims" and passthrough_args[:1] == ["check"]
     ):
         # The selected compatibility path must not retry through native probes.
