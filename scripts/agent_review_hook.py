@@ -35,7 +35,7 @@ from agent_review_structure import (
     structure_review,
 )
 from agent_review_structure_policy import classify_review_paths_batch
-from agent_structure_rule_config import STRUCTURE_CODE_EXTENSIONS, load_structure_limits_config
+from agent_structure_rule_config import STRUCTURE_CODE_EXTENSIONS, load_structure_limits_config, missing_base_refs
 from agent_repair_ledger import failure_signature, record_failure_checkpoints
 from agent_required_doc_reuse import record_doc_takeaway
 from agent_review_subjects import (  # noqa: F401
@@ -1409,15 +1409,18 @@ def resolve_base_ref(project: Path, run_command: CommandRunner) -> str:
     skipped and the conventional integration refs are used instead.
     """
 
-    head = run_command(["git", "rev-parse", "--abbrev-ref", "HEAD"], project)
-    branch = head["stdout"].strip() if head["returncode"] == 0 else ""
     upstream = run_command(
         ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
         project,
     )
     tracked = upstream["stdout"].strip() if upstream["returncode"] == 0 else ""
-    if tracked and branch and tracked != branch and not tracked.endswith(f"/{branch}"):
-        return tracked
+    if tracked:
+        head = run_command(["git", "rev-parse", "--abbrev-ref", "HEAD"], project)
+        branch = head["stdout"].strip() if head["returncode"] == 0 else ""
+        if branch and tracked != branch and not tracked.endswith(f"/{branch}"):
+            return tracked
+    if missing_base_refs(project, BASE_DRIFT_CANDIDATE_REFS):
+        return ""
     for candidate in BASE_DRIFT_CANDIDATE_REFS:
         verified = run_command(["git", "rev-parse", "--verify", "--quiet", candidate], project)
         if verified["returncode"] == 0 and verified["stdout"].strip():

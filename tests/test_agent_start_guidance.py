@@ -61,10 +61,8 @@ class StartOutputEndToEnd(unittest.TestCase):
         _git(self.project, "commit", "-qm", "fixture")
 
     def start(self, command: str, request: str, session: str) -> str:
-        env = dict(os.environ)
-        env.pop("CODEX_THREAD_ID", None)
-        env["CLAUDE_CODE_SESSION_ID"] = session
-        env["MORU_STATE_HOME"] = self.state_home
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.project.parent),
+               "CLAUDE_CODE_SESSION_ID": session, "MORU_STATE_HOME": self.state_home}
         result = subprocess.run(
             [sys.executable, str(HOOK), "start", "--project", str(self.project), "--rules", str(ROOT),
              "--command", command, "--request", request, "--intent", "guidance_scenario",
@@ -97,13 +95,17 @@ class StartOutputEndToEnd(unittest.TestCase):
 
 class RulesRootHintTests(unittest.TestCase):
     def test_start_names_a_rules_dir_that_is_not_a_core_root(self) -> None:
-        with tempfile.TemporaryDirectory() as project, tempfile.TemporaryDirectory() as rules:
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as rules:
+            project = str(Path(home) / "project")
             subprocess.run(["git", "init", "-q", project], check=True)
             result = subprocess.run(
                 [sys.executable, str(HOOK), "start", "--project", project, "--rules", rules,
                  "--command", "triage", "--request", "look", "--intent", "look", "--target-summary", "x"],
                 capture_output=True, text=True,
+                env={"PATH": os.environ["PATH"], "HOME": home,
+                     "MORU_STATE_HOME": str(Path(home) / "state"), "CLAUDE_CODE_SESSION_ID": "rules-root-probe"},
             )
+        self.assertNotEqual(0, result.returncode)
         self.assertIn("is not a Moru Core root", result.stdout + result.stderr)
 
 

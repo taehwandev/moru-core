@@ -4,14 +4,17 @@
 use super::{absent, State};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 // Both existing registry locks are held by the caller through the final path check.
-pub(super) fn admitted(root: &Path, runtime: &str, session: &str, payload: &Value) -> Option<()> {
+pub(super) fn admitted(root: &Path, runtime: &str, session: &str) -> Option<PathBuf> {
     let state = root.join(".moru");
     let registry: Value =
         serde_json::from_str(&State::read(&state.join("run-registry.json"), 1048576)?).ok()?;
@@ -75,37 +78,5 @@ pub(super) fn admitted(root: &Path, runtime: &str, session: &str, payload: &Valu
             return None;
         }
     }
-    quiet_docs(root, dir, payload)
-}
-
-fn quiet_docs(root: &Path, dir: &Path, payload: &Value) -> Option<()> {
-    // Only the exact checklist emitted by core_profile_setup, with env precedence.
-    let core = match env::var_os("MORU_WORKFLOW_PROFILE") {
-        Some(value) => value == "core",
-        None => State::read(&root.join("AGENTS.md"), 65536).is_some_and(|text| {
-            text.split_once("<!-- BEGIN MANAGED MORU CORE ROUTING -->")
-                .is_some_and(|(_, body)| {
-                    body.starts_with("\n<!-- moru-profile: core -->\n")
-                        && body.contains("<!-- END MANAGED MORU CORE ROUTING -->")
-                })
-        }),
-    };
-    if core {
-        if let Some(path) = payload.get("transcript_path") {
-            State::safe_path(Path::new("/"), Path::new(path.as_str()?))?;
-        }
-        return Some(());
-    }
-    // A transcript can trigger both redelivery and the compaction words writer.
-    // Without one, a completed delivery at offset zero is a no-op.
-    if payload.get("transcript_path").is_some() {
-        return None;
-    }
-    let _lock = State::lock(&dir.join("required-docs-delivered.json.lock"))?;
-    let file = dir.join("required-docs-delivered.json");
-    let marker: Value = serde_json::from_str(&State::read(&file, 65536)?).ok()?;
-    (marker["transcript_bytes"].as_u64()? == 0
-        && marker["redeliveries"].as_u64()? <= 3
-        && marker["delivered"].as_array()?.iter().all(Value::is_string))
-    .then_some(())
+    Some(dir.to_owned())
 }

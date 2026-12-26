@@ -8,10 +8,13 @@ import shlex
 from pathlib import Path
 
 from agent_build_queue import lane
-from claude_bash_syntax import CLAUSE_WORDS, command_behind_wrappers, shell_c_payload, substitution_bodies
+from claude_bash_syntax import (
+    CLAUSE_WORDS, _find_unquoted_heredoc, command_behind_wrappers, shell_c_payload, starts_comment, substitution_bodies,
+)
 
 _BREAKS = ";&|()\n"
 _TEST = re.compile(r"(?:^|:)(?:test|jest|vitest|pytest|unittest)(?:$|:|[A-Z])")
+_SHELL = re.compile(r"(?:^|[\s/;&|(])(?:ba|z|da|k)?sh(?:$|[\s;&|)<>])")
 _HELPER = Path(__file__).resolve().with_name("agent_shell_run.py")
 
 
@@ -57,15 +60,44 @@ def command_kind(words, depth=0):
     return "build"
 
 
+def _split_heredocs(text):
+    """Return the program without literal heredoc bodies, and the bodies a shell reads."""
+    lines, kept, scripts = text.split("\n"), [], []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        found = _find_unquoted_heredoc(line) if "<<" in line and not starts_comment(line) else None
+        if found is None or line.endswith("\\"):
+            kept.append(line)
+            continue
+        start, end, strip_tabs, quoted, tag = found
+        header = line[:start] + " " + line[end:]
+        ends = (i for i in range(index, len(lines))
+                if (lines[i].lstrip("\t") if strip_tabs else lines[i]) == tag)
+        close = next(ends, None)
+        body = "\n".join(lines[index:close])
+        # Two heredocs on one line, or a body the shell expands, stay as written.
+        if close is None or _find_unquoted_heredoc(header) or not quoted and re.search(r"[$`\\]", body):
+            kept.append(line)
+            continue
+        kept.append(header)
+        if _SHELL.search(header):
+            scripts.append(body)
+        index = close + 1
+    return "\n".join(kept), scripts
+
+
 def shell_kind(text, depth=0):
     """Classify, never reconstruct, the shell program. Multiple singles share one slot."""
     if depth > 16:
         return "suite"
+    text, scripts = _split_heredocs(text)
     lexer = shlex.shlex(text.replace("\\\n", ""), posix=True, punctuation_chars=_BREAKS + "<>")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
-    words, kinds = [], []
+    words, kinds = [], [shell_kind(body, depth + 1) for body in scripts]
     if "$(" in text or "`" in text:
         kinds.extend(shell_kind(body, depth + 1) for body in substitution_bodies(text))
     loop = False

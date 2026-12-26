@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import statistics
 import sys
 import tempfile
@@ -56,6 +58,11 @@ class NativePretoolEdits(unittest.TestCase):
         self.source = self.project / "src/model.rs"
         self.source.parent.mkdir()
         self.source.write_text("before\n")
+        self.activity = self.state / "claude-pretool-gate"
+        self.edited = self.activity / f"{SESSION}.edited"
+        self.budget = self.activity / f"{SESSION}.newfiles"
+        self.index = self.base / "state/claude-session-projects" / SESSION
+        self.transcript = self.base / "synthetic.jsonl"
 
     def admit(self, runtime="claude", *, delivered=True):
         from agent_run_registry import register_run
@@ -63,6 +70,7 @@ class NativePretoolEdits(unittest.TestCase):
         self.alias = f"{runtime}-pretool-gate"
         self.registry = self.state / "run-registry.json"
         self.evidence = self.state / "runs" / ("a" * 32) / "preflight.json"
+        self.words = self.evidence.with_name("compaction-user-words.json")
         self.evidence.parent.mkdir(parents=True, exist_ok=True)
         intent = dict(authority="envelope", schema_valid=True, envelope_present=True,
                       effective_effect="local_write", failures=[])
@@ -100,11 +108,14 @@ class NativePretoolEdits(unittest.TestCase):
     def check_path(self, event, *, native=False, **env):
         raw = b" \n" + json.dumps(event).encode() + b"\t" if isinstance(event, dict) else event
         before = self.snapshot()
+        markers = [p for p in (self.edited, self.words, self.budget, self.index) if p.is_file()]
+        stats = [p.stat().st_mtime_ns for p in markers]
         self.calls.write_bytes(b"")
         actual = self.call(raw, PATH=str(self.base), **env)
         self.assertEqual((SILENT, b"") if native else ((73, raw, b""), b"x"),
                          (actual, self.calls.read_bytes()))
         self.assertEqual(before, self.snapshot())
+        self.assertEqual(stats, [p.stat().st_mtime_ns for p in markers])
 
     def parity(self, event, *, native=False, deny=False, warning=None, **env):
         self.check_path(event, native=native, **env)
@@ -123,6 +134,39 @@ class NativePretoolEdits(unittest.TestCase):
             self.assertEqual(SILENT, reference)
         self.assertEqual(reference, self.call(event, **env))
         self.assertEqual(before, self.snapshot())
+
+    def required(self, **extra):
+        write(self.policy, dict(self.policy_data, require_workflow_entry=True, **extra))
+
+    def effects(self, event, *, note=None, **env):
+        # Run both backends from identical bytes at identical absolute paths.
+        if note:
+            self.check_path(event, **env)
+        with tempfile.TemporaryDirectory(dir=self.base) as backup:
+            roots = self.state, self.base / "state"
+            for root in roots:
+                if root.exists():
+                    shutil.copytree(root, Path(backup) / root.name)
+            expected = self.call(event, backend="python", **env)
+            if note:
+                self.assertIn(note, expected[1])
+            else:
+                self.assertEqual(SILENT, expected)
+            files = self.snapshot()
+            for root in roots:
+                if root.exists():
+                    root.rename(Path(backup) / ("after-" + root.name))
+                saved = Path(backup) / root.name
+                if saved.exists():
+                    saved.rename(root)
+            self.calls.write_bytes(b"")
+            previous = self.words.stat().st_ino if self.words.exists() else None
+            actual = self.call(event, **env) if note else self.call(event, PATH=str(self.base), **env)
+            self.assertEqual(expected, actual)
+            if previous is not None and "transcript_path" in event:
+                self.assertNotEqual(previous, self.words.stat().st_ino)
+            self.assertEqual(b"", self.calls.read_bytes())
+            self.assertEqual(files, self.snapshot())
 
     def test_claude(self):
         self.admit()
@@ -145,8 +189,12 @@ class NativePretoolEdits(unittest.TestCase):
         self.admit("codex")
         self.parity(self.event(path="src/model.rs"), native=True)
         self.parity(self.event("Write"), native=True)
+        self.required(require_linked_worktree=True)
+        self.transcript.write_bytes(b"{}\n")
+        self.effects(self.event(transcript_path=str(self.transcript)))
+        self.effects(self.event("Write", "src/other.rs", transcript_path=str(self.transcript)))
         (git / "HEAD").write_text("ref: refs/heads/stable\n")
-        self.check_path(self.event())
+        self.parity(self.event(), deny=True)
 
     def test_core_profile_with_transcript(self):
         from support.core_profile_setup import _render_core_checklist_block
@@ -176,6 +224,7 @@ class NativePretoolEdits(unittest.TestCase):
 
     def test_denials(self):
         self.admit("codex")
+        self.required()
         self.data["execution_mode"]["read_only"] = True
         write(self.evidence, self.data)
         self.parity(self.event(), deny=True)
@@ -200,22 +249,180 @@ class NativePretoolEdits(unittest.TestCase):
 
     def test_entry_required_activity_and_missing_run(self):
         self.admit("codex")
-        write(self.policy, dict(self.policy_data, require_workflow_entry=True))
+        self.required()
         event = self.event()
-        self.check_path(event)
-        reference = self.call(event, backend="python")
-        self.assertEqual(SILENT, reference)
-        expected = self.snapshot()
-        activity = self.state / "claude-pretool-gate"
-        index = self.base / "state/claude-session-projects"
-        self.assertEqual(b"", (activity / f"{SESSION}.edited").read_bytes())
-        self.assertEqual(str(self.project) + "\n", (index / SESSION).read_text())
-        activity.rename(self.base / "activity")
-        index.rename(self.base / "index")
-        self.assertEqual(reference, self.call(event))
-        self.assertEqual(expected, self.snapshot())
+        self.effects(event)
+        self.assertEqual(b"", self.edited.read_bytes())
+        self.assertEqual(str(self.project) + "\n", self.index.read_text())
+        os.utime(self.edited, (1, 1))
+        self.effects(self.event("Write"))
+        self.assertGreater(self.edited.stat().st_mtime, 1)
+        self.assertFalse(self.budget.exists())
         write(self.registry, dict(schema_version=1, runs=[]))
         self.parity(event, deny=True)
+
+    def test_new_file_accounting(self):
+        self.admit("codex")
+        self.required()
+        self.index.parent.mkdir(parents=True)
+        self.index.write_bytes(b"/synthetic/sibling\r\n")
+        self.effects(self.event("Write", "notes.md"))
+        self.effects(self.event("Write", "src/core.rs"), MORU_WORKFLOW_PROFILE="core")
+        self.assertFalse(self.budget.exists())
+        for name in ("src/one.py", "src/one.py", "src/two.rs"):
+            self.effects(self.event("Write", name))
+        self.assertEqual(f"{self.project}/src/one.py\n{self.project}/src/two.rs\n", self.budget.read_text())
+        self.assertEqual(f"/synthetic/sibling\r\n{self.project}\n".encode(), self.index.read_bytes())
+
+    def test_project_in_state_directory(self):
+        # Mirror the usual managed project path without creating a real worktree.
+        nested = self.base / "primary/.moru/worktrees/task"
+        nested.parent.mkdir(parents=True)
+        self.project.rename(nested)
+        self.project = nested
+        self.state = nested / ".moru"
+        self.policy = nested / ".agents/shared/worktree-policy.json"
+        self.admit("codex")
+        self.required()
+        self.effects(self.event("Write", "src/add.py"))
+        self.assertTrue((self.state / "claude-pretool-gate" / f"{SESSION}.edited").exists())
+        self.assertFalse((self.state / "claude-pretool-gate" / f"{SESSION}.newfiles").exists())
+
+    def test_entry_denials(self):
+        self.admit("codex")
+        write(self.policy, [1, False, ["main"], True])
+        self.parity(self.event(), deny=True)
+        self.required(require_linked_worktree=True)
+        self.parity(self.event(), deny=True)
+        self.required(require_ticketed_product_branch=True, ticket_key_pattern=r"TASK-\d+",
+                      product_path_prefixes=["src/"], product_file_names=["model.rs"], product_suffixes=[".rs"])
+        self.parity(self.event(), deny=True)
+        self.required()
+        self.parity(dict(self.event(), session_id="other"), deny=True)
+        self.activity.mkdir(exist_ok=True)
+        self.budget.write_text("".join(f"file{i}.py\n" for i in range(20)))
+        # A resolved HEAD keeps the initial-build exception out of this test.
+        ref = self.project / ".git/refs/heads/topic/edit"
+        ref.parent.mkdir(parents=True)
+        ref.write_text("a" * 40 + "\n")
+        self.parity(self.event("Write", "src/overflow.py"), deny=True)
+        os.utime(self.evidence, (1, 1))
+        self.parity(self.event(), deny=True)
+
+    def test_standard_transcript(self):
+        self.admit()
+        self.transcript.write_bytes(b'{"type":"assistant"}\n')
+        event = self.event(transcript_path=str(self.transcript))
+        self.effects(event)
+        prior = self.transcript.stat().st_size
+        write(self.evidence.with_name("required-docs-delivered.json"),
+              dict(transcript_bytes=prior, redeliveries=1, delivered=["synthetic.md"]))
+        state = dict(offset=prior, boundaries=1, answered=1, words=["한글", "synthetic"], before=[])
+        write(self.words, state)
+        self.check_path(event)
+        self.words.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        with self.transcript.open("ab") as output:
+            output.write(b'{"type":"user","message":{"content":[{"type":"tool_result"}]}}\n')
+        self.effects(event)
+        self.assertEqual(self.transcript.stat().st_size, json.loads(self.words.read_text())["offset"])
+        self.required()
+        # The Claude pre-mutation checkpoint can veto an otherwise admitted edit.
+        self.check_path(event)
+        self.check_path(self.event("Write", "src/one.py", transcript_path=str(self.transcript)))
+
+    def test_no_partial_delivery_or_activity(self):
+        self.admit("codex")
+        self.required()
+        event = self.event("Write", "src/new.py", transcript_path=str(self.transcript))
+        self.check_path(event)
+        for tail in (b'{"type":"compacted"}\n', b'{"type":"user"}\n', b'{"type":"CHECKPOINT"}\n', b'{}'):
+            self.transcript.write_bytes(tail)
+            self.check_path(event)
+        self.transcript.write_bytes(b"{}\n")
+        with self.evidence.with_name("required-docs-delivered.json.lock").open() as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.check_path(event)
+        write(self.words, dict(offset=0, boundaries=1, answered=0, words=[], before=["synthetic"]))
+        self.check_path(event)
+        self.words.write_bytes(b"{")
+        self.check_path(event)
+        self.words.rename(self.base / "malformed")
+        self.words.with_suffix(".json.tmp").touch()
+        self.check_path(event)
+
+    def test_pending_note(self):
+        self.admit("codex")
+        self.required()
+        self.transcript.write_bytes(b'{"type":"compacted"}\n')
+        event = self.event(transcript_path=str(self.transcript))
+        write(self.words, dict(offset=0, boundaries=0, answered=0, words=["synthetic"], before=[]))
+        self.effects(event, note=b"compacted")
+        self.assertTrue(self.edited.exists())
+
+    def test_unsettled_entry_with_transcript(self):
+        self.admit("codex")
+        self.required()
+        self.transcript.write_bytes(b"{}\n")
+        event = self.event("Write", "src/add.py", transcript_path=str(self.transcript))
+        with (self.state / ".run-registry.json.lock").open() as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.check_path(event)
+        logical = self.state / ".state.lock"
+        logical.symlink_to(self.base / "other")
+        self.check_path(event)
+        logical.rename(self.base / "logical-link")
+        self.source.with_name("alias.rs").symlink_to(self.source)
+        for path in ("src/alias.rs", "src/template.py", ".env", "../other.rs"):
+            self.check_path(self.event("Write", path, transcript_path=str(self.transcript)))
+        marker = self.evidence.with_name("required-docs-delivered.json")
+        marker.rename(self.base / "initial")
+        self.check_path(event)
+        write(marker, dict(transcript_bytes=100, redeliveries=0, delivered=[]))
+        self.check_path(event)
+        marker.write_bytes(b"{")
+        self.check_path(event)
+
+    def test_disposable_checkout(self):
+        self.admit("codex")
+        self.required()
+        with (self.project / ".git/config").open("a") as config:
+            config.write('[remote "synthetic"]\n\turl = https://example.invalid/synthetic.git\n')
+        self.parity(self.event())
+
+    def test_unsafe_records_and_claims(self):
+        self.admit("codex")
+        self.required()
+        self.transcript.write_bytes(b"{}\n")
+        event = self.event("Write", "src/new.py", transcript_path=str(self.transcript))
+        self.activity.mkdir()
+        self.index.parent.mkdir(parents=True)
+        for i, path in enumerate((self.words, self.edited, self.budget, self.index)):
+            path.symlink_to(self.source)
+            self.check_path(event)
+            path.rename(self.base / f"link-{i}")
+        os.link(self.source, self.edited)
+        self.check_path(event)
+        self.edited.rename(self.base / "hardlink")
+        self.assertEqual("before\n", self.source.read_text())
+        claim = hashlib.sha1(b"src").hexdigest() + ".json"
+        write(self.state / "claims" / claim, dict(path="src", holder="other",
+              since="2026-01-01T00:00:00Z", expires="2099-01-01T00:00:00Z"))
+        self.check_path(event)
+
+    def test_late_decline_preserves_records(self):
+        self.admit("codex")
+        self.required()
+        self.transcript.write_bytes(b"{}\n")
+        event = self.event("Write", "src/add.py", transcript_path=str(self.transcript))
+        self.effects(event)
+        self.transcript.write_bytes(b'{}\n{"type":"compacted"}\n')
+        self.check_path(event)
+        self.transcript.write_bytes(b"{}\n")
+        self.check_path(event, MORU_CODEX_GATE_NEW_FILE_BUDGET="1")
+        self.check_path(dict(event, agent_id="synthetic-worker"))
+        self.check_path(event, MORU_WORKFLOW_PROFILE="unknown")
+        (self.activity / f"{SESSION}.sprawl-ack").touch()
+        self.check_path(event)
 
     def test_malformed_and_unsupported(self):
         self.admit()
@@ -246,7 +453,8 @@ class NativePretoolEdits(unittest.TestCase):
         self.check_path(self.event("Write", "notes.md"))
 
     def test_unsettled_state(self):
-        self.admit()
+        self.admit("codex")
+        self.required()
         event = self.event()
         original = json.loads(self.registry.read_text())
         run = original["runs"][0]
@@ -288,18 +496,27 @@ def benchmark():
         try:
             case.setUp()
             case.admit(runtime)
+            if runtime == "codex":
+                case.required()
+            case.transcript.write_bytes(b'{"type":"assistant"}\n')
             for tool in ("Edit", "Write"):
-                payload = case.event(tool)
-                case.parity(payload, native=True)
+                target = "src/new.py" if tool == "Write" else case.source
+                payload = case.event(tool, target, transcript_path=str(case.transcript))
+                case.effects(payload)
                 samples = {"auto": [], "python": []}
                 for i in range(12):
                     for backend in (list(samples) if i % 2 == 0 else reversed(samples)):
+                        # Each new-file sample must append its own budget record.
+                        if case.budget.exists():
+                            case.budget.rename(case.base / f"budget-{i}-{backend}")
                         start = time.perf_counter_ns()
                         outcome = case.call(payload, backend=backend)
                         samples[backend].append((time.perf_counter_ns() - start) / 1e6)
                         case.assertEqual(SILENT, outcome)
-                print(runtime, tool, "median ms", {k: round(statistics.median(v), 3)
-                                                    for k, v in samples.items()}, flush=True)
+                        if runtime == "codex" and tool == "Write":
+                            case.assertEqual(f"{case.project}/{target}\n", case.budget.read_text())
+                print(runtime, "entry" if runtime == "codex" else "waiver", tool, "12 pairs median ms",
+                      {k: round(statistics.median(v), 3) for k, v in samples.items()}, flush=True)
         finally:
             case.doCleanups()
 

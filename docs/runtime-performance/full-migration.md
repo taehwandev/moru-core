@@ -10,7 +10,7 @@ type: ai-generated
 
 On 2026-11-06 the user explicitly requested a Goal covering all remaining
 migration work. The [execution inventory](../native-runtime-migration.md)
-currently contains 83 units across 33 primary entry boundaries and 50 ancillary CLIs.
+currently contains 84 units across 33 primary entry boundaries and 51 ancillary CLIs.
 Units 65 and 66 cover the app worker and headless sub-run CLIs.
 Units 67–72 cover the Grok hook and status line, context bundle, finish status,
 Lab worker CLI, and Claude scope firewall. Unit 73 covers the Claude prompt hook.

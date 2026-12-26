@@ -25,6 +25,7 @@ from agent_gate_evidence import (
 )
 from agent_execution_capsule_state import git_states_for_paths
 from agent_continuation_fields import MAX_TEXT
+from agent_continuation_store import checkpoint_ignore_scope
 from support.runtime_bridge import CODEX_PERMISSION_EVIDENCE_BRIDGE_PHRASE
 from agent_finish_gate_validators import gate_wording_hints
 from agent_gate_record_template import gate_value_hints
@@ -3251,11 +3252,12 @@ def main() -> int:
     begin_hook()
     parser = build_parser()
     args = _parse_args(parser)
-    from agent_lookup_start import lookup_start
+    if args.hook == "start":
+        from agent_lookup_start import lookup_start
 
-    lookup_result = lookup_start(args)
-    if lookup_result is not None:
-        return lookup_result
+        lookup_result = lookup_start(args)
+        if lookup_result is not None:
+            return lookup_result
     if args.hook == "fingerprint":
         # Answered entirely from the arguments: no evidence path, no worker
         # boundary, and no heartbeat -- a registry write here would turn the
@@ -3282,16 +3284,25 @@ def main() -> int:
     if worker_error:
         print_status(args.hook, False, [worker_error])
         return 2
-    _name_timing_sink(args)
+    # Once Python owns the ledger and continuation, keep the entire request
+    # here. Even a declined probe costs an exec per helper, including timing.
+    # Restore the caller's selection for subsequent in-process commands.
+    python_owned = args.hook in ("gate", "gate-batch", "checkpoint")
+    backend = os.environ.get("MORU_LAUNCHER_BACKEND")
+    if python_owned:
+        os.environ["MORU_LAUNCHER_BACKEND"] = "python"
     try:
+        _name_timing_sink(args)
         code = _dispatch_hook(parser, args)
-    except SystemExit:
-        # An argparse refusal is not a hook result, and recording one would
-        # put a usage error in the run's durations.
-        raise
-    if not (code and args.hook == "start" and not preflight_evidence_path(args).is_file()):
-        append_recorded_stages(args.hook, "SUCCESS" if code == 0 else "FAIL")
-    return code
+        if not (code and args.hook == "start" and not preflight_evidence_path(args).is_file()):
+            append_recorded_stages(args.hook, "SUCCESS" if code == 0 else "FAIL")
+        return code
+    finally:
+        if python_owned:
+            if backend is None:
+                os.environ.pop("MORU_LAUNCHER_BACKEND", None)
+            else:
+                os.environ["MORU_LAUNCHER_BACKEND"] = backend
 
 
 def _dispatch_hook(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
@@ -3339,6 +3350,11 @@ def _dispatch_hook(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         if args.hook == "cancel":
             return _run_cancel_hook(parser, args)
         if args.hook == "checkpoint":
+            # A decision reads the same packet several times. Keep mutation
+            # and reconciliation checks independent across their state changes.
+            if args.checkpoint_kind == "decision":
+                with checkpoint_ignore_scope():
+                    return _run_checkpoint_hook(parser, args)
             return _run_checkpoint_hook(parser, args)
         if args.hook == "repair-verify":
             return _run_repair_verify_hook(args)
@@ -3430,14 +3446,15 @@ def _checkpointed_hook(
             "lifecycle",
             phase="reviewing",
         )
-    if args.hook == "gate":
-        return checkpoint_after_hook(
-            args, gate_hook(args), "lifecycle", last_completed=gate_checkpoint_name(args)
-        )
     if args.hook == "gate-batch" and getattr(args, "gate_template", False):
         return gate_template_hook(args)
-    if args.hook == "gate-batch":
-        return checkpoint_after_hook(args, gate_batch_hook(args), "lifecycle")
+    if args.hook in ("gate", "gate-batch"):
+        # Share only the packet's ignore check, after all gate effects.
+        code = gate_hook(args) if args.hook == "gate" else gate_batch_hook(args)
+        with checkpoint_ignore_scope():
+            if args.hook == "gate":
+                return checkpoint_after_hook(args, code, "lifecycle", last_completed=gate_checkpoint_name(args))
+            return checkpoint_after_hook(args, code, "lifecycle")
     if args.hook == "verify":
         from agent_verification_hook import verification_hook
         return checkpoint_after_hook(args, verification_hook(args), "lifecycle")

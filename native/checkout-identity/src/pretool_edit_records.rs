@@ -1,0 +1,135 @@
+//! owner: Codex activity, project index and new-file budget;
+//! allowed imports: local state, atomic_sibling, PythonText, std, libc;
+//! forbidden imports: checkpoint writers, processes; callers/tests: pretool_edit, test_native_pretool_edits;
+//! verification: state byte parity, repeated writes, denial and redirect controls.
+use super::{absent, Renderer, State};
+use crate::{atomic_sibling::AtomicSibling as Fs, python_text::PythonText};
+use std::{
+    ffi::CString,
+    fs::{self, File},
+    io::Write,
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
+
+// Anchor each write at an existing ancestor. Preparing a missing file or
+// directory never creates it. Opening an existing marker does not truncate it.
+pub(super) struct Record {
+    anchor: File,
+    missing: Vec<CString>,
+    line: Option<String>,
+}
+impl Record {
+    pub(super) fn activity(
+        root: &Path,
+        global: &Path,
+        session: &str,
+        target: &Path,
+        count: bool,
+    ) -> Option<Vec<Record>> {
+        let project = root.to_str()?;
+        if PythonText::splitlines(project) != [project] {
+            return None;
+        }
+        let dir = root.join(".moru/claude-pretool-gate");
+        let mut writes = Vec::new();
+        if count
+            && !matches!(target.extension()?.to_str()?, "md" | "txt")
+            && !target.iter().any(|part| part == ".moru")
+        {
+            absent(&dir.join(format!("{session}.sprawl-ack")))?;
+            let budget = dir.join(format!("{session}.newfiles"));
+            let text = Self::existing(&budget)?;
+            let lines = PythonText::splitlines(&text);
+            let used = lines.iter().filter(|s| !Renderer::strip(s).is_empty());
+            if used.count() >= 20 {
+                return None;
+            }
+            if !lines.contains(&target.to_str()?) {
+                writes.push(Record::prepare(&budget, Some(target.to_str()?))?);
+            }
+        }
+        let edited = dir.join(format!("{session}.edited"));
+        if !Self::existing(&edited)?.is_empty() {
+            return None;
+        }
+        writes.push(Record::prepare(&edited, None)?);
+        let index = global.join("claude-session-projects").join(session);
+        if !PythonText::splitlines(&Self::existing(&index)?).contains(&project) {
+            writes.push(Record::prepare(&index, Some(project))?);
+        }
+        Some(writes)
+    }
+
+    pub(super) fn existing(path: &Path) -> Option<String> {
+        State::safe_path(Path::new("/"), path)?;
+        if absent(path).is_some() {
+            return Some(String::new());
+        }
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.permissions().readonly() {
+            return None;
+        }
+        State::read(path, 1048576)
+    }
+
+    fn prepare(path: &Path, line: Option<&str>) -> Option<Self> {
+        let mut missing = Vec::new();
+        let mut parent = path;
+        while absent(parent).is_some() {
+            let name = CString::new(parent.file_name()?.to_str()?).ok()?;
+            if name.as_bytes().len() > 255 {
+                return None;
+            }
+            missing.push(name);
+            parent = parent.parent()?;
+        }
+        let anchor = if missing.is_empty() {
+            let dir = Fs::open_directory(path.parent()?)?;
+            let name = CString::new(path.file_name()?.to_str()?).ok()?;
+            let file = Fs::open_relative(&dir, &name, libc::O_WRONLY | libc::O_APPEND)?;
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return None;
+            }
+            file
+        } else {
+            Self::writable_directory(parent)?
+        };
+        Some(Self {
+            anchor,
+            missing,
+            line: line.map(|s| format!("{s}\n")),
+        })
+    }
+
+    // Python uses append and write_text("") directly. It ignores OSError for
+    // each of these records independently. Never re-enter the gate here.
+    pub(super) fn apply(mut self) {
+        if let Some((name, dirs)) = self.missing.split_first() {
+            for dir in dirs.iter().rev() {
+                let Some(child) = Fs::ensure_directory(&self.anchor, dir) else {
+                    return;
+                };
+                self.anchor = child;
+            }
+            let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_EXCL;
+            let Some(new) = Fs::open_relative(&self.anchor, name, flags) else {
+                return;
+            };
+            self.anchor = new;
+        }
+        if let Some(line) = self.line {
+            let _ = self.anchor.write_all(line.as_bytes());
+        } else {
+            let _ = self.anchor.set_len(0);
+        }
+    }
+
+    pub(super) fn writable_directory(path: &Path) -> Option<File> {
+        use std::os::fd::AsRawFd;
+        let dir = Fs::open_directory(path)?;
+        let mode = libc::W_OK | libc::X_OK;
+        (unsafe { libc::faccessat(dir.as_raw_fd(), c".".as_ptr(), mode, 0) } == 0).then_some(dir)
+    }
+}
