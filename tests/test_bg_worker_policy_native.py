@@ -18,6 +18,29 @@ from support import native_probe_transport
 
 
 class BgWorkerPolicyNativeTests(unittest.TestCase):
+    def test_resume_transition_discloses_only_turn_and_resets_stale_fields(self):
+        current = dict(turn="3", pid=8, reply="private", state="done", finishedAt="old", sessionId="s")
+        plan = dict(drop_reply=True, state="starting", turn=4, pid=None, lastStep="Resuming", finishedAt=None)
+        expected = dict(turn=4, pid=None, state="starting", finishedAt=None, sessionId="s",
+                        lastStep="Resuming", updatedAt="now")
+        for reply in (plan, None, FileNotFoundError(), {}, dict(plan, turn=4.0), dict(plan, pid=8),
+                      dict(plan, state="done"), dict(plan, drop_reply=False), dict(plan, extra=True)):
+            with mock.patch.object(bg_worker.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = bg_worker._resume_status(current, "now")
+                self.assertEqual(json.dumps(expected), json.dumps(result))
+                probe.assert_called_once_with("--completion-probe", "bg-worker-resume-turn", {"turn": 3})
+        self.assertEqual(current["reply"], "private")
+
+    def test_resume_turn_legacy_conversion_and_overflow(self):
+        with mock.patch.object(bg_worker.NativeProbe, "request", return_value=None) as probe:
+            for value, expected in ((None, 2), (0, 2), ("0", 1), (-1, 0)):
+                self.assertEqual(expected, bg_worker._resume_status({"turn": value}, "now")["turn"])
+            probe.reset_mock()
+            self.assertEqual(2**63, bg_worker._resume_status({"turn": 2**63 - 1}, "now")["turn"])
+            with self.assertRaises(ValueError):
+                bg_worker._resume_status({"turn": "bad"}, "now")
+            probe.assert_not_called()
+
     def test_runner_failure_exact_reply_and_fallback(self) -> None:
         for event, state, summary, step in (
             ("launch_failed", "starting", "Unable to start background worker runner", "Failed to start"),
@@ -100,6 +123,7 @@ class BgWorkerPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "bg-worker-resume-turn",
                 "bg-worker-runner-failure",
                 "bg-worker-start-plan",
                 "bg-worker-resume-command",

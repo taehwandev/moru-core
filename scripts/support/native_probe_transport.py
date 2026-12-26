@@ -116,6 +116,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "behavior-trace-outcome",
     "behavior-trace-render",
     "behavior-trace-privacy-guard", "behavior-trace-validate-journal",
+    "bg-worker-resume-turn",
     "bg-worker-runner-failure",
     "bg-worker-start-plan",
     "bg-worker-child-env", "bg-worker-parse-stream", "bg-worker-resume-command",

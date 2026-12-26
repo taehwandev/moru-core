@@ -843,6 +843,8 @@ mod lab_worker_policy;
 mod bg_worker_policy;
 #[path = "bg_worker_failure.rs"]
 mod bg_worker_failure;
+#[path = "bg_worker_resume.rs"]
+mod bg_worker_resume;
 #[path = "bg_worker_start.rs"]
 mod bg_worker_start;
 #[path = "shell_run_policy.rs"]
@@ -1713,6 +1715,7 @@ impl CompletionProcess {
             ) => lab_worker_policy::LabWorkerPolicy::probe(operation, &payload),
             Some("project-discover-cli-roots") => discovery_cli_roots::plan(&payload),
             Some("bg-worker-runner-failure") => bg_worker_failure::project(&payload),
+            Some("bg-worker-resume-turn") => bg_worker_resume::project(&payload),
             Some("bg-worker-start-plan") => bg_worker_start::plan(&payload),
             Some(
                 operation @ ("bg-worker-resume-command"
