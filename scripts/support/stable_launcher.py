@@ -141,6 +141,24 @@ def downgrades_the_shared_root(root: Path, pointer_path: Path) -> bool:
     return bool(_root_guard_policy(root, pointer_path, native=False)["downgrades"])
 
 
+def _preview_rows(facts: dict, launcher_path: Path, pointer_path: Path) -> list[dict]:
+    # Keep home paths local and accept only a complete, read-only plan.
+    expected = _install_plan_policy("install_plan", {
+        "downgrades": False, "detail": None, "dry_run": True,
+        "launcher_ok": facts["exists"] and facts["text_matches"] and facts["executable"] and facts["native_ok"],
+        "pointer_ok": facts["pointer_exists"] and facts["pointer_matches"],
+        "has_native": facts["has_native"], "native_ok": facts["native_ok"],
+        "launcher_path": "launcher", "pointer_path": "pointer",
+    }, native=False)
+    try:
+        plan = _exact_launcher_policy("stable-launcher-preview", facts, expected)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        plan = expected
+    paths = {"launcher": str(launcher_path), "pointer": str(pointer_path)}
+    return [{"tool": row["tool"], "hook": row["hook"], "status": row["status"], "path": paths[row["path"]]}
+            for row in plan["rows"]]
+
+
 def ensure_stable_launcher(root: Path, dry_run: bool) -> list[dict]:
     """Install or verify the home-stable launcher and root pointer."""
     from support.native_launcher_install import artifact_plan, install_native, installed_matches
@@ -158,13 +176,18 @@ def ensure_stable_launcher(root: Path, dry_run: bool) -> list[dict]:
     native = artifact_plan(root, launcher_path)
     native_ok = native is None or installed_matches(native)
     launcher_text = _launcher_script_text(native=native is not None)
-    launcher_ok = (
-        launcher_path.exists()
-        and _read_text(launcher_path) == launcher_text
-        and _is_executable(launcher_path)
-        and native_ok
-    )
-    pointer_ok = pointer_path.exists() and _read_text(pointer_path) == root_text
+    exists = launcher_path.exists()
+    text_matches = exists and _read_text(launcher_path) == launcher_text
+    executable = text_matches and _is_executable(launcher_path)
+    pointer_exists = pointer_path.exists()
+    pointer_ok = pointer_exists and _read_text(pointer_path) == root_text
+    if dry_run:
+        return _preview_rows({
+            "exists": exists, "text_matches": text_matches, "executable": executable,
+            "has_native": native is not None, "native_ok": native_ok,
+            "pointer_exists": pointer_exists, "pointer_matches": pointer_ok,
+        }, launcher_path, pointer_path)
+    launcher_ok = executable and native_ok
     plan = _install_plan_policy("install_plan", {
         "downgrades": False, "detail": None, "dry_run": bool(dry_run),
         "launcher_ok": launcher_ok, "pointer_ok": pointer_ok,

@@ -333,6 +333,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "smoke-checks-suite-outcome",
     "smoke-checks-project-report", "smoke-checks-validate-fixture",
     "stable-launcher-alias-policy", "stable-launcher-install-plan", "stable-launcher-root-guard",
+    "stable-launcher-preview",
     "stable-launcher-status",
     "stage-timing-json",
     "status-trend-metadata", "status-trend-snapshot",

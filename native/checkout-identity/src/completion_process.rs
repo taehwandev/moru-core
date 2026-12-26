@@ -757,6 +757,8 @@ mod mailbox_delivery_claim_policy;
 mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
 mod setup_hooks_policy;
+#[path = "stable_launcher_preview.rs"]
+mod stable_launcher_preview;
 #[path = "stable_launcher_status.rs"]
 mod stable_launcher_status;
 #[path = "stable_launcher_policy.rs"]
@@ -1323,6 +1325,7 @@ impl CompletionProcess {
                 | "mailbox-hook-output-policy"
                 | "mailbox-hook-task-policy"),
             ) => mailbox_hook_policy::MailboxHookPolicy::probe(operation, &payload),
+            Some("stable-launcher-preview") => stable_launcher_preview::preview(&payload),
             Some("stable-launcher-status") => stable_launcher_status::evaluate(&payload),
             Some(
                 operation @ ("stable-launcher-root-guard"
