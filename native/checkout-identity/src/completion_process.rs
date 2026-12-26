@@ -28,6 +28,8 @@ mod capsule_identity_drift;
 mod claude_compile_paths;
 #[path = "claude_scope_denial.rs"]
 mod claude_scope_denial;
+#[path = "claude_scope_prefix.rs"]
+mod claude_scope_prefix;
 #[path = "claude_stop_projects.rs"]
 mod claude_stop_projects;
 #[path = "codex_lookup_recovery.rs"]
@@ -1789,6 +1791,7 @@ impl CompletionProcess {
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("claude-scope-denial") => claude_scope_denial::render(&payload),
+            Some("claude-scope-prefix") => claude_scope_prefix::verdict(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
             Some("claude-stop-projects") => claude_stop_projects::select(&payload),

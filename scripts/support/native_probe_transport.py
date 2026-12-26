@@ -319,6 +319,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "runs-prune-report-reads",
     "runs-prune-cli-parse", "runs-prune-report-format", "runtime-adapter-catalog-validate",
     "claude-scope-denial",
+    "claude-scope-prefix",
     "runtime-adapter-validate", "scope-firewall-verdicts",
     "skill-backlog-summary", "skill-bundle-cli-parse", "skill-bundle-report-policy",
     "skill-bundle-validate-plan", "skill-catalog-canonical", "skill-catalog-doc-paths",

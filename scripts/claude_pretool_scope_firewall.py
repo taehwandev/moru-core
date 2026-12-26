@@ -192,17 +192,26 @@ def _verify_single_policy(
     try:
         from support.native_probe_transport import NativeProbe as _Probe
 
-        reply = _Probe.request("--completion-probe", "codex-pretool-scope-firewall", {
-            "tool_name": tool_name,
-            "target_path": target_path or "",
-            "rel_posix": rel_posix,
-            "rules_rel_posix": rules_rel,
-            "owned_scope": scope.owned,
-            "forbidden_scope": scope.forbidden,
-        })
+        if (tool_name in WRITE_TOOLS and scope.owned and scope.forbidden and rel_posix is not None
+                and expected["code"] in {"ok", "forbidden_scope", "outside_owned_scope"}
+                and not any(re.search(r"[*?\[]", p) for p in scope.owned + scope.forbidden)):
+            reply = _Probe.request("--completion-probe", "claude-scope-prefix", {
+                "path": rel_posix,
+                "owned": [ScopeFirewall._normalize_pattern(p) for p in scope.owned],
+                "forbidden": [ScopeFirewall._normalize_pattern(p) for p in scope.forbidden],
+            })
+        else:
+            reply = _Probe.request("--completion-probe", "codex-pretool-scope-firewall", {
+                "tool_name": tool_name,
+                "target_path": target_path or "",
+                "rel_posix": rel_posix,
+                "rules_rel_posix": rules_rel,
+                "owned_scope": scope.owned,
+                "forbidden_scope": scope.forbidden,
+            })
     except (ImportError, OSError, ValueError, RuntimeError):
         return expected
-    return reply if isinstance(reply, dict) and reply == expected else expected
+    return reply if type(reply) is dict and reply.get("allowed") is expected["allowed"] and reply == expected else expected
 
 
 def _native_verdicts(checks: list[tuple[str, str]], scope: _Scope) -> list[dict[str, Any]] | None:

@@ -31,6 +31,34 @@ SCRIPT = Path(gate_firewall.__file__)
 
 
 class TestClaudeScopeDenial(unittest.TestCase):
+    def test_literal_prefix_fallback_is_exact_and_isolated(self):
+        op = "claude-scope-prefix"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(set(native_probe_transport._process_environment("--completion-probe", op)),
+                             {"HOME", "MORU_HOME"})
+        with tempfile.TemporaryDirectory() as tmp:
+            def evaluate(path):
+                return ScopeFirewall.evaluate(tool_name="Edit", target_path=path, project_root=Path(tmp),
+                                              owned_scope=[" ./src/ "], forbidden_scope=["/src/private"])
+
+            for path, code in (("src/private/a", "forbidden_scope"), ("src/private", "forbidden_scope"),
+                               ("src/private2/a", "ok"), ("src2/a", "outside_owned_scope")):
+                with patch(PROBE, side_effect=FileNotFoundError):
+                    expected = evaluate(path)
+                self.assertEqual(expected["code"], code)
+                with patch(PROBE, side_effect=[None, expected]) as probe:
+                    self.assertIs(evaluate(path), expected)
+                    self.assertEqual(probe.call_args.args, ("--completion-probe", op, {
+                        "path": path, "owned": ["src/"], "forbidden": ["src/private"],
+                    }))
+                for reply in (None, {}, dict(expected, allowed=not expected["allowed"]),
+                              dict(expected, allowed=int(expected["allowed"])),
+                              dict(expected, extra=True), dict(expected, reason="forged")):
+                    with patch(PROBE, side_effect=[None, reply]):
+                        result = evaluate(path)
+                    self.assertEqual(result, expected)
+                    self.assertIsNot(result, reply)
+
     def test_only_exact_line_is_used(self) -> None:
         reason = '범위\n"outside"'
         line = ('{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
