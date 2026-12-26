@@ -147,6 +147,8 @@ mod finish_admission_policy;
 mod finish_check_steps;
 #[path = "gate_record_template.rs"]
 mod gate_record_template;
+#[path = "hook_gate_validation.rs"]
+mod hook_gate_validation;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
 #[path = "hook_lifecycle_policy.rs"]
@@ -1108,6 +1110,7 @@ impl CompletionProcess {
             Some("gate-record-template") => {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
+            Some("hook-gate-validation") => hook_gate_validation::routes(&payload),
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some(
                 operation @ ("hook-failure-policy"
