@@ -110,7 +110,7 @@ def _exec_calls(record: dict) -> list[tuple[str, str | None]]:
             return []
         workdir = arguments.get("workdir")
         return [(arguments["cmd"], workdir if isinstance(workdir, str) else None)]
-    calls = []
+    literals = []
     code = str(record.get("input") or "")
     for chunk in code.split("exec_command(")[1:]:
         # A chunk ends where the next exec begins; its first cmd/workdir belong to it.
@@ -118,10 +118,12 @@ def _exec_calls(record: dict) -> list[tuple[str, str | None]]:
         if not cmd:
             continue
         workdir = _WORKDIR.search(chunk)
-        decoded = _decode(cmd.group(1))
-        if decoded is not None:
-            calls.append((decoded, _decode(workdir.group(1)) if workdir else None))
-    return calls
+        literals.extend((cmd.group(1), workdir.group(1) if workdir else None))
+    decoded = iter(_decode_many(literals))
+    return [(cmd, directory) for cmd, directory in zip(decoded, decoded) if cmd is not None]
+
+
+_ESCAPE_RUN = re.compile(r'(?:\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt]))+')
 
 
 def _decode(literal: str) -> str | None:
@@ -129,3 +131,33 @@ def _decode(literal: str) -> str | None:
         return json.loads(f'"{literal}"')
     except ValueError:
         return None
+
+
+def _decode_many(literals: list[str | None]) -> list[str | None]:
+    expected = [_decode(text) if text is not None else None for text in literals]
+    escaped = [(i, text) for i, text in enumerate(literals) if text and "\\" in text and expected[i] is not None]
+    if not escaped or sum(len(text) for _, text in escaped) > 16384:
+        return expected
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available():
+            return expected
+        # Keep ordinary command and directory text local. Never split surrogate pairs.
+        runs = [run for _, text in escaped for run in _ESCAPE_RUN.findall(text)]
+        if not 1 <= len(runs) <= 128 or sum(map(len, runs)) > 4096:
+            return expected
+        reply = NativeProbe.request("--completion-probe", "codex-transcript-escapes", {"runs": runs})
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return expected
+    if type(reply) is not dict or set(reply) != {"decoded"}:
+        return expected
+    parts = reply["decoded"]
+    if (type(parts) is not list or len(parts) != len(runs)
+            or any(type(part) is not str or not 0 < len(part) <= len(run) for part, run in zip(parts, runs))):
+        return expected
+    replacements = iter(parts)
+    result = expected.copy()
+    for i, text in escaped:
+        result[i] = _ESCAPE_RUN.sub(lambda _: next(replacements), text)
+    return result if result == expected else expected

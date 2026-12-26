@@ -13,8 +13,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from codex_exec_workdir import _select_workdir, exec_workdir
-from support.native_probe_transport import NativeProbe
+from codex_exec_workdir import _decode_many, _select_workdir, exec_workdir
+from support.native_probe_transport import NativeProbe, _process_environment
 
 
 def _code_call(code: str) -> dict:
@@ -23,6 +23,29 @@ def _code_call(code: str) -> dict:
 
 
 class ExecWorkdirTests(unittest.TestCase):
+    def test_escape_runs_are_isolated_and_cannot_redirect_a_call(self):
+        op = "codex-transcript-escapes"
+        with patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "drop"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+        literals = [r'private \"word\"', None, "plain", r'\n\uD83D\uDE80']
+        expected = ['private "word"', None, "plain", '\n🚀']
+        with patch.object(NativeProbe, "available", return_value=False) as available, patch.object(
+                NativeProbe, "request") as request:
+            self.assertEqual(_decode_many(literals), expected)
+            available.return_value = True
+            self.assertEqual(_decode_many([r"\q", "plain"]), [None, "plain"])
+            self.assertEqual(_decode_many([r"\nx" * 129]), ["\nx" * 129])
+            request.assert_not_called()
+            request.return_value = {"decoded": ['"', '"', '\n🚀']}
+            self.assertEqual(_decode_many(literals), expected)
+            request.assert_called_once_with("--completion-probe", op, {"runs": [r'\"', r'\"', r'\n\uD83D\uDE80']})
+            for reply in (None, [], {}, {"decoded": [True, "x", "y"]}, {"decoded": ["x"]},
+                          {"decoded": ["x", "y", "z"]}, {"decoded": ["x", "y", "z"], "extra": True}):
+                request.return_value = reply
+                self.assertEqual(_decode_many(literals), expected)
+            request.side_effect = FileNotFoundError
+            self.assertEqual(_decode_many(literals), expected)
+
     def test_batch_selection_sends_only_groups_and_preserves_local_checks(self):
         call = f'tools.exec_command({{cmd:"pwd", workdir:"{self.worktree}"}});'
         code = 'tools.exec_command({cmd:"other"});' + call * 2

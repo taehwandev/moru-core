@@ -56,6 +56,8 @@ mod codex_statusline_insert;
 mod codex_stop_closeout;
 #[path = "codex_stop_retry.rs"]
 mod codex_stop_retry;
+#[path = "codex_transcript_escapes.rs"]
+mod codex_transcript_escapes;
 #[path = "codex_workdir_selection.rs"]
 mod codex_workdir_selection;
 #[path = "continuation_resume_outcome.rs"]
@@ -1542,6 +1544,7 @@ impl CompletionProcess {
                 | "continuation-resume-brief"),
             ) => continuation_hook_policy::ContinuationHookPolicy::probe(operation, &payload),
             Some("continuation-resume-outcome") => continuation_resume_outcome::plan(&payload),
+            Some("codex-transcript-escapes") => codex_transcript_escapes::decode(&payload),
             Some("codex-workdir-selection") => codex_workdir_selection::select(&payload),
             Some("codex-pretool-auto-start") => codex_pretool_auto_start::decide(&payload),
             Some(

@@ -142,6 +142,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "codex-operator-review-prepare", "codex-operator-review-resolve", "codex-pretool-git-hazard",
     "codex-statusline-append",
     "codex-statusline-insert",
+    "codex-transcript-escapes",
     "codex-workdir-selection",
     "claude-statusline-output",
     "claude-statusline-quota",
