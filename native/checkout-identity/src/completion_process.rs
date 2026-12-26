@@ -28,6 +28,8 @@ mod claude_scope_denial;
 mod claude_stop_projects;
 #[path = "codex_lookup_recovery.rs"]
 mod codex_lookup_recovery;
+#[path = "codex_operator_input.rs"]
+mod codex_operator_input;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
 #[path = "codex_statusline_insert.rs"]
@@ -1372,6 +1374,7 @@ impl CompletionProcess {
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
+            Some("codex-operator-input") => codex_operator_input::validate(&payload),
             Some("codex-lookup-recovery") => codex_lookup_recovery::advisory(&payload),
             Some(
                 operation @ ("native-bundle-validate-manifest"

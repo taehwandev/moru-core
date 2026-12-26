@@ -118,6 +118,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "claude-stop-projects",
     "claude-statusline-render-policy", "claude-stop-context", "codex-operator-review-evaluate",
     "codex-lookup-recovery",
+    "codex-operator-input",
     "codex-operator-review-prepare", "codex-operator-review-resolve", "codex-pretool-git-hazard",
     "codex-statusline-insert",
     "codex-workdir-selection",
