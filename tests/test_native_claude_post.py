@@ -121,6 +121,37 @@ class NativeClaudePostTests(unittest.TestCase):
             self.parity(dict(self.payload, tool_name=name))
         self.parity({"hook_event_name": "SessionStart", "source": "compact"}, "session-start")
 
+    def test_compound_non_tests_preserve_history_and_never_record_a_pass(self):
+        history = [{"command": "pytest", "exit_code": 2, "is_test_command": True}]
+        initial = json.dumps({"schema_version": 2, "entries": history}).encode()
+        for command in ("cd src && rg name | sort", "git -C src status --short 2>&1",
+                        "python3 - <<'PY'\nprint('한글')\nPY", "mkdir -p tmp; touch tmp/a"):
+            for event in ("PostToolUse", "PostToolUseFailure"):
+                with self.subTest(command=command, event=event):
+                    payload = request(self.project, command, hook_event_name=event,
+                                      tool_response={"interrupted": True}, error="Exit code 1")
+                    self.parity(payload, initial=initial)
+                    self.assertEqual(history, json.loads(self.observed.read_bytes())["entries"])
+        self.register(dict(self.claim, state="completed"))
+        self.parity(payload)
+        self.assertFalse(self.observed.exists())
+
+    def test_possible_test_in_any_segment_replays_even_on_interrupt(self):
+        import agent_observed_tests as policy
+
+        commands = [*sorted(policy._DIRECT_RUNNERS),
+                    *(f"{name} {sub}" for name, subs in policy._SUBCOMMAND_RUNNERS.items()
+                      for sub in sorted(subs)),
+                    *(f"{name} run test:unit" for name in sorted(policy._PKG_MANAGERS)),
+                    *(f"python3 -m {mod}" for mod in sorted(policy._PYTHON_MOD_RUNNERS)),
+                    "python3 -m ruff check", "python3 scripts/workflow.py validate",
+                    "./gradlew :app:test", "node --test", "git diff '--check'",
+                    r"py'te's\t", "env timeout 3 /bin/PYTEST | cat", "pytest || true"]
+        for cmd in commands:
+            with self.subTest(command=cmd):
+                self.replay(request(self.project, "pwd && " + cmd,
+                                    hook_event_name="PostToolUse", is_interrupt=True))
+
     def test_denied_artifact_does_not_replace_state(self):
         for text in ("project_local_never_sync", ".moru/runs/" + "b" * 32 + "/continuation.json"):
             initial = json.dumps({"schema_version": 2, "entries": [

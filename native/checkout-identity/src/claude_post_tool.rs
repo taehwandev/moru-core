@@ -43,10 +43,13 @@ pub(super) fn observe(raw: &[u8]) -> Option<bool> {
     if session.is_empty()
         || input.contains_key("file_path")
         || input.contains_key("notebook_path")
-        || !non_test(input.get("command")?.as_str()?)
         || env::var_os("MORU_WORKER_EVIDENCE").is_some()
         || env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
     {
+        return None;
+    }
+    let command = input.get("command")?.as_str()?;
+    if !non_test(command) && !crate::observed_test_runners::excludes_tests(command) {
         return None;
     }
     let project = project_root(Path::new(payload.get("cwd")?.as_str()?))?;
