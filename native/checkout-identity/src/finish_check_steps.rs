@@ -1,27 +1,20 @@
-//! Owner: finish check-step policy decisions (read-only drift, preflight VibeGuard, capsule bindings, Grill-Me dispatch).
-//! Allowed imports: serde_json, std collections, and private finish_check_grill_me submodule.
+//! Owner: read-only workspace drift diagnostics at finish.
+//! Allowed imports: serde_json.
 //! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
 //! Callers/tests: agent_finish_check_steps; test_finish_check_steps_native_callers.
-//! Verification: focused Python adapter tests and rustfmt --check.
+//! Verification: focused Python adapter tests and Rust finish_check_steps tests.
 
-#[path = "finish_check_grill_me.rs"]
-mod grill_me;
-
-use grill_me::FinishGrillMe;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
 
 pub(super) struct FinishCheckSteps;
 
 impl FinishCheckSteps {
-    pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
-        match operation {
-            "finish-request-intake-check" => FinishGrillMe::request_intake(payload),
-            "finish-grill-me-check" => FinishGrillMe::grill_me_check(payload),
-            "finish-readonly-and-vibeguard" => Self::readonly_and_vibeguard(payload),
-            "finish-gate-bindings-check" => Self::gate_bindings(payload),
-            _ => None,
+    pub(super) fn probe(payload: &Value) -> Option<Value> {
+        let obj = payload.as_object()?;
+        if obj.get("kind")?.as_str()? != "read_only_execution" {
+            return None;
         }
+        Self::read_only_execution(obj)
     }
 
     fn is_sha256(value: &str) -> bool {
@@ -48,48 +41,6 @@ impl FinishCheckSteps {
                 .get("worktree_signature")
                 .and_then(Value::as_str)
                 .is_some_and(Self::is_sha256)
-    }
-
-    fn readonly_and_vibeguard(payload: &Value) -> Option<Value> {
-        let obj = payload.as_object()?;
-        match obj.get("kind")?.as_str()? {
-            "preflight_summary" if obj.len() == 6 => {
-                let read_only = obj.get("read_only")?.as_bool()?;
-                let failures = [
-                    !obj.get("present")?.as_bool()?,
-                    obj.get("skipped")?.as_bool()? && !read_only,
-                    !obj.get("succeeded")?.as_bool()?,
-                    obj.get("unknown")?.as_bool()?,
-                ];
-                Some(json!({"issue": failures.iter().position(|failed| *failed)}))
-            }
-            "preflight_vibeguard" => {
-                if obj.len() != 3 {
-                    return None;
-                }
-                let read_only = obj.get("read_only")?.as_bool()?;
-                let vg = obj.get("vibeguard")?.as_object()?;
-                let overall = vg.get("overall").and_then(Value::as_object);
-                let mut failures = Vec::new();
-                if overall.map_or(true, Map::is_empty) {
-                    failures.push("preflight evidence is missing VibeGuard result");
-                } else if vg.get("skipped").and_then(Value::as_bool) == Some(true) && !read_only {
-                    failures
-                        .push("preflight VibeGuard was skipped without read-only execution mode");
-                } else if vg.get("returncode").and_then(Value::as_i64) != Some(0) {
-                    failures.push("preflight VibeGuard audit failed");
-                } else if overall
-                    .and_then(|o| o.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("unknown")
-                {
-                    failures.push("preflight VibeGuard overall status could not be parsed");
-                }
-                Some(json!({"failures": failures}))
-            }
-            "read_only_execution" => Self::read_only_execution(obj),
-            _ => None,
-        }
     }
 
     fn read_only_execution(obj: &Map<String, Value>) -> Option<Value> {
@@ -149,57 +100,6 @@ impl FinishCheckSteps {
         }
         Some(json!({"failures": failures}))
     }
-
-    fn gate_bindings(payload: &Value) -> Option<Value> {
-        let obj = payload.as_object()?;
-        if obj.len() == 2 || obj.len() == 3 {
-            let completed = obj.get("completed_bindings")?.as_array()?;
-            let expected = obj.get("expected_binding")?.as_str()?;
-            let mut mismatches = Vec::new();
-            for (index, value) in completed.iter().enumerate() {
-                if value.is_null() || value.as_str()? != expected {
-                    mismatches.push(index);
-                }
-            }
-            let mut result = json!({"mismatches": mismatches});
-            if obj.len() == 3 {
-                result["intake"] = FinishGrillMe::request_intake(obj.get("intake")?)?;
-            }
-            return Some(result);
-        }
-        if obj.len() != 4 {
-            return None;
-        }
-        let required_gates: Vec<&str> = obj
-            .get("required_gates")?
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()?;
-        let gate_evidence = obj.get("gate_evidence")?.as_object()?;
-        let bindings = obj.get("capsule_bindings")?.as_object()?;
-        let expected = obj.get("expected_binding")?.as_str()?;
-        let mut seen = HashSet::new();
-        let mut failures = Vec::new();
-        for gate in required_gates {
-            if !gate_evidence
-                .get(gate)
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
-            {
-                continue;
-            }
-            if bindings.get(gate).and_then(Value::as_str) != Some(expected) {
-                let msg = format!(
-                    "gate evidence for {gate} is not bound to the current execution capsule"
-                );
-                if seen.insert(msg.clone()) {
-                    failures.push(msg);
-                }
-            }
-        }
-        Some(json!({"failures": failures}))
-    }
 }
 
 #[cfg(test)]
@@ -207,34 +107,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn combined_bindings_validate_optional_intake_and_keep_standalone_result() {
-        let mut request = json!({
-            "completed_bindings": ["old", "current", null],
-            "expected_binding": "current"
+    fn renders_only_read_only_workspace_diagnostics() {
+        let state = json!({"head": "old", "worktree_fingerprint": "a".repeat(64),
+            "worktree_signature": "b".repeat(64)});
+        let mut input = json!({
+            "kind": "read_only_execution", "recorded": {"project": state, "rules": state},
+            "rules_present": true, "same_root": false, "current_project": state,
+            "current_rules": state, "intrinsically_read_only": false,
+            "command": "query", "route_min_effect": "read"
         });
-        let probe = |input: &Value| FinishCheckSteps::probe("finish-gate-bindings-check", input);
-        let mut expected = json!({"mismatches": [0, 2]});
-        assert_eq!(probe(&request), Some(expected.clone()));
-        let intake = json!({
-            "request_classified": true,
-            "classification_evidence": "",
-            "block_reason": null,
-            "clarification_required": false,
-            "request_text": "",
-            "request_classification": {"grill_me": true},
-            "gate_evidence": {}
-        });
-        expected["intake"] =
-            FinishCheckSteps::probe("finish-request-intake-check", &intake).unwrap();
-        assert_eq!(
-            expected["intake"]["missed_gates"],
-            json!(["request intake", "grill-me"])
-        );
-        request["intake"] = intake;
-        assert_eq!(probe(&request), Some(expected));
-        request["intake"]["request_classified"] = json!(1);
-        assert_eq!(probe(&request), None);
-        request["intake"] = Value::Null;
-        assert_eq!(probe(&request), None);
+        input["current_project"]["head"] = json!("new");
+        let reply = FinishCheckSteps::probe(&input).unwrap();
+        let failures = reply["failures"].as_array().unwrap();
+        assert_eq!(failures.len(), 1);
+        let message = failures[0].as_str().unwrap();
+        assert!(message.contains("project root changed"));
+        assert!(message.contains("route `query` is intrinsically read-only"));
+        input["kind"] = json!("other");
+        assert!(FinishCheckSteps::probe(&input).is_none());
     }
 }

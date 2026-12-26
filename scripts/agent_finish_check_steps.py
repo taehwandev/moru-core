@@ -5,9 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from agent_delegation_plan import validate_delegation_plan_evidence
 from agent_execution_capsule import capsule_path_for_evidence, read_execution_capsule
@@ -198,15 +197,6 @@ def check_required_gates(
     return required_gates, missed_gates, gate_policy_failures
 
 
-@dataclass
-class _IntakeCheck:
-    """Share only the wire data for one binding probe, never a policy decision."""
-
-    payload: dict
-    attempted: bool = False
-    reply: dict | None = None
-
-
 def route_gate_capsule_binding_failures(
     route: dict[str, Any],
     project: Path,
@@ -214,8 +204,6 @@ def route_gate_capsule_binding_failures(
     evidence_path: Path,
     gate_evidence: dict[str, str],
     gate_evidence_ledger: dict[str, Any],
-    *,
-    intake: _IntakeCheck | None = None,
 ) -> list[str]:
     """Bind every completed gate to one capsule and validate source docs when required."""
 
@@ -257,26 +245,13 @@ def route_gate_capsule_binding_failures(
         return ["execution capsule or preflight snapshot is not ready for route gate evidence"]
 
     bindings = gate_evidence_ledger.get("capsule_bindings") or {}
-    completed = list(dict.fromkeys(gate for gate in required_gates if gate_evidence.get(gate)))
-    observed = [bindings.get(gate) if isinstance(bindings.get(gate), str) else None
-                for gate in completed]
-    payload = {"completed_bindings": observed, "expected_binding": expected_binding}
-    if intake is not None:
-        payload["intake"] = intake.payload
-    native = NativeProbe.request("--completion-probe", "finish-gate-bindings-check", payload)
-    if intake is not None:
-        # An old runtime may decline the larger request. Do not probe twice.
-        intake.attempted = True
-        intake.reply = native.get("intake") if isinstance(native, dict) else None
-    positions = native.get("mismatches") if isinstance(native, dict) else None
-    # A partial or stale reply must never clear an unbound gate.
-    expected = [i for i, value in enumerate(observed) if value != expected_binding]
-    if (not isinstance(positions, list)
-            or any(type(i) is not int for i in positions)
-            or positions != expected):
-        positions = expected
-    return [f"gate evidence for {completed[i]} is not bound to the current execution capsule"
-            for i in positions]
+    for gate in dict.fromkeys(required_gates):
+        if not gate_evidence.get(gate):
+            continue
+        binding = bindings.get(gate)
+        if not isinstance(binding, str) or binding != expected_binding:
+            failures.append(f"gate evidence for {gate} is not bound to the current execution capsule")
+    return failures
 
 
 def _current_execution_capsule_binding(
@@ -343,7 +318,7 @@ def _current_preflight_snapshot_binding(
 
 
 def _local_intake(missing_classification, reason, required, gate, evidence):
-    """Keep fallback diagnostics and validation of the native answer identical."""
+    """Collect classification and Grill-Me diagnostics in reporting order."""
     signals, missed, failures = [], [], []
     if missing_classification:
         message = "--request-classified used without classification evidence"
@@ -355,7 +330,7 @@ def _local_intake(missing_classification, reason, required, gate, evidence):
         add_gate_signal(signals, "FAIL", "request intake", "failed", reason)
         failures.append(reason)
     if required and gate:
-        problems = _local_skill_failures(evidence)
+        problems = validate_grill_me_skill_evidence(evidence)
         if problems:
             missed.append("grill-me")
             for problem in problems:
@@ -383,8 +358,6 @@ def check_request_intake(
     gate_signals: list[dict[str, str]],
     missed_gates: list[str],
     failures: list[str],
-    *,
-    bind_capsule: Callable[[_IntakeCheck], None] | None = None,
 ) -> bool:
     request_classified = bool(route.get("request_classified") or request_intake.get("request_classified"))
     question_resolution_route = route.get("command") in QUESTION_ROUTE_COMMANDS
@@ -395,35 +368,13 @@ def check_request_intake(
         if request_classified and not question_resolution_route
         else ""
     )
-    clarification_required = (
-        classification_evidence_requires_clarification(classification_evidence)
-        and not classification_evidence_allows_command_work(command, classification_evidence)
-    )
-    text = _request_text(request_intake, request_classification)
-    classified = _classification_requires_grill_me(request_classification)
-    grill_me_required = classified or clarification_required or _local_grill_me_requested(text)
+    grill_me_required = grill_me_is_required(route, request_intake, request_classification)
     grill_me_gate = next((gate for gate in GRILL_ME_EVIDENCE_GATES if gate_evidence.get(gate)), "")
     evidence = gate_evidence[grill_me_gate] if grill_me_gate else ""
-    check = _IntakeCheck({
-        "request_classified": request_classified,
-        "classification_evidence": "present" if classification_evidence else "",
-        "block_reason": block_reason,
-        "clarification_required": clarification_required,
-        "request_text": text,
-        "request_classification": {"grill_me": classified},
-        "gate_evidence": {grill_me_gate: str(evidence)} if grill_me_gate and grill_me_required else {},
-    })
-    if bind_capsule is not None:
-        bind_capsule(check)
-    native = check.reply if check.attempted else NativeProbe.request(
-        "--completion-probe", "finish-request-intake-check", check.payload,
-    )
-    expected = _local_intake(
+    result = _local_intake(
         request_classified and not classification_evidence, block_reason,
         grill_me_required, grill_me_gate, evidence,
     )
-    # Dictionary equality alone treats 0/1 as booleans.
-    result = native if native == expected and native["grill_me_required"] is grill_me_required else expected
     gate_signals.extend(result["signals"])
     for gate_name in result["missed_gates"]:
         append_unique(missed_gates, gate_name)
@@ -513,6 +464,11 @@ def check_read_only_execution(
         from workflow_effect_policy import route_minimum_effect
 
         min_effect = route_minimum_effect(command)
+    # Only ask for native diagnostics when there is drift to explain.
+    changed = [root for root, current in checked
+               if any(current[key] != recorded[root][key] for key in ("head", "worktree_fingerprint"))]
+    if not changed:
+        return
     native = NativeProbe.request(
         "--completion-probe",
         "finish-readonly-and-vibeguard",
@@ -528,8 +484,6 @@ def check_read_only_execution(
             "route_min_effect": min_effect,
         },
     )
-    changed = [root for root, current in checked
-               if any(current[key] != recorded[root][key] for key in ("head", "worktree_fingerprint"))]
     messages = native.get("failures") if isinstance(native, dict) else None
     if (type(messages) is list and len(messages) == len(changed)
             and all(type(message) is str and message.startswith(
@@ -589,43 +543,18 @@ def check_preflight_vibeguard(
     if not isinstance(command, dict):
         command = {}
     overall = command.get("overall")
-    present = isinstance(overall, dict) and bool(overall)
-    skipped = bool(command.get("skipped"))
     code = command.get("returncode")
-    succeeded = type(code) is int and code == 0
-    unknown = present and overall.get("status") == "unknown"
-    native = NativeProbe.request(
-        "--completion-probe", "finish-readonly-and-vibeguard",
-        {"kind": "preflight_summary", "read_only": read_only, "present": present,
-         "skipped": skipped, "succeeded": succeeded, "unknown": unknown},
-    )
-    issues = (
-        (not present, "preflight evidence is missing VibeGuard result"),
-        (skipped and not read_only, "preflight VibeGuard was skipped without read-only execution mode"),
-        (not succeeded, "preflight VibeGuard audit failed"),
-        (unknown, "preflight VibeGuard overall status could not be parsed"),
-    )
-    expected = next((i for i, (failed, _) in enumerate(issues) if failed), None)
-    index = native.get("issue") if isinstance(native, dict) else None
-    if type(index) is not int or index != expected:
-        index = expected
-    if index is not None:
-        failures.append(issues[index][1])
+    if not isinstance(overall, dict) or not overall:
+        failures.append("preflight evidence is missing VibeGuard result")
+    elif command.get("skipped") and not read_only:
+        failures.append("preflight VibeGuard was skipped without read-only execution mode")
+    elif type(code) is not int or code != 0:
+        failures.append("preflight VibeGuard audit failed")
+    elif overall.get("status") == "unknown":
+        failures.append("preflight VibeGuard overall status could not be parsed")
 
 
 def grill_me_requested(text: str) -> bool:
-    native = NativeProbe.request(
-        "--completion-probe",
-        "finish-grill-me-check",
-        {"mode": "requested", "text": text},
-    )
-    expected = _local_grill_me_requested(text)
-    if native is not None and set(native) == {"requested"} and native["requested"] is expected:
-        return native["requested"]
-    return expected
-
-
-def _local_grill_me_requested(text: str) -> bool:
     lowered = text.lower()
     return any(flag in lowered for flag in LEGACY_GRILL_ME_FLAGS) or any(
         re.search(pattern, lowered) for pattern in GRILL_ME_REQUEST_PATTERNS
@@ -649,21 +578,7 @@ def _truthy(value: Any) -> bool:
 def validate_grill_me_skill_evidence(evidence: str) -> list[str]:
     if not evidence:
         return []
-    native = NativeProbe.request(
-        "--completion-probe",
-        "finish-grill-me-check",
-        {"mode": "skill_evidence", "evidence": evidence},
-    )
-    expected = _local_skill_failures(evidence)
-    if native is not None and native == {"failures": expected}:
-        return native["failures"]
-    return expected
-
-
-def _local_skill_failures(evidence: str) -> list[str]:
     text = evidence.lower()
-    if not text:
-        return []
     names_skill = any(
         phrase in text
         for phrase in ("grill-me", "grill me", "grillme", "/grilling", "grilling", "\uadf8\ub9b4\ubbf8")

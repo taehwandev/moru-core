@@ -712,12 +712,7 @@ impl CompletionProcess {
                 | "finish-non-git-audit-report"
                 | "finish-review-validation-record"),
             ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
-            Some(
-                operation @ ("finish-request-intake-check"
-                | "finish-grill-me-check"
-                | "finish-readonly-and-vibeguard"
-                | "finish-gate-bindings-check"),
-            ) => finish_check_steps::FinishCheckSteps::probe(operation, &payload),
+            Some("finish-readonly-and-vibeguard") => finish_check_steps::FinishCheckSteps::probe(&payload),
             Some("gate-record-template") => {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
