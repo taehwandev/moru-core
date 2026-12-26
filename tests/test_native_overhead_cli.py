@@ -127,12 +127,15 @@ class NativeOverheadCliTests(unittest.TestCase):
         self.assertEqual(1, actual["all"]["assistant_turns"]["sum"])
 
     def assert_window_profile(self, until):
-        args = self.args("--until", until, "--days", "0")
+        # Without a start, an invalid end triggers Python's timedelta traceback
+        # and the launcher falls back before it can emit the ISO diagnostic.
+        args = self.args("--since", STAMP, "--until", until)
         native = self.invoke(args)
         python = self.invoke(args, backend="python", empty=False)
         self.assertEqual((python.returncode, python.stderr), (native.returncode, native.stderr))
         if python.returncode:
-            self.assertEqual(b"", native.stdout)
+            self.assertEqual((1, b"", b"--since/--until must be ISO timestamps\n"),
+                             (native.returncode, native.stdout, native.stderr))
             return False
         self.assertEqual(json.loads(python.stdout)["window"], json.loads(native.stdout)["window"])
         return True
