@@ -170,6 +170,8 @@ mod hook_skill_maintenance_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
+#[path = "hq_archive_subrequests.rs"]
+mod hq_archive_subrequests;
 #[path = "hq_archive_policy.rs"]
 mod hq_archive_policy;
 #[path = "hq_sub_run_read.rs"]
@@ -1101,6 +1103,9 @@ impl CompletionProcess {
                     "hook-checkpoint-policy",
                     &payload,
                 )
+            }
+            Some("hq-archive-subrequest-groups") => {
+                hq_archive_subrequests::SubrequestGroups::plan(&payload)
             }
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some(

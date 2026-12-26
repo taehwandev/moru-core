@@ -537,14 +537,33 @@ def _lead_inventory(archive, keys):
     return {key: visible + hidden for key, (visible, hidden) in groups.items()}
 
 
+def _subrequest_groups(subs, eligible, runs, requests):
+    if not subs:
+        return {}
+    paths = list(subs)
+    groups = {}
+    visible, shadowed = set(), set()
+    for index, path in enumerate(paths):
+        key = path.name.partition(".")[0]
+        if key not in eligible:
+            continue
+        visible.add(key)
+        if key in runs or key in requests:
+            shadowed.add(key)
+        else:
+            groups.setdefault(key, []).append(index)
+    if len(paths) <= 4096:
+        groups = _exact_archive_policy("hq-archive-subrequest-groups", {
+            "names": [path.name for path in paths],
+            "eligible": sorted(visible), "shadowed": sorted(shadowed),
+        }, {"groups": groups})["groups"]
+    return {key: [paths[i] for i in indices] for key, indices in groups.items()}
+
+
 def _preview(archive):
     eligible, runs, requests, receipts, subs = _closed_groups(archive)
     leads = _lead_inventory(archive, eligible.intersection(requests).difference(runs))
-    sub_paths = {}
-    for path in subs:
-        key = path.name.partition(".")[0]
-        if key in eligible and key not in runs and key not in requests:
-            sub_paths.setdefault(key, []).append(path)
+    sub_paths = _subrequest_groups(subs, eligible, runs, requests)
     result = []
     for key in sorted(eligible):
         if key in runs:
