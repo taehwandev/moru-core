@@ -475,6 +475,8 @@ mod overhead_report_policy;
 mod page_verify_policy;
 #[path = "judge_service_policy.rs"]
 mod judge_service_policy;
+#[path = "figma_asset_bindings.rs"]
+mod figma_asset_bindings;
 #[path = "figma_handoff_policy.rs"]
 mod figma_handoff_policy;
 #[path = "figma_live_smoke_policy.rs"]
@@ -1692,6 +1694,7 @@ impl CompletionProcess {
                 | "judge-service-state-policy"
                 | "judge-service-response-policy"),
             ) => judge_service_policy::JudgeServicePolicy::probe(operation, &payload),
+            Some("figma-asset-bindings") => figma_asset_bindings::project(&payload),
             Some(
                 operation @ ("figma-cli-validate-args"
                 | "figma-api-url-guard"

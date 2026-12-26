@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,12 +15,45 @@ for folder in (str(SCRIPTS), str(FIGMA)):
         sys.path.insert(0, folder)
 
 import figma_api  # noqa: E402
+import figma_cli  # noqa: E402
 import figma_bundle_output  # noqa: E402
 import figma_cli_arguments  # noqa: E402
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 
 class FigmaHandoffPolicyNativeTests(unittest.TestCase):
+    def test_asset_environment(self):
+        from support.native_probe_transport import _process_environment
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "FIGMA_TOKEN": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "figma-asset-bindings"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_asset_binding_exact_dispatch_and_fallback(self):
+        rows = [{"id": key} for key in ("a", "missing", "a", "b")]
+        paths = {"b": "b.png", "unused": "other", "a": "a.png"}
+        expected = [[0, 2], [2, 2], [3, 0]]
+        with mock.patch.object(NativeProbe, "available", return_value=False):
+            self.assertEqual(figma_cli._asset_bindings(rows, paths), expected)
+        for reply in (None, {"bindings": expected}, {"bindings": [[1, 0]]},
+                      {"bindings": [[False, 2], [2, 2], [3, 0]]}, {"bindings": expected, "extra": True}):
+            with (self.subTest(reply=reply), mock.patch.object(NativeProbe, "available", return_value=True),
+                  mock.patch.object(NativeProbe, "request", return_value=reply) as req):
+                result = figma_cli._asset_bindings(rows, paths)
+                self.assertEqual(result, expected)
+                self.assertIs(type(result[0][0]), int)
+                req.assert_called_once_with("--completion-probe", "figma-asset-bindings",
+                                            {"candidates": [0, 1, 0, 2], "exports": [2, 3, 0]})
+
+    def test_render_rejects_forged_asset_destination(self):
+        output = mock.Mock(root=mock.MagicMock())
+        output.portable_paths.return_value = {"a": "assets/a.png"}
+        rows = [{"id": "missing"}, {"id": "a"}]
+        with (mock.patch.object(NativeProbe, "available", return_value=True),
+              mock.patch.object(NativeProbe, "request", return_value={"bindings": [[0, 0]]})):
+            figma_cli._render_assets(mock.Mock(), mock.Mock(export_assets=True), "file",
+                                     {"assetCandidates": rows}, output, Path("raw"), [])
+        self.assertEqual(rows, [{"id": "missing"}, {"id": "a", "assetPath": "assets/a.png"}])
+
     def test_isolated_completion_operations_register_figma_handoff_policy_ops(self) -> None:
         expected = {
             "figma-cli-validate-args",

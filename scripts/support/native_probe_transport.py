@@ -153,6 +153,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "figma-api-download-guard", "figma-api-url-guard",
     "figma-asset-candidates", "figma-asset-inventory", "figma-asset-signature",
     "figma-bundle-manifest", "figma-bundle-output-policy", "figma-bundle-prepare", "figma-bundle-projection",
+    "figma-asset-bindings",
     "figma-cli-validate-args", "figma-component-blueprints", "figma-component-catalog", "figma-flow-admission",
     "figma-flow-edges", "figma-flow-frontier", "figma-flow-tree", "figma-frame-eligibility",
     "figma-layout-metrics", "figma-layout-nodes", "figma-named-effect", "figma-named-fill",
