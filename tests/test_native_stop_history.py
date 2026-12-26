@@ -16,10 +16,21 @@ from native_stop_support import markers
 from agent_continuation_packet import canonical_packet_bytes, validate_continuation_packet
 
 STATES = ("interrupted", "blocked", "paused", "resuming", "failed", "reconcile_required")
+OUTSIDE_STOP = ("failed", "reconcile_required")
 
 
 def save(registry, rows):
     registry.write_text(json.dumps(dict(schema_version=1, runs=rows), indent=2, sort_keys=True) + "\n")
+
+
+def inactive_rows(case, count):
+    """Distinct registry claims with no remaining preflight on disk."""
+    rows = []
+    for n in range(count):
+        ident = f"{10000+n:032x}"
+        key = hashlib.sha256(f".moru/runs/{ident}/preflight.json".encode()).hexdigest()
+        rows.append(dict(case.run_data.run, run_id=ident, evidence_key=key, state=OUTSIDE_STOP[n % 2]))
+    return rows
 
 
 def historical(case, state, owner="foreign", generation=1, phase="acting", receipt=False,
@@ -129,8 +140,8 @@ class StopHistoryTests(unittest.TestCase):
                                   generation=gen, phase=phase, receipt=receipt):
                     historical(c, state, owner, gen, phase, receipt)
                     held = state in ("paused", "resuming") and owner == "same" and gen == 1
-                    self.compare(c, owner != "same" and gen == 1 and not receipt,
-                                 reminder=held and phase == "acting", changes=held)
+                    native = state in OUTSIDE_STOP or (owner != "same" and gen == 1 and not receipt)
+                    self.compare(c, native, reminder=held and phase == "acting", changes=held)
 
     def test_history_and_one_active_claim(self):
         for runtime in active.RUNTIMES:
@@ -140,7 +151,10 @@ class StopHistoryTests(unittest.TestCase):
                     historical(c, state, active_run=True)
                     c.assert_interrupted()
                     historical(c, state, owner="same", active_run=True)
-                    c.assert_replays()
+                    if state in OUTSIDE_STOP:
+                        c.assert_interrupted()
+                    else:
+                        c.assert_replays()
             historical(c, "interrupted", active_run=True)
             original = c.packet.read_bytes()
             packet = json.loads(original)
@@ -166,13 +180,57 @@ class StopHistoryTests(unittest.TestCase):
                     historical(c, state, project=peer)
                     self.compare(c, True, peer=peer)
                     historical(c, state, owner="same", project=peer)
-                    self.compare(c, False, peer=peer)
+                    self.compare(c, state in OUTSIDE_STOP, peer=peer)
             historical(c, "blocked", project=peer)
             historical(c, "completed", owner="same", phase="done", receipt=True)
             self.compare(c, False, peer=peer, reminder=True)
             historical(c, "completed", owner="same", phase="done", receipt=True, project=peer)
             historical(c, "interrupted")
             self.compare(c, False, peer=peer, reminder=True)
+            registry = peer / ".moru/run-registry.json"
+            save(registry, inactive_rows(c, 299) + json.loads(registry.read_bytes())["runs"])
+            self.compare(c, False, peer=peer, reminder=True)
+
+    def test_large_history_never_hides_a_reminder(self):
+        for runtime in active.RUNTIMES:
+            c = self.fixture(runtime)
+            padding = inactive_rows(c, 1025)
+            save(c.registry, padding[:1024])
+            self.assertLess(c.registry.stat().st_size, 1024 * 1024)
+            self.compare(c, True)
+            save(c.registry, padding)
+            self.assertLess(c.registry.stat().st_size, 1024 * 1024)
+            c.assert_replays()
+            historical(c, "completed", owner="same", phase="done", receipt=True)
+            owing = json.loads(c.registry.read_bytes())["runs"][0]
+            historical(c, "completed", owner="same", phase="done", number=2)
+            newer = json.loads(c.registry.read_bytes())["runs"][0]
+            for rows in ([owing, *padding[:998], newer], [newer, *padding[:998], owing]):
+                save(c.registry, rows)
+                self.compare(c, False, reminder=True)
+            for field in ("run_id", "evidence_key"):
+                save(c.registry, [newer, dict(padding[0], **{field: newer[field]})])
+                c.assert_replays()
+            historical(c, "paused", owner="same")
+            save(c.registry, json.loads(c.registry.read_bytes())["runs"] + padding[:299])
+            self.compare(c, False, reminder=True, changes=True)
+            save(c.registry, padding[:299] + [c.run_data.run])
+            c.assert_interrupted()
+
+    def test_foreign_decisions_require_a_valid_packet(self):
+        c = self.fixture("codex")
+        path = historical(c, "blocked", phase="blocked").with_name("continuation.json")
+        packet = json.loads(path.read_bytes())
+        decision = dict(id="boundary-2", status="accepted", text="Keep existing behavior")
+        packet["work"]["decisions"] = [decision]
+        self.assertFalse(validate_continuation_packet(packet))
+        path.write_bytes(canonical_packet_bytes(packet))
+        self.compare(c, True)
+        for invalid in (dict(id=".bad"), dict(status="unknown"), dict(extra=True), dict(text="x"*281)):
+            packet["work"]["decisions"] = [dict(decision, **invalid)]
+            self.assertTrue(validate_continuation_packet(packet))
+            path.write_bytes(canonical_packet_bytes(packet))
+            c.assert_replays()
 
     def test_registry_changes_between_candidate_and_locked_read(self):
         for runtime in active.RUNTIMES:
@@ -225,21 +283,29 @@ class StopHistoryTests(unittest.TestCase):
         path.unlink()
         c.assert_replays()
         rows = []
-        for i in range(65):
+        for i in range(129):
             historical(c, "interrupted", number=i+1)
             rows.append(json.loads(c.registry.read_bytes())["runs"][0])
         save(c.registry, rows[:64])
         self.compare(c, True)
+        save(c.registry, rows[:128])
+        self.compare(c, True)
         save(c.registry, rows)
         c.assert_replays()
-        save(c.registry, rows[:2])
-        path = c.registry.parent / "runs" / rows[1]["run_id"] / "preflight.json"
-        path.write_bytes(path.read_bytes().ljust(1024 * 1024, b" "))
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        packet = path.with_name("continuation.json")
-        data = json.loads(packet.read_bytes())
-        data["binding"]["file_sha256"] = digest
+        for row in rows[:4]:
+            path = c.registry.parent / "runs" / row["run_id"] / "preflight.json"
+            path.write_bytes(path.read_bytes().ljust(1024 * 1024, b" "))
+            packet = path.with_name("continuation.json")
+            data = json.loads(packet.read_bytes())
+            data["binding"]["file_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            packet.write_bytes(canonical_packet_bytes(data))
+        save(c.registry, rows[:5])
+        c.assert_replays()
+        save(c.registry, rows[:4])
+        self.compare(c, True)
+        save(c.registry, rows[3:4])
+        self.compare(c, True)
+        path.write_bytes(path.read_bytes() + b" ")
+        data["binding"]["file_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         packet.write_bytes(canonical_packet_bytes(data))
         c.assert_replays()
-        save(c.registry, rows[1:2])
-        self.compare(c, True)

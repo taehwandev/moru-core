@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 // paused/resuming participate in active evidence lookup. interrupted/blocked
-// participate in retained turn-boundary matching. Even for failed and
-// reconcile_required, require an unambiguous foreign binding, never age.
+// participate in retained turn-boundary matching. Require an unambiguous
+// foreign binding, never age.
 pub(super) fn unfinished(
     root: &Path,
     path: &Path,
@@ -161,12 +161,26 @@ fn packet_shape(packet: &Value) -> Option<()> {
         .then_some(())
     };
     prose(&work["objective"], 280)?;
-    for key in [
-        "decisions",
-        "changed_scope",
-        "inspected_scope",
-        "verification",
-    ] {
+    let decisions = work["decisions"].as_array()?;
+    (decisions.len() <= 12).then_some(())?;
+    for decision in decisions {
+        let id = decision["id"].as_str()?;
+        if decision.as_object()?.len() != 3
+            || id.len() > 40
+            || !id.as_bytes().first()?.is_ascii_alphanumeric()
+            || !id
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
+            || !matches!(
+                decision["status"].as_str()?,
+                "accepted" | "rejected" | "superseded"
+            )
+        {
+            return None;
+        }
+        prose(&decision["text"], 280)?;
+    }
+    for key in ["changed_scope", "inspected_scope", "verification"] {
         work[key].as_array()?.is_empty().then_some(())?;
     }
     for (key, count, max) in [

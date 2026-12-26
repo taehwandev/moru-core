@@ -71,7 +71,17 @@ impl StopState {
     ) -> Option<Self> {
         let observed = registry_text(root)?;
         let registry = read_registry(observed.as_deref())?;
-        check_history(root, &registry, identity, allow_running, &mut None)?;
+        if allow_running {
+            check_history(root, &registry, identity?, true, &mut None)?;
+        } else {
+            // Keep the existing AGY/disabled-gate filter independent of Stop.
+            for row in registry.get("runs")?.as_array()? {
+                match row["state"].as_str()? {
+                    "cancelled" | "failed" | "completed" => {}
+                    _ => return None,
+                }
+            }
+        }
         Some(Self { observed })
     }
 
@@ -111,7 +121,8 @@ impl StopState {
         for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
             locks.extend(history_locks(path)?);
             if path != root {
-                Self::candidate(path, Some((runtime, session)), true)?;
+                let registry = read_registry(registry_text(path)?.as_deref())?;
+                check_history(path, &registry, (runtime, session), false, &mut None)?;
             }
         }
         let raw = registry_text(root)?;
@@ -120,7 +131,7 @@ impl StopState {
         }
         let registry = read_registry(raw.as_deref())?;
         let mut claim = None;
-        check_history(root, &registry, Some((runtime, session)), true, &mut claim)?;
+        check_history(root, &registry, (runtime, session), false, &mut claim)?;
         // A newly registered checkout or a newly created registry can add debt.
         (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
@@ -319,65 +330,57 @@ fn read_registry(raw: Option<&str>) -> Option<Value> {
     (value.get("schema_version")?.as_u64()? == 1).then_some(value)
 }
 
+// A normal writer retains 100 rows, not 100 live claims. Bound registry
+// work separately from I/O (also 1 MiB per preflight, 24 KiB per packet).
 fn check_history(
     root: &Path,
     registry: &Value,
-    identity: Option<(&str, &str)>,
-    allow_running: bool,
+    identity: (&str, &str),
+    preview: bool,
     claim: &mut Option<Claim>,
 ) -> Option<()> {
-    let mut remaining = 1024 * 1024;
-    let mut checked = 0;
     let rows = registry.get("runs")?.as_array()?;
-    let mut unfinished = false;
-    for run in rows {
-        match run.get("state")?.as_str()? {
-            "cancelled" => continue,
-            // Keep the existing AGY/disabled-gate filter independent of Stop.
-            "failed" if !allow_running => continue,
-            "completed" => {}
-            "running" if allow_running => {}
-            "paused" | "resuming" | "interrupted" | "blocked" | "failed" | "reconcile_required"
-                if allow_running =>
-            {
-                unfinished = true
-            }
-            _ => return None,
-        }
-        checked += 1;
-        if allow_running && checked > 64 {
+    (rows.len() <= 1024).then_some(())?;
+    let mut keys = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    let mut primary = Vec::new();
+    let mut retained = Vec::new();
+    let mut running = false;
+    for row in rows {
+        // Python selects the latest binding *before* filtering by state.
+        // Decline collisions even when one of the records would be ignored.
+        if !keys.insert(row["evidence_key"].as_str()?) || !ids.insert(row["run_id"].as_str()?) {
             return None;
         }
-        if let Some((runtime, session)) = identity {
-            if !matches!(run["state"].as_str()?, "running" | "completed") {
-                // Python selects the latest binding by key. Do not use a
-                // superseded or ambiguous owner to skip an unfinished row.
-                if rows.iter().any(|other| {
-                    !std::ptr::eq(run, other)
-                        && (other["evidence_key"] == run["evidence_key"]
-                            || other["run_id"] == run["run_id"])
-                }) {
+        match row["state"].as_str()? {
+            // Neither active resolution, completed_session_evidence nor
+            // _matches visits these states. They need no owner inference.
+            "cancelled" | "failed" | "reconcile_required" => {}
+            "running" => {
+                if preview && running {
                     return None;
                 }
+                running = true;
+                primary.push(row);
             }
-            quiet_claim(root, run, runtime, session, &mut remaining, claim)?;
+            "completed" | "paused" | "resuming" => primary.push(row),
+            "interrupted" | "blocked" => retained.push(row),
+            _ => return None,
         }
     }
-    // Rejection only. Large histories should not pay for the source scan,
-    // mailbox or Git before finding the same byte limit under lock.
-    if unfinished && identity.is_none() {
-        for row in rows.iter().filter(|r| r["state"] != "cancelled") {
-            let path = claim_path(root, row)?;
-            State::safe_path(root, &path)?;
-            if row["state"] == "completed"
-                && path.parent()? == root.join(".moru")
-                && missing(&path)?
-            {
-                continue;
-            }
-            let meta = fs::symlink_metadata(path).ok()?;
-            meta.is_file().then_some(())?;
-            remaining = remaining.checked_sub(meta.len())?;
+    (primary.len() + retained.len() <= 128).then_some(())?;
+    let mut remaining = 4 * 1024 * 1024;
+    // Detect foreign running claims and publication reminders before the
+    // source scan. Only the locked pass can admit or interrupt a run.
+    for row in primary {
+        quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
+        if preview && row["state"] == "running" && claim.is_none() {
+            return None;
+        }
+    }
+    if !preview {
+        for row in retained {
+            quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
         }
     }
     Some(())
