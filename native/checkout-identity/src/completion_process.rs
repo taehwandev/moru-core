@@ -507,6 +507,8 @@ mod grok_statusline_setup_policy;
 mod continuation_edit_identity;
 #[path = "continuation_hook_policy.rs"]
 mod continuation_hook_policy;
+#[path = "codex_pretool_auto_start.rs"]
+mod codex_pretool_auto_start;
 #[path = "codex_pretool_policy.rs"]
 mod codex_pretool_policy;
 #[path = "claude_prompt_policy.rs"]
@@ -1069,6 +1071,7 @@ impl CompletionProcess {
                 | "continuation-unresumed-context"
                 | "continuation-resume-brief"),
             ) => continuation_hook_policy::ContinuationHookPolicy::probe(operation, &payload),
+            Some("codex-pretool-auto-start") => codex_pretool_auto_start::decide(&payload),
             Some(
                 operation @ ("codex-pretool-verdict-shape"
                 | "codex-pretool-git-hazard"

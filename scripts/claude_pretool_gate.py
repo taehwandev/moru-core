@@ -3762,7 +3762,18 @@ def decide_with_auto_start(payload: dict) -> int:
         publishes = bool(command) and publication_hold(
             command, root=root, cwd=Path(str(payload.get("cwd") or root))
         ) == "publishes"
-        if is_real_write and not publishes:
+        eligible = is_real_write and not publishes
+        if runtime_name() == "codex":
+            try:
+                from codex_pretool_gate import auto_start_eligible
+            except ImportError:
+                pass  # Shared gate can be distributed without the Codex adapter.
+            else:
+                eligible = auto_start_eligible(
+                    NativeProbe, code=code, tool=tool if tool in EDIT_TOOLS or tool in BASH_TOOLS else "",
+                    mutating=bash_kind == "mutating", publishes=publishes, expected=eligible,
+                )
+        if eligible:
             try:
                 run_id = auto.start_run(root, session_id, runtime_name(), tool, target)
             except Exception as error:  # noqa: BLE001 - fall back to the first verdict

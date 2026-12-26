@@ -32,6 +32,7 @@ class CodexPretoolPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "OPENAI_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "codex-pretool-auto-start",
                 "codex-pretool-verdict-shape",
                 "codex-pretool-git-hazard",
                 "codex-pretool-scope-firewall",
@@ -39,6 +40,58 @@ class CodexPretoolPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_auto_start_probe_preserves_shared_write_and_publication_guards(self) -> None:
+        import claude_pretool_auto_start as auto
+
+        for tool, kind, publishes, expected in (
+            ("apply_patch", "", False, True), ("Bash", "mutating", False, True),
+            ("Bash", "mutating", True, False), ("Bash", "unknown", False, False),
+            ("private-tool", "mutating", False, False),
+        ):
+            code = "read_only_run_mutation"
+
+            def deny(payload):
+                gate._AUTO_START.update(root=self.root, code=code, bash_kind=kind)
+                print("original denial")
+                return 2
+
+            with (
+                self.subTest(tool=tool, kind=kind, publishes=publishes),
+                mock.patch.dict(os.environ, MORU_PRETOOL_RUNTIME="codex"),
+                mock.patch.dict(gate._AUTO_START),
+                mock.patch.object(auto, "enabled", return_value=True),
+                mock.patch.object(auto, "start_run", return_value="") as start,
+                mock.patch.object(gate, "decide", side_effect=deny),
+                mock.patch.object(gate, "_learn_block"),
+                mock.patch.object(gate, "_auto_start_target", return_value=(tool, "private-path")),
+                mock.patch.object(gate, "bash_command", return_value="private-command"),
+                mock.patch.object(gate, "publication_hold", return_value="publishes" if publishes else ""),
+                mock.patch.object(gate.NativeProbe, "request", return_value={"eligible": True}) as request,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(2, gate.decide_with_auto_start({"session_id": "private-session"}))
+                self.assertEqual("original denial\n", output.getvalue())
+                self.assertEqual(expected, start.called)
+                request.assert_called_once_with("--completion-probe", "codex-pretool-auto-start", {
+                    "code": code, "tool": "" if tool == "private-tool" else tool,
+                    "mutating": kind == "mutating", "publishes": publishes,
+                })
+
+    def test_auto_start_decline_malformed_and_unavailable_preserve_reference(self) -> None:
+        from codex_pretool_gate import auto_start_eligible
+
+        for expected in (True, False):
+            fields = dict(code="workflow_entry_missing", tool="Bash", mutating=expected,
+                          publishes=False, expected=expected)
+            self.assertIs(expected, auto_start_eligible(None, **fields))
+            for reply in (None, {}, {"eligible": expected}, {"eligible": not expected},
+                          {"eligible": int(expected)}, {"eligible": not expected, "extra": True},
+                          OSError("unavailable")):
+                probe = mock.Mock()
+                probe.request.side_effect = [reply]
+                self.assertIs(expected, auto_start_eligible(probe, **fields))
+                probe.request.assert_called_once()
 
     def test_codex_emit_and_runtime_actions_reject_forged_claude_fields_and_readonly_bypass(self) -> None:
         out, err = io.StringIO(), io.StringIO()
