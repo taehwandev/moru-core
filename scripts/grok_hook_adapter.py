@@ -38,7 +38,8 @@ from pathlib import Path
 
 import adapter_gate_policy
 from grok_hook_state import (
-    clear_rate_limit, entry_already_delivered, queue_guidance, record_process_session, record_rate_limit, take_guidance,
+    clear_rate_limit, clear_stale_answer_first_pending, entry_already_delivered, has_any_route_delivered,
+    queue_guidance, record_process_session, record_rate_limit, route_already_delivered, take_guidance,
 )
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -113,7 +114,7 @@ def prompt_guidance(payload: dict) -> str:
     prompt = str(payload.get("prompt") or payload.get("userPrompt") or payload.get("user_prompt") or "")
     claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
     route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd,
-                       {"MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
+                       {"SPILL_AI_TOOL": RUNTIME, "MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
     try:
         from agent_lead_keyword import deliver_lead_guidance
 
@@ -140,6 +141,12 @@ def prompt_guidance(payload: dict) -> str:
         if entry and sid and entry_already_delivered(sid, entry):
             entry = ""
     base = "" if unchanged else route
+    answer_first = "read-only answer_first" in route
+    if base and sid:
+        if answer_first and has_any_route_delivered(sid):
+            base = ""
+        elif route_already_delivered(sid, base):
+            base = ""
     parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text, mailbox_text) if part]
     return "\n\n".join(parts).strip()
 
@@ -152,6 +159,8 @@ def user_prompt_submit(payload: dict) -> dict:
     text = prompt_guidance(payload)
     if text:
         queue_guidance(sid, text)
+    else:
+        clear_stale_answer_first_pending(sid)
     return {}
 
 
@@ -210,6 +219,9 @@ def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
     cwd = workspace(payload)
     claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": claude_input,
               "hook_event_name": "PreToolUse"}
+    transcript = str(payload.get("transcriptPath") or payload.get("transcript_path") or "")
+    if transcript:
+        claude["transcript_path"] = transcript
     out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = str(specific.get("permissionDecision") or out.get("decision") or "allow")

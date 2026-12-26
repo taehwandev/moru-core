@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
 
 RUNTIME = "grok"
+MAX_SEEN_DIGESTS = 16
+_CANDIDATE_SCORE_RE = re.compile(r"^(-\s+.+?)\s+\(\d+\)\s*$")
 
 
 def state_dir() -> Path:
@@ -24,6 +27,47 @@ def state_dir() -> Path:
 
 def _safe(name: str) -> str:
     return "".join(ch for ch in name if ch.isalnum() or ch in "-_.")
+
+
+def _read_digests(path: Path) -> list[str]:
+    try:
+        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def _record_digest(path: Path, digest: str, seen: list[str] | None = None) -> None:
+    current = _read_digests(path) if seen is None else seen
+    if digest in current:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    updated = [*current, digest][-MAX_SEEN_DIGESTS:]
+    path.write_text("\n".join(updated), encoding="utf-8")
+
+
+def canonical_project_entry(entry: str) -> str:
+    """Normalize prompt-dependent candidate scores in ``agent-entry.py`` output for stable dedupe."""
+
+    lines = entry.splitlines()
+    ambiguous = any(line.strip() == "status: ambiguous" for line in lines[:4])
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        out.append(line)
+        if line.strip() == "candidates:":
+            index += 1
+            cand_lines: list[str] = []
+            while index < len(lines) and lines[index].startswith("- "):
+                match = _CANDIDATE_SCORE_RE.match(lines[index])
+                cand_lines.append(match.group(1) if match else lines[index])
+                index += 1
+            if ambiguous:
+                cand_lines.sort()
+            out.extend(cand_lines)
+            continue
+        index += 1
+    return "\n".join(out)
 
 
 def record_process_session(sid: str) -> None:
@@ -63,21 +107,64 @@ def _delivered_digest_path(sid: str) -> Path | None:
     return state_dir() / f"{safe}.route.digest" if safe else None
 
 
+def _advisory_route_digest_path(sid: str) -> Path | None:
+    safe = _safe(sid)
+    return state_dir() / f"{safe}.advisory_route.digest" if safe else None
+
+
 def entry_already_delivered(sid: str, entry: str) -> bool:
-    """Return True if this exact Project entry block was already queued in this Grok session."""
+    """Return True if this canonical Project entry block was already queued in this Grok session."""
     safe = _safe(sid)
     if not safe or not entry:
         return False
     path = state_dir() / f"{safe}.entry.digest"
-    digest = hashlib.sha256(entry.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(canonical_project_entry(entry).encode("utf-8")).hexdigest()
     try:
-        if path.exists() and path.read_text(encoding="utf-8").strip() == digest:
+        seen = _read_digests(path)
+        if digest in seen:
             return True
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(digest, encoding="utf-8")
+        _record_digest(path, digest, seen)
     except OSError:
         return False
     return False
+
+
+def has_any_route_delivered(sid: str) -> bool:
+    """Return True if this Grok session already queued or received an advisory route."""
+    path = _advisory_route_digest_path(sid)
+    return bool(path is not None and _read_digests(path))
+
+
+def route_already_delivered(sid: str, route_text: str) -> bool:
+    """Return True if this exact advisory route was already queued in this Grok session."""
+    path = _advisory_route_digest_path(sid)
+    if path is None or not route_text:
+        return False
+    digest = hashlib.sha256(route_text.encode("utf-8")).hexdigest()
+    try:
+        seen = _read_digests(path)
+        if digest in seen:
+            return True
+        _record_digest(path, digest, seen)
+    except OSError:
+        return False
+    return False
+
+
+def clear_stale_answer_first_pending(sid: str) -> None:
+    """Drop an unused read-only answer_first pending notice so it cannot leak into a later turn."""
+    pending = _pending_path(sid)
+    if pending is None:
+        return
+    try:
+        text = pending.read_text(encoding="utf-8")
+    except OSError:
+        return
+    if "read-only answer_first" in text and "## Project entry" not in text and "[Local agent mailbox" not in text:
+        try:
+            pending.unlink()
+        except OSError:
+            pass
 
 
 def queue_guidance(sid: str, text: str) -> bool:
@@ -87,11 +174,8 @@ def queue_guidance(sid: str, text: str) -> bool:
     if pending is None or digest_path is None or not text:
         return False
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    try:
-        if digest_path.read_text(encoding="utf-8") == digest:
-            return False
-    except OSError:
-        pass
+    if digest in _read_digests(digest_path):
+        return False
     try:
         pending.parent.mkdir(parents=True, exist_ok=True)
         pending.write_text(text, encoding="utf-8")
@@ -112,7 +196,7 @@ def take_guidance(sid: str) -> str:
         return ""
     try:
         pending.unlink()
-        digest_path.write_text(hashlib.sha256(text.encode("utf-8")).hexdigest(), encoding="utf-8")
+        _record_digest(digest_path, hashlib.sha256(text.encode("utf-8")).hexdigest())
     except OSError:
         pass
     return text

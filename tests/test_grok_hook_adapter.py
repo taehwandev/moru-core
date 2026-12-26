@@ -284,5 +284,87 @@ class RuntimeIdentityTests(HomeCase):
             self.assertEqual(("grok", "pid-7-b2"), inner())
 
 
+class PromptCachingDedupeTests(HomeCase):
+    def test_ambiguous_project_entry_dedupes_volatile_candidate_scores_and_order(self):
+        import grok_hook_state as state
+
+        entry_a = (
+            "status: ambiguous\nruntime: grok\ncandidates:\n"
+            "- /repo/moru-core (177)\n- /repo/moru-guard (167)\n"
+        )
+        entry_b = (
+            "status: ambiguous\nruntime: grok\ncandidates:\n"
+            "- /repo/moru-guard (189)\n- /repo/moru-core (140)\n"
+        )
+        entry_c = (
+            "status: ambiguous\nruntime: grok\ncandidates:\n"
+            "- /repo/moru-core (177)\n- /repo/moru-guard (167)\n- /repo/moru-web (80)\n"
+        )
+        self.assertFalse(state.entry_already_delivered(SID, entry_a))
+        self.assertTrue(state.entry_already_delivered(SID, entry_b))
+        self.assertFalse(state.entry_already_delivered(SID, entry_c))
+        # Multi-digest retention: returning to entry_a does not re-deliver.
+        self.assertTrue(state.entry_already_delivered(SID, entry_a))
+
+    def test_route_dedupe_suppresses_standalone_repeat_and_later_answer_first_and_clears_stale_pending(self):
+        workflow_envs = []
+        turn = {"n": 0}
+
+        def fake(name, args, stdin, cwd, env=None):
+            if name == "workflow.py":
+                workflow_envs.append(env or {})
+                turn["n"] += 1
+                if turn["n"] in (1, 2):
+                    return "# Moru Core Workflow Route\nFull guidance"
+                return "Moru workflow route `triage`: read-only answer_first (unchanged; digest abcdef123456)."
+            return "status: selected\nproject: /repo/moru-core\n"
+
+        prompt = {"hookEventName": "user_prompt_submit", "hook_event_name": "UserPromptSubmit", "sessionId": SID,
+                  "session_id": SID, "cwd": "/w", "workspaceRoot": "/w", "prompt": "implement x"}
+        with patch.object(adapter, "run_script", fake):
+            adapter.user_prompt_submit(prompt)
+            first = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+            adapter.user_prompt_submit({**prompt, "prompt": "implement y"})
+            second = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+            adapter.user_prompt_submit({**prompt, "prompt": "what is x?"})
+            third = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+        self.assertEqual("grok", workflow_envs[0].get("SPILL_AI_TOOL"))
+        self.assertIn("Full guidance", first["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual({}, second, "route already delivered with entry must not re-deliver")
+        self.assertEqual({}, third, "answer_first after route delivery must not queue additionalContext")
+
+    def test_unused_first_turn_answer_first_pending_is_cleared_before_next_turn_tool_call(self):
+        turn = {"n": 0}
+
+        def fake(name, args, stdin, cwd, env=None):
+            if name == "workflow.py":
+                turn["n"] += 1
+                if turn["n"] == 1:
+                    return "Moru workflow route `triage`: read-only answer_first (unchanged; digest abcdef123456)."
+                return "unchanged since this session already received it"
+            return ""
+
+        prompt = {"hookEventName": "user_prompt_submit", "hook_event_name": "UserPromptSubmit", "sessionId": SID,
+                  "session_id": SID, "cwd": "/w", "workspaceRoot": "/w", "prompt": "status?"}
+        with patch.object(adapter, "run_script", fake):
+            # Turn 1: answer_first with no tool calls leaves .pending.
+            adapter.user_prompt_submit(prompt)
+            # Turn 2: subsequent turn with no new guidance clears stale answer_first pending.
+            adapter.user_prompt_submit({**prompt, "prompt": "now do work"})
+            verdict = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+        self.assertEqual({}, verdict)
+
+    def test_gate_verdict_forwards_transcript_path(self):
+        seen = []
+
+        def fake(name, args, stdin, cwd, env=None):
+            seen.append(stdin)
+            return ""
+
+        with patch.object(adapter, "run_script", fake):
+            adapter.pre_tool(pre_tool_payload("write", {"file_path": "/w/a.txt", "content": "hi"}))
+        self.assertEqual(f"/h/.grok/sessions/%2Fw/{SID}/updates.jsonl", seen[0]["transcript_path"])
+
+
 if __name__ == "__main__":
     unittest.main()
