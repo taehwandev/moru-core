@@ -1,7 +1,9 @@
 //! Prove quiet history under lock before any single-project turn boundary.
 mod active;
 mod checkouts;
+mod foreign;
 use checkouts::Checkouts;
+use foreign::RetainedPacket;
 
 use crate::callback_state::LocalState as State;
 use serde_json::Value;
@@ -13,7 +15,11 @@ use std::{
     time::SystemTime,
 };
 
-pub(crate) struct StopState;
+pub(crate) struct StopState {
+    // Absence is distinct from an empty registry. Even another quiet ledger
+    // cannot replace the one we observed before the mailbox and source checks.
+    observed: Option<String>,
+}
 
 struct Claim {
     raw: String,
@@ -63,9 +69,30 @@ impl StopState {
         root: &Path,
         identity: Option<(&str, &str)>,
         allow_running: bool,
-    ) -> Option<()> {
-        let registry = read_registry(root)?;
-        check_history(root, &registry, identity, allow_running, &mut None)
+    ) -> Option<Self> {
+        let observed = registry_text(root)?;
+        let registry = read_registry(observed.as_deref())?;
+        if allow_running {
+            check_history(root, &registry, identity?, true, &mut None)?;
+            // Reject peer debt before the source scan. Without HEAD the
+            // checkout candidate already required an empty peer directory.
+            let git = root.join(".git");
+            if git.is_file() || git.join("HEAD").is_file() {
+                for peer in Checkouts::registered(root)? {
+                    let registry = read_registry(registry_text(&peer)?.as_deref())?;
+                    check_history(&peer, &registry, identity?, false, &mut None)?;
+                }
+            }
+        } else {
+            // Keep the existing AGY/disabled-gate filter independent of Stop.
+            for row in registry.get("runs")?.as_array()? {
+                match row["state"].as_str()? {
+                    "cancelled" | "failed" | "completed" => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(Self { observed })
     }
 
     // Reject unsupported layouts before the source scan and Git identity lookup.
@@ -97,18 +124,24 @@ impl StopState {
         root: &Path,
         runtime: &str,
         session: &str,
+        preliminary: Option<&Self>,
     ) -> Option<(Vec<fs::File>, Value, Option<Claim>)> {
         let peers = Checkouts::registered(root)?;
         let mut locks = Vec::new();
         for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
             locks.extend(history_locks(path)?);
             if path != root {
-                Self::candidate(path, Some((runtime, session)), true)?;
+                let registry = read_registry(registry_text(path)?.as_deref())?;
+                check_history(path, &registry, (runtime, session), false, &mut None)?;
             }
         }
-        let registry = read_registry(root)?;
+        let raw = registry_text(root)?;
+        if preliminary.is_some_and(|first| first.observed != raw) {
+            return None;
+        }
+        let registry = read_registry(raw.as_deref())?;
         let mut claim = None;
-        check_history(root, &registry, Some((runtime, session)), true, &mut claim)?;
+        check_history(root, &registry, (runtime, session), false, &mut claim)?;
         // A newly registered checkout or a newly created registry can add debt.
         (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
@@ -213,6 +246,7 @@ impl StopState {
     }
 
     pub(crate) fn quiet(
+        &self,
         project: &Path,
         state: &Path,
         core: &Path,
@@ -263,7 +297,8 @@ impl StopState {
         }
         let single = roots.len() == 1;
         for root in roots {
-            let (_locks, registry, claim) = Self::locked_history(&root, runtime, session)?;
+            let first = (root == project).then_some(self);
+            let (_locks, registry, claim) = Self::locked_history(&root, runtime, session, first)?;
             let running = registry["runs"]
                 .as_array()?
                 .iter()
@@ -288,38 +323,83 @@ impl StopState {
     }
 }
 
-fn read_registry(root: &Path) -> Option<Value> {
+fn registry_text(root: &Path) -> Option<Option<String>> {
     let registry = root.join(".moru/run-registry.json");
     State::safe_path(root, &registry)?;
     if missing(&registry)? {
-        return Some(serde_json::json!({"schema_version": 1, "runs": []}));
+        return Some(None);
     }
-    let value: Value = serde_json::from_str(&State::read(&registry, 1048576)?).ok()?;
+    Some(Some(State::read(&registry, 1048576)?))
+}
+
+fn read_registry(raw: Option<&str>) -> Option<Value> {
+    let Some(raw) = raw else {
+        return Some(serde_json::json!({"schema_version": 1, "runs": []}));
+    };
+    let value: Value = serde_json::from_str(raw).ok()?;
     (value.get("schema_version")?.as_u64()? == 1).then_some(value)
 }
 
+// A normal writer retains 100 rows, not 100 live claims. Bound registry
+// work separately from I/O (also 1 MiB per preflight, 24 KiB per packet).
 fn check_history(
     root: &Path,
     registry: &Value,
-    identity: Option<(&str, &str)>,
-    allow_running: bool,
+    identity: (&str, &str),
+    preview: bool,
     claim: &mut Option<Claim>,
 ) -> Option<()> {
-    let mut remaining = 1024 * 1024;
-    let mut checked = 0;
-    for run in registry.get("runs")?.as_array()? {
-        match run.get("state")?.as_str()? {
-            "cancelled" | "failed" => continue,
-            "completed" => {}
-            "running" if allow_running => {}
+    let rows = registry.get("runs")?.as_array()?;
+    (rows.len() <= 1024).then_some(())?;
+    let mut keys = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    let mut primary = Vec::new();
+    let mut retained = Vec::new();
+    let mut running = false;
+    for row in rows {
+        // Python selects the latest binding *before* filtering by state.
+        // Decline collisions even when one of the records would be ignored.
+        if !keys.insert(row["evidence_key"].as_str()?) || !ids.insert(row["run_id"].as_str()?) {
+            return None;
+        }
+        match row["state"].as_str()? {
+            // Neither active resolution, completed_session_evidence nor
+            // _matches visits these states. They need no owner inference.
+            "cancelled" | "failed" | "reconcile_required" => {}
+            "running" => {
+                if preview && running {
+                    return None;
+                }
+                running = true;
+                primary.push(row);
+            }
+            "completed" | "paused" | "resuming" => primary.push(row),
+            "interrupted" | "blocked" => retained.push(row),
             _ => return None,
         }
-        if let Some((runtime, session)) = identity {
-            checked += 1;
-            if checked > 64 {
-                return None;
-            }
-            quiet_claim(root, run, runtime, session, &mut remaining, claim)?;
+    }
+    (primary.len() + retained.len() <= 128).then_some(())?;
+    let mut remaining = 4 * 1024 * 1024;
+    // Detect foreign running claims and publication reminders before the
+    // source scan. Only the locked pass can admit or interrupt a run.
+    for row in primary {
+        quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
+        if preview && row["state"] == "running" && claim.is_none() {
+            return None;
+        }
+    }
+    for row in retained {
+        if preview {
+            // Reject missing or oversized evidence and invalid checkpoints
+            // cheaply. Only read and bind these preflights under both locks.
+            let path = claim_path(root, row)?;
+            State::safe_path(root, &path)?;
+            let meta = fs::symlink_metadata(&path).ok()?;
+            (meta.is_file() && meta.len() <= 1024 * 1024).then_some(())?;
+            remaining = remaining.checked_sub(meta.len())?;
+            RetainedPacket::read(path.parent()?, row["run_id"].as_str()?)?;
+        } else {
+            quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
         }
     }
     Some(())
@@ -347,7 +427,7 @@ fn history_locks(root: &Path) -> Option<[fs::File; 2]> {
 }
 
 fn registry_runs(root: &Path) -> Option<Vec<Value>> {
-    let mut registry = read_registry(root)?;
+    let mut registry = read_registry(registry_text(root)?.as_deref())?;
     Some(std::mem::take(registry.get_mut("runs")?.as_array_mut()?))
 }
 
@@ -392,6 +472,16 @@ fn quiet_claim(
     let raw = Checkouts::read_claim(root, &path, remaining)?;
     let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = evidence.get("runtime_session")?;
+    if !matches!(run["state"].as_str()?, "running" | "completed") {
+        return RetainedPacket::read(path.parent()?, id)?.require_foreign(
+            root,
+            &path,
+            run,
+            (runtime, session),
+            &evidence,
+            &raw,
+        );
+    }
     if bound.get("session_id")?.as_str()? != session {
         return Some(());
     }

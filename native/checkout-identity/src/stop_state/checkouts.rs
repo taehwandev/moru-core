@@ -104,14 +104,26 @@ impl Checkouts {
         }
         let mut roots = vec![common.parent()?.to_owned()];
         for entry in Self::entries(&common)? {
-            let git = pointer(&entry.join("gitdir"), "")?;
+            let git = absolute_pointer(&entry.join("gitdir"), "")?;
             if git.file_name()? != ".git"
-                || pointer(&git, "gitdir: ")? != entry
                 || State::read(&entry.join("commondir"), 64)?.trim_end_matches('\n') != "../.."
             {
                 return None;
             }
-            roots.push(git.parent()?.to_owned());
+            // _fast_worktree_roots skips absent checkout directories. A
+            // missing .git alone proves nothing about publication receipts.
+            // Both registration scans must still visit this entry.
+            let checkout = git.parent()?;
+            if missing(checkout)? {
+                State::safe_path(Path::new("/"), checkout)?;
+                continue;
+            }
+            if git.canonicalize().ok()?.as_os_str() != git.as_os_str()
+                || pointer(&git, "gitdir: ")? != entry
+            {
+                return None;
+            }
+            roots.push(checkout.to_owned());
         }
         if !roots.iter().any(|path| path == root) {
             return None;
@@ -132,6 +144,11 @@ impl Checkouts {
 }
 
 fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
+    let path = absolute_pointer(file, prefix)?;
+    (path.canonicalize().ok()?.as_os_str() == path.as_os_str()).then_some(path)
+}
+
+fn absolute_pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
     let text = State::read(file, 4096)?;
     let raw = text
         .strip_suffix('\n')
@@ -141,7 +158,7 @@ fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
     if !path.is_absolute()
         || raw.trim() != raw
         || raw.chars().any(char::is_control)
-        || path.canonicalize().ok()?.as_os_str() != path.as_os_str()
+        || raw.split('/').any(|part| matches!(part, "." | ".."))
     {
         return None;
     }
