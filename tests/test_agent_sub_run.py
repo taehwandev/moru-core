@@ -194,7 +194,8 @@ class SubRunTests(unittest.TestCase):
         sub._write_atomic(self.hq / "archive/index.json",
                           {"schema": 1, "entries": [{"source": relative, "path": archived}]})
         args = ["--project", str(self.project), "inbox", "show", "--id", "a"]
-        with patch.object(NativeProbe, "request", side_effect=AssertionError("archive probed")), \
+        # Archive resolution has its own index probe. Never query live sub-run rows for an archive hit.
+        with patch.object(sub, "_native_read", side_effect=AssertionError("live inbox probed")), \
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(0, sub.main(args))
             self.assertEqual(item, json.loads(output.getvalue()))

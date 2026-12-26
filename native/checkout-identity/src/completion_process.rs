@@ -140,6 +140,8 @@ mod hq_archive_policy;
 mod hq_sub_run_read;
 #[path = "sub_run_policy.rs"]
 mod sub_run_policy;
+#[path = "sub_run_stop_policy.rs"]
+mod sub_run_stop_policy;
 #[path = "checkout_retirement.rs"]
 mod checkout_retirement;
 #[path = "retire_archives_policy.rs"]
@@ -1160,6 +1162,7 @@ impl CompletionProcess {
             ) => {
                 hq_sub_run_read::read(operation, &payload)
             }
+            Some("sub-run-stop-policy") => sub_run_stop_policy::decide(&payload),
             Some(
                 operation @ ("sub-run-validate-effects"
                 | "sub-run-validate-start"

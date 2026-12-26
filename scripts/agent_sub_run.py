@@ -1005,9 +1005,18 @@ def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool
         time.sleep(min(1.0, remaining))
 
 
+def _stop_eligible(facts: dict[str, Any], expected: bool) -> bool:
+    try:
+        result = _exact_sub_run_policy("sub-run-stop-policy", facts, {"eligible": expected})
+    except (OSError, subprocess.TimeoutExpired):
+        return expected
+    return result["eligible"]
+
+
 def _require_run_owner(status: dict[str, Any] | None) -> None:
     session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
-    if not session or not status or status.get("parentSessionId") != session:
+    bound = bool(session and status and status.get("parentSessionId") == session)
+    if not _stop_eligible({"kind": "owner", "valid_session": bool(session), "bound": bound}, bound):
         raise ValueError("the sub run must belong to this requesting session")
 
 
@@ -1059,8 +1068,10 @@ def stop_shell_run(project: Path, run_id: str, shell_id: str) -> dict[str, Any]:
             break
         folder = work_dir / ".moru" / "shell-runs" / shell_id
         status = _read(folder / "status.json") if folder.resolve() == folder else None
-        if (status and status.get("hqRunId") == run_id
-                and status.get("state") in {"starting", "running"}):
+        bound = bool(status and status.get("hqRunId") == run_id)
+        state = status.get("state") if bound else None
+        live = state in {"starting", "running"}
+        if _stop_eligible({"kind": "shell", "bound": bound, "state": state if live else ""}, bound and live):
             _write_atomic(folder / "control.json", {"schema": 1, "action": "stop", "requestedAt": _now()})
             return {"runId": run_id, "shellRunId": shell_id, "stopRequested": True}
         break
