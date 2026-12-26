@@ -8,8 +8,18 @@ use std::{
 };
 
 pub(crate) struct MailboxProcess;
+const CALLBACK_LIMIT: usize = 64 * 1024;
+const PROMPT_LIMIT: usize = 256 * 1024;
 #[path = "prompt_submit.rs"]
 mod prompt;
+
+// claude_pretool_auto_start.record_request counts Unicode code points after
+// strip. Only these two literal, case-sensitive prefixes are runtime notices.
+fn preserves_request(prompt: &str) -> bool {
+    prompt.chars().count() > 8000
+        || prompt.starts_with("<task-notification>")
+        || prompt.starts_with("<system-reminder>")
+}
 
 impl MailboxProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
@@ -22,7 +32,12 @@ impl MailboxProcess {
         };
         let mut input = io::stdin().lock();
         let mut raw = Vec::new();
-        if input.by_ref().take(65537).read_to_end(&mut raw).is_ok() && raw.len() <= 65536 {
+        let limit = match (action, runtime) {
+            ("submit", "claude") | ("deliver", "codex") => PROMPT_LIMIT,
+            _ => CALLBACK_LIMIT,
+        };
+        let mut prefix = input.by_ref().take((limit + 1) as u64);
+        if prefix.read_to_end(&mut raw).is_ok() && raw.len() <= limit {
             if let Some(status) = Self::quiet(launcher, action, runtime, &raw) {
                 return status;
             }
@@ -56,6 +71,13 @@ impl MailboxProcess {
             || (action == "deliver"
                 && runtime == "codex"
                 && payload.get("hook_event_name").is_some());
+        // The larger envelope is only for prompts that cannot replace a request.
+        if raw.len() > CALLBACK_LIMIT {
+            let text = crate::statusline::Renderer::strip(payload.get("prompt")?.as_str()?);
+            if !submit || !preserves_request(text) {
+                return None;
+            }
+        }
         if action == "deliver" && !submit {
             // New requests can update the session record or emit leader guidance
             // even when the queues and continuity receipt look unchanged.
