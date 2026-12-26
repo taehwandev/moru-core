@@ -80,7 +80,7 @@ def _worker_invocation(
     continuation_scope: str,
     capability: Mapping[str, object],
     project: Path,
-    profile: str,
+    profile: Mapping[str, str],
     sandbox_mode: str,
 ) -> tuple[str, list[str]]:
     """Where the worker runs and the argv that starts it there.
@@ -107,6 +107,9 @@ def _worker_invocation(
         if isinstance(output_paths, Mapping) and output_paths.get("last_message_path")
         else None
     )
+    prefix = _manifest_argv_prefix(project, profile, sandbox_mode, working_dir, isolated_worktree, last_message)
+    if prefix is not None:
+        return worktree_path, [*prefix, handoff_prompt]
     return worktree_path, _codex_argv(
         project,
         profile,
@@ -115,6 +118,30 @@ def _worker_invocation(
         working_dir,
         output_last_message=last_message,
     )
+
+
+def _manifest_argv_prefix(project, profile, sandbox, working_dir, isolated, last_message):
+    """Keep the prompt local and reject any change to the selected worker boundary."""
+    if type(profile) is not dict or not NativeProbe.available():
+        return None
+    model, effort = profile.get("codex_model"), profile.get("reasoning_effort")
+    if not all(type(field) is str for field in (model, effort, sandbox)):
+        return None
+    output = str(last_message.expanduser()) if last_message is not None else None
+    reply = NativeProbe.request("--completion-probe", "dispatch-manifest-argv", {
+        "model": model, "effort": effort, "sandbox": sandbox,
+        "project": str(project), "worktree": str(working_dir) if isolated else None,
+        "output": output,
+    })
+    if type(reply) is not dict or reply.keys() != {"argv"}:
+        return None
+    argv = reply["argv"]
+    if (type(argv) is list and argv[:4] == ["codex", "exec", "--model", model]
+            and argv[4:6] == ["--config", f'model_reasoning_effort="{effort}"']
+            and argv[6:10] == ["--sandbox", sandbox, "--cd", str(working_dir)]
+            and argv[10:] == (["-o", output] if output is not None else [])):
+        return argv
+    return None
 
 
 def build_dispatch_manifest(

@@ -122,6 +122,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "continuation-unresumed-context", "dispatch-capability-validate", "dispatch-cli-isolation",
     "dispatch-guardian-outcome-classify", "dispatch-guardian-ownership-check",
     "dispatch-guardian-profile-validate", "dispatch-guardian-replay-check", "dispatch-launch-admit",
+    "dispatch-manifest-argv",
     "dispatch-manifest-validate", "dispatch-packet-status", "dispatch-parent-route-reuse",
     "dispatch-plan-validate", "dispatch-preview-summary",
     "dispatch-recovery-message", "dispatch-retry-decision", "dispatch-select-work-kind",

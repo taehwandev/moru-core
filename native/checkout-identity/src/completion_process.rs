@@ -57,6 +57,8 @@ mod dispatch_result_projection;
 mod dispatch_launch_policy;
 #[path = "dispatch_guardian_policy.rs"]
 mod dispatch_guardian_policy;
+#[path = "dispatch_manifest_argv.rs"]
+mod dispatch_manifest_argv;
 #[path = "dispatch_plan.rs"]
 mod dispatch_plan;
 #[path = "workflow_dispatch_policy.rs"]
@@ -891,6 +893,7 @@ impl CompletionProcess {
                 | "dispatch-parent-route-reuse"
                 | "dispatch-manifest-validate"),
             ) => workflow_dispatch_policy::WorkflowDispatchPolicy::probe(operation, &payload),
+            Some("dispatch-manifest-argv") => dispatch_manifest_argv::prefix(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some(operation @ ("dispatch-verification-plan" | "dispatch-verification-verdict")) => {
