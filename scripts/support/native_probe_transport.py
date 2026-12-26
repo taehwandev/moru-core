@@ -216,6 +216,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "lab-continuation-task", "lab-worker-context-policy", "lab-worker-launch-argv",
     "lab-worker-open-report", "lab-worker-reuse-rank", "lab-worker-turn-policy",
     "lesson-compaction-format-report",
+    "lesson-compaction-timeline",
     "lesson-compaction-plan",
     "lesson-compaction-validate-report", "lesson-compaction-validate-resume",
     "lesson-compaction-write-receipt", "lesson-repair-selection",

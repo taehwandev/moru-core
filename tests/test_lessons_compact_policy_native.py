@@ -90,10 +90,41 @@ class LessonsCompactPolicyNativeTests(unittest.TestCase):
             self.assertIs(type(result["folds"][0]), int)
             self.assertIs(type(result["stale"][0]), int)
 
+    def test_timeline_stable_ties_and_wide_count_fallback(self):
+        records = [
+            _candidate("private", "β", first_seen_at="0", occurrence_count=2**140),
+            _candidate("private", "a", last_seen_at="😀"),
+            _candidate("private", "β", first_seen_at=None, winner=True),
+        ]
+        exact = {"order": [1, 0, 2], "first": "0", "last": "😀"}
+        for reply in (exact, None, FileNotFoundError(), dict(exact, order=[1, 2, 0]),
+                      dict(exact, order=[1, 0, 0]), dict(exact, order=[True, 0, 2]),
+                      dict(exact, order=[1, 0, 9]), dict(exact, order=[1, 0]),
+                      dict(exact, first="a"), dict(exact, last="β"), dict(exact, extra=True)):
+            with mock.patch.object(NativeProbe, "request", return_value=reply,
+                                   side_effect=reply if isinstance(reply, Exception) else None) as probe:
+                timeline = compact._merge_timeline(records)
+                self.assertEqual(exact, timeline)
+                self.assertEqual(reply is exact, timeline is reply)
+                probe.assert_called_once_with("--completion-probe", "lesson-compaction-timeline", {
+                    "times": [["β", "0", "β"], ["a", "a", "😀"], ["β", "β", "β"]],
+                })
+                merged = compact.merge_group(records)
+                self.assertTrue(merged["winner"])
+                self.assertEqual(2**140 + 2, merged["occurrence_count"])
+
+    def test_timeline_local_bounds(self):
+        with mock.patch.object(NativeProbe, "request") as probe:
+            for n in (1, 4097):
+                result = compact._merge_timeline([{}] * n)
+                self.assertEqual({"order": list(range(n)), "first": "", "last": ""}, result)
+            probe.assert_not_called()
+
     def test_lessons_compact_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.state), "OPENAI_API_KEY": "sk-secret", "GITHUB_TOKEN": "ghp_secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "lesson-compaction-timeline",
                 "lesson-compaction-plan",
                 "lesson-compaction-validate-report",
                 "lesson-compaction-validate-resume",
