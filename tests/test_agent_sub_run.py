@@ -2712,7 +2712,7 @@ class SubRunTests(unittest.TestCase):
             sub.request_followup(self.project, "hqrun-a", "next", wait_seconds=0, environ=environ,
                                  requested_effect="local_write", approved_effect="external_write")
 
-    def test_live_delegation_status_batches_only_match_flags_and_preserves_precedence(self):
+    def test_live_delegation_status_preserves_precedence_and_read_order(self):
         import agent_lead_delegate as delegate
 
         folder = self.hq / "delegations"
@@ -2734,7 +2734,9 @@ class SubRunTests(unittest.TestCase):
         }
         for name, record in records.items():
             (folder / name).write_text(json.dumps(record), encoding="utf-8")
-        with patch.object(NativeProbe, "request", return_value=None):
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(
+            sub, "_read", wraps=sub._read
+        ) as read:
             expected = delegate.delegations(self.project, "leadreq-parent")
         self.assertEqual(
             [("delreq-a", "done"), ("delreq-c", "running"), ("delreq-z", "pending")],
@@ -2742,23 +2744,11 @@ class SubRunTests(unittest.TestCase):
         )
         self.assertEqual(expected[0]["serviceId"], "done-target")
         self.assertEqual(expected[0]["summary"], "private summary")
-        with patch.object(NativeProbe, "available", return_value=False), \
-                patch.object(NativeProbe, "request", return_value={"indices": [0, 2, 4]}) as probe, \
-                patch.object(sub, "_read", wraps=sub._read) as read:
-            self.assertEqual(delegate.delegations(self.project, "leadreq-parent"), expected)
         self.assertEqual([call.args[0].name for call in read.call_args_list], [
             "delreq-a.done.json", "delreq-a.processed.json", "delreq-b.done.json", "delreq-b.processed.json",
             "delreq-c.done.json", "delreq-c.processed.json", "delreq-d.done.json",
             "delreq-z.done.json", "delreq-z.processed.json", "delreq-z.json",
         ])
-        probe.assert_called_once_with(
-            "--completion-probe", "hq-delegation-status",
-            {"rows": [[True, False, None], [None, False, None], [None, True, None],
-                      [False, None, None], [None, None, True]]},
-        )
-        for indices in ([], [0, 4], [0, 1, 4], [0, 0, 4], [0, 4, 2], [False, 2, 4], [0, 2, 5], None):
-            with self.subTest(indices=indices), patch.object(NativeProbe, "request", return_value={"indices": indices}):
-                self.assertEqual(delegate.delegations(self.project, "leadreq-parent"), expected)
 
     def test_delegation_complete_ids_skip_lower_records_and_uniform_batches_skip_probe(self):
         import agent_lead_delegate as delegate
@@ -2791,12 +2781,11 @@ class SubRunTests(unittest.TestCase):
             "c": {"parentInboxId": "leadreq-other"},
         }.items():
             (folder / f"delreq-{name}.json").write_text(json.dumps(record))
-        for indices in ([], [0], [0, 2]):
-            with self.subTest(indices=indices), patch.object(NativeProbe, "request", return_value={"indices": indices}):
-                self.assertFalse(handoff.snapshot(self.project, "leadreq-parent")["finished"])
-                with self.assertRaisesRegex(ValueError, "delegated projects have not finished yet: pending"):
-                    sub.mark_inbox_done(self.project, "leadreq-parent", summary="premature")
-                self.assertFalse((self.hq / "lead-inbox/leadreq-parent.done.json").exists())
+        with patch.object(NativeProbe, "available", return_value=False):
+            self.assertFalse(handoff.snapshot(self.project, "leadreq-parent")["finished"])
+            with self.assertRaisesRegex(ValueError, "delegated projects have not finished yet: pending"):
+                sub.mark_inbox_done(self.project, "leadreq-parent", summary="premature")
+            self.assertFalse((self.hq / "lead-inbox/leadreq-parent.done.json").exists())
 
     def test_delegate_writes_request_waits_for_project_and_records_projects_on_inbox_done(self):
         import agent_lead_handoff as handoff

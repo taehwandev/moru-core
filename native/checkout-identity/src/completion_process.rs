@@ -110,8 +110,6 @@ mod hq_decision_cli;
 mod hq_report_replace;
 #[path = "hq_lead_wait_observe.rs"]
 mod hq_lead_wait_observe;
-#[path = "hq_delegation_status.rs"]
-mod hq_delegation_status;
 #[path = "skill_backlog.rs"]
 mod skill_backlog;
 #[path = "lab_continuation_task.rs"]
@@ -696,7 +694,6 @@ impl CompletionProcess {
             }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
-            Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
                 skill_curator_probe::project(operation, &payload)
@@ -768,7 +765,6 @@ impl CompletionProcess {
             }
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
-            Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
             Some(
                 operation @ ("finish-console-report"
                 | "finish-friction-report"
