@@ -233,6 +233,16 @@ def _inventory_failures(entries: list, snapshot: dict, repositories: dict) -> li
     }, {"failures": failures})["failures"]
 
 
+def _entry_checks(entries):
+    rows = [[str(e.get("path", "")), str(e.get("sha256", ""))]
+            for e in entries if isinstance(e, dict)]
+    expected = []
+    for path, digest in rows:
+        valid = path.endswith("/SKILL.md") and not Path(path).is_absolute() and ".." not in Path(path).parts
+        expected.append([valid, _is_sha(digest, 64)])
+    return _exact_react_policy("react-rn-entry-checks", {"rows": rows}, {"checks": expected})["checks"]
+
+
 def _manifest_failures(payload: dict[str, object], repo_root: Path) -> list[str]:
     entries = payload.get("skills", [])
     snapshot = payload.get("snapshot", {})
@@ -248,16 +258,14 @@ def _manifest_failures(payload: dict[str, object], repo_root: Path) -> list[str]
         ]
     failures = _repository_failures(repositories)
     failures.extend(_inventory_failures(entries, snapshot, repositories))
+    checks = iter(_entry_checks(entries))
     for entry in entries:
         if not isinstance(entry, dict):
             failures.append("every skill entry must be an object")
             continue
         path = str(entry.get("path", ""))
-        if (
-            not path.endswith("/SKILL.md")
-            or Path(path).is_absolute()
-            or ".." in Path(path).parts
-        ):
+        valid_path, valid_digest = next(checks)
+        if not valid_path:
             failures.append(f"invalid skill path: {path or '<empty>'}")
         if entry.get("disposition") not in ALLOWED_DISPOSITIONS:
             failures.append(f"invalid disposition for {path}")
@@ -265,10 +273,7 @@ def _manifest_failures(payload: dict[str, object], repo_root: Path) -> list[str]
             failures.append(f"unknown provider for {path}")
         if not str(entry.get("surface", "")).strip():
             failures.append(f"missing surface for {path}")
-        sha256 = str(entry.get("sha256", ""))
-        if len(sha256) != 64 or any(
-            char not in "0123456789abcdef" for char in sha256
-        ):
+        if not valid_digest:
             failures.append(f"invalid sha256 for {path}")
         owners = entry.get("owners", [])
         if not isinstance(owners, list) or not owners:

@@ -23,6 +23,32 @@ class ReactRnExternalSkillManifestPolicyNativeTests(unittest.TestCase):
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
 
+    def test_entry_checks_exact_order_and_isolation(self):
+        op = "react-rn-entry-checks"
+        self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        rows = [["한/../SKILL.md", "a" * 64], ["a..b/SKILL.md", "A" * 64],
+                ["/SKILL.md", "0" * 63], ["./SKILL.md", "0" * 64]]
+        entries = [None] + [dict(path=p, sha256=h, owners=["private"]) for p, h in rows]
+        checks = [[False, True], [True, False], [False, False], [True, True]]
+        with (patch.object(NativeProbe, "available", return_value=True) as available,
+              patch.object(NativeProbe, "request", return_value={"checks": checks}) as probe):
+            self.assertIs(checker._entry_checks(entries), checks)
+            probe.assert_called_once_with("--completion-probe", op, {"rows": rows})
+            for reply in (None, {}, {"checks": checks[::-1]}, {"checks": checks[:-1]},
+                          {"checks": [[0, 1]] + checks[1:]}, {"checks": checks, "extra": True}):
+                probe.return_value = reply
+                result = checker._entry_checks(entries)
+                self.assertEqual(result, checks)
+                self.assertIs(result[0][0], False)
+                self.assertIsNot(result, checks)
+            available.return_value = False
+            probe.reset_mock()
+            self.assertEqual(checker._entry_checks(entries), checks)
+            probe.assert_not_called()
+
     def test_inventory_exact_order_and_isolation(self):
         op = "react-rn-manifest-inventory"
         with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
