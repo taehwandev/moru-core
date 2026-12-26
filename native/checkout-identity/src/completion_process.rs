@@ -12,6 +12,8 @@ mod agent_entry_cli_policy;
 mod agent_entry_scope_policy;
 #[path = "agent_entry_discovery_policy.rs"]
 mod agent_entry_discovery_policy;
+#[path = "codex_lookup_recovery.rs"]
+mod codex_lookup_recovery;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
 #[path = "doctor_diagnostics.rs"]
@@ -1289,6 +1291,7 @@ impl CompletionProcess {
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
+            Some("codex-lookup-recovery") => codex_lookup_recovery::advisory(&payload),
             Some(
                 operation @ ("native-bundle-validate-manifest"
                 | "native-bundle-pack-plan"

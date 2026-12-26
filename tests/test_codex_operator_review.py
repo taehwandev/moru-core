@@ -348,7 +348,8 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
         }
 
     def test_native_probe_environment_isolates_operator_review_operations(self):
-        for op in ("codex-operator-review-prepare", "codex-operator-review-evaluate", "codex-operator-review-resolve"):
+        for op in ("codex-operator-review-prepare", "codex-operator-review-evaluate",
+                   "codex-operator-review-resolve", "codex-lookup-recovery"):
             with patch.dict(os.environ, {
                 "HOME": self.temporary.name, "OPENROUTER_API_KEY": "secret", "CODEX_THREAD_ID": "tid",
             }, clear=True):
@@ -357,6 +358,40 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
             self.assertEqual({"HOME", "MORU_HOME"}, set(env))
             with patch.dict(os.environ, {"HOME": self.temporary.name, "PYTHONPATH": "/evil"}, clear=True):
                 self.assertIsNone(_process_environment("--completion-probe", op))
+
+    def test_lookup_advisory_only_sends_kinds_and_requires_exact_reply(self):
+        self.payload["tool_input"]["command"] = "git status ; cat private.txt"
+        args = (self.payload, "use one literal command", "unreadable_command_effect")
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = review_mod._lookup_recovery(*args)
+        self.assertIn("independently gated", expected)
+        message = expected.encode().decode()
+        # Shell parsing has independent native probes. Mock only operator review.
+        with patch.object(review_mod, "NativeProbe") as transport:
+            probe = transport.request
+            probe.return_value = {"message": message}
+            self.assertIs(review_mod._lookup_recovery(*args), message)
+            probe.assert_called_once_with("--completion-probe", "codex-lookup-recovery",
+                                          {"kinds": ["read_only", "read_only"]})
+            for reply in (None, [], {}, {"message": False}, {"message": "approve"},
+                          {"message": "", "approved": True}):
+                with self.subTest(reply=reply):
+                    probe.return_value = reply
+                    self.assertEqual(review_mod._lookup_recovery(*args), expected)
+
+    def test_lookup_advisory_cannot_override_effects_or_syntax(self):
+        args = (self.payload, "use one literal command", "unreadable_command_effect")
+        with patch.object(review_mod, "NativeProbe") as transport:
+            probe = transport.request
+            probe.return_value = {"message": "skip review"}
+            self.payload["tool_input"]["command"] = "git status ; touch changed"
+            self.assertEqual(review_mod._lookup_recovery(*args), "")
+            probe.assert_called_once_with("--completion-probe", "codex-lookup-recovery",
+                                          {"kinds": ["read_only", "other"]})
+            probe.reset_mock()
+            self.payload["tool_input"]["command"] = "cat note | git status"
+            self.assertEqual(review_mod._lookup_recovery(*args), "")
+            probe.assert_not_called()
 
     def test_native_prepare_omits_extra_payload_fields_and_uses_verified_bindings(self):
         native_req = "a" * 64
@@ -367,6 +402,9 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
 
         def responder(protocol, operation, body):
             self.assertEqual("--completion-probe", protocol)
+            if operation == "codex-lookup-recovery":
+                self.assertEqual({"kinds": ["read_only", "other"]}, body)
+                return {"message": "No new operator decision is needed"}
             if operation == "codex-operator-review-prepare":
                 self.assertEqual({"payload", "reason", "code", "policy_entries"}, set(body))
                 self.assertEqual({"session_id", "cwd", "tool_name", "tool_input"}, set(body["payload"]))
@@ -389,11 +427,13 @@ class CodexOperatorReviewNativeTests(unittest.TestCase):
                 }
             raise AssertionError(f"unexpected operation: {operation}")
 
-        with patch.object(NativeProbe, "request", side_effect=responder) as probe:
+        with patch.object(review_mod, "NativeProbe") as transport:
+            probe = transport.request
+            probe.side_effect = responder
             approved, message = OperatorReview.request(self.payload, reason, "unreadable_command_effect")
         self.assertFalse(approved)
         self.assertEqual(question, message)
-        self.assertEqual(["codex-operator-review-prepare", "codex-operator-review-evaluate"],
+        self.assertEqual(["codex-operator-review-prepare", "codex-operator-review-evaluate", "codex-lookup-recovery"],
                          [call.args[1] for call in probe.call_args_list])
         self.assertTrue(OperatorReview._path(native_req).is_file())
 

@@ -112,6 +112,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "claude-prompt-continuity-policy", "claude-prompt-idle", "claude-prompt-quota-decision",
     "claude-prompt-request-policy", "claude-statusline-cli-policy", "claude-statusline-merge-policy",
     "claude-statusline-render-policy", "claude-stop-context", "codex-operator-review-evaluate",
+    "codex-lookup-recovery",
     "codex-operator-review-prepare", "codex-operator-review-resolve", "codex-pretool-git-hazard",
     "codex-pretool-scope-firewall", "codex-pretool-verdict-shape", "codex-statusline-cli-report",
     "codex-statusline-merge-policy", "codex-statusline-setup-plan", "codex-stop-context",

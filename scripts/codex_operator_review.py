@@ -109,14 +109,25 @@ def _lookup_recovery(payload: dict, reason: str, code: str) -> str:
     if (unmodelled_operator(tokens) or not segments or len(segments) < 2
             or any(token in {"|", "||", "&", "<", ">", ">>", "<<", "<&", ">&"} for token in tokens)):
         return ""
-    if not all(simple_command_kind(command, cwd) == "read_only" or
-               (command[0] == "node" and spill_label_kind(command[1:]) is not None)
-               for command in segments):
-        return ""
-    return (
+    kinds = []
+    for command in segments:
+        if simple_command_kind(command, cwd) == "read_only":
+            kinds.append("read_only")
+        elif command[0] == "node" and spill_label_kind(command[1:]) is not None:
+            kinds.append("spill_label")
+        else:
+            kinds.append("other")
+            break
+    expected = "" if "other" in kinds else (
         "No new operator decision is needed: submit separate, independently gated tool calls. "
         "Follow Codex session lookup recovery; do not retry the rejected bundle."
     )
+    if len(segments) > 256:
+        return expected
+    reply = NativeProbe.request("--completion-probe", "codex-lookup-recovery", {"kinds": kinds})
+    if isinstance(reply, dict) and reply == {"message": expected}:
+        return reply["message"]
+    return expected
 
 
 def _prepare_request(payload: dict, reason: str, code: str) -> tuple[bool, str, str, str]:
