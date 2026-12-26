@@ -166,6 +166,31 @@ class CompletionIntegrationTests(unittest.TestCase):
         self.assertNotEqual("completed", self.run.state())
         self.assertFalse(list(self.run.evidence.parent.glob("finish.json")))
 
+    def test_checkpoint_cli_records_requirements(self):
+        command = [sys.executable, "-B", str(PROJECT / "scripts/agent-hook.py"), "checkpoint",
+            "--project", str(self.run.project), "--rules", str(self.run.project), "--evidence", str(self.run.evidence),
+            "--checkpoint-kind", "decision", "--phase", "acting",
+            "--work-json", json.dumps({"requirements": contract(gate="verify")})]
+        for backend, code in (("python", 1), ("auto", 0)):
+            with self.subTest(backend=backend):
+                result = subprocess.run(command, env={**os.environ, "CODEX_THREAD_ID": "bound-session",
+                    "MORU_LAUNCHER_BACKEND": backend}, capture_output=True, text=True, timeout=20)
+                self.assertEqual(bool(code), bool(result.returncode), result.stdout + result.stderr)
+                work = json.loads((self.run.evidence.parent / "continuation.json").read_text())["work"]
+                self.assertEqual(not code, "requirements" in work)
+
+    def test_python_scopes_keep_decisions_without_a_python_owner(self):
+        from support.lifecycle_probes import LifecycleProbe
+        from support.native_probe_transport import NativeProbe
+
+        entry = {"gate": "tests", "status": "SUCCESS", "fields": {"check": "echo passed", "result": "1 test passed"}}
+        for command in ("gate", "gate-batch", "finish"):
+            with self.subTest(command=command), LifecycleProbe.scope(command):
+                self.assertEqual(1, len(quality_notes([entry])))
+                self.assertTrue(NativeProbe.suppressed())
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            self.assertEqual([], quality_notes([entry]))
+
     def test_legacy_contract_and_native_unavailable_remain_honest(self):
         self.assertEqual([], work_completion_failures(self.run.project, self.run.evidence))
         self.checkpoint({"requirements": contract(gate="verify")})

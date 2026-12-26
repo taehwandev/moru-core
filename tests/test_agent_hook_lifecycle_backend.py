@@ -51,7 +51,7 @@ class LifecycleBackendTests(unittest.TestCase):
         # Separate entry from re-entry. A rejected private probe normally falls
         # back silently, so a correct verdict alone cannot detect the extra exec.
         probe = self.launcher.with_name("moru-hook-native")
-        probe.write_text('#!/bin/sh\necho called >> "$HOME/probes"\nexit 125\n')
+        probe.write_text('#!/bin/sh\necho "$2 $3" >> "$HOME/probes"\nexit 125\n')
         probe.chmod(0o755)
 
     def snapshot(self):
@@ -103,7 +103,10 @@ class LifecycleBackendTests(unittest.TestCase):
         shutil.copytree(self.base / "initial", self.state)
         actual = self.invoke("auto", args, **options)
         self.assertEqual(reference, actual)
-        self.assertFalse((self.base / "home/probes").exists(), "Python re-entered the native launcher")
+        # Only the quality decision, which has no Python owner, may re-enter.
+        probes = self.base / "home/probes"
+        calls = probes.read_text().splitlines() if probes.exists() else []
+        self.assertIn(calls, ([], ["--completion-probe quality"]), "Python re-entered the native launcher")
 
     def entries(self):
         ledger = self.run_state.evidence.with_name("gate-evidence.json")

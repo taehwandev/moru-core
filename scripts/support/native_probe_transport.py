@@ -211,6 +211,7 @@ def _process_environment(protocol, operation):
 
 
 _PYTHON_ONLY = ContextVar("python_only", default=False)
+_SOLE_OWNER = ContextVar("sole_owner", default=False)
 
 
 class NativeProbe:
@@ -225,19 +226,31 @@ class NativeProbe:
             _PYTHON_ONLY.reset(token)
 
     @staticmethod
+    @contextmanager
+    def sole_owner():
+        """Reach a decision that has no Python owner; python_only is a cost
+        choice and must not turn it into an unavailable runtime. An explicit
+        MORU_LAUNCHER_BACKEND=python still applies."""
+        token = _SOLE_OWNER.set(True)
+        try:
+            yield
+        finally:
+            _SOLE_OWNER.reset(token)
+
+    @staticmethod
     def suppressed() -> bool:
-        return _PYTHON_ONLY.get()
+        return _PYTHON_ONLY.get() and not _SOLE_OWNER.get()
 
     @staticmethod
     def available() -> bool:
-        return (not _PYTHON_ONLY.get() and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
+        return (not NativeProbe.suppressed() and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
                 and (Path.home() / ".moru/bin/moru-hook-native").is_file())
 
     @staticmethod
     def request(
         protocol: str, operation: str, payload: dict, *, verified_launcher: Path | None = None,
     ) -> dict | None:
-        if _PYTHON_ONLY.get():
+        if NativeProbe.suppressed():
             return None
         if protocol not in {"--completion-probe", "--registry-read-probe", "--overhead-probe", "--cards-probe", "--doc-transcript-probe", "--memory-probe", "--setup-probe", "--workflow-query-probe", "--decision-cache-probe", "--review-packet-probe"}:
             return None
