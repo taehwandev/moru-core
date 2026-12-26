@@ -26,6 +26,7 @@ from agent_gate_evidence import (
 from agent_execution_capsule_state import git_states_for_paths
 from agent_continuation_fields import MAX_TEXT
 from agent_continuation_store import checkpoint_ignore_scope
+from support.lifecycle_probes import LifecycleProbe
 from support.runtime_bridge import CODEX_PERMISSION_EVIDENCE_BRIDGE_PHRASE
 from agent_finish_gate_validators import gate_wording_hints
 from agent_gate_record_template import gate_value_hints
@@ -3253,6 +3254,11 @@ def main() -> int:
     begin_hook()
     parser = build_parser()
     args = _parse_args(parser)
+    with LifecycleProbe.scope(args.hook):
+        return _run_hook(parser, args)
+
+
+def _run_hook(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if args.hook == "start":
         from agent_lookup_start import lookup_start
 
@@ -3285,25 +3291,11 @@ def main() -> int:
     if worker_error:
         print_status(args.hook, False, [worker_error])
         return 2
-    # Once Python owns the ledger and continuation, keep the entire request
-    # here. Even a declined probe costs an exec per helper, including timing.
-    # Restore the caller's selection for subsequent in-process commands.
-    python_owned = args.hook in ("gate", "gate-batch", "checkpoint")
-    backend = os.environ.get("MORU_LAUNCHER_BACKEND")
-    if python_owned:
-        os.environ["MORU_LAUNCHER_BACKEND"] = "python"
-    try:
-        _name_timing_sink(args)
-        code = _dispatch_hook(parser, args)
-        if not (code and args.hook == "start" and not preflight_evidence_path(args).is_file()):
-            append_recorded_stages(args.hook, "SUCCESS" if code == 0 else "FAIL")
-        return code
-    finally:
-        if python_owned:
-            if backend is None:
-                os.environ.pop("MORU_LAUNCHER_BACKEND", None)
-            else:
-                os.environ["MORU_LAUNCHER_BACKEND"] = backend
+    _name_timing_sink(args)
+    code = _dispatch_hook(parser, args)
+    if not (code and args.hook == "start" and not preflight_evidence_path(args).is_file()):
+        append_recorded_stages(args.hook, "SUCCESS" if code == 0 else "FAIL")
+    return code
 
 
 def _dispatch_hook(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:

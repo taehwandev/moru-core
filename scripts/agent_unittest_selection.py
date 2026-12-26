@@ -90,10 +90,10 @@ class UnittestSelection:
     PREFIX = '@selectors:'
 
     @classmethod
-    def encode(cls, directory: Path, names) -> str:
+    def encode(cls, directory: Path, names, *, use_native=True) -> str:
         if not isinstance(names, list) or not 1 <= len(names) <= 64:
             raise ValueError('select 1 to 64 named tests')
-        if all(isinstance(n, str) for n in names):
+        if use_native and all(isinstance(n, str) for n in names):
             reply = _native_encode_probe({
                 'directory': str(directory),
                 'names': names,
@@ -119,9 +119,9 @@ class UnittestSelection:
         return cls.PREFIX + json.dumps(list(dict.fromkeys(names)), separators=(',', ':'))
 
     @classmethod
-    def load(cls, directory: Path, specification: str):
+    def load(cls, directory: Path, specification: str, *, use_native=True):
         names = json.loads(specification[len(cls.PREFIX):])
-        cls.encode(directory, names)  # Validate again in the admitted child.
+        cls.encode(directory, names, use_native=use_native)  # Validate again in the admitted child.
         for name in names:
             parts = name.split('.')
             for end in range(1, len(parts) + 1):
