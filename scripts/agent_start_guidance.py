@@ -7,7 +7,9 @@ the presence of an earlier output file does not prove this agent saw it.
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
+
+from support.native_probe_transport import NativeProbe
 
 REVIEW_SCOPE_CHOICES: tuple[str, ...] = (
     "working-tree", "pathspec", "no-change", "repo-hygiene", "local-config", "commit-range",
@@ -43,8 +45,27 @@ _SHORT = {
 }
 
 
+def _native_review_guidance(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "hook-review-guidance-policy", payload)
+    return reply if type(reply) is dict else None
+
+
 def start_brief(lines: list[str], *, repeated: bool) -> list[str]:
     """Condense successful starts only. Never use a previous receipt as admission."""
+    if len(lines) <= 4096 and all(isinstance(line, str) for line in lines):
+        reply = _native_review_guidance({"kind": "start_brief", "lines": list(lines), "repeated": bool(repeated)})
+        expected_prefix = "Same run refreshed." if repeated else "Optional start flag:"
+        if (
+            reply is not None
+            and set(reply) == {"lines"}
+            and type(reply["lines"]) is list
+            and reply["lines"]
+            and all(type(item) is str for item in reply["lines"])
+            and reply["lines"][0].startswith(expected_prefix)
+        ):
+            return reply["lines"]
     result = ["Same run refreshed. Use existing run id and evidence. Fields: gate-batch --template." if repeated else
               "Optional start flag: --verbose for full guidance and references. Fields: gate-batch --template."]
     for line in lines:
@@ -66,6 +87,18 @@ def start_brief(lines: list[str], *, repeated: bool) -> list[str]:
 def review_shape_line(required_flags: Iterable[str]) -> str:
     """One line naming the review hook's accepted argument shape."""
 
+    flags = list(required_flags)
+    if len(flags) <= 4096 and all(isinstance(flag, str) for flag in flags):
+        reply = _native_review_guidance({"kind": "review_shape_line", "required_flags": flags})
+        if (
+            reply is not None
+            and set(reply) == {"line"}
+            and type(reply["line"]) is str
+            and reply["line"].startswith("Review shape: review --review-outcome pass|findings ")
+            and "--review-scope " in reply["line"]
+            and all(f'{flag} "<text>"' in reply["line"] for flag in flags)
+        ):
+            return reply["line"]
     scopes = []
     for scope in REVIEW_SCOPE_CHOICES:
         if scope in REVIEW_SCOPES_NEEDING_PATH:
@@ -73,7 +106,6 @@ def review_shape_line(required_flags: Iterable[str]) -> str:
         elif scope == REVIEW_RANGE_SCOPE:
             scope += " (+--review-base/--review-head)"
         scopes.append(scope)
-    flags = list(required_flags)
     required = " ".join(f'{flag} "<text>"' for flag in flags)
     structure = "" if STRUCTURE_FLAG in flags else (
         f" [{STRUCTURE_FLAG} \"owner: ...; allowed imports: ...; forbidden imports: ...; "
@@ -90,6 +122,17 @@ def review_shape_line(required_flags: Iterable[str]) -> str:
 
 def compact_action_brief(command: str) -> list[str]:
     """Return an inline fast-track brief for small-change and writing runs."""
+    if isinstance(command, str):
+        reply = _native_review_guidance({"kind": "compact_action_brief", "command": command})
+        expects_brief = command in {"writing", "editorial", "small-change"}
+        if (
+            reply is not None
+            and set(reply) == {"lines"}
+            and type(reply["lines"]) is list
+            and all(type(item) is str for item in reply["lines"])
+            and bool(reply["lines"]) == expects_brief
+        ):
+            return reply["lines"]
     if command in {"writing", "editorial"}:
         return [
             "Writing fast-track brief: Draft-First human-voice prose (audience/voice + 1-sentence thesis -> "

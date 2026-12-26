@@ -165,6 +165,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "grok-window-display",
     "gate-record-template", "hook-checkpoint-policy", "hook-compact-start-effects",
     "hook-failure-policy", "hook-gate-records", "hook-resume-policy",
+    "hook-review-attestation-projection", "hook-review-guidance-policy", "hook-review-scope-rules",
     "hook-transfer-cancel-policy", "hook-validate-args", "hook-worker-boundary",
     "handoff-timing-count", "hq-archive-classify-eligibility", "hq-archive-cli-validate",
     "hq-archive-closure", "hq-archive-index-plan", "hq-archive-project-report",

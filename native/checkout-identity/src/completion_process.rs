@@ -133,6 +133,12 @@ mod hook_transfer_cancel_policy;
 mod hook_resume_policy;
 #[path = "hook_checkpoint_policy.rs"]
 mod hook_checkpoint_policy;
+#[path = "hook_review_scope_rules.rs"]
+mod hook_review_scope_rules;
+#[path = "hook_review_attestation_projection.rs"]
+mod hook_review_attestation_projection;
+#[path = "hook_review_guidance_policy.rs"]
+mod hook_review_guidance_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
@@ -1547,6 +1553,24 @@ impl CompletionProcess {
                 review_hook_policy::evaluate(operation, &payload)
             }
             Some("review-hook-verdict-details") => review_hook_details::evaluate(&payload),
+            Some("hook-review-scope-rules") => {
+                hook_review_scope_rules::HookReviewScopeRules::probe(
+                    "hook-review-scope-rules",
+                    &payload,
+                )
+            }
+            Some("hook-review-attestation-projection") => {
+                hook_review_attestation_projection::HookReviewAttestationProjection::probe(
+                    "hook-review-attestation-projection",
+                    &payload,
+                )
+            }
+            Some("hook-review-guidance-policy") => {
+                hook_review_guidance_policy::HookReviewGuidancePolicy::probe(
+                    "hook-review-guidance-policy",
+                    &payload,
+                )
+            }
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some(
                 operation @ ("structure-check-cli-parse"
