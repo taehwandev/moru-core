@@ -362,6 +362,10 @@ def is_runtime_scratchpad(path: Path) -> bool:
         return False
     if resolved is None:
         return False
+    # Both documented layouts require a literal directory component. Check
+    # after resolution: an ordinary-looking symlink can lead into a scratchpad.
+    if "scratch" not in resolved.parts and "scratchpad" not in resolved.parts:
+        return False
     try:
         if _project_ancestors(resolved):
             return False
