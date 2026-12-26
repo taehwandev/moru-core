@@ -105,6 +105,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "behavior-trace-privacy-guard", "behavior-trace-validate-journal",
     "bg-worker-child-env", "bg-worker-parse-stream", "bg-worker-resume-command",
     "bg-worker-turn-summary",
+    "build-runtime-probe-sequence",
     "build-runtime-publication-plan",
     "build-runtime-preflight-plan", "build-runtime-receipt-project", "build-runtime-source-inputs",
     "capsule-binding-checks", "capsule-doc-receipt-policy", "capsule-outbound-policy",

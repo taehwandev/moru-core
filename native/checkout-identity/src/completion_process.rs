@@ -20,6 +20,8 @@ mod behavior_eval_output;
 mod behavior_trace_outcome;
 #[path = "behavior_trace_render.rs"]
 mod behavior_trace_render;
+#[path = "build_probe_sequence.rs"]
+mod build_probe_sequence;
 #[path = "build_publication_plan.rs"]
 mod build_publication_plan;
 #[path = "capsule_identity_drift.rs"]
@@ -1767,6 +1769,7 @@ impl CompletionProcess {
                 | "codex-statusline-merge-policy"
                 | "codex-statusline-cli-report"),
             ) => codex_statusline_policy::CodexStatuslinePolicy::probe(operation, &payload),
+            Some("build-runtime-probe-sequence") => build_probe_sequence::plan(&payload),
             Some("build-runtime-publication-plan") => build_publication_plan::plan(&payload),
             Some(
                 operation @ ("build-runtime-preflight-plan"

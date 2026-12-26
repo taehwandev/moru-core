@@ -16,6 +16,37 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class BuildNativeRuntimePolicyNativeTests(unittest.TestCase):
+    def test_probe_sequence_exact_order_timeout_and_isolation(self):
+        op = "build-runtime-probe-sequence"
+        self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        checkout = ["/fixture/checkout"]
+        launcher = ["/fixture/launcher", "/한 글/script.py", "checkout-identity"]
+        payload = dict(checkout_probe_argv=checkout, launcher_probe_argv=launcher)
+        plan = dict(payload, probe_env_overrides={"PRIVATE": "omit"})
+        steps = [{"argv": checkout, "timeout": 5}, {"argv": launcher, "timeout": 5}]
+        with (patch.object(NativeProbe, "available", return_value=False) as available,
+              patch.object(NativeProbe, "request") as request,
+              patch.object(builder.subprocess, "run", side_effect=AssertionError("execution"))):
+            self.assertEqual(builder._probe_sequence(plan), steps)
+            available.return_value = True
+            self.assertEqual(builder._probe_sequence(plan, native=False), steps)
+            request.assert_not_called()
+            request.return_value = {"steps": steps}
+            self.assertIs(builder._probe_sequence(plan), steps)
+            request.assert_called_once_with("--completion-probe", op, payload)
+            for reply in (None, {}, {"steps": steps[::-1]}, {"steps": steps[:1]},
+                          {"steps": steps, "extra": True},
+                          {"steps": [dict(steps[0], timeout=5.0), steps[1]]},
+                          {"steps": [steps[0], dict(steps[1], argv=["other"])]}):
+                request.return_value = reply
+                result = builder._probe_sequence(plan)
+                self.assertEqual(result, steps)
+                self.assertIs(type(result[0]["timeout"]), int)
+                self.assertIsNot(result, (reply or {}).get("steps"))
+
     def test_publication_plan_exact_order_and_fallback(self) -> None:
         paths = {"checkout_source": "/a", "checkout_dest": "/b",
                  "launcher_source": "/c", "launcher_dest": "/d"}
