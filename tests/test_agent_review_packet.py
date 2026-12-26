@@ -182,8 +182,7 @@ class ReviewPacketTest(unittest.TestCase):
             with self.subTest(length=len(new)):
                 reference = packet_module.difflib.unified_diff
                 expected = list(reference(old, new, "a/notes.txt", "b/notes.txt", lineterm=""))
-                with patch.object(NativeProbe, "available", return_value=False), \
-                        patch.object(NativeProbe, "request", return_value=None) as request, patch.object(
+                with patch.object(NativeProbe, "request", return_value=None) as request, patch.object(
                     packet_module.difflib, "unified_diff", wraps=reference,
                 ) as fallback:
                     actual, selection = packet_module._render_diff(old, new, "notes.txt")
@@ -332,13 +331,8 @@ class ReviewPacketTest(unittest.TestCase):
         old = ["same", "same", *map(str, range(4100))]
         new = old[1:]
         with patch.object(NativeProbe, "available", return_value=True), \
-                patch.object(NativeProbe, "request", return_value=None) as probe:
+                patch.object(NativeProbe, "request", side_effect=AssertionError):
             diff, selection = packet_module._render_diff(old, new, "p", [])
-        labels = [str(i) for i in range(4101)]
-        probe.assert_called_once_with("--review-packet-probe", "unified-diff", {
-            "before": "a/p", "after": "b/p", "definition_spans": [],
-            "aligned_lines": [["0", *labels], labels],
-        })
         self.assertEqual(diff, list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm="")))
         self.assertIsNone(selection)
 

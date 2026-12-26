@@ -14,7 +14,6 @@ import subprocess
 from pathlib import Path
 
 from claude_bash_syntax import without_fd_duplications
-from support.native_probe_transport import NativeProbe
 
 
 UNSAFE_GIT_OPTIONS = frozenset(
@@ -176,56 +175,6 @@ GIT_FLAG_OPTIONS = GIT_SAFE_FLAG_OPTIONS | frozenset(
 )
 
 
-def _native_git_subcommand(tokens: list[str]) -> tuple[str | None, list[str]] | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-bash-git-policy",
-        {"kind": "git_subcommand", "tokens": tokens},
-    )
-    if not isinstance(reply, dict) or set(reply) != {"subcommand", "arguments"}:
-        return None
-    sub, args = reply["subcommand"], reply["arguments"]
-    if (sub is not None and not isinstance(sub, str)) or not (
-        isinstance(args, list) and all(isinstance(item, str) for item in args)
-    ):
-        return None
-    if sub in (None, "") and args:
-        return None
-    return sub, args
-
-
-def _native_git_command_kind(tokens: list[str]) -> str | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-bash-git-policy",
-        {"kind": "git_command_kind", "tokens": tokens},
-    )
-    if (
-        not isinstance(reply, dict)
-        or set(reply) != {"kind"}
-        or reply["kind"] not in {"read_only", "bootstrap", "mutating", "needs_git_config"}
-    ):
-        return None
-    kind = reply["kind"]
-    if kind in {"read_only", "bootstrap"}:
-        # Fail closed against forged allows on unsafe options or unknown globals.
-        idx = 1
-        while idx < len(tokens) and tokens[idx].startswith("-"):
-            opt = tokens[idx]
-            if opt in GIT_INFO_OPTIONS:
-                return "read_only" if kind == "read_only" else None
-            name = opt.split("=", 1)[0]
-            if name in GIT_SAFE_VALUE_OPTIONS:
-                idx += 1 if "=" in opt else 2
-            elif name in GIT_SAFE_FLAG_OPTIONS:
-                idx += 1
-            else:
-                return None
-        if any(names_unsafe_git_option(a) or a.startswith("-O") for a in tokens[idx + 1 :]):
-            return None
-    return kind
-
-
 def git_subcommand(tokens: list[str]) -> tuple[str | None, list[str]]:
     """The subcommand and its arguments; `None` when it cannot be located.
 
@@ -238,9 +187,6 @@ def git_subcommand(tokens: list[str]) -> tuple[str | None, list[str]]:
     `("", [])` is the different, harmless answer for `git` with no subcommand.
     """
 
-    native = _native_git_subcommand(tokens)
-    if native is not None:
-        return native
     rest = tokens[1:]
     index = 0
     while index < len(rest):
@@ -521,9 +467,6 @@ def _fetch_recursion_safe(prefix: list[str], args: list[str], config: dict[str, 
 
 
 def git_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
-    native_kind = _native_git_command_kind(tokens)
-    if native_kind in {"read_only", "bootstrap", "mutating"}:
-        return native_kind
     index = 1
     while index < len(tokens) and tokens[index].startswith("-"):
         option = tokens[index]

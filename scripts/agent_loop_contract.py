@@ -63,46 +63,6 @@ def validate_config(config: dict) -> None:
             raise ValueError("invalid measurement contract")
 
 
-def _attempt_totals(rows: list[dict]) -> dict[str, int]:
-    expected = {
-        "iterations": len(rows),
-        "calls": sum(row["calls"] for row in rows),
-        "distinct": len({row["id"] for row in rows}),
-    }
-    if not rows or len(rows) > 1000 or expected["calls"] > 10000:
-        return expected
-    try:
-        if not NativeProbe.available():
-            return expected
-        reply = NativeProbe.request("--completion-probe", "loop-attempt-totals", {
-            "attempts": [[row["id"], row["calls"]] for row in rows],
-        })
-    except (OSError, ValueError, RuntimeError):
-        return expected
-    if type(reply) is dict and reply == expected and all(type(n) is int for n in reply.values()):
-        return reply
-    return expected
-
-
-def _activity_outcome(status: str, inflight: bool, attempt: bool) -> str:
-    expected = "ok"
-    if (status == "checking") != inflight:
-        expected = "process"
-    elif status in {"attempting", "evaluated"} and not attempt:
-        expected = "attempt"
-    try:
-        if type(status) is str and NativeProbe.available():
-            reply = NativeProbe.request("--completion-probe", "loop-activity", {
-                "status": status, "inflight": inflight, "attempt": attempt,
-            })
-            if (type(reply) is dict and type(reply.get("outcome")) is str
-                    and reply == {"outcome": expected}):
-                return reply["outcome"]
-    except (OSError, RuntimeError, TypeError, ValueError):
-        pass
-    return expected
-
-
 def validate_state(state: dict, run_id: str) -> None:
     if (not isinstance(state, dict) or set(state) != STATE_FIELDS
             or type(state["schema_version"]) is not int or state["schema_version"] != 1
@@ -129,10 +89,9 @@ def validate_state(state: dict, run_id: str) -> None:
         if item["verdict"] == "pending":
             raise ValueError("history cannot contain an unresolved verdict")
     rows = [*state["history"], *([state["attempt"]] if state["attempt"] else [])]
-    totals = _attempt_totals(rows)
-    if (totals["iterations"] != state["iterations"]
-            or totals["calls"] != state["model_calls"]
-            or totals["distinct"] != totals["iterations"]):
+    if (len(rows) != state["iterations"]
+            or sum(row["calls"] for row in rows) != state["model_calls"]
+            or len({row["id"] for row in rows}) != len(rows)):
         raise ValueError("attempt history differs from consumed budgets")
     if state["inflight"] is not None:
         inflight = state["inflight"]
@@ -143,10 +102,9 @@ def validate_state(state: dict, run_id: str) -> None:
         positive_count(inflight["owner"], 2 ** 31)
         for group in inflight["groups"]:
             positive_count(group, 2 ** 31)
-    outcome = _activity_outcome(state["status"], state["inflight"] is not None, state["attempt"] is not None)
-    if outcome == "process":
+    if (state["status"] == "checking") != (state["inflight"] is not None):
         raise ValueError("invalid verification process state")
-    if outcome == "attempt":
+    if state["status"] in {"attempting", "evaluated"} and state["attempt"] is None:
         raise ValueError("active loop is missing its attempt")
     if state["baseline_result"] is not None:
         _result(state["baseline_result"], candidate=False)

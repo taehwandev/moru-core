@@ -46,14 +46,10 @@ def add_workspace_group_candidates(
     request_lc: str,
 ) -> None:
     """Add candidates from local workspace groups without selecting a repo alone."""
-    group_payloads: list[dict[str, Any]] = []
-    path_lookup: dict[str, Path] = {}
-    ref_additions: list[dict[str, Any]] = []
     for group in workspace_groups(registry):
         g_aliases = group_aliases(group)
         group_alias_set = {alias.strip().lower() for alias in g_aliases if alias.strip()}
         group_matched = matches_request(g_aliases, request_lc)
-        mem_rows: list[dict[str, Any]] = []
         for member in group_members(group):
             path = member_path(member)
             if not path or not path.exists():
@@ -62,49 +58,28 @@ def add_workspace_group_candidates(
             if not root:
                 continue
             aliases = member_aliases(member, root)
-            root_str = str(root)
-            path_lookup[root_str] = root
-            mem_rows.append({"path": root_str, "aliases": aliases})
             specific_aliases = [a for a in aliases if a.strip().lower() not in group_alias_set]
             member_matched = _member_match(specific_aliases, request_lc, named_group=group_matched)
             if not group_matched and not member_matched:
                 continue
-            ref_additions.append({
-                "path": root_str,
-                "base_score": 120 if member_matched else 35,
-                "reason": ("workspace group member alias matched request"
-                           if member_matched else "workspace group alias matched request"),
-                "source": "workspace_group",
-                "aliases": unique([*g_aliases, *aliases]),
-            })
-        group_payloads.append({"group_aliases": g_aliases, "members": mem_rows})
-    additions = ref_additions
-    if group_payloads and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "agent-entry-scope-policy", {
-            "mode": "score_workspace_group_members", "request_lc": request_lc, "groups": group_payloads,
-        })
-        if (isinstance(reply, dict) and set(reply) == {"additions"}
-                and reply["additions"] == ref_additions
-                and all(type(row.get("base_score")) is int for row in reply["additions"])):
-            additions = reply["additions"]
-    for item in additions:
-        build_and_add_candidate(
-            candidates, path_lookup[item["path"]], item["base_score"],
-            item["reason"], item["source"], aliases=item["aliases"],
-        )
+
+            score = 120 if member_matched else 35
+            reason = (
+                "workspace group member alias matched request"
+                if member_matched
+                else "workspace group alias matched request"
+            )
+            build_and_add_candidate(candidates, root, score, reason, "workspace_group",
+                                    aliases=unique([*g_aliases, *aliases]))
 
 
 def workspace_scope_manifest(
-    registry: dict[str, object], request_lc: str, selected: ProjectCandidate | None, *,
-    preselected: tuple[dict[str, Any] | None, str] | None = None,
-    checkpoint: dict[str, object] | None = None, available_modes: list[str] | None = None,
+    registry: dict[str, object],
+    request_lc: str,
+    selected: ProjectCandidate | None,
 ) -> dict[str, object] | None:
     """Describe primary/secondary repo scope guidance for entry manifests."""
-    group, matched_by = (
-        preselected if preselected is not None else _select_workspace_group(registry, request_lc, selected)
-    )
-    scope_modes = list(SCOPE_MODES) if available_modes is None else list(available_modes)
-    scope_cp = _scope_checkpoint() if checkpoint is None else checkpoint
+    group, matched_by = _select_workspace_group(registry, request_lc, selected)
     raw_role = group.get("lead_role") if group else None
     lead_role = (raw_role.strip() or None) if isinstance(raw_role, str) else None
     name = group_name(group) if group else None
@@ -113,63 +88,40 @@ def workspace_scope_manifest(
             manifest = _native_scope(group, {
                 "group": name, "matched_by": matched_by, "lead_role": lead_role,
                 "selected_path": str(selected.path) if selected else None, "members": [],
-                "available_modes": scope_modes, "scope_checkpoint": scope_cp,
+                "available_modes": list(SCOPE_MODES), "scope_checkpoint": _scope_checkpoint(),
             })
             if manifest is not None:
                 return manifest
         except (OSError, ValueError, RuntimeError):
             pass
     if not group:
-        return _single_repo_scope(selected, scope_modes, scope_cp) if selected else None
+        if not selected:
+            return None
+        return _single_repo_scope(selected)
 
     members = _member_manifests(group, selected)
     selected_member = next((member for member in members if member.get("selected")), None)
-    scope_mode = ("primary_selected_checkpoint_before_expansion" if selected_member and len(members) > 1
-                  else ("single_repo" if selected_member else "needs_target_decision"))
+    scope_mode = "needs_target_decision"
+    if selected_member and len(members) > 1:
+        scope_mode = "primary_selected_checkpoint_before_expansion"
+    elif selected_member:
+        scope_mode = "single_repo"
+
     lead_member = next((m for m in members if lead_role and m.get("role") == lead_role), None)
+
     return {
-        "scope_mode": scope_mode, "workspace_group": name, "lead_role": lead_role,
-        "lead_repo": lead_member.get("path") if lead_member else None, "matched_by": matched_by,
+        "scope_mode": scope_mode,
+        "workspace_group": name,
+        "lead_role": lead_role,
+        "lead_repo": lead_member.get("path") if lead_member else None,
+        "matched_by": matched_by,
         "primary_repo": selected_member.get("path") if selected_member else None,
         "primary_role": selected_member.get("role") if selected_member else None,
         "primary_candidates": [member["path"] for member in members if member.get("exists")],
-        "members": members, "available_modes": scope_modes, "scope_checkpoint": scope_cp,
+        "members": members,
+        "available_modes": list(SCOPE_MODES),
+        "scope_checkpoint": _scope_checkpoint(),
     }
-
-
-def resolve_entry_target_scope(
-    registry: dict[str, object], request_lc: str, selected: ProjectCandidate | None,
-) -> dict[str, object] | None:
-    """Resolve target workspace group and checkpoint policy with native probe + fail-closed fallback."""
-    groups = workspace_groups(registry)
-    selected_path = str(safe_resolve(selected.path)) if selected else None
-    expected_group, expected_match = _select_workspace_group(registry, request_lc, selected)
-    expected_index = groups.index(expected_group) if expected_group in groups else None
-    expected_modes, expected_cp = list(SCOPE_MODES), _scope_checkpoint()
-    if groups or selected:
-        group_rows = [
-            {"group_aliases": group_aliases(g), "members": [
-                {"aliases": member_aliases(m, member_path(m)),
-                 "resolved_path": _member_resolved_path(m) if selected_path else None}
-                for m in group_members(g)
-            ]}
-            for g in groups
-        ]
-        native = NativeProbe.request("--completion-probe", "agent-entry-target-scope", {
-            "request_lc": request_lc, "selected_path": selected_path, "groups": group_rows,
-        })
-        if (isinstance(native, dict)
-                and set(native) == {"group_index", "matched_by", "available_modes", "scope_checkpoint"}
-                and native["group_index"] == expected_index
-                and type(native["group_index"]) is type(expected_index)
-                and native["matched_by"] == expected_match
-                and native["available_modes"] == expected_modes
-                and native["scope_checkpoint"] == expected_cp):
-            expected_modes, expected_cp = native["available_modes"], native["scope_checkpoint"]
-    return workspace_scope_manifest(
-        registry, request_lc, selected,
-        preselected=(expected_group, expected_match), checkpoint=expected_cp, available_modes=expected_modes,
-    )
 
 
 def _native_scope(group: dict[str, Any] | None, payload: dict[str, Any]) -> dict[str, object] | None:
@@ -233,16 +185,17 @@ def _restore_aliases(manifest: dict, payload: dict, sources: list[dict]) -> bool
     return True
 
 
-def _single_repo_scope(
-    selected: ProjectCandidate, available_modes: list[str] | None = None,
-    checkpoint: dict[str, object] | None = None,
-) -> dict[str, object]:
+def _single_repo_scope(selected: ProjectCandidate) -> dict[str, object]:
     return {
-        "scope_mode": "single_repo", "workspace_group": None, "matched_by": "selected_project",
-        "primary_repo": str(selected.path), "primary_role": None,
-        "primary_candidates": [str(selected.path)], "members": [],
-        "available_modes": list(SCOPE_MODES) if available_modes is None else available_modes,
-        "scope_checkpoint": _scope_checkpoint() if checkpoint is None else checkpoint,
+        "scope_mode": "single_repo",
+        "workspace_group": None,
+        "matched_by": "selected_project",
+        "primary_repo": str(selected.path),
+        "primary_role": None,
+        "primary_candidates": [str(selected.path)],
+        "members": [],
+        "available_modes": list(SCOPE_MODES),
+        "scope_checkpoint": _scope_checkpoint(),
     }
 
 
@@ -298,13 +251,9 @@ def _member_manifests(group: dict[str, Any], selected: ProjectCandidate | None) 
     return members
 
 
-def _member_resolved_path(member: dict[str, Any]) -> str | None:
+def _member_resolves_to(member: dict[str, Any], selected_path: Path) -> bool:
     path = member_path(member)
     if not path:
-        return None
+        return False
     root = find_project_root(path) or usable_directory(path) or path
-    return str(safe_resolve(root))
-
-
-def _member_resolves_to(member: dict[str, Any], selected_path: Path) -> bool:
-    return _member_resolved_path(member) == str(selected_path)
+    return safe_resolve(root) == selected_path

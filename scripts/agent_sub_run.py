@@ -184,99 +184,26 @@ def _validate_target(target: Path | str | None) -> str | None:
     return str(resolved)
 
 
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_sub_run_policy(operation: str, payload: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
-    try:
-        from support.native_probe_transport import NativeProbe
-    except ModuleNotFoundError as error:
-        if error.name not in ("support", "support.native_probe_transport"):
-            raise
-        return expected
-    native = NativeProbe.request("--completion-probe", operation, payload)
-    return native if isinstance(native, dict) and _same_json(native, expected) else expected
-
-
 def _validate_request_effects(
     isolation: str, requested_effect: str | None, approved_effect: str | None
 ) -> tuple[str | None, str | None]:
-    error: str | None = None
-    eff_req, eff_app = requested_effect, approved_effect
     if requested_effect is not None and requested_effect not in _EFFECT_RANK:
-        error = f"requested_effect must be one of {', '.join(EFFECTS)}"
-    elif approved_effect is not None and approved_effect not in _EFFECT_RANK:
-        error = f"approved_effect must be one of {', '.join(EFFECTS)}"
-    elif isolation == "readonly":
+        raise ValueError(f"requested_effect must be one of {', '.join(EFFECTS)}")
+    if approved_effect is not None and approved_effect not in _EFFECT_RANK:
+        raise ValueError(f"approved_effect must be one of {', '.join(EFFECTS)}")
+    if isolation == "readonly":
         if requested_effect is not None and requested_effect != "read":
-            error = f"readonly sub run cannot request effect `{requested_effect}`"
-        elif approved_effect is not None and approved_effect != "read":
-            error = f"readonly sub run cannot approve effect `{approved_effect}`"
-        else:
-            eff_req, eff_app = "read", "read"
-    else:
-        req_eff = requested_effect or "local_write"
-        if approved_effect is not None and _EFFECT_RANK[approved_effect] > _EFFECT_RANK[req_eff]:
-            error = f"approved_effect `{approved_effect}` cannot widen requested_effect `{req_eff}`"
-        elif _EFFECT_RANK[req_eff] >= _EFFECT_RANK["git_write"] and (
-            approved_effect is None or _EFFECT_RANK[approved_effect] < _EFFECT_RANK[req_eff]
-        ):
-            error = f"effect `{req_eff}` requires explicit --approved-effect for this request"
-    expected = {
-        "valid": error is None, "error": error,
-        "requested_effect": eff_req if error is None else None,
-        "approved_effect": eff_app if error is None else None,
-    }
-    payload = {"kind": "effects", "isolation": isolation, "requested_effect": requested_effect, "approved_effect": approved_effect}
-    decision = _exact_sub_run_policy("sub-run-validate-effects", payload, expected)
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
-    return decision["requested_effect"], decision["approved_effect"]
-
-
-def _validate_start_request(
-    runtime: str, isolation: str, prompt: str, effort: str | None, model: str | None,
-    requested_effect: str | None, approved_effect: str | None, command: str | None,
-    task_kind: str | None = None, owner_override: bool = False,
-) -> str:
-    error: str | None = None
-    if runtime not in START_RUNTIMES:
-        error = f"runtime must be one of {', '.join(START_RUNTIMES)}"
-    elif task_kind is not None and task_kind not in TASK_KINDS:
-        error = "invalid task kind"
-    elif type(owner_override) is not bool:
-        error = "owner override must be a boolean"
-    elif runtime == "auto" and (model is not None or owner_override):
-        error = "--model and --owner-override require an explicit runtime"
-    elif isolation not in ISOLATIONS:
-        error = f"isolation must be one of {', '.join(ISOLATIONS)}"
-    elif not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
-        error = "brief must be non-empty and at most 20000 characters"
-    elif effort is not None and effort not in EFFORTS:
-        error = "invalid effort"
-    elif model is not None and not MODEL_ID.fullmatch(model):
-        error = "model must be a model id such as opus or gpt-6.2-sol"
-    effective = ("readonly" if error is None and (
-        requested_effect == "read" or approved_effect == "read" or command in ("review", "triage")
-    ) else isolation)
-    payload = {
-        "runtime": runtime, "isolation": isolation, "prompt_len": len(prompt),
-        "prompt_blank": not prompt or prompt.isspace(), "effort": effort, "model": model,
-        "requested_effect": requested_effect, "approved_effect": approved_effect, "command": command,
-    }
-    if task_kind is not None or owner_override is not False:
-        payload.update(task_kind=task_kind, owner_override=owner_override)
-    decision = _exact_sub_run_policy("sub-run-validate-start", payload, {"valid": error is None, "error": error, "isolation": effective})
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
-    return decision["isolation"]
+            raise ValueError(f"readonly sub run cannot request effect `{requested_effect}`")
+        if approved_effect is not None and approved_effect != "read":
+            raise ValueError(f"readonly sub run cannot approve effect `{approved_effect}`")
+        return "read", "read"
+    req_eff = requested_effect or "local_write"
+    if approved_effect is not None and _EFFECT_RANK[approved_effect] > _EFFECT_RANK[req_eff]:
+        raise ValueError(f"approved_effect `{approved_effect}` cannot widen requested_effect `{req_eff}`")
+    if _EFFECT_RANK[req_eff] >= _EFFECT_RANK["git_write"]:
+        if approved_effect is None or _EFFECT_RANK[approved_effect] < _EFFECT_RANK[req_eff]:
+            raise ValueError(f"effect `{req_eff}` requires explicit --approved-effect for this request")
+    return requested_effect, approved_effect
 
 
 def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[str, str] | None = None,
@@ -297,11 +224,25 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     separately from the requesting `project`.
     """
     environ = dict(os.environ) if environ is None else environ
-    effective_isolation = _validate_start_request(
-        runtime, isolation, prompt, effort, model, requested_effect, approved_effect, command, task_kind, owner_override
-    )
+    if runtime not in START_RUNTIMES:
+        raise ValueError(f"runtime must be one of {', '.join(START_RUNTIMES)}")
+    if task_kind is not None and task_kind not in TASK_KINDS:
+        raise ValueError("invalid task kind")
+    if type(owner_override) is not bool:
+        raise ValueError("owner override must be a boolean")
+    if runtime == "auto" and (model is not None or owner_override):
+        raise ValueError("--model and --owner-override require an explicit runtime")
+    if isolation not in ISOLATIONS:
+        raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
+    if not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
+        raise ValueError("brief must be non-empty and at most 20000 characters")
+    if effort is not None and effort not in EFFORTS:
+        raise ValueError("invalid effort")
+    if model is not None and not MODEL_ID.fullmatch(model):
+        raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
-    isolation = effective_isolation
+    if requested_effect == "read" or approved_effect == "read" or command in ("review", "triage"):
+        isolation = "readonly"
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     if approved_main_integration:
         _require_main_delivery_approval(inbox_id, app_eff)
@@ -368,58 +309,15 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
 
 
 def _followup_runtime(status: dict, original: dict, runtime: str | None, last: str) -> dict:
-    error: str | None = None
-    selection: dict[str, Any] | None = None
     if runtime is None:
         if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
-            error = f"run {last}'s session is closed; use followup --runtime for a fresh worker"
-        else:
-            selection = {"runtime": status.get("runtime") or original.get("runtime")}
-    elif runtime not in RUNTIMES:
-        error = f"runtime must be one of {', '.join(RUNTIMES)}"
-    elif not _id_or_none(original.get("inboxId")) or original.get("isolation") != "worktree":
-        error = "a replacement worker requires the original inbox and worktree"
-    else:
-        selection = {"runtime": runtime, "reassign": True}
-    payload = {
-        "kind": "runtime", "last": last, "requested_runtime": runtime,
-        "status_session_id": status.get("sessionId") if isinstance(status.get("sessionId"), str) else None,
-        "session_closed": bool(status.get("sessionClosed")),
-        "status_runtime": status.get("runtime") if isinstance(status.get("runtime"), str) else None,
-        "original_runtime": original.get("runtime") if isinstance(original.get("runtime"), str) else None,
-        "original_inbox_id": original.get("inboxId") if isinstance(original.get("inboxId"), str) else None,
-        "original_isolation": original.get("isolation") if isinstance(original.get("isolation"), str) else None,
-    }
-    decision = _exact_sub_run_policy("sub-run-followup-policy", payload, {"valid": error is None, "error": error, "selection": selection})
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
-    return decision["selection"]
-
-
-def _check_followup_eligibility(status: dict[str, Any], last: str, runtime: str | None, usage_budget: dict | None) -> bool:
-    state = status.get("state")
-    warn_budget = status.get("budgetState") == "exceeded" and usage_budget is None
-    paused = runtime is not None and state == "paused" and status.get("usagePause") is True
-    error: str | None = None
-    if not paused and state not in ("done", "failed", "stopped", "superseded", "decision_needed"):
-        error = f"run {last} is {state}; wait for it before sending a follow-up"
-    elif status.get("origin") != "lead_sub":
-        error = f"run {last} is not a lead sub run"
-    payload = {
-        "kind": "eligibility", "last": last,
-        "state": state if isinstance(state, str) else None,
-        "origin": status.get("origin") if isinstance(status.get("origin"), str) else None,
-        "usage_pause_true": status.get("usagePause") is True,
-        "budget_exceeded": status.get("budgetState") == "exceeded",
-        "has_usage_budget": usage_budget is not None, "has_runtime": runtime is not None,
-    }
-    decision = _exact_sub_run_policy("sub-run-followup-policy", payload, {"valid": error is None, "error": error, "warn_budget": warn_budget})
-    if decision["warn_budget"]:
-        print(f"warning: run {last} is over its usage budget; for the same goal keep this follow-up "
-              "(add --budget if Moru Control refuses it)", file=sys.stderr)
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
-    return True
+            raise ValueError(f"run {last}'s session is closed; use followup --runtime for a fresh worker")
+        return {"runtime": status.get("runtime") or original.get("runtime")}
+    if runtime not in RUNTIMES:
+        raise ValueError(f"runtime must be one of {', '.join(RUNTIMES)}")
+    if not _id_or_none(original.get("inboxId")) or original.get("isolation") != "worktree":
+        raise ValueError("a replacement worker requires the original inbox and worktree")
+    return {"runtime": runtime, "reassign": True}
 
 
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
@@ -433,7 +331,15 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         raise ValueError("brief must be non-empty and at most 20000 characters")
     chain, status = _status_record(project, run_id)
     last = chain[-1]
-    _check_followup_eligibility(status, last, runtime, usage_budget)
+    state = status.get("state")
+    if status.get("budgetState") == "exceeded" and usage_budget is None:
+        print(f"warning: run {last} is over its usage budget; for the same goal keep this follow-up "
+              "(add --budget if Moru Control refuses it)", file=sys.stderr)
+    paused = runtime is not None and state == "paused" and status.get("usagePause") is True
+    if not paused and state not in ("done", "failed", "stopped", "superseded", "decision_needed"):
+        raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
+    if status.get("origin") != "lead_sub":
+        raise ValueError(f"run {last} is not a lead sub run")
     lineage = _run_lineage(project, last)
     if len(lineage) >= MAX_CHAIN:
         raise ValueError(f"run {last}'s chain already has {MAX_CHAIN} runs; start a fresh sub run "
@@ -759,10 +665,10 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
         if reason in SYSTEM_WAIT_REASONS:
             result["state"] = "stalled"
         return result
-    return _queue_health(result, request.get("requestedAt"), probe=True)
+    return _queue_health(result, request.get("requestedAt"))
 
 
-def _queue_health(result: dict[str, Any], requested_at: object, *, probe: bool = False) -> dict[str, Any]:
+def _queue_health(result: dict[str, Any], requested_at: object) -> dict[str, Any]:
     """Evaluate live dispatcher health only after resolving request precedence."""
     try:
         limit = float(os.environ.get("MORU_HQ_SUB_RUN_STALL_MINUTES", "3")) * 60
@@ -777,21 +683,10 @@ def _queue_health(result: dict[str, Any], requested_at: object, *, probe: bool =
     heartbeat_age = _timestamp_age(heartbeat.get("at"), now)
     # Give a newly queued request time to see the first heartbeat.
     if (request_age if heartbeat_age is None else heartbeat_age) >= limit:
-        fields = {"state": "stalled", "reason": "dispatcher_unresponsive",
-                  "detail": "The dispatcher heartbeat has stopped updating."}
-    else:
-        fields = {"state": "queued", "waitingSeconds": int(request_age),
-                  "detail": "배정기가 앞 작업을 처리 중이에요"}
-    # A checked CLI snapshot already used its one probe. Preserve Python key order.
-    if probe:
-        try:
-            selected = _exact_sub_run_policy("sub-run-queue-health", {
-                "request_age": request_age, "heartbeat_age": heartbeat_age, "limit": limit,
-            }, fields)
-            fields = {key: selected[key] for key in fields}
-        except Exception:  # Transport failure cannot hide the local heartbeat verdict.
-            pass
-    return {**result, **fields}
+        return {**result, "state": "stalled", "reason": "dispatcher_unresponsive",
+                "detail": "The dispatcher heartbeat has stopped updating."}
+    return {**result, "state": "queued", "waitingSeconds": int(request_age),
+            "detail": "배정기가 앞 작업을 처리 중이에요"}
 
 
 def _queued_status(folder: Path, req_id: str, *, wait: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1043,18 +938,9 @@ def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool
         time.sleep(min(1.0, remaining))
 
 
-def _stop_eligible(facts: dict[str, Any], expected: bool) -> bool:
-    try:
-        result = _exact_sub_run_policy("sub-run-stop-policy", facts, {"eligible": expected})
-    except (OSError, subprocess.TimeoutExpired):
-        return expected
-    return result["eligible"]
-
-
 def _require_run_owner(status: dict[str, Any] | None) -> None:
     session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
-    bound = bool(session and status and status.get("parentSessionId") == session)
-    if not _stop_eligible({"kind": "owner", "valid_session": bool(session), "bound": bound}, bound):
+    if not session or not status or status.get("parentSessionId") != session:
         raise ValueError("the sub run must belong to this requesting session")
 
 
@@ -1106,10 +992,8 @@ def stop_shell_run(project: Path, run_id: str, shell_id: str) -> dict[str, Any]:
             break
         folder = work_dir / ".moru" / "shell-runs" / shell_id
         status = _read(folder / "status.json") if folder.resolve() == folder else None
-        bound = bool(status and status.get("hqRunId") == run_id)
-        state = status.get("state") if bound else None
-        live = state in {"starting", "running"}
-        if _stop_eligible({"kind": "shell", "bound": bound, "state": state if live else ""}, bound and live):
+        if (status and status.get("hqRunId") == run_id
+                and status.get("state") in {"starting", "running"}):
             _write_atomic(folder / "control.json", {"schema": 1, "action": "stop", "requestedAt": _now()})
             return {"runId": run_id, "shellRunId": shell_id, "stopRequested": True}
         break
@@ -1578,17 +1462,11 @@ def intake(project: Path, request: str, *, title: str | None = None) -> dict[str
     """
     text = request.strip()
     if not text or len(text) > MAX_PROMPT_CHARS or "\x00" in text:
-        expected = {"valid": False, "error": f"request must be non-empty and at most {MAX_PROMPT_CHARS} characters",
-                    "text": None, "title": None}
-    else:
-        line = " ".join((title or text.splitlines()[0]).split())
-        if len(line) > MAX_TITLE_CHARS:
-            line = line[:MAX_TITLE_CHARS - 1] + "\u2026"
-        expected = {"valid": True, "error": None, "text": text, "title": line}
-    decision = _exact_sub_run_policy("sub-run-intake-discuss", {"kind": "intake", "request": request, "title": title}, expected)
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
-    item = {"schema": 1, "id": f"leadreq-{uuid.uuid4()}", "title": decision["title"], "request": decision["text"],
+        raise ValueError(f"request must be non-empty and at most {MAX_PROMPT_CHARS} characters")
+    line = " ".join((title or text.splitlines()[0]).split())
+    if len(line) > MAX_TITLE_CHARS:
+        line = line[:MAX_TITLE_CHARS - 1] + "\u2026"
+    item = {"schema": 1, "id": f"leadreq-{uuid.uuid4()}", "title": line, "request": text,
             "createdAt": _now(), "source": "direct"}
     _write_atomic(_hq(project) / "lead-inbox" / f"{item['id']}.json", item)
     return {key: item[key] for key in ("id", "title", "createdAt", "source")}
@@ -1802,15 +1680,8 @@ OPEN_RUN_STATES = ("starting", "running", "paused", "permission_needed", "decisi
 
 
 def _require_main_delivery_approval(inbox_id, approved_effect):
-    valid = bool(inbox_id) and _EFFECT_RANK.get(approved_effect, -1) >= _EFFECT_RANK["git_write"]
-    error = None if valid else "--approved-main-integration requires a linked inbox request and explicit git_write approval"
-    payload = {
-        "kind": "main_delivery", "has_inbox_id": bool(inbox_id),
-        "approved_effect": approved_effect if isinstance(approved_effect, str) else None,
-    }
-    decision = _exact_sub_run_policy("sub-run-validate-effects", payload, {"valid": valid, "error": error})
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
+    if not inbox_id or _EFFECT_RANK.get(approved_effect, -1) < _EFFECT_RANK["git_write"]:
+        raise ValueError("--approved-main-integration requires a linked inbox request and explicit git_write approval")
 
 
 def _inbox_deliveries(project, runs):
@@ -1871,56 +1742,33 @@ def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, A
     for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
         if record and _id_or_none(record.get("runId")):
             isolation[record["runId"]] = record.get("isolation")
-    labels, rows, reasons = [], [], []
+    left = []
     for run, (chain, status) in runs.items():
-        labels.append(chain[-1] if chain else run)
         if not chain:
-            rows.append({"state": "pending"})
-            reasons.append("not started yet")
+            left.append(f"{run} (not started yet)")
             continue
         if status is None:
-            rows.append({"state": "unpublished"})
-            reasons.append("status not published")
+            left.append(f"{chain[-1]} (status not published)")
             continue
         state, closeout = status.get("state"), status.get("closeout")
         readonly = next((isolation[link] for link in reversed(chain) if link in isolation), None) == "readonly"
-        reason = None
         if state in OPEN_RUN_STATES:
-            rows.append({"state": state})
-            reason = state
-        elif state == "done":
-            category = closeout if closeout in UNFINISHED_CLOSEOUTS else ("other" if closeout else "missing")
-            rows.append({"state": "done", "readonly": readonly, "continued": len(chain) > 1, "closeout": category})
-            if not readonly and (closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout)):
-                reason = closeout or "closeout not published"
-        else:
-            rows.append({"state": "other"})
-        reasons.append(reason)
-    if 0 < len(rows) <= 512:
-        try:
-            reasons = _exact_sub_run_policy("sub-run-delivery", {"rows": rows}, {"reasons": reasons})["reasons"]
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            pass  # Retain all locally determined blockers on transport failure.
-    return [f"{label} ({reason})" for label, reason in zip(labels, reasons) if reason]
+            left.append(f"{chain[-1]} ({state})")
+        elif state == "done" and not readonly:
+            if closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout):
+                left.append(f"{chain[-1]} ({closeout or 'closeout not published'})")
+    return left
 
 
 def _keep_reasons(options: tuple[str, ...], runs: list[str]) -> dict[str, str]:
-    reasons: dict[str, str] = {}
-    error: str | None = None
+    reasons = {}
     for option in options:
         run, _, reason = option.partition(":")
         reason = " ".join(reason.split())
         if run not in runs or run.startswith("subreq-") or not reason or run in reasons:
-            error = "--keep-checkout requires a unique RUN_ID:REASON for a sub run of this request"
-            reasons = {}
-            break
+            raise ValueError("--keep-checkout requires a unique RUN_ID:REASON for a sub run of this request")
         reasons[run] = reason[:300]
-    expected = {"valid": error is None, "error": error, "reasons": reasons}
-    payload = {"kind": "keep_reasons", "options": list(options), "runs": list(runs)}
-    decision = _exact_sub_run_policy("sub-run-intake-discuss", payload, expected)
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
-    return decision["reasons"]
+    return reasons
 
 
 def _recorded_keep_reasons(receipt: dict[str, Any]) -> dict[str, str]:
@@ -2118,18 +1966,10 @@ def _native_read(project: Path, operation: str, expected: type, **arguments: Any
 def discuss(project: Path, inbox_id: str, question: str, runtimes: list[str], *, timeout: float = 540.0) -> dict:
     """Run a bounded, read-only discussion and retain one durable result."""
     _require_inbox_item(project, inbox_id)
-    error: str | None = None
     if not 2 <= len(runtimes) <= 3 or len(set(runtimes)) != len(runtimes) or set(runtimes) - set(RUNTIMES):
-        error = "choose two or three distinct runtimes"
-    elif not question.strip() or len(question) > 2000 or not math.isfinite(timeout) or not 0 < timeout <= 1800:
-        error = "question must be 1–2000 characters and timeout must be 0–1800 seconds"
-    payload = {
-        "kind": "discuss", "runtimes": list(runtimes), "question_len": len(question),
-        "question_blank": not question.strip(), "timeout": timeout if math.isfinite(timeout) else None,
-    }
-    decision = _exact_sub_run_policy("sub-run-intake-discuss", payload, {"valid": error is None, "error": error})
-    if not decision["valid"]:
-        raise ValueError(decision["error"])
+        raise ValueError("choose two or three distinct runtimes")
+    if not question.strip() or len(question) > 2000 or not math.isfinite(timeout) or not 0 < timeout <= 1800:
+        raise ValueError("question must be 1–2000 characters and timeout must be 0–1800 seconds")
     if (_hq(project) / "lead-inbox" / f"{inbox_id}.done.json").exists():
         raise ValueError("inbox request is already closed")
     path = _hq(project) / "discussions" / f"{inbox_id}.json"

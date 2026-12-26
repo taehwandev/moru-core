@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -24,40 +23,6 @@ from agent_run_registry import register_run
 # The join advice belongs to the array rejection alone. Asserting its absence
 # elsewhere is what keeps it from drifting back onto every wrong-typed field.
 ARRAY_HINT = 'pass "a.md, b.md" rather than ["a.md", "b.md"]'
-
-
-class GateValidationRoutingTests(unittest.TestCase):
-    def test_environment_isolation(self):
-        from support.native_probe_transport import _process_environment
-        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
-            self.assertEqual(_process_environment("--completion-probe", "hook-gate-validation"),
-                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
-
-    def test_ordered_dispatch_and_fallback(self):
-        import agent_hook_gate_records as hooks
-        records = [{"gate": " documentation ", "fields": {"target": "private"}},
-                   {"gate": "roles", "status": "FAIL"}, {"gate": "roles"},
-                   {"gate": "tests", "evidence": "private"}]
-        expected = ["documentation", "skip", "delegation", "standard"]
-        for reply in ({"routes": expected}, None, {"routes": expected[:-1]},
-                      {"routes": expected[::-1]}, {"routes": ["skip"] * 4}, {"routes": [False] * 4}):
-            with (self.subTest(reply=reply), patch.object(hooks.NativeProbe, "available", return_value=True),
-                  patch.object(hooks.NativeProbe, "request", return_value=reply) as req):
-                self.assertEqual(hooks._validation_routes(records), expected)
-                req.assert_called_once_with("--completion-probe", "hook-gate-validation", {"rows": [
-                    {"gate": "documentation", "status": "SUCCESS"}, {"gate": "roles", "status": "FAIL"},
-                    {"gate": "roles", "status": "SUCCESS"}, {"gate": "tests", "status": "SUCCESS"},
-                ]})
-
-    def test_local_routes_and_single_record(self):
-        import agent_hook_gate_records as hooks
-        rows = [{"gate": gate} for gate in ("agent briefs", "write scopes", "integration review",
-                                            "multi-agent split decision")]
-        with patch.object(hooks.NativeProbe, "request") as req:
-            with patch.object(hooks.NativeProbe, "available", return_value=False):
-                self.assertEqual(hooks._validation_routes(rows), ["delegation"] * 4)
-            self.assertEqual(hooks._validation_routes(rows[:1]), ["delegation"])
-            req.assert_not_called()
 
 
 class GateRecordInvocationTests(unittest.TestCase):

@@ -74,38 +74,20 @@ def clip(text: str, limit: int) -> str:
     return clean if len(clean) <= limit else f"{clean[:limit - 3]}..."
 
 
-def _exact_bg_reply(operation: str, payload: dict, expected: dict) -> dict:
-    try:
-        reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (TypeError, ValueError):
-        return expected
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[key]) is type(expected[key]) for key in expected)
-    ):
-        return reply
-    return expected
-
-
 def resume_command(runtime: str, conversation_id: str | None, launcher: str | None = None) -> str | None:
-    expected_cmd = None
-    if conversation_id:
-        quoted = shlex.quote(conversation_id)
-        prefix = f"moru {runtime} -- " if launcher else ""
-        if runtime == "claude":
-            expected_cmd = f"{prefix or 'claude '}--resume {quoted}"
-        elif runtime == "codex":
-            expected_cmd = f"{prefix or 'codex '}resume {quoted}"
-        elif runtime == "agy":
-            expected_cmd = f"{prefix or 'agy '}--conversation {quoted}"
-        elif runtime == "grok":
-            expected_cmd = f"{prefix or 'grok '}--resume {quoted}"
-    verdict = _exact_bg_reply(
-        "bg-worker-resume-command",
-        {"runtime": runtime, "conversation_id": conversation_id, "has_launcher": bool(launcher)},
-        {"command": expected_cmd},
-    )
-    return verdict["command"]
+    if not conversation_id:
+        return None
+    quoted = shlex.quote(conversation_id)
+    prefix = f"moru {runtime} -- " if launcher else ""
+    if runtime == "claude":
+        return f"{prefix or 'claude '}--resume {quoted}"
+    if runtime == "codex":
+        return f"{prefix or 'codex '}resume {quoted}"
+    if runtime == "agy":
+        return f"{prefix or 'agy '}--conversation {quoted}"
+    if runtime == "grok":
+        return f"{prefix or 'grok '}--resume {quoted}"
+    return None
 
 
 def build_command(
@@ -175,83 +157,55 @@ def _runtime_command(
     raise ValueError(f"Unsupported runtime: {runtime}")
 
 
-def _parse_stream_reference(runtime: str, line: str, prev_last: str | None) -> dict:
-    update: dict = {
-        "conversation_id": None, "last_text": None, "result": None,
-        "append_plain": None, "denials": None, "step": None,
-    }
+def parse_stream_line(runtime: str, line: str, state: dict) -> str | None:
     try:
         obj = json.loads(line)
     except ValueError:
         if runtime == "grok" and line.strip():
-            update["append_plain"] = line
-            update["step"] = clip(line, 120)
-        return update
+            state["plain"].append(line)
+            return clip(line, 120)
+        return None
     if not isinstance(obj, dict):
-        return update
+        return None
     cid = obj.get("session_id") or obj.get("conversation_id") or obj.get("conversationId") or obj.get("thread_id")
     if isinstance(cid, str) and cid:
-        update["conversation_id"] = cid
+        state["conversationId"] = cid
     if runtime == "agy":
         body = obj.get(str(obj.get("event") or ""))
         if isinstance(body, dict):
             if isinstance(body.get("conversation_id"), str) and body["conversation_id"]:
-                update["conversation_id"] = body["conversation_id"]
+                state["conversationId"] = body["conversation_id"]
             if obj.get("event") == "result" and isinstance(body.get("response"), str):
-                update["result"] = body["response"]
+                state["result"] = body["response"]
             elif obj.get("event") == "step_update":
                 if body.get("step_type") == "tool" and body.get("tool_name"):
-                    update["step"] = clip(str(body["tool_name"]), 120)
-                elif body.get("step_type") == "agent_response" and isinstance(body.get("text_delta"), str):
-                    combined = (prev_last or "") + body["text_delta"]
-                    update["last_text"] = combined
-                    update["step"] = clip(combined.splitlines()[0] if combined else "", 120)
-        return update
+                    return clip(str(body["tool_name"]), 120)
+                if body.get("step_type") == "agent_response" and isinstance(body.get("text_delta"), str):
+                    state["lastText"] = (state.get("lastText") or "") + body["text_delta"]
+                    return clip(state["lastText"].splitlines()[0] if state["lastText"] else "", 120)
+        return None
     if runtime == "codex":
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         if obj.get("type") == "item.completed" and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-            update["last_text"] = item["text"]
-            update["step"] = clip(item["text"].splitlines()[0] if item["text"] else "", 120)
-        elif obj.get("type") == "item.started" and item.get("type"):
-            update["step"] = clip(str(item.get("command") or item.get("type")), 120)
-        return update
+            state["lastText"] = item["text"]
+            return clip(item["text"].splitlines()[0] if item["text"] else "", 120)
+        if obj.get("type") == "item.started" and item.get("type"):
+            return clip(str(item.get("command") or item.get("type")), 120)
+        return None
     if obj.get("type") == "assistant":
         msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
         for block in msg.get("content") or []:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
-                update["last_text"] = block["text"]
-                update["step"] = clip(block["text"].splitlines()[0], 120)
-                break
+                state["lastText"] = block["text"]
+                return clip(block["text"].splitlines()[0], 120)
             if block.get("type") == "tool_use" and block.get("name"):
-                update["step"] = clip(str(block["name"]), 120)
-                break
+                return clip(str(block["name"]), 120)
     elif obj.get("type") == "result":
         if isinstance(obj.get("result"), str):
-            update["result"] = obj["result"]
+            state["result"] = obj["result"]
         denials = obj.get("permission_denials")
         if isinstance(denials, list):
-            update["denials"] = [item for item in denials if isinstance(item, dict)][:20]
-    return update
-
-
-def parse_stream_line(runtime: str, line: str, state: dict) -> str | None:
-    prev_last = state.get("lastText") if isinstance(state.get("lastText"), str) else None
-    expected = _parse_stream_reference(runtime, line, prev_last)
-    verdict = _exact_bg_reply(
-        "bg-worker-parse-stream",
-        {"runtime": runtime, "line": line, "prev_last_text": prev_last},
-        expected,
-    )
-    if verdict["append_plain"] is not None:
-        state["plain"].append(verdict["append_plain"])
-    if verdict["conversation_id"] is not None:
-        state["conversationId"] = verdict["conversation_id"]
-    if verdict["last_text"] is not None:
-        state["lastText"] = verdict["last_text"]
-    if verdict["result"] is not None:
-        state["result"] = verdict["result"]
-    if verdict["denials"] is not None:
-        state["denials"] = verdict["denials"]
-    return verdict["step"]
+            state["denials"] = [item for item in denials if isinstance(item, dict)][:20]
+    return None

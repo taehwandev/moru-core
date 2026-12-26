@@ -14,68 +14,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import agent_project_memory as memory
 from agent_project_memory_consolidate import consolidate
-from support.native_probe_transport import NativeProbe, _process_environment
-
-
-class ConditionalScoringTests(unittest.TestCase):
-    def setUp(self):
-        base = dict(status="active", scope="task", review_on="2099-01-01",
-                    body="other", source="fixture", not_when="forbidden")
-        self.rows = [
-            dict(base, id="a", applies_when="reconnect"),
-            dict(base, id="b", not_when="reconnect"),
-            dict(base, id="c", source_files=[{"path": "lib/retry_queue.py"}]),
-            dict(base, id="d", scope="elsewhere", applies_when="reconnect"),
-            dict(base, id="e", review_on="2026-01-01", applies_when="reconnect"),
-        ]
-        self.today = date(2026, 1, 1)
-
-    def rank(self, request):
-        return memory._recall_reference("task", self.today, self.rows, request)
-
-    def test_conditional_dispatch_uses_only_eligible_positive_inputs(self):
-        request = "reconnect /repo/lib/retry_queue.py"
-        query = memory._terms(request)
-        scores = [memory._relevance(row, query) for row in self.rows[:3]]
-        self.assertEqual([1, 0], scores[:2])
-        self.assertGreaterEqual(scores[2], 12)
-        with mock.patch.object(NativeProbe, "available", return_value=False):
-            expected = self.rank(request)
-        with (
-            mock.patch.object(NativeProbe, "available", return_value=True),
-            mock.patch.object(NativeProbe, "request", return_value={"scores": scores}) as probe,
-        ):
-            actual = self.rank(request)
-        self.assertEqual(expected, actual)
-        self.assertEqual(["c", "a"], [row["id"] for row in actual])
-        self.assertIs(self.rows[0], actual[1])
-        probe.assert_called_once()
-        protocol, operation, payload = probe.call_args.args
-        self.assertEqual(("--memory-probe", "applicability-scores"), (protocol, operation))
-        self.assertEqual(3, len(payload["rows"]))
-        self.assertNotIn("forbidden", json.dumps(payload))
-        self.assertNotIn("reconnect", payload["rows"][1][0])
-        with mock.patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "drop"}, clear=True):
-            self.assertNotIn("UNRELATED", _process_environment(protocol, operation))
-
-    def test_decline_or_forgery_cannot_promote_negative_or_drop_positive(self):
-        for reply in (None, {}, {"scores": [1]}, {"scores": [0, 1, 0]},
-                      {"scores": [True, 0, 0]}, {"scores": [0, 0, 0]}):
-            with self.subTest(reply=reply), mock.patch.object(
-                NativeProbe, "available", return_value=True
-            ), mock.patch.object(NativeProbe, "request", return_value=reply) as probe:
-                self.assertEqual([self.rows[0]], self.rank("reconnect"))
-                probe.assert_called_once()
-
-    def test_duplicate_ids_keep_last_score_and_listing_skips_scoring_probe(self):
-        self.rows[1]["id"] = "a"
-        with mock.patch.object(NativeProbe, "available", return_value=True), mock.patch.object(
-            NativeProbe, "request", return_value={"scores": [1, 0, 0]}
-        ) as probe:
-            self.assertEqual([], self.rank("reconnect"))
-            self.assertEqual(3, len(self.rank("")))
-            self.assertEqual([], self.rank("the and of"))
-            probe.assert_called_once()
 
 
 class ProjectMemoryApplicabilityTests(unittest.TestCase):

@@ -10,7 +10,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import sys
 from typing import Any, Iterable, Sequence, TextIO
@@ -21,179 +20,6 @@ VALID_STATUSES = frozenset(("ok", "blocked", "needs_inspection"))
 MAX_ARTIFACT_BYTES = 65536
 MAX_JSON_BYTES = 4 * 1024 * 1024
 _CASE_KEYS = frozenset(("id", "expected_status", "max_prompts", "required_events", "forbidden_events", "ordered_pairs", "artifacts"))
-_NEGATIVE_NUM_RE = re.compile(r"^-(?:\d+(?:\.\d+)?|\.\d+)\n?\Z")
-_CLI_FLAGS = ("--help", "--cases", "--traces", "--artifact-root", "--providers")
-
-
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_behavior_eval_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
-    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in ("auto", "rust"):
-        return fallback
-    try:
-        from support.native_probe_transport import NativeProbe
-    except (OSError, ImportError, ValueError):
-        return fallback
-    if not NativeProbe.available():
-        return fallback
-    try:
-        json.dumps(payload, allow_nan=False)
-    except (TypeError, ValueError):
-        return fallback
-    reply = NativeProbe.request("--completion-probe", operation, payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _cli_reply(status: str, *, cases: str | None = None, traces: str | None = None,
-               artifact_root: str | None = None, providers: list[str] | None = None,
-               exit_code: int = 0, error_kind: str | None = None, error_detail: str | None = None) -> dict[str, Any]:
-    return {"status": status, "cases": cases, "traces": traces, "artifact_root": artifact_root,
-            "providers": providers, "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail}
-
-
-def _parse_cli_args_python(argv: Sequence[str]) -> dict[str, Any] | None:
-    cases = traces = artifact_root = None
-    raw_providers: list[str] | None = None
-    extras: list[str] = []
-    after_dd, idx = False, 0
-    while idx < len(argv):
-        tok, idx = argv[idx], idx + 1
-        if after_dd:
-            extras.append(tok)
-            continue
-        if tok == "--":
-            after_dd = True
-            continue
-        if tok == "-h":
-            return _cli_reply("help")
-        if tok.startswith("-h"):
-            return None
-        name, has_eq, inline = tok.partition("=")
-        option = next((f for f in _CLI_FLAGS if len(name) >= 3 and name.startswith("--") and f.startswith(name)), None)
-        if option is None:
-            extras.append(tok)
-            continue
-        if option == "--help":
-            return _cli_reply("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help") if has_eq else _cli_reply("help")
-        if option == "--providers":
-            collected: list[str] = [inline] if has_eq else []
-            while not has_eq and idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEGATIVE_NUM_RE.match(argv[idx]))):
-                collected.append(argv[idx])
-                idx += 1
-            if not collected:
-                return _cli_reply("error", exit_code=2, error_kind="expected_argument", error_detail="--providers")
-            raw_providers = collected
-            continue
-        if has_eq:
-            val = inline
-        elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEGATIVE_NUM_RE.match(argv[idx]))):
-            val, idx = argv[idx], idx + 1
-        else:
-            return _cli_reply("error", exit_code=2, error_kind="expected_argument", error_detail=option)
-        if option == "--cases":
-            cases = val
-        elif option == "--traces":
-            traces = val
-        else:
-            artifact_root = val
-    missing = [f for f, v in (("--cases", cases), ("--traces", traces), ("--artifact-root", artifact_root)) if v is None]
-    if missing:
-        return _cli_reply("error", exit_code=2, error_kind="missing_required", error_detail=", ".join(missing))
-    if extras:
-        return _cli_reply("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
-    providers: list[str] | None = None
-    if raw_providers is not None:
-        providers = []
-        for raw in raw_providers:
-            for part in raw.split(","):
-                trimmed = part.strip()
-                if not trimmed:
-                    return _cli_reply("error", exit_code=2, error_kind="empty_provider_token", error_detail="empty provider token in --providers")
-                if trimmed not in SUPPORTED_PROVIDERS or trimmed in providers:
-                    return _cli_reply("error", exit_code=2, error_kind="invalid_provider", error_detail=trimmed)
-                providers.append(trimmed)
-    return _cli_reply("ok", cases=cases, traces=traces, artifact_root=artifact_root, providers=providers)
-
-
-def _parse_cli_args(argv: Sequence[str]) -> dict[str, Any] | None:
-    fallback = _parse_cli_args_python(argv)
-    return None if fallback is None else _exact_behavior_eval_policy("behavior-eval-cli-parse", {"argv": list(argv)}, fallback)
-
-
-def _validate_rubric_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    if mode == "cases":
-        try:
-            cases = _validate_cases(payload["doc"])
-        except ValueError as exc:
-            msg = str(exc)
-            if msg.startswith("invalid or duplicate case id:"):
-                msg = "invalid or duplicate case id"
-            return {"valid": False, "error": msg, "case_ids": []}
-        return {"valid": True, "error": None, "case_ids": [c["id"] for c in cases]}
-    if mode == "traces":
-        try:
-            runs = _validate_traces(payload["doc"], set(payload["case_ids"]))
-        except ValueError as exc:
-            msg = str(exc)
-            if msg.startswith("unknown provider:"):
-                msg = "unknown provider"
-            elif msg.startswith("unknown or duplicate run:"):
-                msg = "unknown or duplicate run"
-            return {"valid": False, "error": msg, "run_count": 0}
-        return {"valid": True, "error": None, "run_count": len(runs)}
-    if mode == "artifact_path":
-        rel = payload["rel_path"]
-        has_drive = len(rel) >= 2 and rel[1] == ":" and rel[0].isascii() and rel[0].isalpha()
-        safe = (not rel.startswith("/") and not has_drive and "\\" not in rel and "\x00" not in rel
-                and all(p not in ("", ".", "..") for p in rel.split("/")))
-        return {"safe": safe, "error": None if safe else f"artifact_path_escape:{rel}"}
-    raise ValueError(f"unsupported rubric mode: {mode}")
-
-
-def _validate_rubric_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return _exact_behavior_eval_policy("behavior-eval-validate-rubric", {"mode": mode, **payload},
-                                       _validate_rubric_policy_python(mode, payload))
-
-
-def _grade_trace_policy_python(provider: str, case: dict[str, Any], events: list[dict[str, str]] | None,
-                               artifact_failures: list[str] | None = None) -> dict[str, Any]:
-    graded = _grade_run({**case, "artifacts": {}}, events, Path("."), Path("."), provider)
-    failures = [*graded["failures"], *(artifact_failures or [])]
-    return {"provider": provider, "case_id": case["id"], "passed": not failures, "failures": failures}
-
-
-def _grade_trace_policy(provider: str, case: dict[str, Any], events: list[dict[str, str]] | None,
-                        artifact_failures: list[str] | None = None) -> dict[str, Any]:
-    payload = {"provider": provider, "case": case, "events": events, "artifact_failures": list(artifact_failures or [])}
-    return _exact_behavior_eval_policy("behavior-eval-grade-trace", payload,
-                                       _grade_trace_policy_python(provider, case, events, artifact_failures))
-
-
-def _project_report_policy_python(results: list[dict[str, Any]]) -> dict[str, Any]:
-    passed = sum(1 for r in results if r["passed"])
-    failed = len(results) - passed
-    by_provider: dict[str, dict[str, int]] = {}
-    for row in results:
-        slot = by_provider.setdefault(row["provider"], {"total": 0, "passed": 0, "failed": 0})
-        slot["total"] += 1
-        slot["passed" if row["passed"] else "failed"] += 1
-    return {"total": len(results), "passed": passed, "failed": failed,
-            "exit_code": 0 if failed == 0 and len(results) > 0 else 1, "by_provider": by_provider}
-
-
-def _project_report_policy(results: list[dict[str, Any]], *, allow_probe: bool = True) -> dict[str, Any]:
-    fallback = _project_report_policy_python(results)
-    if not allow_probe:
-        return fallback
-    return _exact_behavior_eval_policy("behavior-eval-project-report", {"results": list(results)}, fallback)
 
 
 def _is_int(v: Any) -> bool:
@@ -361,27 +187,8 @@ def _grade_run(case: dict[str, Any], events: list[dict[str, str]] | None, base: 
     return {"provider": provider, "case_id": cid, "passed": not failures, "failures": failures}
 
 
-def _grade_matrix(cases, runs, results):
-    # The local grades are the exact oracle. Never send artifact contents or reread files.
-    rubrics = {case["id"]: {k: v for k, v in case.items() if k != "artifacts"} for case in cases}
-    rows = [{
-        "provider": result["provider"],
-        "case": rubrics[result["case_id"]],
-        "events": runs.get((result["provider"], result["case_id"])),
-        "artifact_failures": [f for f in result["failures"] if f.startswith("artifact_")],
-    } for result in results]
-    expected = {"results": results, "rollup": _project_report_policy_python(results)}
-    batch = _exact_behavior_eval_policy("behavior-eval-matrix", {"rows": rows}, expected)
-    if batch is not expected:
-        # Preserve Python CLI key order even when serde maps arrive sorted.
-        results = [{key: row[key] for key in original}
-                   for original, row in zip(results, batch["results"])]
-    return results, batch["rollup"]
-
-
 def evaluate(
-    cases_doc: Any, traces_doc: Any, artifact_root: str | os.PathLike[str], providers: Iterable[str] = SUPPORTED_PROVIDERS,
-    *, _allow_probe: bool = True,
+    cases_doc: Any, traces_doc: Any, artifact_root: str | os.PathLike[str], providers: Iterable[str] = SUPPORTED_PROVIDERS
 ) -> dict[str, Any]:
     """Grade supplied offline traces and <artifact_root>/<provider>/<case_id>/ artifacts."""
     active, cases = _validate_providers(providers), _validate_cases(cases_doc)
@@ -398,11 +205,8 @@ def evaluate(
         raise ValueError("artifact_root must be a non-symlink directory")
     resolved = base.resolve()
     results = [_grade_run(c, runs.get((p, c["id"])), base, resolved, p) for p in active for c in cases]
-    if _allow_probe and 2 <= len(results) <= 512:
-        results, rollup = _grade_matrix(cases, runs, results)
-    else:
-        rollup = _project_report_policy(results, allow_probe=_allow_probe)
-    return {"total": rollup["total"], "passed": rollup["passed"], "failed": rollup["failed"], "results": results}
+    passed = sum(1 for r in results if r["passed"])
+    return {"total": len(results), "passed": passed, "failed": len(results) - passed, "results": results}
 
 
 class _CliParser(argparse.ArgumentParser):
@@ -532,55 +336,28 @@ def _native_report(argv: Sequence[str]) -> tuple[int, str] | None:
     return None
 
 
-def _cli_output(report: dict[str, Any], allow_probe: bool) -> dict[str, Any]:
-    expected = {
-        "text": json.dumps(report, indent=2) + "\n",
-        "exit_code": 0 if report["failed"] == 0 and report["total"] > 0 else 1,
-    }
-    if not allow_probe or len(report["results"]) > 512 or len(expected["text"]) > 262144:
-        return expected
-    try:
-        return _exact_behavior_eval_policy(
-            "behavior-eval-output", {"results": report["results"]}, expected
-        )
-    except (OSError, ValueError, RuntimeError):
-        return expected
-
-
 def main(argv: Sequence[str] | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     out, err = stdout or sys.stdout, stderr or sys.stderr
-    allow_probe = True
     if __name__ == "__main__" and argv is stdout is stderr is None:
         if (native := _native_report(sys.argv[1:])) is not None:
             code, output = native
             (err if code == 2 else out).write(output)
             return code
-        allow_probe = False
     p = _CliParser(description="Offline agent behavior grader (supplied evidence only, not live scores).")
     for flag, h in (("--cases", "Cases JSON"), ("--traces", "Traces JSON"), ("--artifact-root", "Root holding <provider>/<case_id>/ artifacts")):
         p.add_argument(flag, required=True, help=h)
     p.add_argument("--providers", nargs="+", help="Optional provider subset.")
     try:
-        raw_argv = list(sys.argv[1:] if argv is None else argv)
-        parsed = _parse_cli_args(raw_argv) if allow_probe else None
-        if parsed is not None and parsed["status"] == "ok":
-            cases_path, traces_path, art_root, toks = (
-                parsed["cases"], parsed["traces"], parsed["artifact_root"], parsed["providers"]
-            )
-        else:
-            ns = p.parse_args(argv)
-            cases_path, traces_path, art_root = ns.cases, ns.traces, ns.artifact_root
-            toks = None if ns.providers is None else [x.strip() for a in ns.providers for x in a.split(",")]
-            if toks is not None and any(not x for x in toks):
-                raise ValueError("empty provider token in --providers")
-        report = evaluate(_read_json(cases_path), _read_json(traces_path), art_root,
-                          SUPPORTED_PROVIDERS if toks is None else toks, _allow_probe=allow_probe)
+        ns = p.parse_args(argv)
+        toks = None if ns.providers is None else [x.strip() for a in ns.providers for x in a.split(",")]
+        if toks is not None and any(not x for x in toks):
+            raise ValueError("empty provider token in --providers")
+        report = evaluate(_read_json(ns.cases), _read_json(ns.traces), ns.artifact_root, SUPPORTED_PROVIDERS if toks is None else toks)
     except ValueError as exc:
         err.write(f"error: {exc}\n")
         return 2
-    output = _cli_output(report, allow_probe)
-    out.write(output["text"])
-    return output["exit_code"]
+    out.write(json.dumps(report, indent=2) + "\n")
+    return 0 if report["failed"] == 0 and report["total"] > 0 else 1
 
 
 if __name__ == "__main__":

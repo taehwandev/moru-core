@@ -78,39 +78,23 @@ def _interleaved_indices(indices, *, wide=False):
     return packed
 
 
-def _pack_diff_runs(groups):
-    expected = []
-    for indices in groups:
-        packed = []
-        for slot, run in groupby(indices):
-            count = sum(1 for _ in run)
-            if count >= 3:
-                packed.append([slot, count])
-            else:
-                packed.extend([slot] * count)
-        expected.append(packed)
-    if (not 1 <= len(groups) <= 512 or sum(map(len, groups)) > 65536
-            or all(len(a) == len(b) for a, b in zip(groups, expected))
-            or any(type(i) is not int or not 0 <= i < 2**32 for group in groups for i in group)):
-        return expected
-    try:
-        reply = NativeProbe.request("--completion-probe", "review-packet-diff-runs", {"groups": groups})
-        # JSON comparison also distinguishes booleans and floats from integer slots.
-        if reply == {"groups": expected} and json.dumps(reply["groups"]) == json.dumps(expected):
-            return reply["groups"]
-    except Exception:  # Packing is optional, never drop a diff on transport failure.
-        pass
-    return expected
-
-
 def _compact_diff_indices(request):
     # Repeated insertions can overflow even with a tiny line pool. Older
     # readers require scalar indices and will decline the entire request.
     if _fits_transport(request):
         return request
-    diffs = [diff for diff in request["bounded_groups"]["diffs"] if isinstance(diff["lines"], list)]
-    for diff, packed in zip(diffs, _pack_diff_runs([diff["lines"] for diff in diffs])):
-        diff["lines"] = packed
+    for diff in request["bounded_groups"]["diffs"]:
+        indices = diff["lines"]
+        if isinstance(indices, list):
+            packed = []
+            for slot, run in groupby(indices):
+                count = sum(1 for _ in run)
+                # Three scalar indices cost more than one [index, count].
+                if count >= 3:
+                    packed.append([slot, count])
+                else:
+                    packed.extend([slot] * count)
+            diff["lines"] = packed
     for wide in (False, True):
         if _fits_transport(request):
             break
@@ -297,28 +281,12 @@ class ReviewAssembly:
 
     @staticmethod
     def prioritize(groups, fixed):
-        diffs, findings = groups["diffs"], groups["findings"]
-        sources = groups["contexts"] + groups["contracts"] + groups["changed"] + groups["helpers"]
-        unresolved = [item for item in findings if item[1]["state"] != "resolved"]
-        resolved = [item for item in findings if item[1]["state"] == "resolved"]
-        pending = diffs + unresolved + sources + resolved
-        keep = 128
-        if keep < len(pending) <= 4096 and NativeProbe.available():
-            flags = [item[1]["state"] == "resolved" for item in findings]
-            reply = NativeProbe.request("--completion-probe", "review-packet-priority", {
-                "diffs": len(diffs), "sources": len(sources), "resolved": flags,
-            })
-            # Check the entire permutation, including omitted sections, before touching fixed.
-            deferred = [len(diffs) + i for i, flag in enumerate(flags) if flag]
-            tail = set(deferred)
-            order = [i for i in range(len(pending)) if i not in tail] + deferred
-            if (type(reply) is dict and reply == {"order": order, "keep": keep}
-                    and type(reply["keep"]) is int and all(type(i) is int for i in reply["order"])):
-                slots = diffs + findings + sources
-                pending = [slots[i] for i in reply["order"]]
-                keep = reply["keep"]
-        fixed.extend(dict(item[2], reason="section_count_budget") for item in pending[keep:])
-        return pending[:keep]
+        unresolved = [item for item in groups["findings"] if item[1]["state"] != "resolved"]
+        resolved = [item for item in groups["findings"] if item[1]["state"] == "resolved"]
+        pending = (groups["diffs"] + unresolved + groups["contexts"] + groups["contracts"]
+                   + groups["changed"] + groups["helpers"] + resolved)
+        fixed.extend(dict(item[2], reason="section_count_budget") for item in pending[128:])
+        return pending[:128]
 
     @staticmethod
     def build(packet, pending, fixed, render):

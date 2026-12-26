@@ -51,7 +51,6 @@ from org_layer import organization_route, prespent as organization_prespent
 from workflow_parallel import parallel_execution_plan
 from workflow_search import SearchOutcome, search_docs_outcome
 from workflow_skill_paths import canonical_doc_path
-from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path
 from support.stage_timing import stage
 
@@ -650,37 +649,28 @@ def _required_doc_reasons(
             for doc in resolved(PLATFORM_CONCERNS.get((platform, concern), ())):
                 concern_docs.setdefault(doc, f"{kind}:{concern}")
 
-    sources = (core, command_docs, concern_docs, surface_docs, graph_docs,
-               gate_docs, platform_docs, discipline)
-    rows = [[doc in source for source in sources] for doc in documents.required]
-    slots = _doc_reason_slots(rows)
-    reasons = []
-    for doc, slot in zip(documents.required, slots):
-        labels = (
-            "core_reading_contract", f"command_workflow:{command}",
-            concern_docs.get(doc), f"work_surface:{surface_docs.get(doc)}",
-            "requires_edge", "gate_contract", f"{PLATFORM_DEFAULT_REASON}:{platform}",
-            "code_work_discipline", "route_profile",
-        )
-        reasons.append({"doc": doc, "reason": labels[slot]})
+    reasons: list[dict[str, str]] = []
+    for doc in documents.required:
+        if doc in core:
+            reason = "core_reading_contract"
+        elif doc in command_docs:
+            reason = f"command_workflow:{command}"
+        elif doc in concern_docs:
+            reason = concern_docs[doc]
+        elif doc in surface_docs:
+            reason = f"work_surface:{surface_docs[doc]}"
+        elif doc in graph_docs:
+            reason = "requires_edge"
+        elif doc in gate_docs:
+            reason = "gate_contract"
+        elif doc in platform_docs:
+            reason = f"{PLATFORM_DEFAULT_REASON}:{platform}"
+        elif doc in discipline:
+            reason = "code_work_discipline"
+        else:
+            reason = "route_profile"
+        reasons.append({"doc": doc, "reason": reason})
     return reasons
-
-
-def _doc_reason_slots(rows):
-    """Keep paths and labels local. Verify the first matching rule for every row."""
-    if 0 < len(rows) <= 256:
-        reply = NativeProbe.request(
-            "--completion-probe", "workflow-doc-attribution", {"memberships": rows}
-        )
-        if type(reply) is dict and set(reply) == {"slots"}:
-            slots = reply["slots"]
-            if type(slots) is list and len(slots) == len(rows) and all(
-                type(slot) is int and 0 <= slot <= len(row)
-                and (slot == len(row) or row[slot]) and not any(row[:slot])
-                for row, slot in zip(rows, slots)
-            ):
-                return slots
-    return [row.index(True) if True in row else len(row) for row in rows]
 
 
 def _execution_contracts(command: str) -> dict:
@@ -889,9 +879,48 @@ def _document_resolution(
     manifest and must fail once with concrete repair targets.
     """
 
-    from workflow_doc_resolution import manifest_resolution
-
-    return manifest_resolution(search_outcome.backend, bool(search_seed_docs), bool(missing))
+    if missing:
+        return {
+            "status": "invalid_manifest",
+            "terminal": True,
+            "reason": "Route references missing document paths.",
+        }
+    if search_outcome.backend == "fixed-route":
+        return {
+            "status": "resolved",
+            "terminal": True,
+            "reason": "The fixed cleanup route uses its deterministic safety contract.",
+        }
+    if search_outcome.backend == "owner-lookup":
+        return {
+            "status": "resolved",
+            "terminal": True,
+            "reason": "A verified lookup owner makes broad document search unnecessary; required guidance is preserved.",
+        }
+    if search_outcome.backend == "not-run":
+        return {
+            "status": "not_searched",
+            "terminal": True,
+            "reason": "No request text was given, so natural-language document search did not run.",
+        }
+    if search_outcome.backend == "deterministic-route":
+        return {
+            "status": "resolved",
+            "terminal": True,
+            "reason": "Deterministic command, concern, and owner/action surface rules selected documents without natural-language search.",
+        }
+    if not search_seed_docs:
+        source = "Wikimap" if search_outcome.backend == "wikimap" else "local recovery search"
+        return {
+            "status": "no_matches",
+            "terminal": True,
+            "reason": f"{source} completed without matching project documents.",
+        }
+    return {
+        "status": "resolved",
+        "terminal": True,
+        "reason": "Natural-language document discovery returned candidate documents.",
+    }
 
 
 # Gate -> guidance mapping for gates that `automatic_docs` does not own.  The
@@ -1483,19 +1512,11 @@ def route_gates(command: str) -> list[str]:
     if command not in REVIEW_HOOK_REQUIRED_COMMANDS or "review hook" in gates:
         return gates
 
-    original = gates.copy()
     for anchor in (RETROSPECTIVE_CHECK_GATE, "commit readiness", "handoff", "report"):
         if anchor in gates:
             gates.insert(gates.index(anchor), "review hook")
-            break
-    else:
-        gates.append("review hook")
-    try:
-        reply = NativeProbe.request("--completion-probe", "workflow-review-gates", {"gates": original})
-    except (OSError, ValueError, RuntimeError):
-        return gates
-    if type(reply) is dict and type(reply.get("gates")) is list and reply == {"gates": gates}:
-        return reply["gates"]
+            return gates
+    gates.append("review hook")
     return gates
 
 

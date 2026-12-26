@@ -7,43 +7,7 @@ import os
 import re
 import stat
 import uuid
-from collections.abc import Callable
 from pathlib import Path
-
-from support.native_probe_transport import NativeProbe
-
-
-def _retained_indexes(managed: list[list[bool] | None]) -> list[list[int] | None]:
-    expected = [None if row is None else [i for i, flag in enumerate(row) if not flag]
-                for row in managed]
-    if not managed or len(managed) > 1024 or sum(len(row or []) for row in managed) > 4096:
-        return expected
-    try:
-        reply = NativeProbe.request("--completion-probe", "setup-hook-retention", {"managed": managed})
-    except (OSError, ValueError, RuntimeError):
-        return expected
-    if (type(reply) is dict and reply == {"keep": expected}
-            and all(type(i) is int for row in reply["keep"] if row is not None for i in row)):
-        return reply["keep"]
-    return expected
-
-
-def retain_user_hooks(groups: list, is_managed: Callable[[dict], bool]) -> list:
-    """Keep opaque groups intact and drop list groups left with no hooks."""
-    managed = []
-    for group in groups:
-        hooks = group.get("hooks") if isinstance(group, dict) else None
-        if isinstance(hooks, list):
-            managed.append([isinstance(hook, dict) and bool(is_managed(hook)) for hook in hooks])
-        else:
-            managed.append(None)
-    cleaned = []
-    for group, indexes in zip(groups, _retained_indexes(managed)):
-        if indexes is None:
-            cleaned.append(group)
-        elif indexes:
-            cleaned.append({**group, "hooks": [group["hooks"][i] for i in indexes]})
-    return cleaned
 
 
 def merge_codex_prefix_rules(
@@ -54,31 +18,6 @@ def merge_codex_prefix_rules(
     cleanup_entries: list[str] | None = None,
 ) -> str:
     original = target.read_text() if target.exists() else ""
-    cleanup_list = list(cleanup_entries or [])
-    if len(original.encode("utf-8")) <= 512 * 1024 and all(type(e) is str for e in (*entries, *cleanup_list)):
-        reply = NativeProbe.request("--completion-probe", "setup-codex-rules-plan", {
-            "original": original, "entries": list(entries),
-            "cleanup_entries": cleanup_list, "dry_run": bool(dry_run),
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"status", "updated"}
-            and reply["status"] in {"ok", "missing", "installed"}
-        ):
-            if reply["status"] == "ok" and reply["updated"] is None:
-                if "# moru-hooks:begin" in original and all(e in original for e in entries):
-                    return "ok"
-            elif reply["status"] == "missing" and dry_run and reply["updated"] is None:
-                return "missing"
-            elif (
-                reply["status"] == "installed" and not dry_run
-                and type(reply["updated"]) is str
-                and "# moru-hooks:begin" in reply["updated"]
-                and "# moru-hooks:end" in reply["updated"]
-                and all(e in reply["updated"] for e in entries)
-            ):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(reply["updated"])
-                return "installed"
     block = "\n".join([
         "# moru-hooks:begin",
         "# Managed by Moru Core setup. Keep narrow; do not replace with broad python3 rules.",
@@ -137,36 +76,18 @@ def merge_permissions_allow(
         and entry in cleanup_set
     ]
     missing = [entry for entry in entries if entry not in allow]
+    # Matching is set-like, so a repeated entry grants nothing. Appending only
+    # what was absent left any copy another tool added in place for good, which
+    # is how an entry setup already owns came to sit in the list twice.
     duplicated = len(allow) != len({entry for entry in allow})
-    exp_status = (
-        "ok" if (not missing and not stale and not duplicated)
-        else ("would_remove" if (stale and not missing) else ("would_update" if (stale or duplicated) else "missing"))
-        if dry_run else "installed"
-    )
-    if all(type(e) is str for e in allow) and all(type(e) is str for e in entries):
-        reply = NativeProbe.request("--completion-probe", "setup-permissions-allow-plan", {
-            "allow": list(allow), "entries": list(entries),
-            "cleanup_entries": list(cleanup_entries or []), "dry_run": bool(dry_run),
-        })
-        if isinstance(reply, dict) and set(reply) == {"status", "updated_allow"} and reply["status"] == exp_status:
-            if exp_status != "installed" and reply["updated_allow"] is None:
-                return exp_status
-            updated_allow = reply["updated_allow"]
-            stale_set = set(stale)
-            kept_foreign = {e for e in allow if e not in stale_set}
-            if (
-                exp_status == "installed" and isinstance(updated_allow, list)
-                and all(type(e) is str for e in updated_allow)
-                and kept_foreign.issubset(updated_allow) and entry_set.issubset(updated_allow)
-            ):
-                permissions["allow"] = updated_allow
-                config["permissions"] = permissions
-                write_json(target, config)
-                return "installed"
     if not missing and not stale and not duplicated:
         return "ok"
     if dry_run:
-        return exp_status
+        if stale and not missing:
+            return "would_remove"
+        if stale or duplicated:
+            return "would_update"
+        return "missing"
 
     cleaned = _first_of_each(entry for entry in allow if entry not in stale)
     permissions["allow"] = cleaned + missing
@@ -258,26 +179,9 @@ def quote(value: str) -> str:
 
 
 def print_results(results: list[dict], dry_run: bool) -> None:
-    for line in _setup_report_lines(results, dry_run):
-        print(line)
-
-
-def _setup_report_lines(results: list[dict], dry_run: bool) -> list[str]:
     prefix = "[dry-run] " if dry_run else ""
-    expected = [
-        f"{prefix}{_status_marker(row['status'])} {row['tool']} / {row['hook']}: {row['status']} ({row['path']})"
-        for row in results
-    ]
-    if not 1 <= len(results) <= 2048:
-        return expected
-    # Only the four displayed columns may cross the probe boundary.
-    rows = [{key: str(row[key]) for key in ("tool", "hook", "status", "path")} for row in results]
-    reply = NativeProbe.request("--completion-probe", "setup-result-report", {
-        "dry_run": dry_run, "rows": rows,
-    })
-    if isinstance(reply, dict) and reply == {"lines": expected}:
-        return reply["lines"]
-    return expected
+    for result in results:
+        print(f"{prefix}{_status_marker(result['status'])} {result['tool']} / {result['hook']}: {result['status']} ({result['path']})")
 
 
 def _status_marker(status: str) -> str:

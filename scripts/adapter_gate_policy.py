@@ -2,7 +2,7 @@
 """How the agy and grok adapters apply the shared pre-mutation gate's verdict.
 
 owner: adapter verdict policy (enforce or advise, ask or deny, gate failure);
-allowed imports: stdlib, support.native_probe_transport, and, lazily, the process readers in agent_run_owner and
+allowed imports: stdlib and, lazily, the process readers in agent_run_owner and
 agent_leader_process; forbidden imports: gate policy, registry and lifecycle
 writers; callers/tests: agy_hook_adapter.py, grok_hook_adapter.py and their
 tests; verification: python3 -m unittest tests.test_agy_hook_adapter
@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-
-from support.native_probe_transport import NativeProbe
 
 _ENV = {"antigravity": "MORU_AGY_GATE", "grok": "MORU_GROK_GATE"}
 _PROCESS_NAMES = {"antigravity": frozenset({"agy", "agy-real"}), "grok": frozenset({"grok"})}
@@ -77,40 +75,18 @@ def someone_can_answer(runtime: str, argv: Sequence[str] | None = None) -> bool:
 def apply(runtime: str, decision: str, reason: str) -> tuple[str, str]:
     """(decision, reason) the runtime should receive for the gate's deny or ask."""
 
-    raw_reason = reason
     reason = reason or "Blocked by the Moru workflow gate."
-    is_advisory = advisory(runtime)
-    args = [] if (is_advisory or decision != "ask") else list(runtime_argv(runtime))
-    can_answer = False if (is_advisory or decision != "ask") else someone_can_answer(runtime, args)
-    if is_advisory:
-        expected = ("allow", f"Moru workflow note (not enforced): {reason}")
-    elif decision != "ask":
-        expected = ("deny", reason)
-    elif can_answer:
-        expected = ("ask", reason)
-    else:
-        expected = (
-            "deny",
-            f"{reason} This needs the owner's approval and nobody can answer a prompt in this run. "
-            "Do not retry or work around it: report the exact command and the approval it needs, "
-            "and let the owner approve it or run it.",
-        )
-    if runtime in _ENV and len(args) <= 256 and all(type(item) is str for item in args):
-        reply = NativeProbe.request("--completion-probe", "grok-hook-verdict-policy", {
-            "runtime": runtime,
-            "advisory": is_advisory,
-            "decision": decision,
-            "reason": raw_reason,
-            "argv": args,
-        })
-        if (
-            isinstance(reply, dict)
-            and set(reply) == {"someone_can_answer", "decision", "reason"}
-            and reply["someone_can_answer"] is can_answer
-            and (reply["decision"], reply["reason"]) == expected
-        ):
-            return reply["decision"], reply["reason"]
-    return expected
+    if advisory(runtime):
+        return "allow", f"Moru workflow note (not enforced): {reason}"
+    if decision != "ask":
+        return "deny", reason
+    if someone_can_answer(runtime):
+        return "ask", reason
+    return "deny", (
+        f"{reason} This needs the owner's approval and nobody can answer a prompt in this run. "
+        "Do not retry or work around it: report the exact command and the approval it needs, "
+        "and let the owner approve it or run it."
+    )
 
 
 def failure_note(error: BaseException) -> str:

@@ -1,10 +1,10 @@
 //! owner: AGY required-document request decoding;
 //! allowed imports: JSON; forbidden imports: filesystem, session authority,
 //! delivery state and providers; callers/tests: native document delivery probe,
-//! AGY invocation context, standalone hook and AGY adapter fixtures; verification: bounded request parity.
+//! standalone hook and AGY adapter fixtures; verification: bounded request parity.
 use serde_json::{json, Map, Value};
 
-pub(crate) fn decode(args: &Map<String, Value>) -> Option<Value> {
+pub(super) fn decode(args: &Map<String, Value>) -> Option<Value> {
     if args.len() != 1 {
         return None;
     }

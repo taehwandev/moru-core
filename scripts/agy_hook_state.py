@@ -317,6 +317,16 @@ def _read_latest_transcript_steps(transcript: Path) -> list[dict]:
     return [latest[idx] for idx in order]
 
 
+def _settle_system_messages(content: str, running_tasks: set[str]) -> None:
+    if _SERVER_RESTART_NOTICE in content:
+        running_tasks.clear()
+        return
+    for match in _BG_TASK_DONE_RE.finditer(content):
+        running_tasks.discard(match.group(1).strip())
+    for match in _SYS_TASK_SENDER_RE.finditer(content):
+        running_tasks.discard(match.group(1).strip())
+
+
 def has_inflight_background_task(payload: dict) -> bool:
     """Whether AGY is yielding the turn only to wait on a non-daemon background task."""
 
@@ -330,93 +340,31 @@ def has_inflight_background_task(payload: dict) -> bool:
         steps = _read_latest_transcript_steps(transcript)
     except OSError:
         return False
-    events = _task_events(steps)
-    if not any(kind == "result" and data is not None for kind, data in events):
-        return False
-    if len(events) <= 4096:
-        try:
-            from support.native_probe_transport import NativeProbe
-
-            reply = NativeProbe.request("--completion-probe", "agy-inflight", {"events": events})
-            if type(reply) is dict and set(reply) == {"running"}:
-                running = reply["running"]
-                if (type(running) is list and running and all(type(i) is int for i in running)
-                        and _live_task(events, running[-1])):
-                    return True
-        except Exception:  # noqa: BLE001 - a declined probe must not change Stop handling
-            pass
-    return bool(_running_tasks(events))
-
-
-def _live_task(events: list, task: int) -> bool:
-    """One live result proves deferral. Replay only back to its planner, else fall back."""
-    slot = None
-    for kind, data in reversed(events):
-        if slot is None:
-            if kind == "reset" or (kind == "done" and data == task):
-                return False
-            if kind == "result" and data == task:
-                slot = 0
-        elif kind == "result":
-            slot += 1
-        elif kind == "plan":
-            return slot >= len(data) or not data[slot]
-    return slot is not None
-
-
-def _task_events(steps: list[dict]) -> list:
-    """Latest steps have unique indices. Intern identifiers locally and omit transcript text."""
-    ids = {}
-    events = []
-
-    def settle(content: str) -> None:
-        if _SERVER_RESTART_NOTICE in content:
-            events.append(["reset", None])
-            return
-        for pattern in (_BG_TASK_DONE_RE, _SYS_TASK_SENDER_RE):
-            for match in pattern.finditer(content):
-                task = match.group(1).strip()
-                if task in ids:
-                    events.append(["done", ids[task]])
-
+    pending_daemons: list[bool] = []
+    inflight_daemons: dict[int, bool] = {}
+    running_tasks: set[str] = set()
     for step in steps:
+        idx = int(step["step_index"])
         step_type = str(step.get("type") or "")
         content = str(step.get("content") or "")
         if step_type == "PLANNER_RESPONSE":
             calls = [item for item in (step.get("tool_calls") or []) if isinstance(item, dict)]
-            events.append(["plan", [_call_is_daemon(call) for call in calls]])
+            pending_daemons = [_call_is_daemon(call) for call in calls]
         elif step_type == "SYSTEM_MESSAGE":
-            settle(content)
+            _settle_system_messages(content, running_tasks)
         elif step_type not in {"USER_INPUT", "CHECKPOINT", "CONVERSATION_HISTORY"}:
             if str(step.get("source") or "") in {"USER_EXPLICIT", "SYSTEM", "SYSTEM_SDK"}:
                 continue
+            is_daemon = inflight_daemons[idx] if idx in inflight_daemons else (pending_daemons.pop(0) if pending_daemons else False)
             if str(step.get("status") or "DONE") in {"RUNNING", "ACTIVE"}:
+                inflight_daemons[idx] = is_daemon
                 match = _BG_TASK_RUNNING_RE.search(content)
-                task = ids.setdefault(match.group(1).strip(), len(ids)) if match else None
-                events.append(["result", task])
+                if match and not is_daemon:
+                    running_tasks.add(match.group(1).strip())
             else:
-                events.append(["result", None])
+                inflight_daemons.pop(idx, None)
                 for match in _BG_TASK_KILLED_RE.finditer(content):
-                    task = match.group(1).strip()
-                    if task in ids:
-                        events.append(["done", ids[task]])
+                    running_tasks.discard(match.group(1).strip())
                 if "<SYSTEM_MESSAGE>" in content:
-                    settle(content)
-    return events
-
-
-def _running_tasks(events: list) -> set[int]:
-    """Python reference for replay and for unsupported native profiles."""
-    pending = iter(())
-    running = set()
-    for kind, data in events:
-        if kind == "plan":
-            pending = iter(data)
-        elif kind == "result":
-            if not next(pending, False) and data is not None:
-                running.add(data)
-        elif kind == "done":
-            running.discard(data)
-        elif kind == "reset":
-            running.clear()
-    return running
+                    _settle_system_messages(content, running_tasks)
+    return bool(running_tasks)

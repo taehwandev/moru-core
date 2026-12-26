@@ -5,12 +5,20 @@
 #[path = "skill_bundle_layout.rs"]
 pub(super) mod layout;
 
-use super::skill_bundle_candidates::LinkCandidates;
-use crate::discovery_fs::DiscoveryFs;
+use crate::{discovery_fs::DiscoveryFs, python_text::PythonText};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
+
+fn has_scheme(target: &str) -> bool {
+    target.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+.-".contains(&c))
+    })
+}
 
 fn relative(target: &Path, base: &Path) -> Option<String> {
     // os.path.relpath applies abspath to its base, without dereferencing symlinks.
@@ -53,9 +61,12 @@ pub(super) fn rewrite(
     new_parent: &Path,
     raw: &str,
 ) -> Option<String> {
-    let Some((target, rest)) = LinkCandidates::local(raw) else {
+    let link = raw.trim_matches(PythonText::whitespace);
+    let anchor = link.find('#').unwrap_or(link.len());
+    let (target, rest) = link.split_at(anchor);
+    if target.is_empty() || has_scheme(target) {
         return Some(raw.to_owned());
-    };
+    }
     let target = target.trim_matches(['<', '>']);
     if !old_parent.is_absolute() || !root.is_absolute() {
         return None;

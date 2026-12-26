@@ -33,7 +33,6 @@ from support.native_probe_transport import NativeProbe  # noqa: E402
 
 # The names below are re-exported: the stop-time hook, the judge service and the tests reach them through `verify`.
 from verify_backend import (  # noqa: E402,F401
-    _backend_policy, _cli_parse_policy, _effect_record_policy, _remote_url_policy,
     api_key, backend, can_judge, chat, codex_available, judge_configured, judge_settings, paid_calls_allowed,
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
@@ -54,11 +53,12 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
 def remote_call(path: str, payload: dict) -> dict:
     """Ask a judge service instead of calling a model here, so the key never enters this process."""
 
-    guard = _remote_url_policy(os.environ["MORU_VERIFY_JUDGE_URL"], path)
-    if not guard["allowed"]:
-        raise RuntimeError(guard["error"])
+    base = os.environ["MORU_VERIFY_JUDGE_URL"].rstrip("/")
+    parts = urllib.parse.urlsplit(base)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
+        raise RuntimeError("MORU_VERIFY_JUDGE_URL must be https, or http on a loopback or container-host name")
     request = urllib.request.Request(
-        guard["endpoint"], data=json.dumps(payload).encode(), method="POST",
+        base + path, data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json",
                  "Authorization": "Bearer " + os.environ.get("MORU_VERIFY_JUDGE_TOKEN", "")})
     with urllib.request.urlopen(request, timeout=600) as response:  # noqa: S310 - operator-configured URL
@@ -614,28 +614,29 @@ def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> lis
 
 
 _ROUND_BUCKETS = ("pass", "contradicted", "unverified", "unchecked")
-_ROUND_CODES = {None: "P", "contradicted": "C", "unverified": "U", "unchecked": "X"}
 _TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 
 
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
     if not 0 < len(results) <= 4096 or not NativeProbe.available():
         return None
+    compact = len(results) > 1024 or sum(
+        len(row["id"]) for row in results if row.get("verdict") == "fail" and type(row.get("id")) is str
+    ) > 16_384
     rows = []
     for result in results:
         if result.get("verdict") == "pass":
-            rows.append(None)
+            rows.append(None if compact else [None, None])
         else:
             basis = result.get("basis", "contradicted")
             item_id = result.get("id")
-            if (result.get("verdict") != "fail" or type(basis) is not str
-                    or basis not in _ROUND_CODES or type(item_id) is not str):
+            if result.get("verdict") != "fail" or type(basis) is not str or type(item_id) is not str:
                 return None
-            rows.append(basis)
-    reply = NativeProbe.request("--completion-probe", "page-verify-round-outcomes", {
-        "outcomes": "".join(_ROUND_CODES[basis] for basis in rows),
-    })
-    return _positional_summary(reply, rows, results)
+            rows.append(basis if compact else [basis, item_id])
+    reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
+    if compact:
+        return _positional_summary(reply, rows, results)
+    return _round_summary_fields(reply, len(results))
 
 
 def _positional_summary(reply, rows, results):
@@ -724,11 +725,9 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
         failing = [r["id"] for r in results if r["verdict"] == "fail"]
     else:
         counts, failing = summary
-    line = _effect_record_policy({
-        "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "judged": bool(judged),
-        "backend": settings["backend"], "model": settings["model"], "seconds": round(seconds),
-        "counts": counts, "failing": failing, "has_observer_error": False,
-    }, native=False)["entry"]
+    line = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "judged": judged, "backend": settings["backend"] if judged else "none",
+            "model": settings["model"], "seconds": round(seconds), "counts": counts,
+            "failing": failing}
     path = Path(os.environ.get("MORU_VERIFY_EFFECT_LOG") or Path.home() / ".moru" / "verify-effect.jsonl")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -814,31 +813,7 @@ def _local_table(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _large_round_plan(results):
-    # Neutral rows include unchecked failures. Observer errors only block
-    # when attached to an unverified failure.
-    codes = []
-    unknown = []
-    for i, row in enumerate(results):
-        if row.get("verdict") == "fail" and row.get("basis") == "unverified":
-            unknown.append(i)
-            codes.append("O" if "observer failed:" in row["reason"] else "U")
-        else:
-            codes.append("B" if _blocks_feedback(row) else "-")
-    failed = len(unknown) == len(results) or "B" in codes or "O" in codes
-    reply = NativeProbe.request("--completion-probe", "page-verify-large-round", {"codes": "".join(codes)})
-    if (type(reply) is dict and set(reply) == {"indices", "failed"} and reply["failed"] is failed
-            and type(reply["indices"]) is list and reply["indices"] == unknown
-            and all(type(i) is int for i in reply["indices"])):
-        return reply["indices"], reply["failed"]
-    return unknown, failed
-
-
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
-    if (4096 < len(results) <= 16_384 and NativeProbe.available()
-            and all(type(row.get("reason")) is str for row in results)):
-        indices, failed = _large_round_plan(results)
-        return _local_table(results), _format_unverified_items([results[i] for i in indices]), int(failed)
     available = 0 < len(results) <= 4096 and NativeProbe.available()
     if available and all(type(row.get("reason")) is str for row in results):
         # Keep report literals local even for short rounds.
@@ -887,7 +862,6 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--seconds", type=int, default=75)
     parser.add_argument("--checklist", type=Path, help="Reuse a saved checklist instead of deriving one.")
     args = parser.parse_args(argv)
-    _cli_parse_policy(argv, native=False)
     args.out.mkdir(parents=True, exist_ok=True)
     items = (json.loads(args.checklist.read_text(encoding="utf-8")) if args.checklist
              else derive_any(args.request))

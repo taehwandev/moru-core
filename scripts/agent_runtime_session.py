@@ -34,10 +34,10 @@ from agent_run_states import (
     TRANSFER_CANCELLABLE_RUN_STATES,
 )
 from agent_registry_read import (
-    active_run_bindings, active_runs, claimed_evidence_path, completed_session_matches, latest_run_id,
+    active_run_bindings, active_runs, completed_session_matches, latest_run_id,
     registered_evidence_candidates, registered_session_matches,
 )
-from agent_state_read import evidence_binding_key, read_json_object
+from agent_state_read import evidence_binding_key
 from agent_worker_evidence import is_isolated_worker_evidence
 from support.global_state import project_state_dir_target
 
@@ -61,27 +61,6 @@ def cancel_active_run_if_current(*args, **kwargs):
     return cancel(*args, **kwargs)
 
 
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(
-            k in right and _same_json(v, right[k]) for k, v in left.items()
-        )
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_session_policy(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
-    from support.native_probe_transport import NativeProbe
-
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", "next-session-resolution-policy", payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
 def _normalize_runtime_name(value: object) -> str:
     cleaned = str(value or "").strip().lower()
     return RUNTIME_ALIASES.get(cleaned, cleaned)
@@ -95,27 +74,16 @@ def cli_runtime_session_scope(session_id: str = "", runtime: str = "") -> Iterat
     cleaned_session_id = str(session_id or "").strip()
     detected, native_id = detect_runtime()
     requested_runtime = _normalize_runtime_name(runtime)
-    blocked = not cleaned_session_id or bool(native_id and (
-        detected in {"codex", "claude"} or (requested_runtime and requested_runtime != detected)
-    ))
-    cleaned_runtime = "" if blocked else (requested_runtime or detected or "cli")
-    admit = _exact_session_policy(
-        {
-            "kind": "cli_scope_admit",
-            "session_id": str(session_id or ""),
-            "requested_runtime": str(runtime or ""),
-            "detected_runtime": detected,
-            "native_session_id": native_id,
-        },
-        {"apply": not blocked, "runtime": cleaned_runtime, "session_id": "" if blocked else cleaned_session_id},
-    )
-    if not admit["apply"]:
+    if not cleaned_session_id or (native_id and (
+        detected in {"codex", "claude"} or requested_runtime and requested_runtime != detected
+    )):
         yield
         return
+    cleaned_runtime = requested_runtime or detected or "cli"
     previous = _CLI_SESSION_OVERRIDE
     _CLI_SESSION_OVERRIDE = {
-        "runtime": admit["runtime"],
-        "session_id": admit["session_id"],
+        "runtime": cleaned_runtime,
+        "session_id": cleaned_session_id,
     }
     try:
         yield
@@ -193,18 +161,9 @@ def record_session_close(project: Path, session: object, suffix: str) -> None:
     if not isinstance(session_id, str):
         return
     safe = "".join(ch for ch in session_id if ch.isalnum() or ch in "-_")
-    marker_name = _exact_session_policy(
-        {
-            "kind": "continuation_path_and_marker",
-            "subkind": "close_marker_name",
-            "session_id": session_id,
-            "suffix": suffix,
-        },
-        {"marker_name": (safe + suffix) if safe else ""},
-    )["marker_name"]
-    if not marker_name:
+    if not safe:
         return
-    marker = project_state_dir_target(Path(project)) / SESSION_MARKER_DIR / marker_name
+    marker = project_state_dir_target(Path(project)) / SESSION_MARKER_DIR / (safe + suffix)
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("", encoding="utf-8")
@@ -226,20 +185,12 @@ def is_run_local_continuation_evidence(
     except (OSError, ValueError):
         return False
     parts = relative.parts
-    eligible = (
+    return (
         len(parts) == 2
         and len(parts[0]) == RUN_ID_LENGTH
         and all(character in "0123456789abcdef" for character in parts[0])
         and bool(parts[1])
     )
-    return _exact_session_policy(
-        {
-            "kind": "continuation_path_and_marker",
-            "subkind": "continuation_rel_parts",
-            "parts": list(parts),
-        },
-        {"eligible": eligible},
-    )["eligible"]
 
 
 def resolve_runtime_evidence(
@@ -343,21 +294,6 @@ def _resolve_runtime_evidence(
 _REAL_RESOLVE_RUNTIME_EVIDENCE = resolve_runtime_evidence
 
 
-def launcher_binding_decides_run() -> bool:
-    """Worker and sub-run evidence can move a claim, so only ``resolve_runtime_evidence`` may follow those."""
-    return any(os.environ.get(name) for name in (WORKER_EVIDENCE_ENV, "MORU_SUB_RUN_EVIDENCE"))
-
-
-def proven_claim(project: Path, claim: object, identity: dict) -> tuple[bool, Path | None]:
-    """Whether a native snapshot's active claim is proven, and the run it names if any."""
-    if claim is None:
-        return True, None
-    evidence = claimed_evidence_path(project, claim)
-    if evidence is None or not same_runtime_session(read_json_object(evidence).get("runtime_session"), identity):
-        return False, None
-    return True, evidence
-
-
 def resolve_followup_evidence(
     project: Path,
     session: dict[str, str],
@@ -385,64 +321,31 @@ def resolve_followup_evidence(
         return ("none", None)
     active_matches: list[Path] = []
     paused_matches: list[Path] = []
-    completed_matches: list[tuple[int, Path, float]] = []
-    match_rows: list[dict[str, Any]] = []
-    owner_cached: dict[str, Any] | None = None
-    for idx, candidate in enumerate(matches):
+    completed_matches: list[Path] = []
+    for candidate in matches:
         run = bindings.get(evidence_binding_key(project, candidate))
         state = str((run or {}).get("state") or "")
-        owner_matches = False
         if state in ACTIVE_RUN_STATES:
             active_matches.append(candidate)
-            if owner_cached is None:
-                owner_cached = process_owner()
-            owner_matches = bool(owner_cached and (run or {}).get("owner") == owner_cached)
         elif state in paused_states:
             paused_matches.append(candidate)
-        mtime = _evidence_mtime(candidate) if state == "completed" else None
-        if state == "completed":
-            completed_matches.append((idx, candidate, mtime if mtime is not None else float("-inf")))
-        match_rows.append({
-            "state": state, "owner_matches": owner_matches,
-            "mtime": None if (mtime is None or mtime == float("-inf")) else mtime,
-        })
-    if len(active_matches) == 1 or (len(active_matches) > 1 and sum(1 for r in match_rows if r["owner_matches"]) == 1) or paused_matches:
-        expected_followup: dict[str, Any] = {"status": "blocked", "selected_index": None}
-    elif completed_matches:
-        best_idx = max(completed_matches, key=lambda triple: triple[2])[0]
-        expected_followup = {"status": "completed", "selected_index": best_idx}
-    else:
-        expected_followup = {"status": "none", "selected_index": None}
-    verdict = _exact_session_policy(
-        {"kind": "select_followup", "paused_states": sorted(paused_states), "matches": match_rows},
-        expected_followup,
-    )
-    if verdict["status"] == "completed" and verdict["selected_index"] is not None:
-        return ("completed", matches[verdict["selected_index"]])
-    return (verdict["status"], None)
-
-
-def _binding_coverage(bindings, parent, isolated):
-    """An incomplete scan is sufficient only if every active key was seen."""
-    from support.native_probe_transport import NativeProbe
-
-    expected = {"covered": parent | isolated == set(bindings)}
-    if not 1 <= len(bindings) <= 1024:
-        return expected["covered"]
-    try:
-        if NativeProbe.available():
-            # Both sets are already restricted to registered keys.
-            payload = {
-                "count": len(bindings),
-                "parent": [i for i, key in enumerate(bindings) if key in parent],
-                "isolated": [i for i, key in enumerate(bindings) if key in isolated],
-            }
-            reply = NativeProbe.request("--completion-probe", "next-binding-coverage", payload)
-            if _same_json(reply, expected):
-                return reply["covered"]
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return expected["covered"]
+        elif state == "completed":
+            completed_matches.append(candidate)
+    if len(active_matches) == 1:
+        return ("blocked", None)
+    if len(active_matches) > 1:
+        owner = process_owner()
+        owned = [
+            candidate for candidate in active_matches
+            if owner and bindings[evidence_binding_key(project, candidate)].get("owner") == owner
+        ]
+        if len(owned) == 1:
+            return ("blocked", None)
+    if paused_matches:
+        return ("blocked", None)
+    if completed_matches:
+        return ("completed", max(completed_matches, key=_evidence_mtime))
+    return ("none", None)
 
 
 def _compatible_session_matches(
@@ -476,17 +379,17 @@ def _compatible_session_matches(
     # scope, but its claim is still accounted for here. Otherwise an active
     # worker binding could never be resolved, and the completeness rule below
     # would deny the parent for every incomplete scan.
-    isolated_keys = {
+    resolved_keys.update(
         key
         for key in (evidence_binding_key(project, path) for path in out_of_scope)
         if key in bindings
-    }
+    )
     # A file the scan missed can only add a match through an active binding
     # key. Once every active key already has its file, no unseen file can
     # change the decision; until then an incomplete scan must fail closed so a
     # skipped subtree cannot hide the second claim the single-match rule exists
     # to catch.
-    if not complete and not _binding_coverage(bindings, resolved_keys, isolated_keys):
+    if not complete and resolved_keys != set(bindings):
         return ()
     return tuple(matches)
 
@@ -536,29 +439,9 @@ def resolve_owned_runtime_evidence(
         ):
             continue
         matches.append(candidate)
-    if len(matches) < 2 or len(matches) > 1024:
-        if latest_of_several and matches:
-            return max(matches, key=_evidence_mtime)
-        return matches[0] if len(matches) == 1 else None
-    times = [_evidence_mtime(path) for path in matches] if latest_of_several else None
-    index = _owned_evidence_index(len(matches), times)
-    return matches[index] if index is not None else None
-
-
-def _owned_evidence_index(count: int, times: list[float] | None) -> int | None:
-    from support.native_probe_transport import NativeProbe
-
-    expected = 0 if count == 1 else None
-    if times:
-        expected = max(range(count), key=times.__getitem__)
-    if NativeProbe.available():
-        # Null collection means unique-only. Null entries represent unreadable files.
-        stamps = None if times is None else [None if t == float("-inf") else t for t in times]
-        reply = NativeProbe.request("--completion-probe", "next-owned-evidence",
-                                    {"count": count, "mtimes": stamps})
-        if _same_json(reply, {"index": expected}):
-            return reply["index"]
-    return expected
+    if latest_of_several and matches:
+        return max(matches, key=_evidence_mtime)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _evidence_mtime(path: Path) -> float:
@@ -836,26 +719,12 @@ def settle_paused_runs_finished_later(
         return []
     latest = max(finished, key=lambda run: _utc_time(run.get("started_at")))
     latest_start = _utc_time(latest.get("started_at"))
-    superseded_by_ref = str(latest["run_id"])
-    paused_indexes_ref = [
-        idx for idx, (_candidate, run) in enumerate(paused)
-        if _utc_time(run.get("updated_at")) is not None
-        and str(run.get("run_id") or "")
-        and latest_start > _utc_time(run.get("updated_at"))
-    ]
-    plan = _exact_session_policy(
-        {
-            "kind": "select_superseded_paused",
-            "finished": [{"run_id": str(r.get("run_id") or ""), "started_at": r.get("started_at") if isinstance(r.get("started_at"), str) else None} for r in finished],
-            "paused": [{"run_id": str(r.get("run_id") or ""), "updated_at": r.get("updated_at") if isinstance(r.get("updated_at"), str) else None} for _, r in paused],
-        },
-        {"superseded_by": superseded_by_ref, "paused_indexes": paused_indexes_ref},
-    )
-    superseded_by = plan["superseded_by"]
     settled: list[tuple[str, str]] = []
-    for idx in plan["paused_indexes"]:
-        candidate, run = paused[idx]
+    for candidate, run in paused:
+        moved = _utc_time(run.get("updated_at"))
         run_id = str(run.get("run_id") or "")
+        if moved is None or not run_id or not latest_start > moved:
+            continue
         try:
             cancelled = cancel_active_run_if_current(
                 own,
@@ -864,12 +733,12 @@ def settle_paused_runs_finished_later(
                 expected_resume_generation=int(run.get("resume_generation") or 0),
                 expected_started_at=str(run.get("started_at") or ""),
                 states=PAUSED_SESSION_RUN_STATES,
-                superseded_by=superseded_by,
+                superseded_by=str(latest["run_id"]),
             )
         except (OSError, RuntimeError, TypeError, ValueError):
             continue
         if cancelled is not None:
-            settled.append((run_id, superseded_by))
+            settled.append((run_id, str(latest["run_id"])))
     return settled
 
 

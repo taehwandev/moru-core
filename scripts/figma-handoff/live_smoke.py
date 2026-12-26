@@ -30,7 +30,6 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from figma_cli_arguments import _exact_figma_policy  # noqa: E402
 from figma_coverage import coverage_report  # noqa: E402
 from figma_summary_validate import _probe, _validate_summary_reference  # noqa: E402
 from figma_validation_report import format_report  # noqa: E402
@@ -92,32 +91,21 @@ def _discovered_frames(summary, root, scale, quick):
             or type(receipt["frames"]) is not list or len(receipt["frames"]) > 32000
             or any(type(receipt[k]) is not int or not 0 <= receipt[k] <= 32000 for k in ("svg_count", "png_count"))):
         return None
-    valid = True
-    operation = "figma-smoke-frame-list"
-    payload = {"frames": receipt["frames"]}
     if "sample" in receipt:
-        sample = receipt["sample"]
-        if type(sample) is not str or len(sample) > 24:
+        expected = int(not quick and receipt["svg_count"] == 0)
+        if receipt["failures"].count(_MISSING_SVG) != expected:
             return None
-        missing = receipt["failures"].count(_MISSING_SVG)
-        valid = missing == int(not quick and receipt["svg_count"] == 0) and (
-            sample == "None" or bool(receipt["frames"] and re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample))
-        )
-        operation = "figma-smoke-receipt"
-        payload.update(sample=sample, quick=quick, svg_count=receipt["svg_count"], missing_svg_count=missing)
+        sample = receipt["sample"]
+        if sample != "None" and (not receipt["frames"] or type(sample) is not str
+                                 or not re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample)):
+            return None
     previous = ""
     for name in receipt["frames"]:
-        if type(name) is not str:
-            return None
-        if (name <= previous or not name.startswith("frames/")
+        if (type(name) is not str or name <= previous or not name.startswith("frames/")
                 or name.count("/") != 1 or not name.endswith(".png") or "\0" in name):
-            valid = False
+            return None
         previous = name
-    try:
-        verdict = _exact_figma_policy(operation, payload, {"valid": valid})
-    except (OSError, RuntimeError, ValueError):
-        verdict = {"valid": valid}
-    return receipt if verdict["valid"] else None
+    return receipt
 
 
 def _frame_failures(summary, bundle_root, frames, scale):
@@ -141,148 +129,10 @@ def _frame_failures_reference(summary, bundle_root, frames, scale):
     return failures
 
 
-def _cli_plan_policy_python(payload: dict) -> dict:
-    token_env = payload["token_env"]
-    if not payload["has_token"]:
-        return {
-            "action": "skip",
-            "exit_code": 0,
-            "stdout_line": f"SKIP: {token_env} is not set — live smoke needs network + token.",
-            "error": None,
-            "command": [],
-        }
-    url = payload.get("url") or payload.get("env_url")
-    if not url:
-        return {
-            "action": "error",
-            "exit_code": 2,
-            "stdout_line": None,
-            "error": "--url or FIGMA_SMOKE_URL is required when a token is available",
-            "command": [],
-        }
-    command = [
-        payload["python_executable"],
-        payload["tool_path"],
-        "--url",
-        url,
-        "--name",
-        "smoke",
-        "--out",
-        payload["tmp_dir"],
-        "--scale",
-        str(float(payload["scale"])),
-        "--token-env",
-        token_env,
-    ]
-    if not payload["quick"]:
-        command.append("--export-assets")
-    return {"action": "run", "exit_code": 0, "stdout_line": None, "error": None, "command": command}
-
-
-def _cli_plan_policy(payload: dict, *, native: bool = True) -> dict:
-    return _exact_figma_policy(
-        "figma-smoke-cli-plan", payload, _cli_plan_policy_python(payload), native=native,
-    )
-
-
-def _coverage_policy_python(payload: dict) -> dict:
-    min_pct = IMAGE_FILL_MIN_PCT if payload.get("min_pct") is None else int(payload["min_pct"])
-    svg_count = payload.get("svg_count")
-    quick = bool(payload["quick"])
-    asset_failures = [_MISSING_SVG] if (svg_count is not None and not quick and not svg_count) else []
-    layout_failures = (
-        ["layout coverage is empty for a non-empty handoff"]
-        if payload["screens"] and payload["layout_total"] == 0
-        else []
-    )
-    total, with_path = int(payload["image_fill_total"]), int(payload["image_fill_with_path"])
-    pct = (with_path * 100 // total) if total else None
-    image_fill_failures = (
-        [f"image-fill recovery {with_path}/{total} ({pct}%) < {min_pct}%"]
-        if not quick and pct is not None and pct < min_pct
-        else []
-    )
-    coverage_failures = [*layout_failures, *image_fill_failures]
-    all_failures = [*asset_failures, *coverage_failures]
-    return {
-        "ready": not all_failures,
-        "image_fill_pct": pct,
-        "asset_failures": asset_failures,
-        "layout_failures": layout_failures,
-        "image_fill_failures": image_fill_failures,
-        "coverage_failures": coverage_failures,
-        "all_failures": all_failures,
-    }
-
-
-def _coverage_policy(payload: dict, *, native: bool = True) -> dict:
-    return _exact_figma_policy(
-        "figma-smoke-coverage-policy", payload, _coverage_policy_python(payload), native=native,
-    )
-
-
-def _report_policy_python(mode: str, payload: dict) -> dict:
-    if mode == "extractor_tail":
-        failed = int(payload["returncode"]) != 0
-        return {
-            "failed": failed,
-            "exit_code": 1 if failed else 0,
-            "stdout_tail": payload["stdout"].strip()[-600:],
-            "stderr_tail": payload["stderr"].strip()[-800:] if failed else None,
-            "status_line": "FAIL: tool exited non-zero" if failed else None,
-        }
-    if mode == "summary_line":
-        return {
-            "line": (
-                f"frames={payload['frame_count']} (for example: {payload['sample']}) "
-                f"assets: svg={payload['svg_count']} png={payload['png_count']}"
-            )
-        }
-    if mode == "finish_report":
-        failures = list(payload["failures"])
-        if failures:
-            return {
-                "status": "fail",
-                "exit_code": 1,
-                "failure_count": len(failures),
-                "lines": ["LIVE SMOKE FAILURES:", *(f" - {f}" for f in failures)],
-            }
-        return {"status": "pass", "exit_code": 0, "failure_count": 0, "lines": ["LIVE SMOKE PASS ✅"]}
-    if mode == "inspect_existing_args":
-        raw_args = list(payload["args"])
-        if (len(raw_args) != 3 or raw_args[1] not in ("0", "1")
-                or "\0" in raw_args[0] or not Path(raw_args[0]).is_absolute()):
-            return {
-                "valid": False, "exit_code": 2,
-                "error": "invalid internal bundle inspection arguments",
-                "bundle_path": None, "quick": None, "scale": None,
-            }
-        return {
-            "valid": True, "exit_code": 0, "error": None,
-            "bundle_path": raw_args[0], "quick": raw_args[1] == "1", "scale": float(raw_args[2]),
-        }
-    raise ValueError(f"unsupported smoke report mode: {mode}")
-
-
-def _report_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
-    return _exact_figma_policy(
-        "figma-smoke-report-policy", {"mode": mode, **payload},
-        _report_policy_python(mode, payload), native=native,
-    )
-
-
 def _layout_coverage_failures(coverage: dict) -> list[str]:
-    screens = coverage["screens"]
-    screen_count = screens if type(screens) is int else int(bool(screens))
-    return _coverage_policy({
-        "screens": screen_count,
-        "layout_total": int(coverage["layoutNodes"]["total"]),
-        "quick": True,
-        "image_fill_total": 0,
-        "image_fill_with_path": 0,
-        "min_pct": IMAGE_FILL_MIN_PCT,
-        "svg_count": None,
-    }, native=False)["layout_failures"]
+    if coverage["screens"] and coverage["layoutNodes"]["total"] == 0:
+        return ["layout coverage is empty for a non-empty handoff"]
+    return []
 
 
 def _native_analysis(summary):
@@ -360,26 +210,22 @@ def _inspect_bundle(summary, out, quick, scale, *, use_native=True, stream=None)
 
     if verdict is None:
         cov = coverage_report(summary)
+        failures.extend(_layout_coverage_failures(cov))
         asset = cov["assets"]
-        evaluated = _coverage_policy({
-            "screens": cov["screens"] if type(cov["screens"]) is int else int(bool(cov["screens"])),
-            "layout_total": int(cov["layoutNodes"]["total"]),
-            "quick": bool(quick),
-            "image_fill_total": int(asset["imageFillTotal"]),
-            "image_fill_with_path": int(asset["imageFillWithPath"]),
-            "min_pct": IMAGE_FILL_MIN_PCT,
-            "svg_count": None,
-        }, native=False)
-        failures.extend(evaluated["coverage_failures"])
+        if not quick and asset["imageFillTotal"]:
+            pct = asset["imageFillWithPath"] * 100 // asset["imageFillTotal"]
+            if pct < IMAGE_FILL_MIN_PCT:
+                failures.append(
+                    f"image-fill recovery {asset['imageFillWithPath']}/{asset['imageFillTotal']} "
+                    f"({pct}%) < {IMAGE_FILL_MIN_PCT}%"
+                )
         report = format_report(problems, cov)
     else:
         failures.extend(verdict["coverage_failures"])
         report = verdict["report"]
     print(report, file=stream)
-    print(_report_policy("summary_line", {
-        "frame_count": len(frames), "sample": str(sample),
-        "svg_count": svg_count, "png_count": png_count,
-    }, native=False)["line"], file=stream)
+    print(f"frames={len(frames)} (for example: {sample}) "
+          f"assets: svg={svg_count} png={png_count}", file=stream)
     return failures
 
 
@@ -395,39 +241,34 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    has_token = bool(os.environ.get(args.token_env))
-    env_url = os.environ.get("FIGMA_SMOKE_URL")
-    preflight = _cli_plan_policy({
-        "url": args.url, "env_url": env_url, "scale": args.scale,
-        "token_env": args.token_env, "quick": args.quick, "has_token": has_token,
-        "python_executable": sys.executable, "tool_path": str(TOOL), "tmp_dir": None,
-    }, native=False) if not has_token or not (args.url or env_url) else None
-    if preflight is not None:
-        if preflight["action"] == "skip":
-            print(preflight["stdout_line"])
-            return preflight["exit_code"]
-        parser.error(preflight["error"])
+    if not os.environ.get(args.token_env):
+        print(f"SKIP: {args.token_env} is not set — live smoke needs network + token.")
+        return 0
+    if not args.url:
+        parser.error("--url or FIGMA_SMOKE_URL is required when a token is available")
 
     tmp = Path(tempfile.mkdtemp(prefix="figma-smoke-"))
     try:
-        plan = _cli_plan_policy({
-            "url": args.url, "env_url": env_url, "scale": args.scale,
-            "token_env": args.token_env, "quick": args.quick, "has_token": True,
-            "python_executable": sys.executable, "tool_path": str(TOOL), "tmp_dir": str(tmp),
-        }, native=False)
+        command = [
+            sys.executable, str(TOOL),
+            "--url", args.url,
+            "--name", "smoke",
+            "--out", str(tmp),
+            "--scale", str(args.scale),
+            "--token-env", args.token_env,
+        ]
+        if not args.quick:
+            command.append("--export-assets")
         result = subprocess.run(
-            plan["command"],
+            command,
             capture_output=True,
             text=True,
         )
-        tail = _report_policy("extractor_tail", {
-            "stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode,
-        }, native=False)
-        print(tail["stdout_tail"])
-        if tail["failed"]:
-            print(tail["stderr_tail"], file=sys.stderr)
-            print(tail["status_line"])
-            return tail["exit_code"]
+        print(result.stdout.strip()[-600:])
+        if result.returncode != 0:
+            print(result.stderr.strip()[-800:], file=sys.stderr)
+            print("FAIL: tool exited non-zero")
+            return 1
 
         out = tmp / "smoke"
         receipt = _bundle_receipt("figma-smoke-file-result", out, args.quick, args.scale, {})
@@ -448,22 +289,25 @@ def main() -> int:
 
 
 def _finish_report(failures, stream=None):
-    outcome = _report_policy("finish_report", {"failures": list(failures)}, native=False)
-    for line in outcome["lines"]:
-        print(line, file=stream)
-    return outcome["exit_code"]
+    if failures:
+        print("LIVE SMOKE FAILURES:", file=stream)
+        for failure in failures:
+            print(f" - {failure}", file=stream)
+        return 1
+    print("LIVE SMOKE PASS ✅", file=stream)
+    return 0
 
 
 
 def _inspect_existing(args):
-    parsed = _report_policy("inspect_existing_args", {"args": list(args)}, native=False)
-    if not parsed["valid"]:
-        print(parsed["error"], file=sys.stderr)
-        return parsed["exit_code"]
-    out = Path(parsed["bundle_path"])
+    if len(args) != 3 or args[1] not in ("0", "1") or not Path(args[0]).is_absolute():
+        print("invalid internal bundle inspection arguments", file=sys.stderr)
+        return 2
+    out = Path(args[0])
+    scale = float(args[2])
     summary = json.loads((out / "summary" / "design-summary.json").read_text(encoding="utf-8"))
     before, after = io.StringIO(), io.StringIO()
-    failures = _inspect_bundle(summary, out, parsed["quick"], parsed["scale"], use_native=False, stream=before)
+    failures = _inspect_bundle(summary, out, args[1] == "1", scale, use_native=False, stream=before)
     code = _finish_report(failures, after)
     print(json.dumps({"stdout": before.getvalue(), "code": code, "after_cleanup": after.getvalue()}))
     return 0

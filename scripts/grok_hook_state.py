@@ -226,27 +226,10 @@ def clear_rate_limit(*, older_than: float | None = None) -> None:
     """Drop the marker; with ``older_than``, only a marker recorded before that time."""
 
     target = _rate_limit_path()
-    marker_at: float | None = None
-    expected_unlink = True
     if older_than is not None:
         marker = rate_limit_marker(now=older_than)
-        if marker and type(marker.get("at")) in (int, float):
-            marker_at = float(marker["at"])
-            if marker_at >= older_than:
-                expected_unlink = False
-    reply = NativeProbe.request("--completion-probe", "grok-hook-event-classify", {
-        "kind": "limit_clear",
-        "older_than": float(older_than) if older_than is not None else None,
-        "marker_at": marker_at,
-        "max_age": float(RATE_LIMIT_MAX_AGE_SECONDS),
-    })
-    unlink = (
-        reply["unlink"]
-        if isinstance(reply, dict) and set(reply) == {"unlink"} and reply["unlink"] is expected_unlink
-        else expected_unlink
-    )
-    if not unlink:
-        return
+        if marker and float(marker["at"]) >= older_than:
+            return
     try:
         target.unlink()
     except OSError:

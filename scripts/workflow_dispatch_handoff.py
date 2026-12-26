@@ -45,7 +45,9 @@ def _json_string_truncate(value: str, max_bytes: int) -> str:
     return truncated
 
 
-def worker_output_location(handoff_state: Mapping[str, object]) -> tuple[Path, str]:
+def worker_output_paths(handoff_state: Mapping[str, object]) -> dict[str, str]:
+    """Return per-worker run-local paths for spooled logs and the bounded return packet."""
+
     parent_preflight = (
         Path(str(handoff_state.get("preflight_evidence") or ".moru/preflight.json"))
         .expanduser()
@@ -55,24 +57,14 @@ def worker_output_location(handoff_state: Mapping[str, object]) -> tuple[Path, s
     raw_slot = (
         Path(str(worker_preflight)).parent.name if worker_preflight else "default"
     )
-    return parent_preflight.parent, raw_slot
-
-
-def worker_output_layout(raw_slot: str) -> dict[str, str]:
     slot = "".join(ch for ch in raw_slot if ch.isalnum() or ch in "-_") or "default"
-    output_dir = Path("worker-outputs") / slot
+    output_dir = parent_preflight.parent / "worker-outputs" / slot
     return {
         "last_message_path": str(output_dir / "worker-last-message.txt"),
         "result_path": str(output_dir / "worker-result.json"),
         "stream_log_path": str(output_dir / "worker-stream.log"),
         "details_path": str(output_dir / "worker-details.md"),
     }
-
-
-def worker_output_paths(handoff_state: Mapping[str, object]) -> dict[str, str]:
-    """Return per-worker run-local paths for spooled logs and the bounded return packet."""
-    root, slot = worker_output_location(handoff_state)
-    return {key: str(root / path) for key, path in worker_output_layout(slot).items()}
 
 
 def prepare_worker_output_dir(
@@ -604,10 +596,7 @@ def build_worker_result_packet(
             details_path.write_text(text + "\n", encoding="utf-8")
     if returncode != 0 and not blockers:
         blockers = [f"worker exited with code {returncode}"]
-    status, next_action = _packet_decision(
-        raw_status, returncode != 0, malformed_findings, bool(blockers),
-        recovery_action, parsed.get("next_action"),
-    )
+    status = _packet_status(raw_status, returncode != 0, malformed_findings, bool(blockers))
     if status == "needs_inspection" and not blockers:
         blockers = [
             f"worker status {raw_status!r} is not a {WORKER_RESULT_SCHEMA} status"
@@ -628,7 +617,10 @@ def build_worker_result_packet(
         "findings": normalized_findings,
         "checks": _normalize_checks(parsed.get("checks"), returncode=returncode),
         "blockers": blockers,
-        "next_action": _utf8_truncate(next_action, 300),
+        "next_action": _utf8_truncate(
+            _worker_next_action(parsed, status, recovery_action),
+            300,
+        ),
         "artifacts": {
             "result_path": str(result_path),
             "log_path": str(stream_log_path),
@@ -651,35 +643,18 @@ def build_worker_result_packet(
     return packet
 
 
-def _packet_decision(
-    raw_status: str, failed: bool, malformed: bool, blocked: bool,
-    recovery: str | None, supplied: object,
-) -> tuple[str, str]:
+def _packet_status(raw_status: str, failed: bool, malformed: bool, blocked: bool) -> str:
     admitted = raw_status if raw_status in WORKER_RESULT_STATUSES else "needs_inspection"
-    status = admitted
+    result = NativeProbe.request("--completion-probe", "dispatch-packet-status", {
+        "status": admitted, "failed": failed, "malformed": malformed, "blocked": blocked,
+    })
+    if result is not None and set(result) == {"status"} and result["status"] in WORKER_RESULT_STATUSES:
+        return result["status"]
     if malformed:
-        status = "needs_inspection"
-    elif failed or (admitted == "ok" and blocked):
-        status = "blocked"
-    action = "integrate" if status in {"ok", "findings"} else "inspect"
-    if recovery:
-        action = "recovery"
-    elif supplied:
-        action = "worker"
-    expected = {"status": status, "action": action}
-    try:
-        reply = NativeProbe.request("--completion-probe", "dispatch-packet-decision", {
-            "status": admitted, "failed": failed, "malformed": malformed, "blocked": blocked,
-            "recovery": bool(recovery), "supplied": bool(supplied),
-        })
-    except (OSError, ValueError, RuntimeError):
-        reply = None
-    decision = reply if type(reply) is dict and reply == expected else expected
-    actions = {
-        "recovery": recovery, "worker": supplied,
-        "integrate": "integrate worker result", "inspect": "inspect worker stream log and blockers",
-    }
-    return decision["status"], str(actions[decision["action"]])
+        return "needs_inspection"
+    if failed or (admitted == "ok" and blocked):
+        return "blocked"
+    return admitted
 
 
 def _safe_worker_findings(parsed):
@@ -687,3 +662,10 @@ def _safe_worker_findings(parsed):
         return _normalize_findings(parsed.get('findings')), False
     except ValueError:
         return [], True
+
+
+def _worker_next_action(parsed, status, recovery_action):
+    if recovery_action:
+        return recovery_action
+    return str(parsed.get("next_action") or (
+        "integrate worker result" if status in {"ok", "findings"} else "inspect worker stream log and blockers"))

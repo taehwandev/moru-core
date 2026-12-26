@@ -27,33 +27,6 @@ from agent_continuation_fields import CHECKPOINT_RE, RUN_ID_RE
 from agent_hook_gate_records import preflight_evidence_path
 from support.stable_launcher import stable_launcher_path
 from support.global_state import project_state_dir_target
-from support.native_probe_transport import NativeProbe
-
-
-def _native_continuation_helpers(
-    gate_name: str, status: str, run_dir: str
-) -> tuple[str | None, bool] | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-checkpoint-policy",
-        {
-            "kind": "continuation_helpers",
-            "gate_name": gate_name,
-            "status": status,
-            "run_dir": run_dir,
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"gate_checkpoint_name", "is_valid_run_id"}
-        and (
-            reply["gate_checkpoint_name"] is None
-            or isinstance(reply["gate_checkpoint_name"], str)
-        )
-        and type(reply["is_valid_run_id"]) is bool
-    ):
-        return reply["gate_checkpoint_name"], reply["is_valid_run_id"]
-    return None
 
 
 RUNS_DIR = "runs"
@@ -204,12 +177,7 @@ def unbindable_run_directory_error(args: argparse.Namespace) -> str:
         runs_root = (project_state_dir_target(args.project) / RUNS_DIR).resolve()
     except (OSError, RuntimeError, TypeError, ValueError):
         return ""
-    if directory.parent != runs_root:
-        return ""
-    native = _native_continuation_helpers("", "", directory.name)
-    if native is not None:
-        return "" if native[1] else UNBINDABLE_RUN_DIRECTORY
-    if RUN_ID_RE.match(directory.name):
+    if directory.parent != runs_root or RUN_ID_RE.match(directory.name):
         return ""
     return UNBINDABLE_RUN_DIRECTORY
 
@@ -277,11 +245,7 @@ def gate_checkpoint_name(args: argparse.Namespace) -> str | None:
     """Name the gate a successful single-gate record just completed."""
 
     gate = str(getattr(args, "gate_name", "") or "")
-    status = str(getattr(args, "status", "") or "")
-    native = _native_continuation_helpers(gate, status, "")
-    if native is not None:
-        return native[0]
-    if status != "SUCCESS" or not CHECKPOINT_RE.match(gate):
+    if getattr(args, "status", "") != "SUCCESS" or not CHECKPOINT_RE.match(gate):
         return None
     return gate if len(gate) <= 64 else None
 

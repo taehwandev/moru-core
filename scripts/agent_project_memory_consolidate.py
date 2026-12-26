@@ -367,20 +367,7 @@ def findings(records: list[dict[str, Any]], unreadable: int, *, today: date,
              within_days: int = DEFAULT_WITHIN_DAYS) -> dict[str, Any]:
     """Classify validated records; the result carries bodies for the agent only."""
     if within_days < 0:
-        from support.native_probe_transport import NativeProbe
-
-        reply = NativeProbe.request("--completion-probe", "memory-cli-guard", {
-            "command": "consolidate", "within_days": within_days,
-        })
-        err = (
-            reply["error"]
-            if isinstance(reply, dict) and reply == {
-                "valid": False, "mode": "consolidate", "mutating": False,
-                "error": "--within-days must not be negative",
-            }
-            else "--within-days must not be negative"
-        )
-        raise ValueError(err)
+        raise ValueError("--within-days must not be negative")
     selected, relations, reference, rendered = _report_inputs(records,today,within_days)
     entries = rendered if rendered is not None else {}
     if ("assembled" in entries and _context_bound(_relation_entries, _RELATION_ENTRY_BINDING)
@@ -594,22 +581,7 @@ def summary_line(report: dict[str, Any], project: Path, launcher: str) -> str:
         "shared_source": len(report["shared_source_groups"]),
         "unfinished": len(report["unfinished_replacements"]),
     }
-    expected_line = _summary_counts_line(counts, project, launcher)
-    if isinstance(project, (Path, str)) and isinstance(launcher, str):
-        from support.native_probe_transport import NativeProbe
-
-        has_findings = any(counts.values())
-        expected_cmd = _summary_command(project, launcher) if has_findings else ""
-        reply = NativeProbe.request("--completion-probe", "memory-summary-notice", {
-            "counts": counts, "project": str(project), "launcher": launcher,
-        })
-        if (
-            isinstance(reply, dict)
-            and reply == {"line": expected_line, "command": expected_cmd, "has_findings": has_findings}
-            and type(reply["has_findings"]) is bool
-        ):
-            return reply["line"]
-    return expected_line
+    return _summary_counts_line(counts, project, launcher)
 
 
 def startup_summary_line(records: list[dict[str, Any]], project: Path, launcher: str,

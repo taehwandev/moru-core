@@ -55,7 +55,7 @@ def expand_doc_matches(
         source, depth = queue.pop(0)
         if depth >= max_depth:
             continue
-        for edge in _ordered_edges(graph.get(source, [])):
+        for edge in sorted(graph.get(source, []), key=_edge_sort_key):
             relation = str(edge["relation"])
             if relation_prefixes and not relation.startswith(relation_prefixes):
                 continue
@@ -233,38 +233,6 @@ def _seed_docs(root: Path, seed_docs: Iterable[str]) -> list[str]:
         if seed:
             seeds.append(seed)
     return unique(seeds)
-
-
-def _ordered_edges(edges):
-    if not 2 <= len(edges) <= 2048:
-        return sorted(edges, key=_edge_sort_key)
-    keys = [_edge_sort_key(edge) for edge in edges]
-    if all(a <= b for a, b in zip(keys, keys[1:])):
-        return edges
-    rows = [[-weight, relation, target] for weight, relation, target in keys]
-    if all(-(1 << 63) <= weight < (1 << 63) and len(relation) <= 1024 and len(target) <= 4096
-           for weight, relation, target in rows):
-        reply = NativeProbe.request("--completion-probe", "workflow-doc-edge-order", {"edges": rows})
-        if type(reply) is dict and set(reply) == {"order"}:
-            order = reply["order"]
-            if _valid_edge_order(keys, order):
-                return [edges[i] for i in order]
-    return sorted(edges, key=_edge_sort_key)
-
-
-def _valid_edge_order(keys, order):
-    if type(order) is not list or len(order) != len(keys):
-        return False
-    # Strictly increasing (key, original index) proves a stable permutation.
-    previous = None
-    for index in order:
-        if type(index) is not int or not 0 <= index < len(keys):
-            return False
-        current = (keys[index], index)
-        if previous is not None and current <= previous:
-            return False
-        previous = current
-    return True
 
 
 def _edge_sort_key(edge: dict[str, object]) -> tuple[int, str, str]:

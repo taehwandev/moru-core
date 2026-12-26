@@ -653,30 +653,6 @@ def _json_field_guidance(kind: str) -> str:
     return "gate field values must be strings, so send the value as a quoted JSON string"
 
 
-def _validation_routes(records: list[dict[str, Any]]) -> list[str]:
-    rows = []
-    expected = []
-    for record in records:
-        gate = str(record.get("gate") or "").strip()
-        status = str(record.get("status") or "SUCCESS")
-        rows.append({"gate": gate, "status": status})
-        if status != "SUCCESS":
-            expected.append("skip")
-        elif gate == "documentation":
-            expected.append("documentation")
-        elif gate == MULTI_AGENT_GATE or gate in MULTI_AGENT_ROUTE_GATES:
-            expected.append("delegation")
-        else:
-            expected.append("standard")
-    # Keep single-record writes local and never send evidence or field values.
-    if len(rows) < 2 or not NativeProbe.available():
-        return expected
-    reply = NativeProbe.request("--completion-probe", "hook-gate-validation", {"rows": rows})
-    if type(reply) is dict and reply == {"routes": expected}:
-        return reply["routes"]
-    return expected
-
-
 def _validate_records_before_write(
     args: argparse.Namespace,
     preflight: dict[str, Any],
@@ -690,9 +666,9 @@ def _validate_records_before_write(
     hook = str(getattr(args, "hook", "") or "gate-batch")
     hints: list[str] = []
 
-    for record, validation in zip(records, _validation_routes(records)):
+    for record in records:
         gate = str(record.get("gate") or "").strip()
-        if validation == "skip":
+        if str(record.get("status") or "SUCCESS") != "SUCCESS":
             continue
         evidence = str(record.get("evidence") or "")
         fields = canonical_gate_fields(
@@ -709,7 +685,7 @@ def _validate_records_before_write(
             hints.append(gate_record_template(gate, hook=hook, extra_fields=missing))
             continue
 
-        if validation == "documentation" and fields.get("decision", "").strip().lower() == "updated":
+        if gate == "documentation" and fields.get("decision", "").strip().lower() == "updated":
             target_failures = required_doc_target_failures(
                 target=fields.get("target", ""),
                 route=route,
@@ -736,7 +712,7 @@ def _validate_records_before_write(
         # refuses a reusable gap whose observation is missing, via
         # skill_followup_failures.
         gate_evidence[gate] = synthesized or evidence
-        if validation == "delegation":
+        if gate == MULTI_AGENT_GATE or gate in MULTI_AGENT_ROUTE_GATES:
             validates_delegation_plan = True
 
     content_failures, by_gate, loaded = validate_gate_records(

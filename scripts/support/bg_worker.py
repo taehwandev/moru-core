@@ -23,11 +23,9 @@ from pathlib import Path
 if __package__:
     from .bg_worker_protocol import (RUNTIMES, build_command, clip, parse_stream_line,
                                      resume_command)
-    from .native_probe_transport import NativeProbe
 else:
     from bg_worker_protocol import (RUNTIMES, build_command, clip, parse_stream_line,
                                     resume_command)
-    from native_probe_transport import NativeProbe
 
 BG_PREFIX = "bgw-"
 ACTIVE_STATES = frozenset({"starting", "running"})
@@ -43,30 +41,9 @@ _PARENT_SESSION_ENV = (
 )
 
 
-def _exact_bg_policy(operation: str, payload: dict, expected: dict) -> dict:
-    try:
-        reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (TypeError, ValueError, OSError, subprocess.TimeoutExpired):
-        return expected
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[key]) is type(expected[key]) for key in expected)
-    ):
-        return reply
-    return expected
-
-
 def child_environment(environ: dict[str, str]) -> dict[str, str]:
-    keys = list(environ.keys())
-    expected = {
-        "strip": [key for key in keys if key in _PARENT_SESSION_ENV],
-        "clear": ["MORU_SESSION_ID", "MORU_RUN_ID", "MORU_HQ_ATTEMPT_RUN_ID"],
-    }
-    verdict = _exact_bg_policy("bg-worker-child-env", {"keys": keys}, expected)
-    strip_set = set(verdict["strip"])
-    env = {key: value for key, value in environ.items() if key not in strip_set}
-    for key in verdict["clear"]:
-        env[key] = ""
+    env = {key: value for key, value in environ.items() if key not in _PARENT_SESSION_ENV}
+    env.update({"MORU_SESSION_ID": "", "MORU_RUN_ID": "", "MORU_HQ_ATTEMPT_RUN_ID": ""})
     return env
 
 
@@ -119,19 +96,6 @@ def is_bg_run(run_id: str, environ: dict[str, str] | None = None) -> bool:
     return run_id.startswith(BG_PREFIX) or (run_dir(run_id, environ) / "status.json").is_file()
 
 
-def _runner_failure(event: str, state: str) -> dict:
-    if event == "launch_failed" and state == "starting":
-        summary, step = "Unable to start background worker runner", "Failed to start"
-    elif event == "process_exited" and state in ACTIVE_STATES:
-        summary, step = "Background worker process exited unexpectedly", "Process exited unexpectedly"
-    else:
-        return {}
-    return _exact_bg_policy(
-        "bg-worker-runner-failure", {"event": event, "state": state},
-        {"state": "failed", "summary": summary, "lastStep": step},
-    )
-
-
 def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, starting: dict | None = None) -> None:
     env = dict(os.environ if environ is None else environ)
     env["MORU_LAB_WORKER_HOME"] = str(worker_home(env))
@@ -150,11 +114,11 @@ def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, startin
         path = run_dir(run_id, env) / "status.json"
         if (starting is not None and starting.get("runId") == run_id
                 and starting.get("state") == "starting" and starting.get("pid") is None
-                and (failure := _runner_failure("launch_failed", starting["state"]))
                 and _read_json(path) == starting):
             finished = _now_iso()
             _write_json_atomic(path, {
-                **starting, **failure, "updatedAt": finished, "finishedAt": finished,
+                **starting, "state": "failed", "summary": "Unable to start background worker runner",
+                "lastStep": "Failed to start", "updatedAt": finished, "finishedAt": finished,
             })
         raise
     # Keep the handle alive and reap this child without delaying CLI exit.
@@ -163,24 +127,6 @@ def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, startin
     except RuntimeError:
         # The detached runner is already live. A failed launch report could start it twice.
         pass
-
-
-def _start_plan(runtime: str, prompt: str, once: bool) -> dict:
-    supported = runtime in RUNTIMES
-    has_prompt = supported and bool(prompt.strip())
-    if not supported:
-        expected = {"error": "runtime"}
-    elif not has_prompt:
-        expected = {"error": "prompt"}
-    else:
-        expected = {
-            "schema": 1, "runtime": runtime, "mode": "background", "state": "starting",
-            "conversationId": None, "sessionId": None, "once": bool(once), "turn": 1,
-            "pid": None, "lastStep": "Starting", "summary": "", "finishedAt": None,
-        }
-    return _exact_bg_policy("bg-worker-start-plan", {
-        "runtime": runtime if supported else "", "has_prompt": has_prompt, "once": bool(once),
-    }, expected)
 
 
 def start(
@@ -192,10 +138,9 @@ def start(
     once: bool = False,
     environ: dict[str, str] | None = None,
 ) -> str:
-    plan = _start_plan(runtime, prompt, once)
-    if plan.get("error") == "runtime":
+    if runtime not in RUNTIMES:
         raise ValueError(f"--runtime takes one of {', '.join(RUNTIMES)}")
-    if plan.get("error") == "prompt":
+    if not prompt.strip():
         raise ValueError("The prompt is empty.")
     place = str(Path(folder).resolve()) if folder else str(Path.cwd())
     run_id = f"{BG_PREFIX}{uuid.uuid4().hex[:12]}"
@@ -203,11 +148,10 @@ def start(
     folder_path.mkdir(parents=True, exist_ok=True)
     now = _now_iso()
     starting = {
-        "schema": plan["schema"], "runId": run_id, "runtime": plan["runtime"],
-        "mode": plan["mode"], "state": plan["state"], "conversationId": plan["conversationId"],
-        "sessionId": plan["sessionId"], "folder": place, "model": model, "once": plan["once"],
-        "turn": plan["turn"], "pid": plan["pid"], "lastStep": plan["lastStep"], "summary": plan["summary"],
-        "startedAt": now, "updatedAt": now, "finishedAt": plan["finishedAt"],
+        "schema": 1, "runId": run_id, "runtime": runtime, "mode": "background", "state": "starting",
+        "conversationId": None, "sessionId": None, "folder": place, "model": model, "once": bool(once),
+        "turn": 1, "pid": None, "lastStep": "Starting", "summary": "",
+        "startedAt": now, "updatedAt": now, "finishedAt": None,
     }
     _write_json_atomic(folder_path / "status.json", starting)
     prompt_path = folder_path / "prompt.txt"
@@ -217,50 +161,24 @@ def start(
     return run_id
 
 
-def _resume_status(current: dict, now: str) -> dict:
-    turn = int(current.get("turn") or 1)
-    plan = {"state": "starting", "turn": turn + 1, "pid": None,
-            "lastStep": "Resuming", "finishedAt": None, "drop_reply": True}
-    if -(2**63) <= turn < 2**63 - 1:
-        plan = _exact_bg_policy("bg-worker-resume-turn", {"turn": turn}, plan)
-    # Preserve receipt ordering regardless of native JSON map order.
-    updated = {
-        **current, "state": plan["state"], "turn": plan["turn"],
-        "pid": plan["pid"], "lastStep": plan["lastStep"], "updatedAt": now, "finishedAt": plan["finishedAt"],
-    }
-    if plan["drop_reply"]:
-        updated.pop("reply", None)
-    return updated
-
-
 def send(run_id: str, prompt: str, *, environ: dict[str, str] | None = None) -> str:
-    folder_path = run_dir(run_id, environ) if prompt.strip() else None
-    current = status(run_id, environ=environ) if folder_path is not None else None
-    state = str((current or {}).get("state") or "")
-    conversation_id = (current or {}).get("conversationId") or (current or {}).get("sessionId")
-    error = None
     if not prompt.strip():
-        error = "The prompt is empty."
-    elif current is None:
-        error = "That background worker was not found."
-    elif state in ACTIVE_STATES:
-        error = "That background worker is still running; wait for it to finish before sending a follow-up."
-    elif not conversation_id:
-        error = "That background worker has no conversationId to resume; start a new one."
-    verdict = _exact_bg_policy(
-        "bg-worker-turn-summary",
-        {
-            "kind": "send_guard",
-            "prompt": prompt,
-            "found": current is not None,
-            "state": state,
-            "has_conversation_id": bool(conversation_id),
-        },
-        {"allowed": error is None, "error": error},
-    )
-    if not verdict["allowed"]:
-        raise ValueError(verdict["error"])
-    updated = _resume_status(current, _now_iso())
+        raise ValueError("The prompt is empty.")
+    folder_path = run_dir(run_id, environ)
+    current = status(run_id, environ=environ)
+    if current is None:
+        raise ValueError("That background worker was not found.")
+    if current.get("state") in ACTIVE_STATES:
+        raise ValueError("That background worker is still running; wait for it to finish before sending a follow-up.")
+    conversation_id = current.get("conversationId") or current.get("sessionId")
+    if not conversation_id:
+        raise ValueError("That background worker has no conversationId to resume; start a new one.")
+    now = _now_iso()
+    updated = {
+        **current, "state": "starting", "turn": int(current.get("turn") or 1) + 1,
+        "pid": None, "lastStep": "Resuming", "updatedAt": now, "finishedAt": None,
+    }
+    updated.pop("reply", None)
     _write_json_atomic(folder_path / "status.json", updated)
     (folder_path / "final.json").unlink(missing_ok=True)
     prompt_path = folder_path / "prompt.txt"
@@ -276,17 +194,12 @@ def status(run_id: str, *, environ: dict[str, str] | None = None) -> dict | None
     if doc is None:
         return None
     if doc.get("state") in ACTIVE_STATES and doc.get("pid") and not _pid_alive(doc.get("pid")):
-        failure = _runner_failure("process_exited", doc["state"])
-        # A newer turn may have replaced this receipt while the probe ran.
-        current = _read_json(folder_path / "status.json")
-        if current is None:
-            return None
-        if current == doc:
-            now = _now_iso()
-            doc = {**doc, **failure, "updatedAt": now, "finishedAt": now}
-            _write_json_atomic(folder_path / "status.json", doc)
-        else:
-            doc = current
+        now = _now_iso()
+        doc = {
+            **doc, "state": "failed", "summary": "Background worker process exited unexpectedly",
+            "lastStep": "Process exited unexpectedly", "updatedAt": now, "finishedAt": now,
+        }
+        _write_json_atomic(folder_path / "status.json", doc)
     final = _read_json(folder_path / "final.json")
     if final and isinstance(final.get("answer"), str):
         doc = {**doc, "reply": final["answer"]}
@@ -318,43 +231,11 @@ def wait(
 
 def _with_denials(answer: str, denials: object) -> str:
     """A permission the worker could not ask for is part of its answer, never dropped."""
-    tools = [str(item.get("tool_name") or "?") for item in denials if isinstance(item, dict)] if isinstance(denials, list) else []
     if not isinstance(denials, list) or not denials:
-        expected_text = answer
-    else:
-        names = ", ".join(sorted(set(tools)))
-        expected_text = (
-            f"{answer}\n\n[moru-hook worker] Permission was refused in the background for: {names}. "
-            "Approve it and `send` a follow-up, or rerun the worker with --visible."
-        )
-    verdict = _exact_bg_policy(
-        "bg-worker-turn-summary",
-        {"kind": "with_denials", "answer": answer, "denial_tools": tools if isinstance(denials, list) and denials else []},
-        {"text": expected_text},
-    )
-    return verdict["text"]
-
-
-def _finalize_turn_summary(code: int, parsed_state: dict, stderr_text: str) -> dict:
-    answer = parsed_state["result"] if parsed_state["result"] is not None else parsed_state["lastText"]
-    if answer is None and parsed_state["plain"]:
-        answer = "\n".join(parsed_state["plain"])
-    answer = str(answer or "").strip()
-    final_state = "done" if code == 0 else "failed"
-    summary = (clip(answer, 500) or "Finished") if code == 0 else (clip(answer or stderr_text, 500) or f"Exited with code {code}")
-    expected = {"answer": answer, "state": final_state, "summary": summary, "last_step": clip(summary, 120)}
-    return _exact_bg_policy(
-        "bg-worker-turn-summary",
-        {
-            "kind": "finalize_turn",
-            "exit_code": code,
-            "result": parsed_state["result"] if isinstance(parsed_state["result"], str) else None,
-            "last_text": parsed_state["lastText"] if isinstance(parsed_state["lastText"], str) else None,
-            "plain": [str(item) for item in parsed_state["plain"]],
-            "stderr_tail": stderr_text,
-        },
-        expected,
-    )
+        return answer
+    names = ", ".join(sorted({str(item.get("tool_name") or "?") for item in denials if isinstance(item, dict)}))
+    return f"{answer}\n\n[moru-hook worker] Permission was refused in the background for: {names}. " \
+        "Approve it and `send` a follow-up, or rerun the worker with --visible."
 
 
 def _execute_turn(run_id: str) -> int:
@@ -422,12 +303,16 @@ def _execute_turn(run_id: str) -> int:
     stderr_text = stderr_file.read()[-2048:]
     stderr_file.close()
     finished = _now_iso()
-    finalized = _finalize_turn_summary(code, parsed_state, stderr_text)
-    answer = finalized["answer"]
+    answer = parsed_state["result"] if parsed_state["result"] is not None else parsed_state["lastText"]
+    if answer is None and parsed_state["plain"]:
+        answer = "\n".join(parsed_state["plain"])
+    answer = str(answer or "").strip()
+    final_state = "done" if code == 0 else "failed"
+    summary = (clip(answer, 500) or "Finished") if code == 0 else (clip(answer or stderr_text, 500) or f"Exited with code {code}")
     if answer:
         _write_json_atomic(folder_path / "final.json", {"answer": answer})
     doc.update({
-        "state": finalized["state"], "summary": finalized["summary"], "lastStep": finalized["last_step"],
+        "state": final_state, "summary": summary, "lastStep": clip(summary, 120),
         "conversationId": parsed_state["conversationId"], "sessionId": parsed_state["conversationId"],
         "denials": parsed_state["denials"], "updatedAt": finished, "finishedAt": finished,
     })

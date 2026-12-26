@@ -47,79 +47,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _format_cli_output(result, fmt: str, format_text) -> tuple[str, int]:
-    from support.native_probe_transport import NativeProbe
-
-    expected_code = 0 if result.status == "selected" else (2 if result.status == "ambiguous" else 3)
-    payload = result.to_dict()
-    reply = NativeProbe.request("--completion-probe", "project-discover-format-output", {
-        "result": payload, "format": fmt,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"output", "exit_code"}
-        and type(reply["output"]) is str and type(reply["exit_code"]) is int
-        and reply["exit_code"] == expected_code
-    ):
-        if fmt == "json":
-            try:
-                if json.loads(reply["output"]) == payload:
-                    return reply["output"], reply["exit_code"]
-            except ValueError:
-                pass
-        elif reply["output"].startswith(f"status: {result.status}") and (
-            result.status != "selected" or not result.selected
-            or f"\nproject: {result.selected.path}" in reply["output"]
-        ):
-            return reply["output"], reply["exit_code"]
-    if fmt == "json":
-        return json.dumps(payload, indent=2, sort_keys=True), expected_code
-    return format_text(result), expected_code
-
-
-def _discovery_options(args: argparse.Namespace) -> dict:
-    from support.native_probe_transport import NativeProbe
-
-    reply = NativeProbe.request("--completion-probe", "project-discover-cli-options", {
-        "cwd": args.cwd, "registry": args.registry, "search_roots": args.search_root,
-        "include_default_search_roots": args.include_default_search_roots,
-        "no_default_search_roots": args.no_default_search_roots,
-    })
-    expected = {
-        "cwd": str(Path(args.cwd)),
-        "registry": str(Path(args.registry)) if args.registry else None,
-        "search_roots": [str(Path(item)) for item in args.search_root],
-        "include_default_search_roots": args.include_default_search_roots and not args.no_default_search_roots,
-    }
-    # JSON numbers 0 and 1 compare equal to Python booleans.
-    if (not isinstance(reply, dict) or reply != expected
-            or type(reply["include_default_search_roots"]) is not bool):
-        return expected
-    return reply
-
-
-def _cli_roots(args: argparse.Namespace) -> dict:
-    from support.native_probe_transport import NativeProbe
-
-    include = args.include_default_search_roots
-    exclude = args.no_default_search_roots
-    expected = {
-        "roots": list(dict.fromkeys(str(Path(item)) for item in args.search_root)),
-        "include_defaults": include and not exclude,
-    }
-    if os.name != "posix" or not args.search_root:
-        return expected
-    try:
-        reply = NativeProbe.request("--completion-probe", "project-discover-cli-roots", {
-            "roots": args.search_root, "include": include, "exclude": exclude,
-        })
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
-        return expected
-    if (type(reply) is dict and reply == expected
-            and reply["include_defaults"] is expected["include_defaults"]):
-        return reply
-    return expected
-
-
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     native = _native_cli(argv)
@@ -127,19 +54,23 @@ def main(argv: list[str]) -> int:
         return native
     from agent_project_discovery import discover_projects, format_discovery_text
 
-    options = _discovery_options(args)
-    plan = _cli_roots(args)
     result = discover_projects(
         args.request,
-        Path(options["cwd"]),
-        search_roots=[Path(item) for item in plan["roots"]],
-        registry_path=Path(options["registry"]) if options["registry"] else None,
+        Path(args.cwd),
+        search_roots=[Path(item) for item in args.search_root],
+        registry_path=Path(args.registry) if args.registry else None,
         max_depth=args.max_depth,
-        include_default_search_roots=plan["include_defaults"],
+        include_default_search_roots=args.include_default_search_roots and not args.no_default_search_roots,
     )
-    rendered, code = _format_cli_output(result, args.format, format_discovery_text)
-    print(rendered)
-    return code
+    if args.format == "json":
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(format_discovery_text(result))
+    if result.status == "selected":
+        return 0
+    if result.status == "ambiguous":
+        return 2
+    return 3
 
 
 if __name__ == "__main__":

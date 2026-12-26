@@ -6,12 +6,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import math
 import sys
 from pathlib import Path
 
 from agent_loop_state import LoopRun
-from support.native_probe_transport import NativeProbe
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,69 +39,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _build_start_config(args) -> dict:
-    mismatch = (args.direction is None) != (args.min_delta is None)
-    finite_delta = args.min_delta is None or (
-        type(args.min_delta) in (int, float) and math.isfinite(args.min_delta)
-    )
-    if finite_delta and isinstance(args.owned, list) and isinstance(args.verifiers, list):
-        reply = NativeProbe.request("--completion-probe", "loop-cli-policy", {
-            "kind": "start_config",
-            "objective": args.objective,
-            "owned": args.owned,
-            "verifiers": args.verifiers,
-            "directory": args.test_directory,
-            "goal_pattern": args.goal_pattern,
-            "regression_pattern": args.regression_pattern,
-            "max_iterations": args.max_iterations,
-            "max_seconds": args.max_seconds,
-            "max_model_calls": args.max_model_calls,
-            "direction": args.direction,
-            "min_delta": args.min_delta,
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"ok", "error", "config"}
-            and type(reply["ok"]) is bool and type(reply["error"]) is str
-            and reply["ok"] == (reply["error"] == "")
-            and (not mismatch or not reply["ok"])
-        ):
-            if not reply["ok"]:
-                raise ValueError(reply["error"])
-            if (
-                isinstance(reply["config"], dict)
-                and reply["config"].get("directory") == args.test_directory
-                and (reply["config"].get("metric") is not None) == (args.direction is not None)
-            ):
-                return reply["config"]
-    if mismatch:
-        raise ValueError("direction and min-delta must be declared together")
-    config = {key: getattr(args, key) for key in
-              ("objective", "owned", "verifiers", "goal_pattern", "regression_pattern",
-               "max_iterations", "max_seconds", "max_model_calls")}
-    config["directory"] = args.test_directory
-    config["metric"] = ({"direction": args.direction, "min_delta": args.min_delta}
-                        if args.direction else None)
-    return config
-
-
-def _exit_code_for_status(status: str) -> int:
-    expected = 4 if status == "exhausted" else 0
-    if isinstance(status, str):
-        reply = NativeProbe.request("--completion-probe", "loop-cli-policy", {
-            "kind": "exit_code",
-            "status": status,
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"exit_code"}
-            and type(reply["exit_code"]) is int and reply["exit_code"] == expected
-        ):
-            return reply["exit_code"]
-    return expected
-
-
 def _dispatch(loop: LoopRun, args) -> dict:
     if args.command == "start":
-        return loop.start(_build_start_config(args))
+        if (args.direction is None) != (args.min_delta is None):
+            raise ValueError("direction and min-delta must be declared together")
+        config = {key: getattr(args, key) for key in
+                  ("objective", "owned", "verifiers", "goal_pattern", "regression_pattern",
+                   "max_iterations", "max_seconds", "max_model_calls")}
+        config["directory"] = args.test_directory
+        config["metric"] = ({"direction": args.direction, "min_delta": args.min_delta}
+                            if args.direction else None)
+        return loop.start(config)
     if args.command == "begin":
         return loop.begin(args.hypothesis, args.calls)
     if args.command == "reserve":
@@ -122,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         with contextlib.redirect_stdout(sys.stderr):
             result = _dispatch(loop, args)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
-        return _exit_code_for_status(result["status"])
+        return 4 if result["status"] == "exhausted" else 0
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         print(f"FAIL loop: {error}", file=sys.stderr)
         return 2

@@ -19,106 +19,15 @@ def stable_root_pointer_path() -> Path:
     return Path.home() / STATE_DIR_NAME / ROOT_POINTER_NAME
 
 
-def _same_json(left: object, right: object) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_launcher_policy(operation: str, payload: dict, fallback: dict, *, native: bool = True) -> dict:
-    if not native:
-        return fallback
-    from support.native_probe_transport import NativeProbe
-
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", operation, payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _root_guard_policy(root: Path, pointer_path: Path, *, native: bool = True) -> dict:
-    target_resolved = Path(root).resolve(strict=False)
-    current = _read_text(pointer_path).strip()
-    current_path = Path(current) if current else None
-    current_norm = str(current_path) if current_path is not None else ""
-    current_parts = list(current_path.resolve(strict=False).parts) if current_path is not None else []
-    target_parts = list(target_resolved.parts)
-    target_disposable = _parts_disposable(target_parts)
-    current_disposable = bool(current) and _parts_disposable(current_parts)
-    current_exists_dir = bool(current_path is not None and current_path.is_dir())
-    downgrades = (
-        target_disposable and bool(current) and current_norm != str(target_resolved)
-        and not current_disposable and current_exists_dir
-    )
-    detail = (
-        f"refusing to repoint the shared root from {current} "
-        f"to the task worktree {target_resolved}; run the installer from the main checkout"
-    ) if downgrades else None
-    fallback = {
-        "target_disposable": target_disposable,
-        "current_disposable": current_disposable,
-        "downgrades": downgrades,
-        "detail": detail,
-    }
-    return _exact_launcher_policy("stable-launcher-root-guard", {
-        "target_root_parts": target_parts, "target_root": str(target_resolved),
-        "current_pointer": current, "current_norm": current_norm,
-        "current_pointer_parts": current_parts, "current_exists_dir": current_exists_dir,
-    }, fallback, native=native)
-
-
-def _parts_disposable(parts: list[str] | tuple[str, ...]) -> bool:
-    return any(parts[index] == STATE_DIR_NAME and parts[index + 1] == "worktrees" for index in range(len(parts) - 1))
-
-
-def _install_plan_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
-    if mode == "install_plan":
-        lp, pp = payload["launcher_path"], payload["pointer_path"]
-        if payload["downgrades"]:
-            blocked = {"status": "blocked", "detail": payload["detail"]}
-            fallback = {
-                "install_native": False, "write_launcher": False, "write_pointer": False,
-                "rows": [
-                    {"tool": "moru", "hook": "stable_launcher", "path": lp, **blocked},
-                    {"tool": "moru", "hook": "root_pointer", "path": pp, **blocked},
-                ],
-            }
-        elif payload["dry_run"]:
-            fallback = {
-                "install_native": False, "write_launcher": False, "write_pointer": False,
-                "rows": [
-                    {"tool": "moru", "hook": "stable_launcher", "status": "ok" if payload["launcher_ok"] else "missing", "path": lp},
-                    {"tool": "moru", "hook": "root_pointer", "status": "ok" if payload["pointer_ok"] else "missing", "path": pp},
-                ],
-            }
-        else:
-            fallback = {
-                "install_native": bool(payload["has_native"] and not payload["native_ok"]),
-                "write_launcher": not payload["launcher_ok"],
-                "write_pointer": not payload["pointer_ok"],
-                "rows": [
-                    {"tool": "moru", "hook": "stable_launcher", "status": "ok" if payload["launcher_ok"] else "installed", "path": lp},
-                    {"tool": "moru", "hook": "root_pointer", "status": "ok" if payload["pointer_ok"] else "installed", "path": pp},
-                ],
-            }
-    elif mode == "issue_classify":
-        issue = "launcher" if not payload["launcher_ok"] else ("pointer" if not payload["pointer_ok"] else "")
-        label = "stable launcher" if issue == "launcher" else "root pointer"
-        msg = f"Moru Core {label} is missing or stale. Run: python3 {payload['setup_script_path']}" if issue else ""
-        fallback = {"issue": issue, "message": msg}
-    else:
-        raise ValueError(f"unsupported stable launcher install mode: {mode}")
-    return _exact_launcher_policy("stable-launcher-install-plan", {"mode": mode, **payload}, fallback, native=native)
-
-
 def is_disposable_root(root: Path) -> bool:
     """Whether this checkout is a task worktree, which outlives its task."""
 
-    return _parts_disposable(Path(root).resolve(strict=False).parts)
+    parts = Path(root).resolve(strict=False).parts
+    return any(
+        parts[index] == STATE_DIR_NAME
+        and parts[index + 1] == "worktrees"
+        for index in range(len(parts) - 1)
+    )
 
 
 def downgrades_the_shared_root(root: Path, pointer_path: Path) -> bool:
@@ -138,25 +47,16 @@ def downgrades_the_shared_root(root: Path, pointer_path: Path) -> bool:
     pointer that is already a worktree all lose nothing and are left alone.
     """
 
-    return bool(_root_guard_policy(root, pointer_path, native=False)["downgrades"])
-
-
-def _preview_rows(facts: dict, launcher_path: Path, pointer_path: Path) -> list[dict]:
-    # Keep home paths local and accept only a complete, read-only plan.
-    expected = _install_plan_policy("install_plan", {
-        "downgrades": False, "detail": None, "dry_run": True,
-        "launcher_ok": facts["exists"] and facts["text_matches"] and facts["executable"] and facts["native_ok"],
-        "pointer_ok": facts["pointer_exists"] and facts["pointer_matches"],
-        "has_native": facts["has_native"], "native_ok": facts["native_ok"],
-        "launcher_path": "launcher", "pointer_path": "pointer",
-    }, native=False)
-    try:
-        plan = _exact_launcher_policy("stable-launcher-preview", facts, expected)
-    except (ImportError, OSError, RuntimeError, ValueError):
-        plan = expected
-    paths = {"launcher": str(launcher_path), "pointer": str(pointer_path)}
-    return [{"tool": row["tool"], "hook": row["hook"], "status": row["status"], "path": paths[row["path"]]}
-            for row in plan["rows"]]
+    if not is_disposable_root(root):
+        return False
+    current = _read_text(pointer_path).strip()
+    if not current:
+        return False
+    if Path(current) == Path(root).resolve(strict=False):
+        return False
+    if is_disposable_root(Path(current)):
+        return False
+    return Path(current).is_dir()
 
 
 def ensure_stable_launcher(root: Path, dry_run: bool) -> list[dict]:
@@ -165,45 +65,57 @@ def ensure_stable_launcher(root: Path, dry_run: bool) -> list[dict]:
 
     launcher_path = stable_launcher_path()
     pointer_path = stable_root_pointer_path()
-    guard = _root_guard_policy(root, pointer_path, native=False)
-    if guard["downgrades"]:
-        return _install_plan_policy("install_plan", {
-            "downgrades": True, "detail": guard["detail"], "dry_run": bool(dry_run),
-            "launcher_ok": False, "pointer_ok": False, "has_native": False, "native_ok": True,
-            "launcher_path": str(launcher_path), "pointer_path": str(pointer_path),
-        }, native=False)["rows"]
+    if downgrades_the_shared_root(root, pointer_path):
+        blocked = {
+            "status": "blocked",
+            "detail": (
+                f"refusing to repoint the shared root from {_read_text(pointer_path).strip()} "
+                f"to the task worktree {Path(root).resolve(strict=False)}; run the "
+                "installer from the main checkout"
+            ),
+        }
+        return [
+            {"tool": "moru", "hook": "stable_launcher", "path": str(launcher_path), **blocked},
+            {"tool": "moru", "hook": "root_pointer", "path": str(pointer_path), **blocked},
+        ]
     root_text = f"{root.resolve()}\n"
     native = artifact_plan(root, launcher_path)
     native_ok = native is None or installed_matches(native)
     launcher_text = _launcher_script_text(native=native is not None)
-    exists = launcher_path.exists()
-    text_matches = exists and _read_text(launcher_path) == launcher_text
-    executable = text_matches and _is_executable(launcher_path)
-    pointer_exists = pointer_path.exists()
-    pointer_ok = pointer_exists and _read_text(pointer_path) == root_text
+    launcher_ok = (
+        launcher_path.exists()
+        and _read_text(launcher_path) == launcher_text
+        and _is_executable(launcher_path)
+        and native_ok
+    )
+    pointer_ok = pointer_path.exists() and _read_text(pointer_path) == root_text
+
     if dry_run:
-        return _preview_rows({
-            "exists": exists, "text_matches": text_matches, "executable": executable,
-            "has_native": native is not None, "native_ok": native_ok,
-            "pointer_exists": pointer_exists, "pointer_matches": pointer_ok,
-        }, launcher_path, pointer_path)
-    launcher_ok = executable and native_ok
-    plan = _install_plan_policy("install_plan", {
-        "downgrades": False, "detail": None, "dry_run": bool(dry_run),
-        "launcher_ok": launcher_ok, "pointer_ok": pointer_ok,
-        "has_native": native is not None, "native_ok": native_ok,
-        "launcher_path": str(launcher_path), "pointer_path": str(pointer_path),
-    }, native=False)
-    if plan["install_native"] and native is not None:
+        rows = [
+            {"tool": "moru", "hook": "stable_launcher",
+             "status": "ok" if launcher_ok else "missing", "path": str(launcher_path)},
+            {"tool": "moru", "hook": "root_pointer",
+             "status": "ok" if pointer_ok else "missing", "path": str(pointer_path)},
+        ]
+        return rows
+
+    launcher_status = "ok"
+    pointer_status = "ok"
+    if native is not None and not native_ok:
         install_native(native)
-    if plan["write_launcher"]:
+    if not launcher_ok:
         launcher_path.parent.mkdir(parents=True, exist_ok=True)
         launcher_path.write_text(launcher_text)
         launcher_path.chmod(0o755)
-    if plan["write_pointer"]:
+        launcher_status = "installed"
+    if not pointer_ok:
         pointer_path.parent.mkdir(parents=True, exist_ok=True)
         pointer_path.write_text(root_text)
-    return plan["rows"]
+        pointer_status = "installed"
+    return [
+        {"tool": "moru", "hook": "stable_launcher", "status": launcher_status, "path": str(launcher_path)},
+        {"tool": "moru", "hook": "root_pointer", "status": pointer_status, "path": str(pointer_path)},
+    ]
 
 
 def stable_launcher_issue(root: Path, *, native_check: bool = False) -> str:
@@ -215,24 +127,17 @@ def stable_launcher_issue(root: Path, *, native_check: bool = False) -> str:
     native = artifact_plan(root, launcher_path)
     expected = _launcher_script_text(native=native is not None)
     issue = _native_launcher_issue(root, expected, native) if native_check and native else None
-    setup_script = str(root / "scripts" / "setup-agent-hooks.py")
-    if issue is not None:
-        return _install_plan_policy("issue_classify", {
-            "launcher_ok": issue != "launcher", "pointer_ok": issue != "pointer",
-            "setup_script_path": setup_script,
-        }, native=False)["message"]
-    exists = launcher_path.exists()
-    text_matches = exists and _read_text(launcher_path) == expected
-    executable = text_matches and _is_executable(launcher_path)
-    artifact_ok = native is None or (executable and installed_matches(native))
-    pointer_ok = _read_text(pointer_path) == f"{root.resolve()}\n"
-    fallback = _install_plan_policy("issue_classify", {
-        "launcher_ok": executable and artifact_ok, "pointer_ok": pointer_ok, "setup_script_path": setup_script,
-    }, native=False)
-    return _exact_launcher_policy("stable-launcher-status", {
-        "exists": exists, "text_matches": text_matches, "executable": executable,
-        "artifact_ok": artifact_ok, "pointer_ok": pointer_ok, "setup_script_path": setup_script,
-    }, fallback, native=native_check)["message"]
+    if issue is None:
+        if (not launcher_path.exists() or _read_text(launcher_path) != expected
+                or not _is_executable(launcher_path)
+                or (native is not None and not installed_matches(native))):
+            issue = "launcher"
+        elif _read_text(pointer_path) != f"{root.resolve()}\n":
+            issue = "pointer"
+    if not issue:
+        return ""
+    label = "stable launcher" if issue == "launcher" else "root pointer"
+    return f"Moru Core {label} is missing or stale. Run: python3 {root / 'scripts' / 'setup-agent-hooks.py'}"
 
 
 def _native_launcher_issue(root: Path, launcher_text: str, plan: dict) -> str | None:

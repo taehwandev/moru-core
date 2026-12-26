@@ -24,7 +24,6 @@ from agent_delegation_plan import (
     worker_declares_worktree_isolation,
 )
 from agent_execution_capsule_bindings import preflight_identity_failures
-from support.native_probe_transport import NativeProbe
 
 
 def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool:
@@ -62,38 +61,26 @@ def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool
 
     worker_id = str(getattr(args, "worker_id", "") or "").strip()
     plan = _resolve_delegation_plan(args, project)
-    require_iso = bool(args.require_isolation)
-    failures: list[str] = []
-    isolation: list[bool] = []
-    if plan:
-        failures = validate_delegation_plan_structure(
-            plan, worker_id=worker_id if not require_iso else "", isolation_result=isolation,
-        )
-    worker_iso = isolation[0] if isolation else None
-    must_fail = bool(plan) and (bool(failures) or not worker_id)
-    reply = NativeProbe.request("--completion-probe", "dispatch-cli-isolation", {
-        "has_plan": bool(plan), "require_isolation": require_iso, "worker_id": worker_id,
-        "plan_failures": list(failures), "worker_isolated": worker_iso,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error", "isolated", "needs_worker_lookup"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and type(reply["isolated"]) is bool and type(reply["needs_worker_lookup"]) is bool
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
-        and (not reply["ok"] or not (require_iso and not reply["needs_worker_lookup"]) or reply["isolated"])
-    ):
-        if not reply["ok"]:
-            raise ValueError(reply["error"])
-        if reply["needs_worker_lookup"]:
-            return require_iso or worker_declares_worktree_isolation(plan, worker_id)
-        if not plan or worker_iso is None or reply["isolated"] == (require_iso or worker_iso):
-            return reply["isolated"]
 
     if not plan:
+        # State 1: no plan file present. A worker id with no plan still has to
+        # fail closed rather than silently ignore the missing plan, so defer to
+        # the resolver, which raises for that case.
         if worker_id:
-            return require_iso or worker_declares_worktree_isolation(plan, worker_id)
-        return require_iso
+            return bool(args.require_isolation) or worker_declares_worktree_isolation(
+                plan, worker_id
+            )
+        return bool(args.require_isolation)
+
+    # State 3: a plan file exists, whatever its shape. Its existence is the
+    # delegation intent, so it drives dispatch and must be structurally sound
+    # first -- broken JSON, empty/missing workers, overlapping scopes, and every
+    # other schema failure are rejected before isolation is resolved from
+    # unchecked file contents.
+    isolation: list[bool] = []
+    failures = validate_delegation_plan_structure(
+        plan, worker_id=worker_id if not args.require_isolation else "", isolation_result=isolation,
+    )
     if failures:
         raise ValueError(
             "an active delegation plan is structurally invalid and must not drive "
@@ -106,7 +93,7 @@ def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool
         )
     if isolation:
         return isolation[0]
-    return require_iso or worker_declares_worktree_isolation(plan, worker_id)
+    return bool(args.require_isolation) or worker_declares_worktree_isolation(plan, worker_id)
 
 
 def _resolve_delegation_plan(args: argparse.Namespace, project: Path) -> dict[str, object]:
@@ -164,50 +151,41 @@ def parent_dispatch_route(
 ) -> dict[str, object] | None:
     """Reuse the parent start route without mutating its handoff capsule."""
 
-    identity_ok = preflight_identity_matches(evidence_path, project=project, rules=rules)
-    if not identity_ok:
+    if not preflight_identity_matches(evidence_path, project=project, rules=rules):
         return None
     try:
         payload = json.loads(evidence_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     route = payload.get("route") if isinstance(payload, dict) else None
-    intake = payload.get("request_intake") if isinstance(payload, dict) else None
-    reason: str | None = None
     if not isinstance(route, dict) or route.get("command") != command:
-        reason = "command_mismatch"
-    elif platform and route.get("platform") != platform:
-        reason = "platform_mismatch"
-    elif any(
-        concern not in {str(item) for item in (route.get("concerns") or []) if str(item).strip()}
-        for concern in concerns
-    ):
-        reason = "concerns_missing"
-    elif not isinstance(intake, dict):
-        reason = "intake_missing"
-    elif request_classified and not intake.get("request_classified"):
-        reason = "unclassified_intake"
-    elif request_classified and intake.get("classification_evidence") != classification_evidence:
-        reason = "classification_evidence_mismatch"
-    elif request_classified and (not intake.get("request") or intake.get("request") != request):
-        reason = "request_mismatch"
-    elif not request_classified and intake.get("request") != request:
-        reason = "request_mismatch"
-    elif str(intake.get("continuation_scope") or "") != continuation_scope:
-        reason = "continuation_scope_mismatch"
-    fallback = {"reusable": reason is None, "reason": reason}
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "dispatch-parent-route-reuse", {
-            "identity_matches": True, "route": route, "intake": intake,
-            "command": command, "request": request, "continuation_scope": continuation_scope,
-            "request_classified": bool(request_classified),
-            "classification_evidence": classification_evidence,
-            "platform": platform, "concerns": list(concerns),
-        })
-        if (isinstance(reply, dict) and set(reply) == {"reusable", "reason"}
-                and type(reply["reusable"]) is bool and reply == fallback):
-            fallback = reply
-    return dict(route) if fallback["reusable"] and isinstance(route, dict) else None
+        return None
+    if platform and route.get("platform") != platform:
+        return None
+    routed_concerns = {
+        str(item) for item in (route.get("concerns") or []) if str(item).strip()
+    }
+    if any(concern not in routed_concerns for concern in concerns):
+        return None
+    intake = payload.get("request_intake")
+    if not isinstance(intake, dict):
+        return None
+    if request_classified:
+        if not intake.get("request_classified"):
+            return None
+        if intake.get("classification_evidence") != classification_evidence:
+            return None
+        # A classification description is reusable policy evidence, not a
+        # request identity.  Reuse a classified parent route only when start
+        # also captured the exact current request; otherwise resolve a fresh
+        # route and keep the old capsule invalid for this dispatch.
+        if not intake.get("request") or intake.get("request") != request:
+            return None
+    elif intake.get("request") != request:
+        return None
+    if str(intake.get("continuation_scope") or "") != continuation_scope:
+        return None
+    return dict(route)
 
 
 def preflight_identity_matches(

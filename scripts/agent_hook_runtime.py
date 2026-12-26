@@ -21,7 +21,6 @@ from workflow_common import (
     REPAIR_STOP_CONDITION,
     RESUME_SCOPE,
 )
-from support.native_probe_transport import NativeProbe
 from support.stage_timing import recorded_stages
 
 REVIEW_CHANGED_PATH_LIMIT = 25
@@ -141,28 +140,6 @@ def hook_failure_policy(
     drift_receipt: str = "",
     verification_failure: str = "",
 ) -> tuple[dict[str, Any], list[str]]:
-    if type(repair_cycle) is int and repair_cycle >= 0:
-        reply = NativeProbe.request("--completion-probe", "hook-failure-policy", {
-            "success": bool(success),
-            "repair_cycle": repair_cycle,
-            "invocation_error": bool(invocation_error),
-            "pending_closeout": bool(pending_closeout),
-            "refreshable_failure": bool(refreshable_failure),
-            "fresh_start_required": bool(fresh_start_required),
-            "drift_receipt": str(drift_receipt or ""),
-            "verification_failure": str(verification_failure or ""),
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"policy", "details"}
-            and isinstance(reply["policy"], dict)
-            and reply["policy"].get("repair_cycle") == repair_cycle
-            and reply["policy"].get("repair_cycle_limit") == REPAIR_CYCLE_LIMIT
-            and type(reply["policy"].get("next_action")) is str and bool(reply["policy"]["next_action"])
-            and isinstance(reply["details"], list)
-            and all(type(line) is str for line in reply["details"])
-            and (bool(success) == (len(reply["details"]) == 0))
-        ):
-            return reply["policy"], reply["details"]
     if success:
         next_action = "resume_failed_checkpoint" if repair_cycle else "continue"
         return {

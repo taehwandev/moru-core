@@ -103,7 +103,6 @@ class CarrierTests(Repo):
         self.assertIsNone(retirement_evidence(self.root, tip, BASE, TASK))
 
 
-@patch.object(archives.NativeProbe, "available", new=staticmethod(lambda: True))
 class ArchivePreviewMembershipTests(unittest.TestCase):
     def test_preview_reuses_validated_prefix_when_next_chunk_is_broken(self):
         root = Path("/fixture")
@@ -118,8 +117,7 @@ class ArchivePreviewMembershipTests(unittest.TestCase):
                 self.assertEqual([c.args[4:] for c in read.call_args_list[1:]], [
                     tuple(map(str, files[:128])), tuple(map(str, files[128:])),
                     (str(files[128]),), (str(files[129]),)])
-                probe.assert_called_once_with("--completion-probe", "retire-archives-preview-batches",
-                                              {"sizes": [len(str(path)) for path in files]})
+                probe.assert_not_called()
 
     def test_preview_bounds_encoded_arguments_including_nuls(self):
         root = Path("/fixture")
@@ -139,10 +137,7 @@ class ArchivePreviewMembershipTests(unittest.TestCase):
                 calls = read.call_args_list[1:]
                 self.assertEqual([len(c.args[4:]) for c in calls], sizes)
                 self.assertEqual([p for c in calls for p in c.args[4:]], list(map(str, files)))
-                operations = ["retire-archives-preview-batches"]
-                if not oversized:
-                    operations.append("checkout-retirement")
-                self.assertEqual([call.args[1] for call in probe.call_args_list], operations)
+                self.assertEqual(probe.call_count, 0 if oversized else 1)
 
     def test_preview_keeps_batch_order_and_duplicates_on_native_and_fallback_paths(self):
         root = Path("/fixture")
@@ -162,9 +157,7 @@ class ArchivePreviewMembershipTests(unittest.TestCase):
                         proof = archives._content_proof(root, files, BASE, dry_run=True)
                         self.assertEqual(f"every file is on {BASE}" if last == late else "", proof)
                         self.assertEqual([c.args[1] for c in read.call_args_list], ["ls-tree", "hash-object"])
-                        self.assertEqual([call.args[1] for call in probe.call_args_list],
-                                         ["retire-archives-preview-batches", "checkout-retirement"])
-                        probe.assert_called_with("--completion-probe", "checkout-retirement",
+                        probe.assert_called_once_with("--completion-probe", "checkout-retirement",
                                                       {"archive_tree": tree, "oids": oids})
 
 
@@ -185,7 +178,6 @@ class ArchiveTests(Repo):
     def sweep(self, **kwargs):
         return retire_archives(self.root, **{"minimum_age": 0, **kwargs})
 
-    @patch.object(archives.NativeProbe, "available", new=staticmethod(lambda: False))
     def test_preview_batches_duplicate_and_unusual_file_names_only_in_dry_run(self):
         item = self.archive("copies", {name: "base" for name in ("a", "b", "c\td", "e\nf")})
         oid = self.git("rev-parse", "HEAD:base.txt")
@@ -207,7 +199,6 @@ class ArchiveTests(Repo):
             self.assertEqual(sum(c.args[1] == "hash-object" for c in read.call_args_list), 4)
             probe.assert_not_called()
 
-    @patch.object(archives.NativeProbe, "available", new=staticmethod(lambda: False))
     def test_preview_hashes_512_files_in_four_calls_and_checks_the_tree_once(self):
         item = self.archive("copies", {f"copy-{i}": "base" for i in range(512)})
         oid = self.git("rev-parse", "HEAD:base.txt")
@@ -238,7 +229,6 @@ class ArchiveTests(Repo):
                 self.assertEqual("", archives._content_proof(self.root, files, BASE, dry_run=True))
                 self.assertEqual([c.args[1] for c in read.call_args_list], ["ls-tree", "hash-object"])
 
-    @patch.object(archives.NativeProbe, "available", new=staticmethod(lambda: False))
     def test_preview_partial_git_result_retries_individually_and_respects_bounds(self):
         oid = "a" * 40
         tree = f"100644 blob {oid}\tfile\0"

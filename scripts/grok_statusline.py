@@ -34,15 +34,7 @@ from support.runtime_quota import (  # noqa: E402
     BLUE, BOLD, CYAN, GAUGE_EMPTY, GAUGE_FULL, GAUGE_PARTIALS, GAUGE_WIDTH,
     LOW_REMAINING_PERCENT, RED, SEPARATOR, YELLOW, gauge, level_color, paint,
 )
-from support.statusline import (  # noqa: E402
-    _exact_statusline_policy,
-    color_enabled,
-    location_segment,
-    model_segment,
-    parse,
-    shorten_path,
-    session_directory,
-)
+from support.statusline import color_enabled, location_segment, model_segment, parse  # noqa: E402
 
 CONTEXT_WARN_PERCENT = 80
 
@@ -57,66 +49,6 @@ def _finite_number(value: Any) -> bool:
     return type(value) is float and math.isfinite(value)
 
 
-def _segment_policy_python(mode: str, payload: dict) -> dict:
-    if mode == "context":
-        used = payload["used"]
-        if used is None:
-            return {"text": "", "warn": False}
-        warn = used >= (payload["threshold"] or CONTEXT_WARN_PERCENT)
-        text = f"ctx {round(used)}%"
-        return {"text": paint(text, YELLOW) if payload["color"] and warn else text, "warn": warn}
-    if mode == "session":
-        total = payload["total"] if payload["total"] is not None else (
-            payload["ticks"] / 1e10 if payload["ticks"] is not None else None
-        )
-        tokens = payload["tokens"] or payload["file_tokens"] or 0.0
-        return {"total": total, "tokens": tokens, "text": _session_text(payload, None)}
-    if mode == "trigger_output":
-        return {"refresh_cache": payload["trigger"] == "refresh_interval",
-                "write_stdout": bool(payload["line"]), "trailing_newline": True, "exit_code": 0}
-    raise ValueError(f"unsupported grok statusline segment mode: {mode}")
-
-
-def _segment_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
-    return _exact_statusline_policy(
-        "grok-statusline-segment-policy", {"mode": mode, **payload},
-        _segment_policy_python(mode, payload), native=native,
-    )
-
-
-def _render_policy_python(payload: dict) -> dict:
-    parsed, color = parse(payload["payload_text"]), bool(payload["color"])
-    location = shorten_path(session_directory(parsed), Path(payload["home"]) if payload["home"] else None)
-    location = paint(location, BLUE) if color and location else location
-    cost_obj, window = parsed.get("cost"), parsed.get("context_window")
-    total = _number(cost_obj.get("total_cost_usd")) if isinstance(cost_obj, dict) else None
-    tokens = sum(
-        n for n in (_number(window.get("session_input_tokens")), _number(window.get("session_output_tokens")))
-        if n is not None
-    ) if isinstance(window, dict) else 0.0
-    usage = parse(payload["usage_raw"]).get("session") if (total is None or not tokens) and parsed.get("transcript_path") and payload["usage_raw"] else None
-    usage = usage if isinstance(usage, dict) else {}
-    sess = _session_text({"total": total, "tokens": tokens, "ticks": _number(usage.get("costUsdTicks")),
-                          "file_tokens": None if tokens else _number(usage.get("totalTokens"))}, None)
-    base = SEPARATOR.join(s for s in (model_segment(parsed), location, context_segment(parsed, color=color), sess) if s)
-    rec = parse(payload["plan_raw"]) if payload["plan_raw"] else {}
-    plan = ""
-    if rec.get("data") is not None:
-        try:
-            if float(payload["now"]) - float(rec.get("fetched_at") or 0) <= grok_plan_usage.MAX_AGE_SECONDS:
-                plan = plan_segment(grok_plan_usage.plan_windows(rec["data"]), color=color)
-        except (ValueError, TypeError):
-            plan = ""
-    line = SEPARATOR.join(s for s in (base, payload["limit_text"], plan) if s)
-    return {"base": base, "plan": plan, "line": line, "write_stdout": bool(line), "trailing_newline": True, "exit_code": 0}
-
-
-def _render_policy(payload: dict, *, native: bool = True) -> dict:
-    return _exact_statusline_policy(
-        "grok-statusline-render-policy", payload, _render_policy_python(payload), native=native,
-    )
-
-
 def context_segment(payload: dict, *, color: bool = False) -> str:
     window = payload.get("context_window")
     if not isinstance(window, dict):
@@ -124,8 +56,9 @@ def context_segment(payload: dict, *, color: bool = False) -> str:
     used = _number(window.get("used_percentage"))
     if used is None:
         return ""
-    threshold = _number(window.get("auto_compact_threshold_percent"))
-    return _segment_policy("context", {"used": used, "threshold": threshold, "color": bool(color)}, native=False)["text"]
+    threshold = _number(window.get("auto_compact_threshold_percent")) or CONTEXT_WARN_PERCENT
+    text = f"ctx {round(used)}%"
+    return paint(text, YELLOW) if color and used >= threshold else text
 
 
 def _tokens(count: float) -> str:
@@ -163,7 +96,7 @@ def session_segment(payload: dict) -> str:
     return _session_text(facts, result)
 
 
-def _payload_totals(payload: dict) -> tuple[float | None, float]:
+def _session_snapshot(payload: dict) -> tuple[dict, bool]:
     cost = payload.get("cost")
     total = _number(cost.get("total_cost_usd")) if isinstance(cost, dict) else None
     window = payload.get("context_window")
@@ -171,11 +104,6 @@ def _payload_totals(payload: dict) -> tuple[float | None, float]:
     if isinstance(window, dict):
         tokens = sum(n for n in (_number(window.get("session_input_tokens")),
                                  _number(window.get("session_output_tokens"))) if n is not None)
-    return total, tokens
-
-
-def _session_snapshot(payload: dict) -> tuple[dict, bool]:
-    total, tokens = _payload_totals(payload)
     usage = session_usage_file(payload) if total is None or not tokens else {}
     return {
         "total": total, "tokens": tokens, "ticks": _number(usage.get("costUsdTicks")),
@@ -286,8 +214,7 @@ def _overlay_segments(payload: dict, color: bool) -> tuple[str, str, str]:
 
 def render(payload_text: str, *, color: bool = False, binary: str | None = None) -> str:
     payload = parse(payload_text)
-    refresh = payload.get("trigger") == "refresh_interval"
-    if refresh:
+    if payload.get("trigger") == "refresh_interval":
         grok_plan_usage.refresh_cache(binary)
     location = location_segment(payload)
     if color and location:
@@ -298,20 +225,7 @@ def render(payload_text: str, *, color: bool = False, binary: str | None = None)
         context_segment(payload, color=color),
         *_overlay_segments(payload, color),
     )
-    line = SEPARATOR.join(segment for segment in segments if segment)
-    # Keep ordinary state updates on their existing overlay probe budget.
-    if not refresh:
-        return line
-    total, tokens = _payload_totals(payload)
-    if _finite_number(total) and _finite_number(tokens) and tokens > 0:
-        return _exact_statusline_policy(
-            "grok-refresh-session",
-            {"segments": list(segments[:3] + segments[4:]), "total": total, "tokens": tokens},
-            {"line": line},
-        )["line"]
-    return _exact_statusline_policy(
-        "grok-refresh-line", {"segments": list(segments)}, {"line": line},
-    )["line"]
+    return SEPARATOR.join(segment for segment in segments if segment)
 
 
 def main() -> int:
@@ -323,10 +237,9 @@ def main() -> int:
         line = render(text, color=color_enabled())
     except Exception:  # noqa: BLE001 - a status line never paints an error
         line = ""
-    outcome = _segment_policy("trigger_output", {"trigger": None, "line": line}, native=False)
-    if outcome["write_stdout"]:
-        sys.stdout.write(line + ("\n" if outcome["trailing_newline"] else ""))
-    return outcome["exit_code"]
+    if line:
+        sys.stdout.write(line + "\n")
+    return 0
 
 
 if __name__ == "__main__":

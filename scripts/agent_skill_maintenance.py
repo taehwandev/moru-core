@@ -10,7 +10,6 @@ from agent_skill_draft import draft_binding
 from agent_skill_delivery import delivery_binding
 from agent_state_lock import state_lock
 from support.bounded_git import run_git
-from support.native_probe_transport import NativeProbe
 from agent_verification_command import (
     run_verification_command,
     resolve_verification_target,
@@ -19,7 +18,6 @@ from agent_verification_command import (
 )
 from agent_skill_state import (
     CANDIDATE_ID_RE,
-    _native_validate_candidate_record,
     candidate_lock_path as _candidate_lock_path,
     completed_path as _completed_path,
     now as _now,
@@ -33,51 +31,6 @@ from agent_skill_state import (
 
 
 __all__ = ["complete_verified_skill_maintenance"]
-
-
-def _native_maintenance_policy(payload: dict[str, Any]) -> dict[str, Any] | None:
-    if not NativeProbe.available():
-        return None
-    reply = NativeProbe.request("--completion-probe", "hook-skill-maintenance-policy", payload)
-    return reply if type(reply) is dict else None
-
-
-def _validate_maintenance_input(candidate_id: str, outcome: str) -> str:
-    expected = (
-        "invalid_candidate_id" if not CANDIDATE_ID_RE.fullmatch(candidate_id)
-        else "" if outcome in {"rejected", "applied"}
-        else "invalid_maintenance_outcome"
-    )
-    reply = _native_maintenance_policy({"kind": "validate_maintenance_input", "candidate_id": candidate_id, "outcome": outcome})
-    if reply is not None:
-        if not expected and reply == {"ok": True, "mode": outcome}:
-            return ""
-        if expected and reply == {"ok": False, "reason": expected}:
-            return reply["reason"]
-    return expected
-
-
-def _classify_verification_result(verification_kind: str, result: dict[str, Any], sha_matches: bool) -> dict[str, Any] | None:
-    returncode = int(result.get("returncode", 1))
-    stdout, stderr = str(result.get("stdout") or ""), str(result.get("stderr") or "")
-    expected: dict[str, Any] | None = (
-        {
-            "updated": False, "reason": "maintenance_verification_failed",
-            "verification": {"kind": verification_kind, "returncode": returncode, "stdout": stdout[:2000], "stderr": stderr[:2000]},
-        } if returncode != 0 else (
-            {"updated": False, "reason": "maintenance_target_changed_during_verification"} if not sha_matches else None
-        )
-    )
-    reply = _native_maintenance_policy({
-        "kind": "verification_result", "verification_kind": verification_kind,
-        "returncode": returncode, "stdout": stdout, "stderr": stderr, "target_sha_matches": sha_matches,
-    })
-    if reply is not None:
-        if expected is None and reply == {"ok": True}:
-            return None
-        if expected is not None and reply == {"ok": False, "result": expected}:
-            return reply["result"]
-    return expected
 
 
 def complete_verified_skill_maintenance(
@@ -94,11 +47,12 @@ def complete_verified_skill_maintenance(
 ) -> dict[str, Any]:
     """Reject directly, or apply only after a changed target passes a fixed check."""
 
-    input_error = _validate_maintenance_input(candidate_id, outcome)
-    if input_error:
-        return {"updated": False, "reason": input_error}
+    if not CANDIDATE_ID_RE.fullmatch(candidate_id):
+        return {"updated": False, "reason": "invalid_candidate_id"}
     if outcome == "rejected":
         return _reject_staged_maintenance(root, candidate_id)
+    if outcome != "applied":
+        return {"updated": False, "reason": "invalid_maintenance_outcome"}
 
     staged, staged_error = _load_staged_candidate(root, candidate_id)
     if staged_error:
@@ -145,11 +99,19 @@ def complete_verified_skill_maintenance(
         target_root,
     )
     returncode = int(result.get("returncode", 1))
-    ver_failure = _classify_verification_result(
-        verification_kind, result, _target_sha256(target_path) == target_sha256,
-    )
-    if ver_failure is not None:
-        return ver_failure
+    if returncode != 0:
+        return {
+            "updated": False,
+            "reason": "maintenance_verification_failed",
+            "verification": {
+                "kind": verification_kind,
+                "returncode": returncode,
+                "stdout": str(result.get("stdout") or "")[:2000],
+                "stderr": str(result.get("stderr") or "")[:2000],
+            },
+        }
+    if _target_sha256(target_path) != target_sha256:
+        return {"updated": False, "reason": "maintenance_target_changed_during_verification"}
     receipt = {
         "candidate_id": candidate_id,
         "promotion_target": promotion_target,
@@ -201,30 +163,21 @@ def complete_verified_skill_maintenance(
 
 def _load_staged_candidate(root: Path, candidate_id: str) -> tuple[dict[str, Any], str]:
     staged_path = root / _staged_path(candidate_id)
-    staged_exists = staged_path.exists()
-    completed_exists = (root / _completed_path(candidate_id)).exists()
-    staged = _read_json(staged_path) if staged_exists else {}
-    valid_staged = staged_exists and _native_validate_candidate_record(staged, candidate_id, expected_status="staged_patch")
-    current_binding = draft_binding(root, candidate_id) if valid_staged else {}
-    reviewed_binding = (
-        {"draft_id": str(staged.get("draft_id") or ""), "draft_sha256": str(staged.get("draft_sha256") or "")}
-        if valid_staged else {}
-    )
-    expected_err = (
-        ("staged_candidate_invalid" if not valid_staged else ("skill_draft_stale" if not current_binding or current_binding != reviewed_binding else ""))
-        if staged_exists else ("candidate_not_staged" if completed_exists else "candidate_not_found")
-    )
-    reply = _native_maintenance_policy({
-        "kind": "validate_staged_binding", "staged_exists": staged_exists,
-        "completed_exists": completed_exists, "valid_staged": valid_staged,
-        "current_binding": current_binding, "reviewed_binding": reviewed_binding,
-    })
-    if reply is not None:
-        if not expected_err and reply == {"ok": True}:
-            return staged, ""
-        if expected_err and reply == {"ok": False, "reason": expected_err}:
-            return {}, reply["reason"]
-    return (staged, "") if not expected_err else ({}, expected_err)
+    staged = _read_json(staged_path)
+    if staged_path.exists():
+        if not _valid_candidate_record(staged, candidate_id, expected_status="staged_patch"):
+            return {}, "staged_candidate_invalid"
+        current_binding = draft_binding(root, candidate_id)
+        reviewed_binding = {
+            "draft_id": str(staged.get("draft_id") or ""),
+            "draft_sha256": str(staged.get("draft_sha256") or ""),
+        }
+        if not current_binding or current_binding != reviewed_binding:
+            return {}, "skill_draft_stale"
+        return staged, ""
+    if (root / _completed_path(candidate_id)).exists():
+        return {}, "candidate_not_staged"
+    return {}, "candidate_not_found"
 
 
 def _reject_staged_maintenance(root: Path, candidate_id: str) -> dict[str, Any]:
@@ -266,30 +219,27 @@ def _target_scope_is_allowed(
     target_relative: str,
     promotion_target: str,
 ) -> bool:
-    matches = _target_matches_promotion(target_relative, promotion_target)
-    canonical_wt = matches and target_scope == "project" and _canonical_rules_worktree(project, rules, target_path, target_relative)
-    reply = _native_maintenance_policy({
-        "kind": "target_scope_rules", "target_scope": target_scope,
-        "target_relative": target_relative, "promotion_target": promotion_target,
-        "canonical_rules_worktree": canonical_wt,
-    })
-    if not matches:
+    if not _target_matches_promotion(target_relative, promotion_target):
         return False
-    if target_scope == "rules" or canonical_wt:
+    if target_scope == "rules":
         return True
     if target_scope != "project":
         return False
+    if _canonical_rules_worktree(project, rules, target_path, target_relative):
+        return True
+
     parts = Path(target_relative).parts
-    allowed_prefixes = ((".agents", "shared", "llm-skills"), (".agents", "local", "skills"))
-    prefix = next((c for c in allowed_prefixes if parts[: len(c)] == c), None)
-    expected_bundle = list(parts[: len(prefix) + 1]) if prefix is not None and len(parts) > len(prefix) else None
-    if reply is not None and reply.get("matches_promotion") is True and reply.get("allowed") is False and reply.get("project_bundle_prefix") == expected_bundle:
-        bundle_parts = reply["project_bundle_prefix"]
-    else:
-        bundle_parts = expected_bundle
-    if not bundle_parts:
+    allowed_prefixes = (
+        (".agents", "shared", "llm-skills"),
+        (".agents", "local", "skills"),
+    )
+    prefix = next(
+        (candidate for candidate in allowed_prefixes if parts[: len(candidate)] == candidate),
+        None,
+    )
+    if prefix is None or len(parts) <= len(prefix):
         return False
-    bundle = project.resolve().joinpath(*bundle_parts)
+    bundle = project.resolve().joinpath(*prefix, parts[len(prefix)])
     try:
         target_path.resolve().relative_to(bundle.resolve())
     except ValueError:

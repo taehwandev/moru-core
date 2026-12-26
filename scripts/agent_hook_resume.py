@@ -26,7 +26,6 @@ from agent_runtime_session import (
     bind_resumed_runtime_session,
     rebind_recorded_runtime_session,
 )
-from support.native_probe_transport import NativeProbe
 
 
 LISTED_ENTRY_LIMIT = 12
@@ -159,144 +158,21 @@ def resume_hook(args: argparse.Namespace) -> int:
     return _resume_list(args)
 
 
-def _native_format_list(entries: list[dict[str, Any]], unregistered: int) -> list[str] | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-resume-policy",
-        {"kind": "format_list", "entries": entries, "unregistered_packets": unregistered},
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"lines"}
-        and isinstance(reply["lines"], list)
-        and reply["lines"]
-        and all(isinstance(line, str) for line in reply["lines"])
-    ):
-        return reply["lines"]
-    return None
-
-
-def _native_review_checkpoint_gate(gates: list[str], checkpoint: str, review_gate: str) -> str | None:
-    if not all(isinstance(g, str) for g in gates) or not isinstance(checkpoint, str):
-        return None
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-resume-policy",
-        {
-            "kind": "review_checkpoint_gate",
-            "gates": gates,
-            "checkpoint": checkpoint,
-            "review_gate": review_gate,
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"action"}
-        and reply["action"] in {"skip", "check_attestation"}
-    ):
-        # Fail closed: forged skip when finish is past review_gate must not waive attestation.
-        if reply["action"] == "skip" and review_gate in gates and checkpoint == "finish":
-            return None
-        return reply["action"]
-    return None
-
-
-def _native_format_ready(result: dict[str, Any]) -> list[str] | None:
-    work = result["work"] or {}
-    reuse = result["reuse"] or {}
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-resume-policy",
-        {
-            "kind": "format_ready",
-            "run": {
-                "run_id": str(result["run_id"]),
-                "route_command": str(result["route_command"]),
-                "evidence_path": str(result["evidence_path"]),
-                "checkpoint": str(result["checkpoint"]),
-                "resume_generation": int(result["resume_generation"]),
-                "changed_signals": [str(s) for s in (result["changed_signals"] or [])],
-            },
-            "work_counts": {
-                "objective": str(work.get("objective", "")),
-                "non_goals": len(work.get("non_goals") or []),
-                "acceptance_criteria": len(work.get("acceptance_criteria") or []),
-                "remaining_work": len(work.get("remaining_work") or []),
-                "blockers": len(work.get("blockers") or []),
-                "evidence_refs": len(work.get("evidence_refs") or []),
-            },
-            "reuse": {
-                "decision": str(reuse.get("decision", "")),
-                "required_docs": str(reuse.get("required_docs", "")),
-                "inspected_scope_count": int(reuse.get("inspected_scope_count", 0)),
-                "accepted_decision_ids": [
-                    str(r["id"]) for r in (reuse.get("accepted_decisions") or [])
-                ],
-                "successful_verifications": [
-                    f"{r['id']}({r['kind']})" for r in (reuse.get("successful_verification") or [])
-                ],
-                "rerun_when": [str(item) for item in (reuse.get("rerun_when") or [])],
-            },
-            "flags": {
-                "review_refresh_required": bool(result.get("review_refresh_required")),
-                "review_binding_unverified": bool(result.get("review_binding_unverified")),
-            },
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"lines"}
-        and isinstance(reply["lines"], list)
-        and reply["lines"]
-        and all(isinstance(line, str) for line in reply["lines"])
-    ):
-        return reply["lines"]
-    return None
-
-
-def _native_format_refusal(result: dict[str, Any]) -> list[str] | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-resume-policy",
-        {
-            "kind": "format_refusal",
-            "result": str(result["result"]),
-            "reason": str(result["reason"] or ""),
-            "run_id": str(result["run_id"] or ""),
-            "holder_state": str(result["holder_state"] or ""),
-            "changed_signals": [str(s) for s in (result["changed_signals"] or [])],
-            "affected_paths": [str(p) for p in (result["affected_paths"] or [])],
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"lines"}
-        and isinstance(reply["lines"], list)
-        and reply["lines"]
-        and all(isinstance(line, str) for line in reply["lines"])
-        and reply["lines"][0].startswith("refusal reason: ")
-    ):
-        return reply["lines"]
-    return None
-
-
 def _resume_list(args: argparse.Namespace) -> int:
     """Report this checkout's unfinished packets and change nothing at all."""
 
     result = resume_list(args.project, rules=args.rules)
     entries = result["entries"]
+    details = [f"unfinished continuation packets: {len(entries)}"]
     unregistered = int(result.get("unregistered_packets") or 0)
-    details = _native_format_list(entries, unregistered)
-    if details is None:
-        details = [f"unfinished continuation packets: {len(entries)}"]
-        if unregistered:
-            details.append(
-                f"packets whose run the registry no longer records: {unregistered}; "
-                "they cannot be claimed or checkpointed and are not listed above"
-            )
-        details.extend(_entry_line(entry) for entry in entries[:LISTED_ENTRY_LIMIT])
-        if len(entries) > LISTED_ENTRY_LIMIT:
-            details.append(f"listed packets truncated: {len(entries) - LISTED_ENTRY_LIMIT} more")
+    if unregistered:
+        details.append(
+            f"packets whose run the registry no longer records: {unregistered}; "
+            "they cannot be claimed or checkpointed and are not listed above"
+        )
+    details.extend(_entry_line(entry) for entry in entries[:LISTED_ENTRY_LIMIT])
+    if len(entries) > LISTED_ENTRY_LIMIT:
+        details.append(f"listed packets truncated: {len(entries) - LISTED_ENTRY_LIMIT} more")
     return finish_with_result(
         "resume",
         True,
@@ -400,17 +276,13 @@ def _review_resume_checkpoint(result: dict[str, Any], *, project: Path, rules: P
         gates = route.get("gates", [])
         if not isinstance(gates, list):
             raise ValueError("invalid route gates")
-        checkpoint = result["checkpoint"]
-        gate_action = _native_review_checkpoint_gate(gates, checkpoint, REVIEW_HOOK_GATE)
-        if gate_action == "skip":
+        if REVIEW_HOOK_GATE not in gates:
             return result
-        if gate_action is None:
-            if REVIEW_HOOK_GATE not in gates:
-                return result
-            if checkpoint != "finish" and (
-                checkpoint not in gates or gates.index(checkpoint) <= gates.index(REVIEW_HOOK_GATE)
-            ):
-                return result
+        checkpoint = result["checkpoint"]
+        if checkpoint != "finish" and (
+            checkpoint not in gates or gates.index(checkpoint) <= gates.index(REVIEW_HOOK_GATE)
+        ):
+            return result
         _, ledger = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence_path)
         failures = ReviewAttestation.failures(
             project=project, rules=rules, evidence_path=evidence_path, route=route,
@@ -425,9 +297,6 @@ def _review_resume_checkpoint(result: dict[str, Any], *, project: Path, rules: P
 
 
 def _ready_lines(result: dict[str, Any]) -> list[str]:
-    native_lines = _native_format_ready(result)
-    if native_lines is not None:
-        return native_lines
     work = result["work"] or {}
     reuse = result["reuse"] or {}
     decisions = ", ".join(
@@ -486,9 +355,6 @@ def _ready_lines(result: dict[str, Any]) -> list[str]:
 def _refusal_lines(result: dict[str, Any]) -> list[str]:
     """Name the refusal without rendering any semantic work object."""
 
-    native_lines = _native_format_refusal(result)
-    if native_lines is not None:
-        return native_lines
     lines = [f"refusal reason: {result['reason'] or result['result']}"]
     if result["run_id"]:
         lines.append(f"run: {result['run_id']}")

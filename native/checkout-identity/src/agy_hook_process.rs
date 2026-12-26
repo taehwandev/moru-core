@@ -1,5 +1,5 @@
-//! owner: durable AGY callback input, governed tool translation and terminal advisory verdicts;
-//! allowed imports: source guard, Python JSON semantics, serde_json, exact replay and std;
+//! owner: durable AGY callback input and terminal advisory verdicts;
+//! allowed imports: source guard, Python JSON semantics, exact replay and std;
 //! forbidden imports: tool execution, state writes, permission or workflow policy;
 //! callers/tests: stable launcher agy-hook and generated callback conformance;
 //! verification: bytes, no-Python read decisions and complete compatibility replay.
@@ -23,27 +23,6 @@ const EMPTY: &[u8] = b"{}\n";
 pub(crate) struct AgyHookProcess;
 
 impl AgyHookProcess {
-    /// Only selectors cross the probe boundary. The adapter binds the original
-    /// command or path and still runs every applicable worker and permission gate.
-    pub(crate) fn pretool_plan(payload: &serde_json::Value) -> Option<serde_json::Value> {
-        let fields = payload.as_object()?;
-        if fields.len() != 3 {
-            return None;
-        }
-        let tool = governed_tool(fields.get("name")?.as_str()?)?;
-        let daemon = fields.get("daemon")?.as_bool()?;
-        let has_path = fields.get("has_path")?.as_bool()?;
-        let (source, field) = match tool {
-            "Bash" => ("CommandLine", "command"),
-            _ if has_path => ("Path", "file_path"),
-            _ => ("TargetFile", "file_path"),
-        };
-        Some(serde_json::json!({
-            "tool": tool, "source": source, "field": field,
-            "background": tool == "Bash" && daemon
-        }))
-    }
-
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         let [_, event] = args else {
             crate::exec_python(launcher, args)
@@ -106,15 +85,6 @@ fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
-fn governed_tool(name: &str) -> Option<&'static str> {
-    match name {
-        "run_command" => Some("Bash"),
-        "write_file" => Some("Write"),
-        "edit_file" => Some("Edit"),
-        _ => None,
-    }
-}
-
 fn no_tool_policy(payload: &Value) -> Option<bool> {
     let Some(call) = payload.get("toolCall") else {
         return Some(true);
@@ -125,8 +95,9 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
     };
     match name {
         // invoke_subagent/run_subagent: Python's hidden-worker rule (moru_visible_workers) decides.
-        "invoke_subagent" | "run_subagent" => Some(false),
-        name if governed_tool(name).is_some() => Some(false),
+        "run_command" | "write_file" | "edit_file" | "invoke_subagent" | "run_subagent" => {
+            Some(false)
+        }
         "read_file" | "view_file" => {
             let args = call.get("args").unwrap_or(&Value::Null);
             let path = ["Path", "AbsolutePath"]
@@ -190,29 +161,6 @@ fn bound(value: Option<&Value>) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{verdict, ALLOW};
-
-    #[test]
-    fn governed_tools_replay_and_select_only_their_own_inputs() {
-        use serde_json::json;
-        for (name, path, tool, source, field) in [
-            ("run_command", false, "Bash", "CommandLine", "command"),
-            ("write_file", true, "Write", "Path", "file_path"),
-            ("edit_file", false, "Edit", "TargetFile", "file_path"),
-        ] {
-            assert!(verdict("pre-tool", call(name).as_bytes()).is_none());
-            let args = json!({"name":name,"daemon":true,"has_path":path});
-            assert_eq!(
-                super::AgyHookProcess::pretool_plan(&args),
-                Some(
-                    json!({"tool":tool,"source":source,"field":field,"background":tool == "Bash"})
-                )
-            );
-        }
-        for name in ["invoke_subagent", "read_file", "unknown"] {
-            let args = json!({"name":name,"daemon":false,"has_path":false});
-            assert!(super::AgyHookProcess::pretool_plan(&args).is_none());
-        }
-    }
 
     fn call(name: &str) -> String {
         format!(

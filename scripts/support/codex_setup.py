@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from support.setup_config_files import read_json, retain_user_hooks, write_json
+from support.setup_config_files import read_json, write_json
 
 
 MANAGED_PRETOOL_ALIAS = "codex-pretool-gate"
@@ -138,4 +138,25 @@ def merge_codex_stop_gate(target: Path, command: str, dry_run: bool) -> str:
 
 
 def _without_managed_hooks(groups: list, managed_alias: str) -> list:
-    return retain_user_hooks(groups, lambda hook: managed_alias in str(hook.get("command") or ""))
+    cleaned: list = []
+    for group in groups:
+        if not isinstance(group, dict):
+            cleaned.append(group)
+            continue
+        group_hooks = group.get("hooks")
+        if not isinstance(group_hooks, list):
+            cleaned.append(group)
+            continue
+        remaining = [
+            hook
+            for hook in group_hooks
+            if not (
+                isinstance(hook, dict)
+                and managed_alias in str(hook.get("command") or "")
+            )
+        ]
+        if remaining:
+            updated = dict(group)
+            updated["hooks"] = remaining
+            cleaned.append(updated)
+    return cleaned

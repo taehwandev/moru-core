@@ -10,126 +10,14 @@ verification: python3 -m unittest tests/test_agent_context_bundle.py.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from datetime import date
-import heapq
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
 
 MAX_MEMORY_ITEMS = 3
 MAX_MEMORY_CHARS = 1200
-MIN_TRUNCATED_CHARS = 40
-_NEG_NUM_RE = re.compile(r"^-\d+$|^-\d*\.\d+$")
-_LONG_CLI_OPTIONS = ("--help", "--project", "--route", "--required-doc", "--query", "--worker-id")
-
-
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_bundle_policy(
-    operation: str, payload: dict[str, Any], fallback: dict[str, Any],
-) -> dict[str, Any]:
-    from support.native_probe_transport import NativeProbe
-
-    if not NativeProbe.available():
-        return fallback
-    try:
-        reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (OSError, ValueError, RuntimeError):
-        return fallback
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _cli_result(
-    status: str, *, project: str | None = None, route: str | None = None,
-    required_docs: list[str] | None = None, query: str | None = None,
-    worker_id: str | None = None, exit_code: int = 0,
-    error_kind: str | None = None, error_detail: str | None = None,
-) -> dict[str, Any]:
-    return {
-        "status": status, "project": project, "route": route,
-        "required_docs": [] if required_docs is None else required_docs,
-        "query": query, "worker_id": worker_id, "exit_code": exit_code,
-        "error_kind": error_kind, "error_detail": error_detail,
-    }
-
-
-def _match_long_option(name: str) -> str | None:
-    if len(name) < 3 or not name.startswith("--"):
-        return None
-    matches = [opt for opt in _LONG_CLI_OPTIONS if opt.startswith(name)]
-    if len(matches) > 1:
-        return "AMBIGUOUS"
-    return matches[0] if matches else None
-
-
-def _parse_cli_args_python(argv: list[str]) -> dict[str, Any]:
-    project: str | None = None
-    route, query, worker_id = "small-change", "", None
-    required_docs: list[str] = []
-    extras: list[str] = []
-    after_dd, idx = False, 0
-    while idx < len(argv):
-        token = argv[idx]
-        idx += 1
-        if after_dd or token == "--":
-            after_dd = True
-            extras.append(token)
-            continue
-        if token == "-h":
-            return _cli_result("help")
-        if token.startswith("-h"):
-            return _cli_result("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
-        opt_name, sep, inline = token.partition("=")
-        matched = _match_long_option(opt_name)
-        if matched == "AMBIGUOUS":
-            return _cli_result("error", exit_code=2, error_kind="ambiguous_option", error_detail=opt_name)
-        if matched == "--help":
-            if sep:
-                return _cli_result("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
-            return _cli_result("help")
-        if matched is not None:
-            if sep:
-                val = inline
-            elif idx < len(argv) and not (len(argv[idx]) > 1 and argv[idx].startswith("-") and not _NEG_NUM_RE.match(argv[idx])):
-                val = argv[idx]
-                idx += 1
-            else:
-                return _cli_result("error", exit_code=2, error_kind="expected_argument", error_detail=matched)
-            if matched == "--project":
-                project = val
-            elif matched == "--route":
-                route = val
-            elif matched == "--required-doc":
-                required_docs.append(val)
-            elif matched == "--query":
-                query = val
-            elif matched == "--worker-id":
-                worker_id = val
-        else:
-            extras.append(token)
-    if project is None:
-        return _cli_result("error", exit_code=2, error_kind="missing_required", error_detail="--project")
-    if extras:
-        return _cli_result("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
-    return _cli_result("ok", project=project, route=route, required_docs=required_docs, query=query, worker_id=worker_id)
-
-
-def _parse_cli_args(argv: list[str]) -> dict[str, Any]:
-    fallback = _parse_cli_args_python(argv)
-    if not all(type(item) is str for item in argv):
-        return fallback
-    return _exact_bundle_policy("context-bundle-cli-parse", {"argv": list(argv)}, fallback)
 
 
 def _native_read(operation: str, path: Path, **fields: Any) -> dict | None:
@@ -223,33 +111,13 @@ def _native_bundle(root, route, required_docs, query, worker_id):
     return None
 
 
-def _term_weights(query_terms: list[str]) -> dict[str, int]:
-    terms = [term.lower() for term in query_terms if term.strip()]
-    counts = Counter(terms)
-    if len(counts) == len(terms) or len(terms) > 4096:
-        return counts
-    ids = {term: index for index, term in enumerate(counts)}
-    reply = _exact_bundle_policy(
-        "context-bundle-term-weights",
-        {"ids": [ids[term] for term in terms]},
-        {"weights": list(counts.values())},
-    )
-    return dict(zip(counts, reply["weights"]))
-
-
 def _bounded_memories(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
-    # Only the first MAX_MEMORY_ITEMS can survive the character budget.
-    indices = heapq.nlargest(MAX_MEMORY_ITEMS, range(len(scored)), key=lambda i: scored[i][0])
-    if MAX_MEMORY_ITEMS < len(scored) <= 4096:
-        indices = _exact_bundle_policy(
-            "context-bundle-selection",
-            {"scores": [score for score, _ in scored], "max_items": MAX_MEMORY_ITEMS},
-            {"indices": indices},
-        )["indices"]
+    scored.sort(key=lambda item: item[0], reverse=True)
     selected: list[dict[str, Any]] = []
     used_chars = 0
-    for index in indices:
-        item = scored[index][1]
+    for _, item in scored:
+        if len(selected) >= MAX_MEMORY_ITEMS:
+            break
         text_len = len(item["summary"])
         if used_chars + text_len > MAX_MEMORY_CHARS:
             remaining = MAX_MEMORY_CHARS - used_chars
@@ -262,100 +130,8 @@ def _bounded_memories(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str
     return selected
 
 
-def _resolve_terms_policy(query: str, worker_slice: dict[str, Any] | None) -> list[str]:
-    scope = [str(p) for p in worker_slice.get("owned_scope", [])] if isinstance(worker_slice, dict) else []
-    terms = [tok for tok in query.split() if len(tok) >= 2]
-    if terms:
-        fallback = {"terms": terms, "source": "query"}
-    elif scope:
-        fallback = {"terms": scope[:4], "source": "worker_scope"}
-    else:
-        fallback = {"terms": [], "source": "empty"}
-    if type(query) is not str:
-        return fallback["terms"]
-    reply = _exact_bundle_policy(
-        "context-bundle-terms-policy", {"query": query, "worker_scope_terms": scope}, fallback,
-    )
-    return list(reply["terms"])
-
-
-def _bound_memories_policy(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
-    indexed = list(enumerate(scored))
-    indexed.sort(key=lambda pair: pair[1][0], reverse=True)
-    selected_rows: list[dict[str, Any]] = []
-    used_chars = 0
-    for idx, (_, item) in indexed:
-        if len(selected_rows) >= MAX_MEMORY_ITEMS:
-            break
-        summary = item["summary"]
-        text_len = len(summary)
-        truncated = False
-        if used_chars + text_len > MAX_MEMORY_CHARS:
-            remaining = MAX_MEMORY_CHARS - used_chars
-            if remaining < MIN_TRUNCATED_CHARS:
-                break
-            summary = summary[: remaining - 3] + "..."
-            text_len = len(summary)
-            truncated = True
-        selected_rows.append({"index": idx, "summary": summary, "truncated": truncated})
-        used_chars += text_len
-    fallback = {"selected": selected_rows, "used_chars": used_chars}
-    if all(type(score) is int and isinstance(item, dict) and type(item.get("summary")) is str for score, item in scored):
-        candidates = [{"index": i, "score": score, "summary": item["summary"]} for i, (score, item) in enumerate(scored)]
-        plan = _exact_bundle_policy(
-            "context-bundle-budget-policy",
-            {"max_items": MAX_MEMORY_ITEMS, "max_chars": MAX_MEMORY_CHARS,
-             "min_truncated_chars": MIN_TRUNCATED_CHARS, "candidates": candidates},
-            fallback,
-        )
-    else:
-        plan = fallback
-    return [{**scored[row["index"]][1], "summary": row["summary"]} for row in plan["selected"]]
-
-
-def _validate_bundle_policy(
-    bundle: Any, *, expected_project: str, expected_route: str,
-    expected_required_docs: list[str], expected_worker_id: str | None, today_iso: str,
-) -> dict[str, Any]:
-    expected_keys = {"schema_version", "stage", "project", "route", "required_docs",
-                     "project_memory", "memory_limits", "worker_slice"}
-    if type(bundle) is not dict or set(bundle) != expected_keys:
-        fallback = {"valid": False, "reason": "bundle_shape"}
-    elif type(bundle["schema_version"]) is not int or bundle["schema_version"] != 1:
-        fallback = {"valid": False, "reason": "schema_version"}
-    elif bundle["stage"] != ("subagent_slice" if expected_worker_id else "lead_pre_execution"):
-        fallback = {"valid": False, "reason": "stage_mismatch"}
-    elif bundle["project"] != expected_project:
-        fallback = {"valid": False, "reason": "project_mismatch"}
-    elif bundle["route"] != expected_route:
-        fallback = {"valid": False, "reason": "route_mismatch"}
-    elif bundle["required_docs"] != expected_required_docs:
-        fallback = {"valid": False, "reason": "required_docs_mismatch"}
-    elif (type(bundle["memory_limits"]) is not dict
-          or bundle["memory_limits"] != {"max_items": MAX_MEMORY_ITEMS, "max_chars": MAX_MEMORY_CHARS}
-          or not all(type(v) is int for v in bundle["memory_limits"].values())):
-        fallback = {"valid": False, "reason": "memory_limits"}
-    elif not _memory_reply({"items": bundle["project_memory"]}, today_iso):
-        fallback = {"valid": False, "reason": "memory_invalid"}
-    elif not _worker_reply({"worker": bundle["worker_slice"]}, expected_worker_id):
-        fallback = {"valid": False, "reason": "worker_slice_invalid"}
-    else:
-        fallback = {"valid": True, "reason": None}
-    return _exact_bundle_policy(
-        "context-bundle-validate-bundle",
-        {"bundle": bundle, "expected_project": expected_project, "expected_route": expected_route,
-         "expected_required_docs": expected_required_docs, "expected_worker_id": expected_worker_id,
-         "today": today_iso},
-        fallback,
-    )
-
-
 class ContextBundleCompiler:
     """Assembles a bounded, read-only JSON context bundle for lead or worker runs."""
-
-    resolve_terms = staticmethod(_resolve_terms_policy)
-    bound_memories = staticmethod(_bound_memories_policy)
-    validate_bundle = staticmethod(_validate_bundle_policy)
 
     @staticmethod
     def _load_json(path: Path) -> Any:
@@ -387,7 +163,7 @@ class ContextBundleCompiler:
         if not isinstance(records, list):
             return []
         scored: list[tuple[int, dict[str, Any]]] = []
-        weights = _term_weights(query_terms)
+        lowered_terms = [t.lower() for t in query_terms if t.strip()]
         for rec in records:
             if not isinstance(rec, dict) or rec.get("status") == "archived":
                 continue
@@ -398,8 +174,8 @@ class ContextBundleCompiler:
             if not body:
                 continue
             haystack = f"{body} {rec.get('applies_when', '')} {rec.get('source_path', '')}".lower()
-            score = sum(weight for term, weight in weights.items() if term in haystack) if weights else 1
-            if score == 0:
+            score = sum(1 for term in lowered_terms if term in haystack) if lowered_terms else 1
+            if lowered_terms and score == 0:
                 continue
             scored.append((score, {
                 "id": rec.get("id"),
@@ -461,34 +237,13 @@ class ContextBundleCompiler:
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    parsed = _parse_cli_args(raw_argv)
-    if parsed["status"] == "ok":
-        project_path = Path(parsed["project"])
-        bundle = ContextBundleCompiler.compile(
-            project_path,
-            route=parsed["route"],
-            required_docs=parsed["required_docs"],
-            query=parsed["query"],
-            worker_id=parsed["worker_id"],
-        )
-        ContextBundleCompiler.validate_bundle(
-            bundle,
-            expected_project=str(project_path.resolve()),
-            expected_route=parsed["route"],
-            expected_required_docs=parsed["required_docs"],
-            expected_worker_id=parsed["worker_id"],
-            today_iso=date.today().isoformat(),
-        )
-        print(json.dumps(bundle, ensure_ascii=False, indent=2))
-        return 0
     parser = argparse.ArgumentParser(description="Compile a read-only Moru Context Bundle JSON")
     parser.add_argument("--project", required=True, help="Target project root")
     parser.add_argument("--route", default="small-change", help="Selected Moru route")
     parser.add_argument("--required-doc", action="append", default=[], help="Required doc path")
     parser.add_argument("--query", default="", help="Optional keywords for memory filtering")
     parser.add_argument("--worker-id", default=None, help="Optional worker id for 2nd-stage slice compilation")
-    args = parser.parse_args(raw_argv)
+    args = parser.parse_args(argv)
     bundle = ContextBundleCompiler.compile(
         Path(args.project),
         route=args.route,

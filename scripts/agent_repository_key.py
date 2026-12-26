@@ -57,53 +57,6 @@ def repository_key(project: Path) -> str:
     return stable_read(("repository-key", str(project.resolve())), lambda: _repository_key(project))
 
 
-def parse_gitfile_pointer_policy(first_line: str) -> str | None:
-    """Parse a linked-worktree `.git` file's `gitdir:` pointer with native policy parity."""
-    from support.native_probe_transport import NativeProbe
-
-    trimmed = first_line.strip()
-    raw = trimmed[len("gitdir:"):].strip() if trimmed.startswith("gitdir:") else ""
-    fallback: dict[str, object] = {"valid": bool(raw), "raw_gitdir": raw or None}
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "doctor-validation-policy", {
-            "mode": "repo_identity_key", "submode": "parse_gitfile", "first_line": first_line,
-        })
-        if isinstance(reply, dict) and reply == fallback and type(reply.get("valid")) is bool:
-            return reply["raw_gitdir"] if reply["valid"] else None
-    return raw or None
-
-
-def resolve_repository_identity_policy(
-    resolved_project: str,
-    *,
-    fast_common_dir: str | None = None,
-    git_returncode: int | None = None,
-    git_stdout: str | None = None,
-) -> dict[str, str]:
-    """Select canonical repository identity and 24-hex SHA-256 key with native parity."""
-    from support.native_probe_transport import NativeProbe
-
-    if fast_common_dir is not None:
-        identity = fast_common_dir
-    elif git_returncode == 0:
-        identity = (git_stdout or "").strip()
-    else:
-        identity = resolved_project
-    fallback = {
-        "identity": identity,
-        "repository_key": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24],
-    }
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "doctor-validation-policy", {
-            "mode": "repo_identity_key", "submode": "key_from_identity",
-            "resolved_project": resolved_project, "fast_common_dir": fast_common_dir,
-            "git_returncode": git_returncode, "git_stdout": git_stdout,
-        })
-        if isinstance(reply, dict) and reply == fallback:
-            return reply
-    return fallback
-
-
 def _repository_key(project: Path) -> str:
     fast = _fast_git_common_dir(project) if shutil.which("git") else None
     if fast is not None:

@@ -15,9 +15,9 @@ from agent_mailbox_dedupe import (
 )
 from agent_mailbox_store import (
     _MAX_ACKS, _MAX_BODY_BYTES, _MAX_PENDING, _MAX_TTL_SECONDS, _MESSAGE_ID,
-    _OPTIONAL_PACKET_FIELDS, _aware, _build_packet_with_native, _expired, _json_files,
-    _moru_session_id, _native_store_validate, _parse_time, _project_acknowledgement,
-    _require_local_path, _runtime, _sender, _validate_content, quarantine_packet, _preserve_delivery,
+    _OPTIONAL_PACKET_FIELDS, _aware, _expired, _json_files, _moru_session_id,
+    _parse_time, _require_local_path, _runtime, _sender, _validate_content,
+    quarantine_packet, _preserve_delivery,
 )
 from agent_project_memory import repository_key
 from agent_state_lock import state_lock
@@ -167,26 +167,18 @@ def _reference_packet(
     repository_id: str, sender: str, recipient: str, kind: str, body: str,
     now: datetime, ttl_seconds: int, target_session: str, dedupe_key: str = "",
 ) -> dict[str, object]:
-    message_id = uuid.uuid4().hex
-    created_at, expires_at = now.isoformat(), (now + timedelta(seconds=ttl_seconds)).isoformat()
-    expected: dict[str, object] = {
-        "schema_version": 2, "message_id": message_id,
+    packet: dict[str, object] = {
+        "schema_version": 2, "message_id": uuid.uuid4().hex,
         "repository_id": repository_id,
         "sender": sender, "recipient": recipient, "kind": kind,
-        "body": body.strip(), "created_at": created_at,
-        "expires_at": expires_at,
+        "body": body.strip(), "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
     }
     if target_session:
-        expected["moru_session_id"] = target_session
+        packet["moru_session_id"] = target_session
     if dedupe_key:
-        expected["dedupe_key"] = dedupe_key
-    return _build_packet_with_native(
-        schema_version=2, sender=sender, recipient=recipient, kind=kind, body=body,
-        ttl_seconds=ttl_seconds, moru_session_id=target_session or None,
-        dedupe_key=dedupe_key or None, message_id=message_id,
-        created_at=created_at, expires_at=expires_at,
-        binding={"repository_id": repository_id}, expected=expected,
-    )
+        packet["dedupe_key"] = dedupe_key
+    return packet
 
 
 def _deliverable(store: ReferenceMailboxStore, recipient: str) -> list[tuple[Path, Path, dict[str, object]]]:
@@ -214,14 +206,11 @@ def _commit(store: ReferenceMailboxStore, path: Path, receipt: Path,
     """The receipt commits delivery, so the packet joins `committed` before any
     cleanup that could still fail."""
     recipient = str(packet["recipient"])
-    consumed_at = _aware(store._clock()).isoformat()
-    expected = {
+    atomic_write_json(receipt, {
         "schema_version": 2, "message_id": packet["message_id"],
         "repository_id": store.repository_id, "recipient": recipient,
-        "consumed_at": consumed_at,
-    }
-    meta = {"message_id": packet["message_id"], "repository_id": store.repository_id, "recipient": recipient}
-    atomic_write_json(receipt, _project_acknowledgement(2, meta, consumed_at, expected))
+        "consumed_at": _aware(store._clock()).isoformat(),
+    })
     if committed is not None:
         committed.append(packet)
     path.unlink(missing_ok=True)
@@ -239,45 +228,29 @@ def _read_reference_packet(path: Path, repository_id: str, recipient: str) -> di
         raise ValueError("local agent mailbox packet is malformed") from error
     fields = {"schema_version", "message_id", "repository_id", "sender", "recipient",
               "kind", "body", "created_at", "expires_at"}
-    local_error, lifetime = "", 1.0
-    try:
-        if (
-            not isinstance(packet, dict)
-            or not (fields <= set(packet) <= (fields | _OPTIONAL_PACKET_FIELDS))
-            or packet["schema_version"] != 2
-        ):
-            raise ValueError("local agent mailbox packet uses an unsupported schema")
-        if packet["repository_id"] != repository_id or packet["recipient"] != recipient:
-            raise ValueError("local agent mailbox packet has an invalid repository/runtime binding")
-        if packet["message_id"] != path.stem or not _MESSAGE_ID.fullmatch(path.stem):
-            raise ValueError("local agent mailbox packet has an invalid message id")
-        _sender(str(packet["sender"]))
-        if "moru_session_id" in packet:
-            raw_session = packet.get("moru_session_id")
-            if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
-                raise ValueError("local agent mailbox packet has an invalid moru_session_id")
-        if "dedupe_key" in packet:
-            raw_key = packet.get("dedupe_key")
-            if not isinstance(raw_key, str) or not validate_dedupe_key(raw_key):
-                raise ValueError("local agent mailbox packet has an invalid dedupe_key")
-        if not isinstance(packet["body"], str):
-            raise ValueError("mailbox body must be text")
-        _validate_content(str(packet["kind"]), packet["body"], 1)
-        lifetime = (_parse_time(packet["expires_at"]) - _parse_time(packet["created_at"])).total_seconds()
-        if lifetime <= 0 or lifetime > _MAX_TTL_SECONDS:
-            raise ValueError("local agent mailbox packet has an invalid TTL")
-    except ValueError as error:
-        local_error = str(error)
-    expected = {"ok": not local_error, "error": local_error}
-    if local_error != "local agent mailbox packet has an invalid timestamp":
-        reply = _native_store_validate({
-            "kind": "validate_v2_packet", "packet": packet,
-            "expected_repository_id": repository_id, "expected_recipient": recipient,
-            "expected_message_id": path.stem, "lifetime_seconds": float(lifetime),
-        })
-        verdict = reply if (reply is not None and set(reply) == {"ok", "error"} and reply == expected) else expected
-    else:
-        verdict = expected
-    if not verdict["ok"]:
-        raise ValueError(str(verdict["error"]))
+    if (
+        not isinstance(packet, dict)
+        or not (fields <= set(packet) <= (fields | _OPTIONAL_PACKET_FIELDS))
+        or packet["schema_version"] != 2
+    ):
+        raise ValueError("local agent mailbox packet uses an unsupported schema")
+    if packet["repository_id"] != repository_id or packet["recipient"] != recipient:
+        raise ValueError("local agent mailbox packet has an invalid repository/runtime binding")
+    if packet["message_id"] != path.stem or not _MESSAGE_ID.fullmatch(path.stem):
+        raise ValueError("local agent mailbox packet has an invalid message id")
+    _sender(str(packet["sender"]))
+    if "moru_session_id" in packet:
+        raw_session = packet.get("moru_session_id")
+        if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
+            raise ValueError("local agent mailbox packet has an invalid moru_session_id")
+    if "dedupe_key" in packet:
+        raw_key = packet.get("dedupe_key")
+        if not isinstance(raw_key, str) or not validate_dedupe_key(raw_key):
+            raise ValueError("local agent mailbox packet has an invalid dedupe_key")
+    if not isinstance(packet["body"], str):
+        raise ValueError("mailbox body must be text")
+    _validate_content(str(packet["kind"]), packet["body"], 1)
+    lifetime = (_parse_time(packet["expires_at"]) - _parse_time(packet["created_at"])).total_seconds()
+    if lifetime <= 0 or lifetime > _MAX_TTL_SECONDS:
+        raise ValueError("local agent mailbox packet has an invalid TTL")
     return packet

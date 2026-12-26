@@ -9,9 +9,6 @@ pub(crate) struct MemoryRecall;
 
 impl MemoryRecall {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
-        if operation == "applicability-scores" {
-            return Self::applicability_scores(payload);
-        }
         if operation == "recall" {
             let ranking = Self::ranking_packet(payload)?;
             return Some(json!({"indices":Self::preloaded(&ranking)?}));
@@ -27,22 +24,6 @@ impl MemoryRecall {
             }
             _ => None,
         }
-    }
-
-    // Python has already tokenized these fields, so no Unicode table match is needed.
-    fn applicability_scores(payload: &Value) -> Option<Value> {
-        let obj = payload.as_object().filter(|obj| obj.len() == 2)?;
-        let rows = obj.get("rows")?.as_array()?;
-        if rows.is_empty() || rows.len() > 256 {
-            return None;
-        }
-        let query = serde_json::from_value(obj.get("query")?.clone()).ok()?;
-        let mut scores = Vec::with_capacity(rows.len());
-        for row in rows {
-            let terms = serde_json::from_value(row.clone()).ok()?;
-            scores.push(MemoryTerms::overlap(&terms, &query));
-        }
-        Some(json!({"scores": scores}))
     }
 
     // Only the two preloaded paths accept positional metadata. Keep store
@@ -1405,20 +1386,4 @@ fn stored_recall_accepts_ordered_parts_after_store_read() {
     assert_eq!(MemoryRecall::rank_payload(&packet), Some(vec![]));
     packet["context"] = json!(["", "한 글", null]);
     assert!(MemoryRecall::rank_payload(&packet).is_none());
-}
-
-#[test]
-fn applicability_scores_use_exact_path_suffix_and_single_module_bonus() {
-    let query = json!([["retry"], ["/repo/lib/file.py"], ["retry"]]);
-    let mut packet = json!({"query": query, "rows": [
-        [["retry"], ["lib/file.py"], ["retry"]],
-        [[], ["ib/file.py"], []],
-        [["retry"], [], []]
-    ]});
-    assert_eq!(
-        MemoryRecall::evaluate("applicability-scores", &packet),
-        Some(json!({"scores": [21, 0, 9]}))
-    );
-    packet["rows"][1] = json!([[], [false], []]);
-    assert!(MemoryRecall::evaluate("applicability-scores", &packet).is_none());
 }

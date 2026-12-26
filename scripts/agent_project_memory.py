@@ -219,56 +219,16 @@ def _terms(text: str) -> tuple[set[str], set[str], set[str]]:
 
 
 def _relevance(record: dict[str, Any], query: tuple[set[str], set[str], set[str]]) -> int:
-    return _term_overlap(_positive_terms(record), query)
-
-
-def _positive_terms(record):
     # A known exception must be visible to the agent without making that
     # exception a positive retrieval match. Superseded bodies are not indexed.
     text = " ".join([record["body"], record["source"], record.get("applies_when", ""),
                      *(item["path"] for item in record.get("source_files", []))])
-    return _terms(text)
-
-
-def _term_overlap(terms, query):
-    words, paths, modules = terms
+    words, paths, modules = _terms(text)
     query_words, query_paths, query_modules = query
     # Absolute query paths may name the same repository-relative evidence file.
     matches = sum(any(other == path or other.endswith("/" + path) for other in query_paths) for path in paths)
     module_matches = (modules & (query_words | query_modules)) | (query_modules & words)
     return len(words & query_words) + 12 * matches + 8 * len(module_matches)
-
-
-def _applicability_scores(eligible, query):
-    """Batch conditional lessons when full native ranking was unavailable."""
-    from support.native_memory import NativeMemory
-    from support.native_probe_transport import NativeProbe
-
-    if (not any(query) or not 1 <= len(eligible) <= 256
-            or not all(_context_bound(globals()[name], _ANALYSIS_SELECTION_BINDINGS[name])
-                       for name in ("_terms", "_relevance"))
-            or not NativeMemory._ordinary(eligible)
-            or not any(row.get("applies_when") for row in eligible)):
-        return None
-    try:
-        if not NativeProbe.available():
-            return None
-        terms = [_positive_terms(row) for row in eligible]
-        reply = NativeProbe.request("--memory-probe", "applicability-scores", {
-            "query": list(map(sorted, query)),
-            "rows": [list(map(sorted, row)) for row in terms],
-        })
-    except (OSError, RuntimeError, ValueError):
-        return None
-    if type(reply) is not dict or reply.keys() != {"scores"}:
-        return None
-    scores = reply["scores"]
-    if (type(scores) is not list or len(scores) != len(terms)
-            or any(type(score) is not int or score != _term_overlap(row, query)
-                   for score, row in zip(scores, terms))):
-        return None
-    # Duplicate ids take the last eligible score, just like the reference mapping.
-    return {item["id"]: score for item, score in zip(eligible, scores)}
 
 
 def store_dir(project: Path) -> Path:
@@ -341,40 +301,14 @@ def _existing(project: Path, record_id: str) -> tuple[Path, dict[str, Any]]:
     return path, record
 
 
-def _exact_policy_reply(reply: object, expected: dict[str, Any]) -> dict[str, Any]:
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[k]) is type(expected[k]) for k in expected)
-    ):
-        return reply
-    return expected
-
-
 def _retire(project: Path, record_id: str, *, replaced_by: str = "") -> dict[str, Any]:
     path, record = _existing(project, record_id)
-    now_ts = _timestamp()
-    already = record["status"] == "retired"
-    expected = {
-        "already_retired": already,
-        "write_needed": not already,
-        "next_status": "retired",
-        "set_retired_at": None if already else now_ts,
-        "set_replaced_by": None if (already or not replaced_by) else replaced_by,
-    }
-    from support.native_probe_transport import NativeProbe
-
-    reply = NativeProbe.request("--completion-probe", "memory-retire-policy", {
-        "record_id": record["id"], "status": record["status"],
-        "replaced_by": replaced_by if isinstance(replaced_by, str) else "",
-        "retired_at": now_ts,
-    })
-    decision = _exact_policy_reply(reply, expected)
-    if not decision["write_needed"]:
+    if record["status"] == "retired":
         return record
-    record["status"] = decision["next_status"]
-    record["retired_at"] = decision["set_retired_at"]
-    if decision["set_replaced_by"]:
-        record["replaced_by"] = decision["set_replaced_by"]
+    record["status"] = "retired"
+    record["retired_at"] = _timestamp()
+    if replaced_by:
+        record["replaced_by"] = replaced_by
     _writable_store(project)
     atomic_write_json(path, record)
     return record
@@ -615,9 +549,7 @@ def _recall_reference(scope, today, records, request="", target_summary="", targ
     ]
     context = " ".join((request, target_summary, *map(str, target_paths)))
     query = _terms(context)
-    scores = _applicability_scores(eligible, query)
-    if scores is None:
-        scores = {item["id"]: _relevance(item, query) for item in eligible}
+    scores = {item["id"]: _relevance(item, query) for item in eligible}
     # Empty slots are preferable to unrelated advice. Context-free inspection
     # still lists every eligible record; lexical matching is not a truth check.
     if context.strip():
@@ -694,11 +626,6 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         if positions is not None:
             candidates = [candidates[i] for i in positions]
         projected = owner._matching_rows({"rows":rows}, candidates)
-    elif _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]):
-        from support.native_memory_status import filter_analysis_snapshots
-        candidates, projected = filter_analysis_snapshots(candidates, projected, inputs)
-        if not candidates:
-            return []
     if APPLICABILITY_FIELDS is not _CONTEXT_APPLICABILITY or not _default_context_encoder():
         projected = None
     elif projected is None:
@@ -870,19 +797,7 @@ def _prepare_ranked_window(selection):
              for record in selected[:len(costs)]]
     # A mismatched width cannot authorize reading ahead. Keep the ordinary
     # lazy renderer with its original ranked rows and predecessor lookup.
-    widths = list(map(len, bases))
-    valid = widths == costs and sum(costs[:start]) <= MAX_RECALL_CHARS
-    expected = {"prefix": start if valid else None}
-    from support.native_probe_transport import NativeProbe
-
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "memory-recall-window", {
-            "start": start, "costs": costs, "widths": widths, "budget": MAX_RECALL_CHARS,
-        })
-        start = _exact_policy_reply(reply, expected)["prefix"]
-    else:
-        start = expected["prefix"]
-    if start is None:
+    if list(map(len, bases)) != costs or sum(costs[:start]) > MAX_RECALL_CHARS:
         return selection
     return dict(selection, selected=selected[start:], prefix=["- "+base for base in bases[:start]],
                 bases=bases[start:])
@@ -1195,70 +1110,15 @@ def _cli_recall(project, args):
             for record in ranked]
 
 
-def _scoped_candidates(scope, ranked):
-    from support.native_probe_transport import NativeProbe
-
-    expected = {"mask": "".join(
-        "1" if (row["scope"] == scope and row["status"] != "pending" and "analysis" not in row
-                and row["source"].startswith("project: ") and row.get("source_files")) else "0"
-        for row in ranked
-    )}
-    reply = None
-    try:
-        if ranked and NativeProbe.available():
-            rows = [{
-                "scope": row["scope"], "status": row.get("status", ""), "analysis": "analysis" in row,
-                "project_source": row.get("source", "").startswith("project: "),
-                "backed": bool(row.get("source_files")),
-            } for row in ranked]
-            reply = NativeProbe.request("--completion-probe", "memory-scoped-recall", {
-                "scope": scope, "rows": rows,
-            })
-    except (OSError, RuntimeError, ValueError):
-        pass
-    mask = _exact_policy_reply(reply, expected)["mask"]
-    return [row for row, flag in zip(ranked, mask) if flag == "1"]
-
-
-def _scope_admission(args):
-    from support.native_probe_transport import NativeProbe
-
-    errors = {
-        "conflict": "role/domain cannot be combined with --scope or analysis",
-        "slug": "provide both --role and --domain as lowercase slugs of up to 18 characters",
-        "source": "scoped memory requires a project source and tracked --source-path",
-    }
-    conflict = bool(args.scope is not None or args.analysis_question or args.analysis_context)
-    role, domain = args.role or "", args.domain or ""
-    capture = args.command == "capture"
-    path = capture and bool(args.source_path)
-    source = path and bool(args.source.strip())
-    error = None
-    if conflict:
-        error = "conflict"
-    elif not all(re.fullmatch(r"[a-z][a-z0-9-]{0,17}", name) for name in (role, domain)):
-        error = "slug"
-    elif capture and not source:
-        error = "source"
-    expected = {"scope": None if error else f"rd_{role}_{domain}", "error": error}
-    reply = None
-    try:
-        if NativeProbe.available():
-            reply = NativeProbe.request("--completion-probe", "memory-scope-admission", {
-                "role": role, "domain": domain, "conflict": conflict, "capture": capture,
-                "has_path": path, "has_source": source,
-            })
-    except (OSError, RuntimeError, TypeError, ValueError):
-        pass
-    plan = _exact_policy_reply(reply, expected)
-    if plan["error"]:
-        raise ValueError(errors[plan["error"]])
-    return plan["scope"]
-
-
 def _scoped_memory(project, args):
-    scope = _scope_admission(args)
+    if args.scope is not None or args.analysis_question or args.analysis_context:
+        raise ValueError("role/domain cannot be combined with --scope or analysis")
+    if not all(re.fullmatch(r"[a-z][a-z0-9-]{0,17}", name or "") for name in (args.role, args.domain)):
+        raise ValueError("provide both --role and --domain as lowercase slugs of up to 18 characters")
+    scope = f"rd_{args.role}_{args.domain}"
     if args.command == "capture":
+        if not args.source_path or not args.source.strip():
+            raise ValueError("scoped memory requires a project source and tracked --source-path")
         if args.replaces and _existing(project, args.replaces)[1]["scope"] != scope:
             raise ValueError("replacement must stay in the same role/domain")
         args.scope = scope
@@ -1268,7 +1128,10 @@ def _scoped_memory(project, args):
     ranked = _recall(project, scope, request=args.request, target_summary=args.target_summary,
                      target_paths=tuple(args.target_path))
     items, blobs = [], {}
-    for row in _scoped_candidates(scope, ranked):
+    for row in ranked:
+        if (row["scope"] != scope or row["status"] == "pending" or "analysis" in row
+                or not row["source"].startswith("project: ") or not row.get("source_files")):
+            continue
         item = {key: row[key] for key in ("id", "body", "source", *APPLICABILITY_FIELDS) if key in row}
         if len(json.dumps([*items, item], ensure_ascii=False)) > MAX_RECALL_CHARS:
             continue
@@ -1349,17 +1212,6 @@ def _main(argv: list[str] | None = None) -> int:
                 raise ValueError("memory record is missing or invalid")
             result = _existing(project, args.id)[1]
         elif args.command == "retire":
-            from support.native_probe_transport import NativeProbe
-
-            valid_id = ID_RE.fullmatch(args.id) is not None
-            expected = {"valid": valid_id, "mode": "retire", "mutating": True,
-                        "error": None if valid_id else "invalid memory id"}
-            verdict = _exact_policy_reply(
-                NativeProbe.request("--completion-probe", "memory-cli-guard", {"command": "retire", "record_id": args.id}),
-                expected,
-            )
-            if not verdict["valid"]:
-                raise ValueError(verdict["error"])
             result = _retire(project, args.id)
         elif args.command == "history":
             from support.native_memory import store_items
@@ -1374,26 +1226,8 @@ def _main(argv: list[str] | None = None) -> int:
 
             result = _read_report(project, None, args.within_days, render=_default_context_encoder())
         elif args.analysis_question or args.analysis_context:
-            from support.native_probe_transport import NativeProbe
-
-            mixed = bool(args.request or args.target_summary or args.target_path)
-            expected = {
-                "valid": not mixed, "mode": "analysis", "mutating": False,
-                "error": "analysis lookup cannot be mixed with lexical recall options" if mixed else None,
-            }
-            verdict = _exact_policy_reply(
-                NativeProbe.request("--completion-probe", "memory-cli-guard", {
-                    "command": "recall",
-                    "has_analysis_question": bool(args.analysis_question),
-                    "has_analysis_context": bool(args.analysis_context),
-                    "has_request": bool(args.request),
-                    "has_target_summary": bool(args.target_summary),
-                    "has_target_paths": bool(args.target_path),
-                }),
-                expected,
-            )
-            if not verdict["valid"]:
-                raise ValueError(verdict["error"])
+            if args.request or args.target_summary or args.target_path:
+                raise ValueError("analysis lookup cannot be mixed with lexical recall options")
             result = _analysis_recall(project, args.scope, args.analysis_question, args.analysis_context)
         else:
             result = _cli_recall(project, args)

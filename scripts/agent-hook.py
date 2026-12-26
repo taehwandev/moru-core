@@ -151,7 +151,6 @@ from agent_context_store import (
 )
 from support.global_state import ensure_local_only_state_dir, project_state_dir_target
 from support.git_read_scope import git_read_scope
-from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path
 from workflow_catalog import COMMANDS, CONCERNS, PLATFORM_CONCERNS
 from support.stage_timing import append_recorded_stages, begin_hook, set_timing_sink, stage
@@ -159,18 +158,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _preflight_arguments(args: argparse.Namespace) -> list[str]:
-    # Keep values (especially request text and reservation tokens) local.
-    values = {
-        "--project": [str(args.project)],
-        "--rules": [str(args.rules)],
-        "--command": [args.command],
-    }
+    command = [
+        "--project", str(args.project),
+        "--rules", str(args.rules),
+        "--command", args.command,
+    ]
     if args.request_classified:
-        values["--request-classified"] = []
-        values["--classification-evidence"] = [args.classification_evidence]
-    if not args.request_classified or args.request:
-        values["--request"] = [args.request]
-    tail = {}
+        command.append("--request-classified")
+        command.extend(["--classification-evidence", args.classification_evidence])
+        if args.request:
+            command.extend(["--request", args.request])
+    else:
+        command.extend(["--request", args.request])
     for option, value in (
         ("--continuation-scope", getattr(args, "continuation_scope", "")),
         ("--intent-envelope", getattr(args, "intent_envelope", "")),
@@ -180,33 +179,20 @@ def _preflight_arguments(args: argparse.Namespace) -> list[str]:
         # Start validated this claim; preflight records it so a named discard can find it.
         ("--owner-message-evidence", getattr(args, "owner_message_evidence", "")),
     ):
-        tail[option] = [value] if value else []
-    tail["--platform"] = list(args.platform)
-    tail["--concern"] = list(args.concern)
-    tail["--surface-path"] = list(getattr(args, "surface_path", []))
-    tail["--read-only"] = [True] if args.read_only else []
-    tail["--evidence"] = [str(args.evidence)] if args.evidence else []
-    token = args.worker_reservation_token
-    tail["--worker-reservation-token"] = [token] if token else []
-
-    counts = {name: len(items) for name, items in tail.items()}
-    options = list(values) + [name for name, count in counts.items() for _ in range(count)]
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "hook-preflight-options", {
-            "classified": bool(args.request_classified),
-            "request_present": bool(args.request),
-            "counts": counts,
-        })
-        if reply == {"options": options}:
-            options = reply["options"]
-
-    values.update(tail)
-    streams = {name: iter(items) for name, items in values.items()}
-    command = []
-    for name in options:
-        command.append(name)
-        if name not in ("--request-classified", "--read-only"):
-            command.append(next(streams[name]))
+        if value:
+            command.extend([option, value])
+    for platform in args.platform:
+        command.extend(["--platform", platform])
+    for concern in args.concern:
+        command.extend(["--concern", concern])
+    for path in getattr(args, "surface_path", []):
+        command.extend(["--surface-path", path])
+    if args.read_only:
+        command.append("--read-only")
+    if args.evidence:
+        command.extend(["--evidence", str(args.evidence)])
+    if args.worker_reservation_token:
+        command.extend(["--worker-reservation-token", args.worker_reservation_token])
     return command
 
 
@@ -881,20 +867,10 @@ def _review_prerequisite_lines(gates: list[str]) -> list[str]:
     ]
     if not prerequisites:
         return []
-    example = next((g for g in prerequisites if g != "commit readiness"), None)
-    if any(FIELD_REQUIREMENTS.get(g) for g in prerequisites):
-        example = None
-    if len(gates) <= 4096 and all(type(g) is str for g in gates) and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "hook-review-prerequisites", {
-            "gates": gates,
-            "fielded": [bool(FIELD_REQUIREMENTS.get(g)) for g in gates],
-        })
-        if type(reply) is dict and reply == {"prerequisites": prerequisites, "example": example}:
-            prerequisites, example = reply["prerequisites"], reply["example"]
     return [
         f"Before review, record successful evidence for: {prerequisites}. A passing "
         "command alone records nothing; review is not for discovering missing records.",
-        *_plain_gate_record_lines(example),
+        *_plain_gate_record_lines(prerequisites),
     ]
 
 
@@ -933,12 +909,7 @@ def _closeout_record_gates(gates: list[str]) -> list[str]:
         tail = gates[gates.index("review hook") + 1:]
     else:
         tail = [gate for gate in gates if gate in _CLOSEOUT_GATES]
-    expected = [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
-    if gates and len(gates) <= 4096 and all(type(g) is str for g in gates) and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "hook-closeout-gates", {"gates": gates})
-        if type(reply) is dict and reply == {"gates": expected}:
-            return reply["gates"]
-    return expected
+    return [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
 
 
 def _closeout_gate_lines(gates: list[str], *, reused: bool = False) -> list[str]:
@@ -985,13 +956,20 @@ def _gate_batch_guidance_lines(gates: list[str], reused: bool = False) -> list[s
     ]
 
 
-def _plain_gate_record_lines(example: str | None) -> list[str]:
-    """Show the selected example only when no gate needs named fields."""
-    if example is None:
+def _plain_gate_record_lines(gates: list[str]) -> list[str]:
+    """Show the record shape when no gate needs named fields.
+
+    A commit route asks for `request intake` evidence but has no fielded gate,
+    so no shape was printed and agents searched the docs for the syntax.
+    """
+
+    recordable = [gate for gate in gates if gate not in {"review hook", "commit readiness"}]
+    if not recordable or any(FIELD_REQUIREMENTS.get(gate) for gate in gates):
+        # A fielded gate already prints the shape with its field list.
         return []
     return [
         "gate-batch --gate-record shape: "
-        f'[{{"gate":"{example}","status":"SUCCESS","fields":{{"evidence":"<observed evidence>"}}}}]; '
+        f'[{{"gate":"{recordable[0]}","status":"SUCCESS","fields":{{"evidence":"<observed evidence>"}}}}]; '
         "record the listed gates this way before review."
     ]
 
@@ -1000,26 +978,6 @@ _TEST_EXAMPLE = (
     """Observed counts only (including skips), example: gate-batch --gate-record '{"gate":"tests","status":"SUCCESS","fields":"""
     """{"check":"swift test","executed":10,"passed":8,"failed":0,"skipped":2,"exit_code":0}}' (--gate-json FILE only)"""
 )
-
-
-def _reused_gate_field_lines(gates: list[str], required: list[tuple[str, tuple[str, ...]]], route: dict | None) -> list[str]:
-    summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
-    contract = "causal_v1"
-    if "retrospective check" in gates:
-        contract = (route or {}).get("retrospective_contract") or "causal_v1"
-        summary += f"; {contract} requires learning_decision"
-        if contract != "compact_v1":
-            summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
-    tests = "tests" in gates
-    if len(required) <= 4096 and contract in ("compact_v1", "causal_v1") and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "hook-gate-field-summary", {
-            "required": required, "contract": contract,
-        })
-        if (type(reply) is dict and reply.get("tests") is tests
-                and reply == {"summary": summary, "tests": tests}):
-            summary, tests = reply["summary"], reply["tests"]
-    return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
-        [_TEST_EXAMPLE] if tests else [])
 
 
 def _structured_gate_field_lines(
@@ -1042,7 +1000,14 @@ def _structured_gate_field_lines(
     if not required:
         return []
     if reused:
-        return _reused_gate_field_lines(gates, required, route)
+        summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
+        if "retrospective check" in gates:
+            contract = (route or {}).get("retrospective_contract") or "causal_v1"
+            summary += f"; {contract} requires learning_decision"
+            if contract != "compact_v1":
+                summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
+        return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
+            [_TEST_EXAMPLE] if "tests" in gates else [])
     lines = [
         "Gates requiring named fields (--field name=value). "
         'gate-batch --gate-record shape: [{"gate":"<active gate>",'
@@ -2994,49 +2959,6 @@ def _evaluate_compact_start_attribution(
     return attribution, has_attribution, intent, target, problems
 
 
-def _native_compact_start_effects(
-    command: str, requested: str, approved: str, raw_target: str,
-) -> dict[str, Any] | None:
-    if (requested and requested not in EFFECT_RANK) or (approved and approved not in EFFECT_RANK):
-        return None
-    reply = NativeProbe.request("--completion-probe", "hook-compact-start-effects", {
-        "command": command,
-        "requested_effect": requested,
-        "approved_effect": approved,
-        "raw_target_summary": raw_target,
-    })
-    keys = {
-        "target_summary", "shortened", "target_chars", "route_minimum_effect",
-        "normalized_approved", "requested_effect", "effective_effect", "problem",
-    }
-    if not isinstance(reply, dict) or set(reply) != keys:
-        return None
-    route_floor = route_minimum_effect(command)
-    norm_app = "" if (approved and EFFECT_RANK[approved] < EFFECT_RANK[APPROVAL_REQUIRED_FROM]) else approved
-    exp_req = requested or route_floor
-    if not requested and norm_app and EFFECT_RANK[norm_app] > EFFECT_RANK[exp_req]:
-        exp_req = norm_app
-    exp_eff = max((exp_req, route_floor), key=EFFECT_RANK.__getitem__)
-    must_fail = (
-        EFFECT_RANK[exp_eff] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]
-        and (not norm_app or EFFECT_RANK[norm_app] < EFFECT_RANK[exp_eff])
-    )
-    if (
-        type(reply["target_summary"]) is str
-        and type(reply["shortened"]) is bool
-        and type(reply["target_chars"]) is int
-        and reply["target_chars"] == len(reply["target_summary"])
-        and reply["route_minimum_effect"] == route_floor
-        and reply["normalized_approved"] == norm_app
-        and reply["requested_effect"] == exp_req
-        and reply["effective_effect"] == exp_eff
-        and type(reply["problem"]) is str
-        and (not must_fail or bool(reply["problem"]))
-    ):
-        return reply
-    return None
-
-
 def _materialize_compact_start_authority(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
@@ -3061,29 +2983,15 @@ def _materialize_compact_start_authority(
     if intent_note:
         args.start_notes = [*getattr(args, "start_notes", []), intent_note]
     intent = normalize_intent_slug(coerced_intent)
-    raw_target = str(getattr(args, "target_summary", "") or "")
+    target = _bounded_target_summary(args)
     requested = str(getattr(args, "requested_effect", "") or "").strip()
     approved = str(getattr(args, "approved_effect", "") or "").strip()
-    native_effects = _native_compact_start_effects(args.command, requested, approved, raw_target)
-    if native_effects is not None:
-        target = native_effects["target_summary"]
-        if native_effects["shortened"]:
-            args.start_notes = [
-                *getattr(args, "start_notes", []),
-                f"target summary shortened to {native_effects['target_chars']} characters: {target}",
-            ]
-        args.target_summary = target
-        if approved and not native_effects["normalized_approved"]:
-            approved = ""
-            args.approved_effect = None
-    else:
-        target = _bounded_target_summary(args)
-        if approved in EFFECT_RANK and EFFECT_RANK[approved] < EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
-            # Nothing below `git_write` consults an approval record, so this one
-            # authorizes nothing and is simply not recorded. Refusing it ended
-            # eight starts in a week over a flag that could not change the result.
-            approved = ""
-            args.approved_effect = None
+    if approved in EFFECT_RANK and EFFECT_RANK[approved] < EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
+        # Nothing below `git_write` consults an approval record, so this one
+        # authorizes nothing and is simply not recorded. Refusing it ended
+        # eight starts in a week over a flag that could not change the result.
+        approved = ""
+        args.approved_effect = None
     prohibited = list(getattr(args, "prohibited_effect", []) or [])
     attribution, has_attribution, intent, target, problems = (
         _evaluate_compact_start_attribution(args, intent, target)
@@ -3124,30 +3032,35 @@ def _materialize_compact_start_authority(
             "with the executing child's own session ID"
         )
 
-    if native_effects is not None:
-        requested_effect = native_effects["requested_effect"]
-        effective_effect = native_effects["effective_effect"]
-        if native_effects["problem"]:
-            problems.append(native_effects["problem"])
-    else:
-        route_effect = route_minimum_effect(args.command)
-        requested_effect = requested or route_effect
-        if not requested and approved and EFFECT_RANK[approved] > EFFECT_RANK[requested_effect]:
-            requested_effect = approved
-        effective_effect = max((requested_effect, route_effect), key=EFFECT_RANK.__getitem__)
-        if EFFECT_RANK[effective_effect] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
-            if not approved:
-                problems.append(
-                    f"compact `{args.command}` start reaches `{effective_effect}`; pass "
-                    "--approved-effect only when the current request authorizes that ceiling"
-                )
-            elif EFFECT_RANK[approved] < EFFECT_RANK[effective_effect]:
-                problems.append(f"--approved-effect {approved} is below the effective {effective_effect} ceiling")
-        elif approved:
+    route_effect = route_minimum_effect(args.command)
+    requested_effect = requested or route_effect
+    # Approving an effect for this request is also asking for it. Read any
+    # other way, `--approved-effect git_write` on a `local_write` route was a
+    # contradiction the caller had to resolve by repeating itself in
+    # `--requested-effect`, and the refusal it got said the approval was
+    # unnecessary -- the opposite of what was missing. Nothing widens here that
+    # the caller did not already declare: the approval is the ceiling the
+    # runtime states the current request authorizes, and the envelope still
+    # records requested and approved as the same effect.
+    if not requested and approved and EFFECT_RANK[approved] > EFFECT_RANK[requested_effect]:
+        requested_effect = approved
+    effective_effect = max((requested_effect, route_effect), key=EFFECT_RANK.__getitem__)
+    if EFFECT_RANK[effective_effect] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
+        if not approved:
             problems.append(
-                f"--approved-effect {approved} is unnecessary: an approval record is "
-                f"required only from `{APPROVAL_REQUIRED_FROM}` up"
+                f"compact `{args.command}` start reaches `{effective_effect}`; pass "
+                "--approved-effect only when the current request authorizes that ceiling"
             )
+        elif EFFECT_RANK[approved] < EFFECT_RANK[effective_effect]:
+            problems.append(f"--approved-effect {approved} is below the effective {effective_effect} ceiling")
+    elif approved:
+        # Only reachable below the approval threshold now, which is what the
+        # sentence has always claimed: an approval record is what `git_write`
+        # and above require, and nothing below it consults one.
+        problems.append(
+            f"--approved-effect {approved} is unnecessary: an approval record is "
+            f"required only from `{APPROVAL_REQUIRED_FROM}` up"
+        )
     if problems:
         _learn_start_block(_start_problem_code(problems[0]))
         parser.error("; ".join(problems))
@@ -3258,76 +3171,14 @@ def _validate_hook_arguments_before_repair(
 ) -> None:
     """Reject hook-specific CLI errors before a repair attempt is claimed."""
 
-    raw_review_paths = list(getattr(args, "review_path", []) or [])
-    review_scope = str(getattr(args, "review_scope", "working-tree") or "working-tree")
-    has_base = bool(str(getattr(args, "review_base", "") or "").strip())
-    has_head = bool(str(getattr(args, "review_head", "") or "").strip())
-    commit_ready = bool(getattr(args, "commit_ready", False))
-    has_continue = bool(getattr(args, "continue_from", ""))
-    has_reuse = bool(getattr(args, "reuse_inputs", ""))
-    req_classified = bool(getattr(args, "request_classified", False))
-    has_ev = bool(getattr(args, "classification_evidence", ""))
-    has_req = bool(getattr(args, "request", ""))
-    has_gate = bool(getattr(args, "gate_name", ""))
-    clean_paths = [p.strip() for p in raw_review_paths if p.strip()]
-    exp_scope = (
-        "pathspec"
-        if (
-            args.hook == "review"
-            and not commit_ready
-            and not has_continue
-            and not has_reuse
-            and clean_paths
-            and review_scope == "working-tree"
-        )
-        else review_scope
-    )
-    must_fail = (
-        (commit_ready and args.hook != "start")
-        or (args.hook != "start" and (has_continue or has_reuse))
-        or (args.hook == "start" and ((req_classified and not has_ev) or not has_req))
-        or (
-            args.hook == "review"
-            and (
-                (exp_scope in REVIEW_SCOPES_NEEDING_PATH and not clean_paths)
-                or (exp_scope == REVIEW_RANGE_SCOPE and (bool(clean_paths) or not (has_base and has_head)))
-                or (exp_scope != REVIEW_RANGE_SCOPE and (has_base or has_head))
-            )
-        )
-        or (args.hook == "gate" and not has_gate)
-    )
-    reply = NativeProbe.request("--completion-probe", "hook-validate-args", {
-        "hook": str(args.hook), "commit_ready": commit_ready,
-        "has_continue_from": has_continue, "has_reuse_inputs": has_reuse,
-        "request_classified": req_classified, "has_classification_evidence": has_ev,
-        "has_request": has_req, "review_scope": review_scope,
-        "review_paths": raw_review_paths, "has_review_base": has_base,
-        "has_review_head": has_head, "has_gate_name": has_gate,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error", "review_scope", "review_paths"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
-        and reply["review_scope"] == exp_scope
-        and reply["review_paths"] == clean_paths
-    ):
-        if args.hook == "review":
-            args.review_path = reply["review_paths"]
-            args.review_scope = reply["review_scope"]
-        if not reply["ok"]:
-            parser.error(reply["error"])
-        if args.hook == "start":
-            _materialize_compact_start_authority(parser, args)
-        return
-    if commit_ready and args.hook != "start":
+    if getattr(args, "commit_ready", False) and args.hook != "start":
         parser.error("--commit-ready is supported only by start --command commit")
-    if args.hook != "start" and (has_continue or has_reuse):
+    if args.hook != "start" and (getattr(args, "continue_from", "") or getattr(args, "reuse_inputs", "")):
         parser.error("work continuation arguments are supported only by start")
     if args.hook == "start":
-        if req_classified and not has_ev:
+        if args.request_classified and not args.classification_evidence:
             parser.error("start --request-classified requires --classification-evidence")
-        if not has_req:
+        if not args.request:
             parser.error(
                 "start requires --request with the real current request; only a delegated "
                 "worker with a matching parent capsule may additionally use "
@@ -3336,8 +3187,9 @@ def _validate_hook_arguments_before_repair(
         _materialize_compact_start_authority(parser, args)
         return
     if args.hook == "review":
-        args.review_path = clean_paths
-        args.review_scope = exp_scope
+        args.review_path = [path.strip() for path in args.review_path if path.strip()]
+        if args.review_path and args.review_scope == "working-tree":
+            args.review_scope = "pathspec"
         if args.review_scope in REVIEW_SCOPES_NEEDING_PATH and not args.review_path:
             parser.error(
                 f"review --review-scope {args.review_scope} requires at least one --review-path"
@@ -3345,16 +3197,20 @@ def _validate_hook_arguments_before_repair(
         if args.review_scope == REVIEW_RANGE_SCOPE:
             if args.review_path:
                 parser.error("review --review-scope commit-range does not accept --review-path")
-            if not has_base or not has_head:
+            if not str(getattr(args, "review_base", "") or "").strip() or not str(
+                getattr(args, "review_head", "") or ""
+            ).strip():
                 parser.error(
                     "review --review-scope commit-range requires --review-base and --review-head"
                 )
-        elif has_base or has_head:
+        elif str(getattr(args, "review_base", "") or "").strip() or str(
+            getattr(args, "review_head", "") or ""
+        ).strip():
             parser.error(
                 "review --review-base and --review-head require --review-scope commit-range"
             )
         return
-    if args.hook == "gate" and not has_gate:
+    if args.hook == "gate" and not args.gate_name:
         parser.error("gate requires --gate-name")
 
 
@@ -3589,35 +3445,12 @@ def _checkpointed_hook(
 
 
 def _apply_worker_evidence_boundary(args: argparse.Namespace) -> str:
-    parent_ro = os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "")
-    expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
-    expected_path = Path(expected).expanduser().resolve() if expected else None
-    actual_str = str(args.evidence.resolve()) if args.evidence else None
-    expected_str = str(expected_path) if expected_path is not None else ""
-    must_fail = parent_ro == "1" or (
-        bool(expected_str) and actual_str is not None and actual_str != expected_str
-    )
-    reply = NativeProbe.request("--completion-probe", "hook-worker-boundary", {
-        "parent_readonly": parent_ro,
-        "expected_evidence": expected_str,
-        "actual_evidence": actual_str,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error", "evidence"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
-        and (not reply["ok"] or not expected_str or reply["evidence"] == expected_str)
-    ):
-        if not reply["ok"]:
-            return reply["error"]
-        if expected_path is not None:
-            args.evidence = expected_path
-        return ""
-    if parent_ro == "1":
+    if os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "") == "1":
         return "reusable worker capsule cannot run lifecycle hooks that write parent evidence"
-    if expected_path is None:
+    expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
+    if not expected:
         return ""
+    expected_path = Path(expected).expanduser().resolve()
     if args.evidence and args.evidence.resolve() != expected_path:
         return "worker lifecycle must use the launcher-issued isolated evidence path"
     args.evidence = expected_path

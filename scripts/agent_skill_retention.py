@@ -25,25 +25,6 @@ SUMMARY_FOLDERS = {
 }
 
 
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(
-            k in right and _same_json(v, right[k]) for k, v in left.items()
-        )
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_skill_retention_policy(payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", "maintenance-skill-retention-policy", payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
 def skill_learning_summary(root: Path) -> dict[str, int]:
     directory = root / "skill-learning"
     counts = None
@@ -94,6 +75,7 @@ def _prune_skill_learning_state_locked(
     completed_paths = _records_newest_first(root / "skill-learning" / "completed")
     expired_completed = completed_paths[completed_limit:]
     expired_candidate_ids = {path.stem for path in expired_completed}
+    removed_completed = _remove_paths(expired_completed)
 
     observation_paths = _records_newest_first(root / "skill-learning" / "observations")
     expired = SkillHistory.selected(
@@ -107,35 +89,10 @@ def _prune_skill_learning_state_locked(
         if observation_candidate_ids(_read_json(path)) & expired_candidate_ids
     }
     available = [path for path in observation_paths if path not in expired_observations]
-    keep_list = available[:observation_limit]
-    keep_set = set(keep_list)
-    remove_obs_list = [path for path in observation_paths if path not in keep_set]
-    plan = _exact_skill_retention_policy(
-        {
-            "kind": "prune_plan",
-            "max_observations": int(max_observations),
-            "max_completed": int(max_completed),
-            "default_review_threshold": DEFAULT_REVIEW_THRESHOLD,
-            "completed_ids": [path.stem for path in completed_paths],
-            "observation_ids": [path.stem for path in observation_paths],
-            "expired_observation_ids": [
-                path.stem for path in observation_paths if path in expired_observations
-            ],
-        },
-        {
-            "observation_limit": observation_limit,
-            "completed_limit": completed_limit,
-            "expired_completed_ids": [path.stem for path in expired_completed],
-            "keep_observation_ids": [path.stem for path in keep_list],
-            "remove_observation_ids": [path.stem for path in remove_obs_list],
-            "kept_completed_count": min(len(completed_paths), completed_limit),
-        },
+    keep = set(available[:observation_limit])
+    removed_observations = _remove_paths(
+        [path for path in observation_paths if path not in keep]
     )
-    completed_by_id = {path.stem: path for path in completed_paths}
-    obs_by_id = {path.stem: path for path in observation_paths}
-    removed_completed = _remove_paths([completed_by_id[i] for i in plan["expired_completed_ids"]])
-    keep = {obs_by_id[i] for i in plan["keep_observation_ids"]}
-    removed_observations = _remove_paths([obs_by_id[i] for i in plan["remove_observation_ids"]])
     # The retained paths are fixed for this curator pass. A single admitted
     # count map covers review thresholds and live draft identities.
     counts = SkillHistory.retained(keep)
@@ -145,7 +102,7 @@ def _prune_skill_learning_state_locked(
         "removed_observations": removed_observations,
         "removed_completed": removed_completed,
         "kept_observations": len(keep),
-        "kept_completed": plan["kept_completed_count"],
+        "kept_completed": min(len(completed_paths), completed_limit),
         "removed_drafts": removed_drafts,
     }
 
@@ -169,33 +126,16 @@ def _drop_spent_drafts(
         candidate for path in kept_observations
         for candidate in observation_candidate_ids(_read_json(path))
     }
-    completed_names = [
-        path.name for path in draft_paths
+    spent = [
+        path
+        for path in draft_paths
         if (root / "skill-learning" / "completed" / path.name).exists()
+        or (
+            path.stem not in live_candidates
+            and not (root / "skill-learning" / "staged" / path.name).exists()
+        )
     ]
-    staged_names = [
-        path.name for path in draft_paths
-        if (root / "skill-learning" / "staged" / path.name).exists()
-    ]
-    completed_set, staged_set = set(completed_names), set(staged_names)
-    spent_names = [
-        path.name for path in draft_paths
-        if path.name in completed_set or (path.stem not in live_candidates and path.name not in staged_set)
-    ]
-    spent_set = set(spent_names)
-    kept_names = [path.name for path in draft_paths if path.name not in spent_set]
-    plan = _exact_skill_retention_policy(
-        {
-            "kind": "spent_drafts",
-            "draft_names": [path.name for path in draft_paths],
-            "completed_names": completed_names,
-            "staged_names": staged_names,
-            "live_candidates": sorted(live_candidates),
-        },
-        {"spent_names": spent_names, "kept_names": kept_names},
-    )
-    by_name = {path.name: path for path in draft_paths}
-    return _remove_paths([by_name[name] for name in plan["spent_names"]])
+    return _remove_paths(spent)
 
 
 def _drop_unreviewable_queue_records(
@@ -206,42 +146,16 @@ def _drop_unreviewable_queue_records(
         for path in kept_observations:
             for candidate_id in observation_candidate_ids(_read_json(path)):
                 counts[candidate_id] = counts.get(candidate_id, 0) + 1
-    queue_paths = list((root / "skill-learning" / "review-queue").glob("*.json"))
-    if not queue_paths:
-        return
-    entries: list[dict[str, Any]] = []
-    drop_stems: list[str] = []
-    keep_stems: list[str] = []
-    for queue_path in queue_paths:
+    for queue_path in (root / "skill-learning" / "review-queue").glob("*.json"):
         queue = _read_json(queue_path)
-        raw_threshold = queue.get("threshold", DEFAULT_REVIEW_THRESHOLD)
-        threshold = (
-            raw_threshold if isinstance(raw_threshold, int) and raw_threshold >= 1
-            else DEFAULT_REVIEW_THRESHOLD
-        )
-        entries.append({
-            "stem": queue_path.stem,
-            "threshold": int(raw_threshold) if isinstance(raw_threshold, int) else None,
-        })
+        threshold = queue.get("threshold", DEFAULT_REVIEW_THRESHOLD)
+        if not isinstance(threshold, int) or threshold < 1:
+            threshold = DEFAULT_REVIEW_THRESHOLD
         if counts.get(queue_path.stem, 0) < threshold:
-            drop_stems.append(queue_path.stem)
-        else:
-            keep_stems.append(queue_path.stem)
-    plan = _exact_skill_retention_policy(
-        {
-            "kind": "unreviewable_queue",
-            "default_threshold": DEFAULT_REVIEW_THRESHOLD,
-            "counts": {str(k): int(v) for k, v in counts.items()},
-            "entries": entries,
-        },
-        {"drop_stems": drop_stems, "keep_stems": keep_stems},
-    )
-    by_stem = {path.stem: path for path in queue_paths}
-    for stem in plan["drop_stems"]:
-        try:
-            by_stem[stem].unlink()
-        except FileNotFoundError:
-            pass
+            try:
+                queue_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def _read_json(path: Path) -> dict[str, Any]:

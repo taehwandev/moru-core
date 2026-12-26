@@ -118,12 +118,10 @@ _AUTOLOADED_OR_FOREIGN_INSTRUCTIONS = frozenset({"AGENTS.md", "GEMINI.md", "CLAU
 _OPEN_INSTRUCTIONS_STEP = "- Open the selected project's runtime instruction files before project work."
 
 
-def _compaction_count(payload: dict, known: int | None = None) -> int:
+def _compaction_count(payload: dict) -> int:
     transcript = Path(str(payload.get("transcriptPath") or ""))
     if not transcript.is_file():
         return 0
-    if known is not None:
-        return known
     try:
         from support.native_doc_transcript import NativeDocTranscript
 
@@ -178,18 +176,16 @@ def _trim_autoloaded_workspace_entry(entry: str, payload: dict) -> str:
     return "\n".join(kept)
 
 
-def _prompt_guidance_steps(payload: dict, context: agy_required_docs_hook.InvocationContext) -> list[dict]:
+def _prompt_guidance_steps(payload: dict) -> list[dict]:
     sid = session_id(payload)
     cwd = workspace(payload)
     prompt = str(payload.get("lastUserInput") or "")
-    input_key = f"{cwd}\0{_compaction_count(payload, context.compactions)}\0{prompt}"
+    input_key = f"{cwd}\0{_compaction_count(payload)}\0{prompt}"
     # Antigravity fires PreInvocation before every model step in a turn, not only
     # once on UserPromptSubmit. Short-circuit before spawning subprocesses once
     # this exact (workspace, compaction-epoch, user-input) was already processed.
     if sid and prompt.strip() and has_delivered(sid, input_key, "input"):
         return []
-    # The scripts below may open, settle or rebind a run, so the runs read before them no longer count.
-    context.runs.clear()
     claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
     route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd,
                        {"SPILL_AI_TOOL": RUNTIME, "MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
@@ -237,9 +233,9 @@ def _prompt_guidance_steps(payload: dict, context: agy_required_docs_hook.Invoca
     return [{"systemMessage": {"systemMessage": text}}]
 
 
-def _required_docs_steps(payload: dict, context: agy_required_docs_hook.InvocationContext) -> list[dict]:
+def _required_docs_steps(payload: dict) -> list[dict]:
     try:
-        answer = agy_required_docs_hook.respond(payload, context=context)
+        answer = agy_required_docs_hook.respond(payload)
     except Exception:  # noqa: BLE001 - required-doc delivery must never break route delivery
         return []
     steps = answer.get("injectSteps") if isinstance(answer, dict) else None
@@ -248,12 +244,11 @@ def _required_docs_steps(payload: dict, context: agy_required_docs_hook.Invocati
 
 def pre_invocation(payload: dict) -> dict:
     record_process_session(payload)
-    context = agy_required_docs_hook.invocation_context(payload)
     try:
-        guidance = _prompt_guidance_steps(payload, context)
+        guidance = _prompt_guidance_steps(payload)
     except Exception:  # noqa: BLE001 - fail open so required-doc delivery still runs
         guidance = []
-    steps = [*guidance, *_required_docs_steps(payload, context)]
+    steps = [*guidance, *_required_docs_steps(payload)]
     return {"injectSteps": steps} if steps else {}
 
 
@@ -343,55 +338,6 @@ def binary_read_denial(args: dict, cwd: str) -> str:
     return ""
 
 
-def _native_tool_input(name: str, args: dict) -> tuple[str, dict] | None:
-    """Replay selectors against the original event before passing any input to the gate."""
-    command = name == "run_command"
-    daemon = command and args.get("IsDaemon") is True
-    has_path = not command and bool(args.get("Path"))
-    try:
-        from support.native_probe_transport import NativeProbe
-
-        plan = NativeProbe.request("--completion-probe", "agy-pretool-plan", {
-            "name": name, "daemon": daemon, "has_path": has_path})
-    except Exception:  # noqa: BLE001 - a failed translation must still reach the Python gate
-        return None
-    if type(plan) is not dict or set(plan) != {"tool", "field", "source", "background"}:
-        return None
-    if plan["background"] is not daemon:
-        return None
-    if command:
-        if (plan["tool"], plan["field"], plan["source"]) != ("Bash", "command", "CommandLine"):
-            return None
-    elif (plan["tool"] != EDIT_TOOLS[name] or plan["field"] != "file_path"
-          or plan["source"] != ("Path" if has_path else "TargetFile")):
-        return None
-    values = {plan["field"]: str(args.get(plan["source"]) or "")}
-    if plan["background"]:
-        values["run_in_background"] = True
-    return plan["tool"], values
-
-
-def _response_plan(decision: object, specific: dict) -> dict:
-    policy = decision in {"deny", "ask"}
-    reason = bool(specific.get("permissionDecisionReason"))
-    context = bool(specific.get("additionalContext"))
-    source = "permissionDecisionReason" if reason else ("additionalContext" if context else None)
-    expected = {"policy": policy, "source": source}
-    if not policy and not source:
-        return expected
-    try:
-        from support.native_probe_transport import NativeProbe
-
-        reply = NativeProbe.request("--completion-probe", "agy-pretool-response", {
-            "decision": decision if policy else "allow", "has_reason": reason, "has_context": context,
-        })
-    except Exception:  # A probe error must not turn a denial into the adapter's fail-open verdict.
-        return expected
-    if type(reply) is dict and reply == expected and reply["policy"] is policy:
-        return reply
-    return expected
-
-
 def pre_tool(payload: dict) -> dict:
     call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     name = str(call.get("name") or "")
@@ -408,24 +354,20 @@ def pre_tool(payload: dict) -> dict:
         # A native AGY subagent runs hidden from the Moru app; enforced like a background agent CLI.
         hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         return {"decision": "deny", "reason": hidden} if hidden else {"decision": "allow"}
-    if name != "run_command" and name not in EDIT_TOOLS:
-        return {"decision": "allow"}
-    translated = _native_tool_input(name, args)
-    if translated is not None:
-        tool, tool_input = translated
-    elif name == "run_command":
+    if name == "run_command":
         # IsDaemon is agy's background run, the same as Claude's run_in_background.
         background = {"run_in_background": True} if args.get("IsDaemon") is True else {}
         tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or ""), **background}
-    else:
-        path = args.get("Path") or args.get("TargetFile") or ""
-        tool, tool_input = EDIT_TOOLS[name], {"file_path": str(path)}
-    if name == "run_command":
         # Inside the Moru app a delegated agent opens as a visible agent terminal; this rule is enforced even when the
         # rest of the workflow gate only advises (MORU_AGY_GATE=advisory).
         hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         if hidden:
             return {"decision": "deny", "reason": hidden}
+    elif name in EDIT_TOOLS:
+        path = args.get("Path") or args.get("TargetFile") or ""
+        tool, tool_input = EDIT_TOOLS[name], {"file_path": str(path)}
+    else:
+        return {"decision": "allow"}
     # An HQ project leader only delegates; like the hidden-agent rule this holds even when the gate only advises.
     leader = project_leader_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None)
     if leader:
@@ -441,9 +383,8 @@ def pre_tool(payload: dict) -> dict:
         return {"decision": "allow", "reason": adapter_gate_policy.failure_note(error)}
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = specific.get("permissionDecision")
-    plan = _response_plan(decision, specific)
-    reason = str(specific[plan["source"]]) if plan["source"] else ""
-    if plan["policy"]:
+    reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext") or "")
+    if decision in {"deny", "ask"}:
         decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
         return {"decision": decision, "reason": reason}
     verdict = {"decision": "allow"}
@@ -457,25 +398,6 @@ def stop(payload: dict) -> dict:
     if verdict.get("decision") != "continue" and not has_inflight_background_task(payload):
         release_process_session(payload)
     return verdict
-
-
-def _stop_request_fields(execution: int, counter: dict) -> dict:
-    repeated = execution >= 1
-    # A repeated execution already activates Stop even with a malformed counter.
-    continued = not repeated and int(counter.get("continuations", 0)) >= 1
-    active = repeated or continued
-    expected = {"hook_event_name": "Stop", "stop_hook_active": active}
-    try:
-        from support.native_probe_transport import NativeProbe
-
-        reply = NativeProbe.request("--completion-probe", "agy-stop-request", {
-            "repeated": repeated, "continued": continued,
-        })
-    except Exception:  # Probe failure must never skip the Stop gate.
-        return expected
-    if type(reply) is dict and reply == expected and reply["stop_hook_active"] is active:
-        return reply
-    return expected
 
 
 def _stop_verdict(payload: dict) -> dict:
@@ -494,7 +416,8 @@ def _stop_verdict(payload: dict) -> dict:
     except (TypeError, ValueError):
         execution = 0
     counter_path, counter = continuations_for(payload)
-    claude = {"session_id": session_id(payload), "cwd": cwd, **_stop_request_fields(execution, counter)}
+    claude = {"session_id": session_id(payload), "cwd": cwd, "hook_event_name": "Stop",
+              "stop_hook_active": execution >= 1 or int(counter.get("continuations", 0)) >= 1}
     out = parse_json(run_script("claude_stop_gate.py", [], claude, cwd, {"MORU_STOP_RUNTIME": RUNTIME}))
     if out.get("decision") == "block":
         count_continuation(counter_path, counter)

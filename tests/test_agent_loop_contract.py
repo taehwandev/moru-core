@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from _moru_test_support import ROOT
-from agent_loop_contract import _attempt_totals, validate_config, validate_state
+from agent_loop_contract import validate_config, validate_state
 from agent_loop_state import LoopRun
 from support.native_probe_transport import NativeProbe
 import test_agent_loop_state as fixture
@@ -24,77 +24,6 @@ def valid_state():
 
 
 class LoopContractTests(unittest.TestCase):
-    def test_activity_replay_and_error_precedence(self):
-        for status, inflight, expected in (
-            ("ready", None, "ok"), ("checking", {"owner": 1, "groups": []}, "ok"),
-            ("checking", None, "process"), ("attempting", {"owner": 1, "groups": []}, "process"),
-            ("evaluated", None, "attempt"), ("attempting", None, "attempt"),
-        ):
-            state = dict(valid_state(), status=status, inflight=inflight)
-
-            def check():
-                if expected == "ok":
-                    validate_state(state, state["run_id"])
-                else:
-                    error = "invalid verification process state" if expected == "process" else "missing its attempt"
-                    with self.assertRaisesRegex(ValueError, error):
-                        validate_state(state, state["run_id"])
-
-            with patch.object(NativeProbe, "request") as request:
-                with patch.object(NativeProbe, "available", return_value=False):
-                    check()
-                    request.assert_not_called()
-                with patch.object(NativeProbe, "available", return_value=True):
-                    for reply in ({"outcome": expected}, None, [], {}, {"outcome": True},
-                                  {"outcome": "ok"}, {"outcome": "attempt"}, {"outcome": "process", "extra": 1}):
-                        with self.subTest(status=status, reply=reply):
-                            request.reset_mock()
-                            request.return_value = reply
-                            check()
-                            request.assert_called_once_with("--completion-probe", "loop-activity", {
-                                "status": status, "inflight": inflight is not None, "attempt": False,
-                            })
-                    request.side_effect = FileNotFoundError
-                    check()
-
-    def test_attempt_totals_exact_reply_and_fallback(self):
-        rows = [{"id": "a" * 32, "calls": 1, "hypothesis": "private"}]
-        expected = {"iterations": 1, "calls": 1, "distinct": 1}
-        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
-            self.assertEqual(_attempt_totals(rows), expected)
-            req.assert_not_called()
-        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
-            req.return_value = expected
-            self.assertIs(_attempt_totals(rows), expected)
-            req.assert_called_once_with("--completion-probe", "loop-attempt-totals", {"attempts": [["a" * 32, 1]]})
-            for reply in (None, [], {}, dict(expected, distinct=True), dict(expected, calls=1.0),
-                          dict(expected, extra=1), dict(expected, iterations=0)):
-                with self.subTest(reply=reply):
-                    req.return_value = reply
-                    result = _attempt_totals(rows)
-                    self.assertEqual(result, expected)
-                    self.assertIsNot(result, reply)
-            req.side_effect = FileNotFoundError
-            self.assertEqual(_attempt_totals(rows), expected)
-
-    def test_forged_totals_cannot_hide_duplicate_or_unrecorded_calls(self):
-        row = {"id": "a" * 32, "calls": 2, "hypothesis": "first", "started_at": 101.0,
-               "result": None, "verdict": "rejected"}
-        state = dict(valid_state(), status="attempting", iterations=2, model_calls=5, history=[row],
-                     attempt=dict(row, id="b" * 32, calls=3, verdict="pending"))
-        totals = {"iterations": 2, "calls": 5, "distinct": 2}
-        with (patch.object(NativeProbe, "available", return_value=True),
-              patch.object(NativeProbe, "request", return_value=totals) as req):
-            validate_state(state, state["run_id"])
-            self.assertEqual(req.call_count, 2)
-            self.assertEqual(req.call_args_list[0].args, ("--completion-probe", "loop-attempt-totals", {
-                "attempts": [["a" * 32, 2], ["b" * 32, 3]],
-            }))
-            for change in ({"id": row["id"]}, {"calls": 4}):
-                corrupt = dict(state, attempt={**state["attempt"], **change})
-                with self.assertRaisesRegex(ValueError, "attempt history"):
-                    validate_state(corrupt, state["run_id"])
-
     def test_enrollment_validates_config_before_touching_frozen_inputs(self):
         loop = object.__new__(LoopRun)
         loop.project = ROOT

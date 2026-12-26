@@ -21,7 +21,6 @@ from agent_runtime_session import (
     resolve_runtime_evidence,
 )
 from support.global_state import is_project_state_dir, prefer_git_root, project_state_dir_target
-from support.native_probe_transport import NativeProbe
 
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -65,67 +64,6 @@ def _is_own_sprawl_ack(target: Path, root: Path, session_id: str) -> bool:
         return False
 
 
-def _pre_mutation_decision(
-    payload: dict[str, Any],
-    *,
-    root: Path,
-    cwd: Path,
-    session_id: str,
-) -> tuple[str, str | None, str | None, Path | None, str | None]:
-    evidence = _session_evidence(root, session_id)
-    target = _target_path(payload, cwd)
-    relative: str | None = None
-    inside_project = False
-    if evidence is not None and target is not None:
-        try:
-            relative = target.resolve().relative_to(root.resolve()).as_posix()
-            inside_project = True
-        except (OSError, ValueError):
-            inside_project = False
-    in_state = bool(inside_project and relative is not None and ".moru" in Path(relative).parts)
-    exempt = bool(in_state and target is not None and (_is_own_sprawl_ack(target, root, session_id) or _is_delegation_plan(target, root)))
-    tool_name = str(payload.get("tool_name") or "")
-    target_exists = bool(inside_project and not in_state and target is not None and target.exists())
-    if evidence is None or target is None:
-        exp = ("refuse", "Moru continuation checkpoint could not bind this edit to an exact run-local evidence path and declared file.", None)
-    elif not inside_project or (in_state and exempt):
-        exp = ("skip", None, None)
-    elif in_state:
-        exp = ("refuse", "Moru continuation checkpoint refuses mutations inside project state.", None)
-    else:
-        exp = ("checkpoint", None, "create" if tool_name == "Write" and not target_exists else "update")
-    reply = NativeProbe.request("--completion-probe", "continuation-hook-event", {
-        "kind": "pre_mutation_policy", "has_evidence": evidence is not None, "has_target": target is not None,
-        "inside_project": inside_project, "relative_posix": relative, "is_exempt_state_file": exempt,
-        "tool_name": tool_name, "target_exists": target_exists,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"action", "message", "mutation_kind"}
-        and (reply["action"], reply["message"], reply["mutation_kind"]) == exp
-    ):
-        action, msg, kind = reply["action"], reply["message"], reply["mutation_kind"]
-    else:
-        action, msg, kind = exp
-    return action, msg, kind, evidence, relative
-
-
-def _route_hook_event(hook_event_name: str, *, source: Any, tool_name: Any, session_id: str) -> str:
-    if not session_id:
-        expected = "noop"
-    elif hook_event_name == "SessionStart":
-        expected = "noop" if source == "compact" else "session_start"
-    elif hook_event_name in {"PostToolUse", "PostToolUseFailure"}:
-        expected = "post_edit" if tool_name in EDIT_TOOLS else ("post_bash" if tool_name == "Bash" else "noop")
-    else:
-        expected = "noop"
-    reply = NativeProbe.request("--completion-probe", "continuation-hook-event", {
-        "kind": "route_event", "hook_event_name": hook_event_name,
-        "source": source if isinstance(source, str) else None,
-        "tool_name": tool_name if isinstance(tool_name, str) else None, "session_id": session_id,
-    })
-    return reply["action"] if isinstance(reply, dict) and set(reply) == {"action"} and reply["action"] == expected else expected
-
-
 class ClaudeContinuationAdapter:
     """Map Claude session/tool events onto the common continuation contract."""
 
@@ -137,13 +75,34 @@ class ClaudeContinuationAdapter:
         cwd: Path,
         session_id: str,
     ) -> str | None:
-        action, msg, kind, evidence, relative = _pre_mutation_decision(
-            payload, root=root, cwd=cwd, session_id=session_id,
-        )
-        if action == "refuse":
-            return msg
-        if action == "skip":
+        evidence = _session_evidence(root, session_id)
+        target = _target_path(payload, cwd)
+        if evidence is None or target is None:
+            return (
+                "Moru continuation checkpoint could not bind this edit to an exact "
+                "run-local evidence path and declared file."
+            )
+        try:
+            relative = target.resolve().relative_to(root.resolve()).as_posix()
+        except (OSError, ValueError):
+            # Outside the project the packet records nothing: changed scope is
+            # project-local by definition, so there is no checkpoint for this
+            # edit to contradict. Refusing here blocked every scratch file,
+            # runtime config, and sibling checkout an agent legitimately edits
+            # while a project run is open -- a scope this adapter never owned.
             return None
+        if any(name in Path(relative).parts for name in (".moru",)):
+            if _is_own_sprawl_ack(target, root, session_id) or _is_delegation_plan(target, root):
+                # The two state files agents are told to write: the proportionality
+                # gate's acknowledgement (a session marker) and the plan the
+                # split-decision gate reads. No packet records either.
+                return None
+            return "Moru continuation checkpoint refuses mutations inside project state."
+        kind = (
+            "create"
+            if payload.get("tool_name") == "Write" and not target.exists()
+            else "update"
+        )
         return _checkpoint(
             root,
             evidence,
@@ -160,13 +119,13 @@ class ClaudeContinuationAdapter:
         pre hook (outside the project or unavailable storage) has nothing to
         close, and an unrelated tool's post event cannot settle an edit.
         """
-        session_id = str(payload.get("session_id") or "")
-        action = _route_hook_event(
-            "PostToolUse", source=None, tool_name=payload.get("tool_name"), session_id=session_id,
-        )
-        if action == "noop":
+        tool_name = payload.get("tool_name")
+        if tool_name not in EDIT_TOOLS and tool_name != "Bash":
             return None
-        if action == "post_edit":
+        session_id = str(payload.get("session_id") or "")
+        if not session_id:
+            return None
+        if tool_name in EDIT_TOOLS:
             _observe_edit_post_tool(payload, session_id)
             return None
         root = _event_project(payload)
@@ -180,23 +139,24 @@ class ClaudeContinuationAdapter:
 
     @staticmethod
     def session_start(payload: dict[str, Any]) -> dict[str, Any] | None:
-        session_id = str(payload.get("session_id") or "")
-        if _route_hook_event(
-            "SessionStart", source=payload.get("source"), tool_name=None, session_id=session_id,
-        ) != "session_start":
+        if payload.get("source") == "compact":
+            # The next edit or closeout checks which documents are still owed.
             return None
         root = _event_project(payload)
-        if root is None:
+        session_id = str(payload.get("session_id") or "")
+        if root is None or not session_id:
             return None
         target, listed = _resume_target(root, session_id)
         if not target:
             return _unresumed_context(listed)
         result = resume_last(root, run_id=target)
-        outcome = _resume_outcome(result["result"])
-        if outcome["action"] == "ignore":
+        if result["result"] == "not_found":
             return None
-        if outcome["action"] == "refuse":
-            return _context(outcome["message"])
+        if result["result"] != "ready":
+            return _context(
+                f"Moru continuation was not resumed: {result['result']}. "
+                "Resolve the named refusal before continuing this run."
+            )
         try:
             bind_resumed_runtime_session(
                 project=root,
@@ -224,47 +184,14 @@ class ClaudeContinuationAdapter:
         return None
 
 
-def _resume_outcome(status: Any) -> dict[str, str]:
-    """Only an exact ready result may proceed to live session binding."""
-    if status == "not_found":
-        expected = {"action": "ignore"}
-    elif status == "ready":
-        expected = {"action": "bind"}
-    else:
-        expected = {
-            "action": "refuse",
-            "message": (
-                f"Moru continuation was not resumed: {status}. "
-                "Resolve the named refusal before continuing this run."
-            ),
-        }
-    if type(status) is str and len(status) <= 128 and status.isascii():
-        reply = NativeProbe.request("--completion-probe", "continuation-resume-outcome", {
-            "result": status,
-        })
-        if type(reply) is dict and reply == expected:
-            return reply
-    return expected
-
-
 def _edit_operation(payload: dict[str, Any], relative: str) -> dict[str, str]:
     tool_id = payload.get("tool_use_id")
     if not isinstance(tool_id, str) or not tool_id:
         return {}
     # Each pending edit owns its own target, even when sibling edits share
     # the same baseline and their declared paths are merged.
-    tool = payload.get("tool_name")
-    key = json.dumps([tool_id, tool, relative])
-    expected = {"tool_use_id": hashlib.sha256(key.encode("ascii")).hexdigest()}
-    if (type(tool_id) is str and type(tool) is str and tool in EDIT_TOOLS
-            and type(relative) is str and NativeProbe.available()):
-        reply = NativeProbe.request("--completion-probe", "continuation-edit-identity", {
-            "tool_use_id": tool_id, "tool_name": tool, "relative": relative,
-        })
-        # A plausible digest from a sibling edit must never close this bracket.
-        if type(reply) is dict and reply == expected:
-            return reply
-    return expected
+    key = json.dumps([tool_id, payload.get("tool_name"), relative])
+    return {"tool_use_id": hashlib.sha256(key.encode("ascii")).hexdigest()}
 
 
 def _observe_edit_post_tool(payload: dict[str, Any], session_id: str) -> None:
@@ -323,32 +250,18 @@ def _checkpoint(
         )
     except ContinuationPacketError as error:
         rules = [item["rule"] for item in error.failures]
-        exp_refuse = not all(rule in UNAVAILABLE_RULES for rule in rules)
-        exp_msg = (
-            f"Moru continuation {kind} checkpoint was refused: {', '.join(rules)}. "
-            "For an abandoned tool, use checkpoint --checkpoint-kind reconcile "
-            "with observed changed_scope, objective, verification: [], and --phase acting."
-        ) if exp_refuse else None
-        reply = NativeProbe.request("--completion-probe", "continuation-hook-event", {
-            "kind": "checkpoint_failure", "checkpoint_kind": kind, "error_kind": "packet_error",
-            "rules": rules, "bound": bound, "error_type": type(error).__name__,
-        })
-        if isinstance(reply, dict) and set(reply) == {"refuse", "message"} and (reply["refuse"], reply["message"]) == (exp_refuse, exp_msg):
-            return reply["message"] if reply["refuse"] else None
-        return exp_msg
+        if all(rule in UNAVAILABLE_RULES for rule in rules):
+            return None
+        return (f"Moru continuation {kind} checkpoint was refused: {', '.join(rules)}. "
+                "For an abandoned tool, use checkpoint --checkpoint-kind reconcile "
+                "with observed changed_scope, objective, verification: [], and --phase acting.")
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-        exp_refuse = kind == "pre_mutation" and bound
-        exp_msg = (
-            "Moru continuation pre_mutation checkpoint could not be recorded "
-            f"({type(error).__name__}). Repair local checkpoint storage and retry this tool."
-        ) if exp_refuse else None
-        reply = NativeProbe.request("--completion-probe", "continuation-hook-event", {
-            "kind": "checkpoint_failure", "checkpoint_kind": kind, "error_kind": "io_error",
-            "rules": [], "bound": bound, "error_type": type(error).__name__,
-        })
-        if isinstance(reply, dict) and set(reply) == {"refuse", "message"} and (reply["refuse"], reply["message"]) == (exp_refuse, exp_msg):
-            return reply["message"] if reply["refuse"] else None
-        return exp_msg
+        if kind == "pre_mutation" and bound:
+            return ("Moru continuation pre_mutation checkpoint could not be recorded "
+                    f"({type(error).__name__}). Repair local checkpoint storage and retry this tool.")
+        # The binding evidence is missing or unreadable, so no checkpoint exists
+        # to be wrong about this mutation. Same class as the rules above.
+        return None
     return None
 
 
@@ -385,22 +298,9 @@ def _resume_target(root: Path, session_id: str) -> tuple[str, list[dict[str, Any
     if evidence is not None and is_run_local_continuation_evidence(root, evidence):
         # The claim below lists again, so this path never pays for a listing
         # it would only use to reach the run it has already identified.
-        bound_id = evidence.parent.name
-        reply = NativeProbe.request("--completion-probe", "continuation-hook-event", {
-            "kind": "resume_select", "bound_run_id": bound_id, "summary_run_ids": [],
-        })
-        if isinstance(reply, dict) and set(reply) == {"target_run_id", "mode"} and reply == {"target_run_id": bound_id, "mode": "bound"}:
-            return reply["target_run_id"], []
-        return bound_id, []
+        return evidence.parent.name, []
     entries = session_resume_summaries(root)
-    ids = [str(entry["run_id"]) for entry in entries]
-    expected = (ids[0], "sole_unfinished") if len(ids) == 1 else ("", "none" if not ids else "ambiguous")
-    reply = NativeProbe.request("--completion-probe", "continuation-hook-event", {
-        "kind": "resume_select", "bound_run_id": None, "summary_run_ids": ids,
-    })
-    if isinstance(reply, dict) and set(reply) == {"target_run_id", "mode"} and (reply["target_run_id"], reply["mode"]) == expected:
-        return reply["target_run_id"], entries
-    return expected[0], entries
+    return (str(entries[0]["run_id"]) if len(entries) == 1 else ""), entries
 
 
 LISTED_RUN_LIMIT = 8
@@ -417,41 +317,32 @@ def _unresumed_context(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
 
     if not entries:
         return None
-    stale_flags = [_stale(entry) for entry in entries]
-    recent = [entry for entry, is_stale in zip(entries, stale_flags) if not is_stale]
+    # Ids of week-old runs went into every session's opening context (35 of
+    # them, most abandoned bugfix runs), where none was ever the work at hand.
+    # They are counted, not named; `--list` still reports them all.
+    recent = [entry for entry in entries if not _stale(entry)]
     older = len(entries) - len(recent)
     tail = f"; {older} older than {STALE_RUN_DAYS} days" if older else ""
     if not recent:
-        expected_text = (
+        return _context(
             f"Moru continuation: {older} unfinished runs in this checkout, all older than "
             f"{STALE_RUN_DAYS} days; none was resumed. `moru-hook resume --list` reports them."
         )
-    else:
-        listed = ", ".join(
-            f"{entry['run_id']}({entry['route_command'] or 'unknown'})"
-            for entry in recent[:LISTED_RUN_LIMIT]
-        )
-        dropped = len(recent) - LISTED_RUN_LIMIT
-        if dropped > 0:
-            listed += f", and {dropped} more that `--list` reports"
-        expected_text = (
-            f"Moru continuation found {len(entries)} unfinished runs in this checkout and none "
-            f"bound to this session, so none was resumed: {listed}{tail}. Resume one by name with "
-            "`moru-hook resume --last --run-id <run-id>`; `moru-hook resume --list` reports what "
-            "each one was doing."
-        )
-    if len(entries) <= 512:
-        reply = NativeProbe.request("--completion-probe", "continuation-unresumed-context", {
-            "entries": [
-                {"run_id": str(e["run_id"]), "route_command": str(e.get("route_command") or ""), "stale": s}
-                for e, s in zip(entries, stale_flags)
-            ],
-            "limit": LISTED_RUN_LIMIT,
-            "stale_days": STALE_RUN_DAYS,
-        })
-        if isinstance(reply, dict) and set(reply) == {"text"} and reply["text"] == expected_text:
-            return _context(reply["text"])
-    return _context(expected_text)
+    listed = ", ".join(
+        f"{entry['run_id']}({entry['route_command'] or 'unknown'})"
+        for entry in recent[:LISTED_RUN_LIMIT]
+    )
+    # A truncated list that does not say it was truncated reads as the whole
+    # set, and the run the caller wants is then one it appears not to have.
+    dropped = len(recent) - LISTED_RUN_LIMIT
+    if dropped > 0:
+        listed += f", and {dropped} more that `--list` reports"
+    return _context(
+        f"Moru continuation found {len(entries)} unfinished runs in this checkout and none "
+        f"bound to this session, so none was resumed: {listed}{tail}. Resume one by name with "
+        "`moru-hook resume --last --run-id <run-id>`; `moru-hook resume --list` reports what "
+        "each one was doing."
+    )
 
 
 def _stale(entry: dict[str, Any]) -> bool:
@@ -577,15 +468,7 @@ def _resume_brief(result: dict[str, Any]) -> str:
         omitted = len(successful) - 8
         if omitted > 0:
             lines.append(f"Verified: {omitted} additional successful records omitted.")
-    expected = "\n".join(lines)
-    reply = NativeProbe.request("--completion-probe", "continuation-resume-brief", {
-        "checkpoint": result.get("checkpoint") if isinstance(result.get("checkpoint"), str) else None,
-        "work": result.get("work") if isinstance(result.get("work"), dict) else None,
-        "reuse": result.get("reuse") if isinstance(result.get("reuse"), dict) else None,
-    })
-    if isinstance(reply, dict) and set(reply) == {"text"} and reply["text"] == expected:
-        return reply["text"]
-    return expected
+    return "\n".join(lines)
 
 
 def _context(text: str) -> dict[str, Any]:

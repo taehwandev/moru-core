@@ -39,15 +39,6 @@ EXCLUDED_FILE_NAMES = frozenset({".DS_Store", ".coverage"})
 EXCLUDED_FILE_SUFFIXES = frozenset({".log", ".pyc", ".pyo"})
 
 
-def _exact_dir_state_policy(recorded: Any, native: Any, fallback: dict[str, Any]) -> dict[str, Any]:
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", "capsule-state-policy", {
-        "mode": "directory_state_admit", "recorded": recorded, "native_reply": native,
-    })
-    return reply if reply == fallback and type(reply) is dict and type(reply.get("recorded_reusable")) is bool else fallback
-
-
 def directory_state(
     path: Path,
     recorded: dict[str, str] | None = None,
@@ -59,24 +50,15 @@ def directory_state(
     native = NativeProbe.request("--completion-probe", "capsule-directory", {
         "path": str(path), "recorded_signature": recorded["worktree_signature"] if reusable else None,
     })
-    state = native.get("state") if isinstance(native, dict) else None
     if native == {"reused": True} and reusable:
-        action_ref = "reuse_recorded"
-    elif (type(state) is dict and set(state) == {"head", "worktree_fingerprint", "worktree_signature"}
-          and _is_reusable_directory_state(state)):
-        action_ref = "use_native_state"
-    else:
-        action_ref = "fallback_scan"
-    admit = _exact_dir_state_policy(recorded, native, {
-        "recorded_reusable": reusable, "native_action": action_ref,
-    })
-    if admit["native_action"] == "reuse_recorded":
         return dict(recorded)
-    if admit["native_action"] == "use_native_state":
-        return state
+    state = native.get("state") if native is not None else None
+    if type(state) is dict and set(state) == {"head", "worktree_fingerprint", "worktree_signature"}:
+        if _is_reusable_directory_state(state):
+            return state
     signature = directory_signature(path)
     if (
-        admit["recorded_reusable"]
+        reusable
         and recorded["worktree_signature"] == signature
     ):
         return dict(recorded)

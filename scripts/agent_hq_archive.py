@@ -7,242 +7,10 @@ import argparse
 import fcntl
 import json
 import os
-import re
-import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_MAX_UTC = datetime.max.replace(tzinfo=timezone.utc)
-_ARCHIVE_CLI_FLAGS = ("--help", "--project", "--days")
-_NEG_NUM_RE = re.compile(r"^-\d+$|^-\d*\.\d+$")
-
-
-def _same_json(left, right):
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_archive_policy(operation, payload, fallback):
-    try:
-        from support.native_probe_transport import NativeProbe
-        if not NativeProbe.available():
-            return fallback
-        reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (ImportError, OSError, ValueError, RuntimeError):
-        return fallback
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _datetime_to_epoch_us(dt):
-    delta = dt.astimezone(timezone.utc) - _EPOCH
-    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
-
-
-def _is_safe_rel_path(path):
-    return (type(path) is str and bool(path) and not path.startswith("/")
-            and "\0" not in path and "\\" not in path
-            and all(seg and seg not in (".", "..") for seg in path.split("/")))
-
-
-def validate_hq_archive_cli_args(argv):
-    """Fail-closed CLI argument classification mirroring argparse for agent_hq_archive."""
-    def _res(status, *, action=None, project=None, days=7, exit_code=0, error_kind=None, error_detail=None):
-        return {
-            "status": status, "action": action, "project": project, "days": days,
-            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
-        }
-
-    def _ref():
-        project = action = None
-        days = 7
-        extras = []
-        after_dd, idx = False, 0
-        while idx < len(argv):
-            tok = argv[idx]
-            idx += 1
-            if not after_dd and tok == "--":
-                after_dd = True
-                continue
-            if not after_dd:
-                if tok == "-h":
-                    return _res("help")
-                if tok.startswith("-h"):
-                    return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
-                opt_name, sep, inline = tok.partition("=")
-                matched = next((f for f in _ARCHIVE_CLI_FLAGS if len(opt_name) >= 3 and f.startswith(opt_name)), None)
-                if matched == "--help":
-                    return (_res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
-                            if sep else _res("help"))
-                if matched is not None:
-                    if sep:
-                        val = inline
-                    elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEG_NUM_RE.match(argv[idx]))):
-                        val = argv[idx]
-                        idx += 1
-                    else:
-                        return _res("error", exit_code=2, error_kind="expected_argument", error_detail=matched)
-                    if matched == "--project":
-                        project = val
-                    else:
-                        try:
-                            days = int(val.strip())
-                        except ValueError:
-                            return _res("error", exit_code=2, error_kind="invalid_int", error_detail=val)
-                    continue
-                if tok.startswith("-") and tok != "-":
-                    extras.append(tok)
-                    continue
-            if action is None:
-                action = tok
-            else:
-                extras.append(tok)
-        if project is None and action is None:
-            return _res("error", exit_code=2, error_kind="missing_required", error_detail="--project, action")
-        if project is None:
-            return _res("error", exit_code=2, error_kind="missing_required", error_detail="--project")
-        if action is None:
-            return _res("error", exit_code=2, error_kind="missing_required", error_detail="action")
-        if action not in ("preview", "apply", "restore"):
-            return _res("error", exit_code=2, error_kind="invalid_action", error_detail=action)
-        if extras:
-            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
-        if days < 1:
-            return _res("error", exit_code=2, error_kind="invalid_days", error_detail="retention days must be positive")
-        return _res("ok", action=action, project=project, days=days)
-
-    fallback = _ref()
-    if not isinstance(argv, list) or not all(type(item) is str for item in argv):
-        return fallback
-    return _exact_archive_policy("hq-archive-cli-validate", {"argv": list(argv)}, fallback)
-
-
-def classify_hq_archive_eligibility(
-    kind, key, row, *, cutoff=None, request_source=None, reported_marker_present=False,
-    filename="", run_present=False, live_request_exists=False, waiting_request_exists=False,
-):
-    """Fail-closed record settlement and retention classification matching HQArchive."""
-    cutoff_us = _datetime_to_epoch_us(cutoff) if isinstance(cutoff, datetime) else None
-    month = None
-    if kind == "run":
-        dt = HQArchive._date(row.get("finishedAt"))
-        valid_ts = dt.tzinfo is not None and dt != _MAX_UTC
-        month = f"{dt:%Y-%m}" if valid_ts else None
-        if row.get("runId") != key:
-            reason = "run_id_mismatch"
-        elif row.get("state") not in {"done", "failed", "stopped"}:
-            reason = "active_or_unknown_state"
-        elif not valid_ts or cutoff is None or dt >= cutoff:
-            reason = "missing_or_unexpired_timestamp"
-        elif row.get("sessionClosed") is not True and row.get("sessionId"):
-            reason = "open_session"
-        else:
-            reason = None
-        payload = {"kind": kind, "key": key, "row": row, "cutoff_epoch_us": cutoff_us}
-    elif kind == "lead_receipt":
-        dt = HQArchive._date(row.get("doneAt"))
-        valid_ts = dt.tzinfo is not None and dt != _MAX_UTC
-        month = f"{dt:%Y-%m}" if valid_ts else None
-        if row.get("id") != key:
-            reason = "receipt_id_mismatch"
-        elif row.get("state") not in {"done", "failed"}:
-            reason = "active_or_unknown_state"
-        elif not valid_ts or cutoff is None or dt >= cutoff:
-            reason = "missing_or_unexpired_timestamp"
-        elif request_source != "direct" and not reported_marker_present:
-            reason = "unreported_leader_result"
-        else:
-            reason = None
-        payload = {
-            "kind": kind, "key": key, "row": row, "cutoff_epoch_us": cutoff_us,
-            "request_source": request_source, "reported_marker_present": bool(reported_marker_present),
-        }
-    else:
-        if not str(filename).endswith(".processed.json"):
-            reason = "not_processed"
-        elif not run_present:
-            reason = "missing_run"
-        elif live_request_exists or waiting_request_exists:
-            reason = "active_sub_request_file"
-        else:
-            reason = None
-        payload = {
-            "kind": kind, "key": key, "row": row, "filename": filename, "run_present": bool(run_present),
-            "live_request_exists": bool(live_request_exists), "waiting_request_exists": bool(waiting_request_exists),
-        }
-    fallback = {"eligible": reason is None, "reason": reason, "archive_month": month}
-    return _exact_archive_policy("hq-archive-classify-eligibility", payload, fallback)
-
-
-def plan_hq_archive_index_apply(entries, preview, *, preview_matches=True, any_destination_exists=False):
-    """Fail-closed archive index merge and conflict policy."""
-    if not preview_matches:
-        fallback = {"allow_apply": False, "reason": "candidates_changed", "merged_entries": []}
-    elif any_destination_exists:
-        fallback = {"allow_apply": False, "reason": "destination_exists", "merged_entries": []}
-    else:
-        by_source = {}
-        reason = None
-        for row in entries:
-            if not isinstance(row, dict) or not _is_safe_rel_path(row.get("source")) or not _is_safe_rel_path(row.get("path")):
-                reason = "unsafe_entry_path"
-                break
-            by_source[row["source"]] = row
-        if reason is None:
-            for row in preview:
-                if not isinstance(row, dict) or not _is_safe_rel_path(row.get("source")) or not _is_safe_rel_path(row.get("path")):
-                    reason = "unsafe_entry_path"
-                    break
-                previous = by_source.get(row["source"])
-                if previous and previous["path"] != row["path"]:
-                    reason = "destination_changed"
-                    break
-                by_source[row["source"]] = row
-        fallback = ({"allow_apply": True, "reason": None, "merged_entries": list(by_source.values())}
-                    if reason is None else {"allow_apply": False, "reason": reason, "merged_entries": []})
-    return _exact_archive_policy("hq-archive-index-plan", {
-        "mode": "merge_apply", "entries": entries, "preview": preview,
-        "preview_matches": bool(preview_matches), "any_destination_exists": bool(any_destination_exists),
-    }, fallback)
-
-
-def resolve_hq_archive_path(relative, entries, *, live_exists=False):
-    """Fail-closed archive path resolution and traversal guard."""
-    if not _is_safe_rel_path(relative):
-        fallback = {"valid": False, "resolved": None, "from_archive": False, "reason": "unsafe_archive_path"}
-    elif live_exists:
-        fallback = {"valid": True, "resolved": relative, "from_archive": False, "reason": None}
-    else:
-        fallback = {"valid": True, "resolved": relative, "from_archive": False, "reason": None}
-        for entry in entries:
-            if not isinstance(entry, dict) or not _is_safe_rel_path(entry.get("source")) or not _is_safe_rel_path(entry.get("path")):
-                fallback = {"valid": False, "resolved": None, "from_archive": False, "reason": "invalid_index_entry"}
-                break
-            source = entry["source"]
-            if relative == source or relative.startswith(source + "/"):
-                mapped = entry["path"] + relative[len(source):]
-                fallback = ({"valid": True, "resolved": mapped, "from_archive": True, "reason": None}
-                            if _is_safe_rel_path(mapped)
-                            else {"valid": False, "resolved": None, "from_archive": False, "reason": "unsafe_archive_path"})
-                break
-    return _exact_archive_policy("hq-archive-index-plan", {
-        "mode": "resolve_path", "relative": relative, "live_exists": bool(live_exists), "entries": entries,
-    }, fallback)
-
-
-def project_hq_archive_report(plan):
-    """Fail-closed sorted preview/apply JSON summary projection."""
-    ordered = sorted(plan, key=lambda row: row["source"])
-    fallback = {"entries": ordered, "files": sum(row["files"] for row in ordered),
-                "bytes": sum(row["bytes"] for row in ordered)}
-    return _exact_archive_policy("hq-archive-project-report", {"entries": list(plan)}, fallback)
 
 
 class HQArchive:
@@ -313,10 +81,11 @@ class HQArchive:
         live = self._path(relative)
         if live.exists():
             return live
-        decision = resolve_hq_archive_path(relative, self._index(), live_exists=False)
-        if not decision["valid"]:
-            raise ValueError("unsafe archive path")
-        return self._path(decision["resolved"]) if decision["from_archive"] else live
+        for entry in self._index():
+            source = entry["source"]
+            if relative == source or relative.startswith(source + "/"):
+                return self._path(entry["path"] + relative[len(source):])
+        return live
 
     def apply(self, preview):
         with _mutation(self):
@@ -324,20 +93,17 @@ class HQArchive:
 
     def _apply(self, preview):
         if preview != self.preview():
-            plan_hq_archive_index_apply([], [], preview_matches=False, any_destination_exists=False)
             raise ValueError("HQ archive candidates changed; preview again")
         entries = self._index()
-        dest_exists = any(self._path(row["path"]).exists() for row in preview)
-        decision = plan_hq_archive_index_apply(
-            entries, preview, preview_matches=True, any_destination_exists=dest_exists,
-        )
-        if decision["reason"] == "destination_exists":
+        if any(self._path(row["path"]).exists() for row in preview):
             raise FileExistsError("archive destination already exists")
-        if decision["reason"] == "destination_changed":
-            raise ValueError("archive destination changed; restore before retrying")
-        if not decision["allow_apply"]:
-            raise ValueError("invalid HQ archive index")
-        self._write_index(decision["merged_entries"])
+        by_source = {row["source"]: row for row in entries}
+        for row in preview:
+            previous = by_source.get(row["source"])
+            if previous and previous["path"] != row["path"]:
+                raise ValueError("archive destination changed; restore before retrying")
+            by_source[row["source"]] = row
+        self._write_index(list(by_source.values()))
         for row in preview:
             source, destination = self._path(row["source"]), self._path(row["path"])
             if destination.exists():
@@ -431,29 +197,6 @@ def _verified_closure(eligible, links):
     return eligible.difference(key for key, index in ids.items() if index not in remaining)
 
 
-_SUBREQUEST_LINKS = ("runId", "inboxId", "previousRunId", "parentRunId", "parentHqRunId")
-
-
-def _subrequest_links(subs):
-    if not 2 <= len(subs) <= 4096:
-        for path, row in subs.items():
-            key = path.name.partition(".")[0]
-            for field in _SUBREQUEST_LINKS:
-                if isinstance(row.get(field), str) and row[field]:
-                    yield key, row[field]
-        return
-    # Keep identifiers local. Every edge, including repeated targets, must
-    # retain its original position for the later exclusion witness.
-    records = [(path.name.partition(".")[0], row) for path, row in subs.items()]
-    flags = [{field: isinstance(row.get(field), str) and bool(row[field])
-              for field in _SUBREQUEST_LINKS} for _, row in records]
-    expected = [[i, field] for i, fields in enumerate(flags) for field, present in fields.items() if present]
-    plan = _exact_archive_policy("hq-archive-subrequest-links", {"rows": flags}, {"edges": expected})
-    for index, field in plan["edges"]:
-        key, row = records[index]
-        yield key, row[field]
-
-
 def _closed_groups(archive):
     runs, requests, receipts, subs = _records(archive)
     eligible = {key for key, row in runs.items() if row.get("runId") == key and archive._run_closed(row)}
@@ -472,7 +215,8 @@ def _closed_groups(archive):
                 and not (path.parent / f"{key}.json").exists()
                 and not (path.parent / f"{key}.waiting.json").exists()):
             eligible.add(key)
-    links.extend(_subrequest_links(subs))
+        links.extend((key, row[field]) for field in ("runId", "inboxId", "previousRunId", "parentRunId", "parentHqRunId")
+                     if isinstance(row.get(field), str) and row[field])
     # Settlement propagates across every request/run continuation. Missing
     # or nonterminal evidence protects the entire connected component.
     # Most graphs settle quickly. Pay transport costs only for deeper chains.
@@ -559,33 +303,14 @@ def _lead_inventory(archive, keys):
     return {key: visible + hidden for key, (visible, hidden) in groups.items()}
 
 
-def _subrequest_groups(subs, eligible, runs, requests):
-    if not subs:
-        return {}
-    paths = list(subs)
-    groups = {}
-    visible, shadowed = set(), set()
-    for index, path in enumerate(paths):
-        key = path.name.partition(".")[0]
-        if key not in eligible:
-            continue
-        visible.add(key)
-        if key in runs or key in requests:
-            shadowed.add(key)
-        else:
-            groups.setdefault(key, []).append(index)
-    if len(paths) <= 4096:
-        groups = _exact_archive_policy("hq-archive-subrequest-groups", {
-            "names": [path.name for path in paths],
-            "eligible": sorted(visible), "shadowed": sorted(shadowed),
-        }, {"groups": groups})["groups"]
-    return {key: [paths[i] for i in indices] for key, indices in groups.items()}
-
-
 def _preview(archive):
     eligible, runs, requests, receipts, subs = _closed_groups(archive)
     leads = _lead_inventory(archive, eligible.intersection(requests).difference(runs))
-    sub_paths = _subrequest_groups(subs, eligible, runs, requests)
+    sub_paths = {}
+    for path in subs:
+        key = path.name.partition(".")[0]
+        if key in eligible and key not in runs and key not in requests:
+            sub_paths.setdefault(key, []).append(path)
     result = []
     for key in sorted(eligible):
         if key in runs:
@@ -605,25 +330,18 @@ def _preview(archive):
                     result.append(_entry(archive, path, key, row.get("title"), row["state"], row["finishedAt"]))
     return sorted(result, key=lambda row: row["source"])
 
-def main(argv=None):
-    raw = sys.argv[1:] if argv is None else argv
-    if isinstance(raw, list) and all(type(arg) is str for arg in raw):
-        validate_hq_archive_cli_args(raw)
+if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=HQArchive.__doc__)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("action", choices=("preview", "apply", "restore"))
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
     archive = HQArchive(args.project / ".moru/hq", args.days)
     if args.action == "restore":
         archive.restore()
     else:
         plan = archive.preview()
-        print(json.dumps(project_hq_archive_report(plan), ensure_ascii=False), flush=True)
+        print(json.dumps({"entries": plan, "files": sum(row["files"] for row in plan),
+                          "bytes": sum(row["bytes"] for row in plan)}, ensure_ascii=False), flush=True)
         if args.action == "apply":
             archive.apply(plan)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

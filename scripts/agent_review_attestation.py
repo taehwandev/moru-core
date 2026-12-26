@@ -130,7 +130,18 @@ class ReviewAttestation:
 
     @staticmethod
     def ledger_fields(attestation: dict[str, Any]) -> dict[str, str]:
-        return _ledger_fields(attestation)
+        fields = {
+            "review_attestation": str(attestation.get("attestation_id") or ""),
+            "review_scope": str(attestation.get("review_scope") or ""),
+            "review_paths_fingerprint": str(
+                attestation.get("review_paths_fingerprint") or ""
+            ),
+            "changed_path_count": str(attestation.get("changed_path_count", "")),
+        }
+        subject_fingerprint = str(attestation.get("review_subject_fingerprint") or "")
+        if subject_fingerprint:
+            fields["review_subject_fingerprint"] = subject_fingerprint
+        return fields
 
     @staticmethod
     def failures(
@@ -178,99 +189,9 @@ def _complete_review_record(payload: dict, checks: dict, project: Path, rules: P
         payload["project_inputs"] = inputs
         if project == rules:
             payload["rules_inputs"] = EvidenceInputs.capture(rules, [])
-    native_id = _native_project_attestation_id(payload)
-    payload["attestation_id"] = native_id if native_id is not None else _attestation_id(payload)
+    payload["attestation_id"] = _attestation_id(payload)
     if "review_checks" in payload and _record_shape_failures(payload):
         raise ValueError("review hook check provenance is invalid")
-
-
-def _ledger_fields(attestation: dict[str, Any]) -> dict[str, str]:
-    native = _native_ledger_fields(attestation)
-    if native is not None:
-        return native
-    fields = {
-        "review_attestation": str(attestation.get("attestation_id") or ""),
-        "review_scope": str(attestation.get("review_scope") or ""),
-        "review_paths_fingerprint": str(attestation.get("review_paths_fingerprint") or ""),
-        "changed_path_count": str(attestation.get("changed_path_count", "")),
-    }
-    subject_fingerprint = str(attestation.get("review_subject_fingerprint") or "")
-    if subject_fingerprint:
-        fields["review_subject_fingerprint"] = subject_fingerprint
-    return fields
-
-
-def _native_attestation_projection(payload: dict[str, Any]) -> dict[str, Any] | None:
-    if not NativeProbe.available():
-        return None
-    reply = NativeProbe.request("--completion-probe", "hook-review-attestation-projection", payload)
-    return reply if type(reply) is dict else None
-
-
-def _native_ledger_fields(attestation: dict[str, Any]) -> dict[str, str] | None:
-    if not isinstance(attestation, dict):
-        return None
-    count = attestation.get("changed_path_count")
-    if count is not None and not (type(count) is int or type(count) is str):
-        return None
-    for key in ("attestation_id", "review_scope", "review_paths_fingerprint", "review_subject_fingerprint"):
-        val = attestation.get(key)
-        if val is not None and type(val) is not str:
-            return None
-    reply = _native_attestation_projection({"kind": "ledger_fields", "attestation": attestation})
-    if reply is None or set(reply) != {"fields"} or type(reply["fields"]) is not dict:
-        return None
-    fields = reply["fields"]
-    subject_fp = str(attestation.get("review_subject_fingerprint") or "")
-    expected_keys = {"review_attestation", "review_scope", "review_paths_fingerprint", "changed_path_count"}
-    if subject_fp:
-        expected_keys.add("review_subject_fingerprint")
-    if (
-        set(fields) == expected_keys
-        and all(type(v) is str for v in fields.values())
-        and fields["review_attestation"] == str(attestation.get("attestation_id") or "")
-        and fields["review_scope"] == str(attestation.get("review_scope") or "")
-        and fields["review_paths_fingerprint"] == str(attestation.get("review_paths_fingerprint") or "")
-        and fields["changed_path_count"] == str(attestation.get("changed_path_count", ""))
-        and (not subject_fp or fields.get("review_subject_fingerprint") == subject_fp)
-    ):
-        return fields
-    return None
-
-
-def _native_project_attestation_id(payload: dict[str, Any]) -> str | None:
-    if not NativeProbe.available() or len(payload.get("review_paths") or []) > 4096:
-        return None
-    reply = _native_attestation_projection({
-        "kind": "project_attestation_payload",
-        "agent_run_id": payload["agent_run_id"],
-        "preflight_evidence": payload["preflight_evidence"],
-        "route_fingerprint": payload["route_fingerprint"],
-        "project_git": payload["project_git"],
-        "rules_git": payload["rules_git"],
-        "rules_inputs": payload.get("rules_inputs"),
-        "protected_rules_inputs": payload.get("protected_rules_inputs"),
-        "review_checks": payload.get("review_checks"),
-        "project_inputs": payload.get("project_inputs"),
-        "review_scope": payload["review_scope"],
-        "review_paths": payload["review_paths"],
-        "review_paths_fingerprint": payload["review_paths_fingerprint"],
-        "review_subject": payload["review_subject"],
-        "review_subject_fingerprint": payload["review_subject_fingerprint"],
-        "changed_path_count": payload["changed_path_count"],
-        "vibeguard_overall": str((payload.get("checks") or {}).get("vibeguard") or ""),
-    })
-    if (
-        reply is not None
-        and set(reply) == {"payload", "attestation_id"}
-        and type(reply["payload"]) is dict
-        and is_sha256(reply["attestation_id"])
-        and reply["payload"].get("attestation_id") == reply["attestation_id"]
-        and reply["payload"] == {**payload, "attestation_id": reply["attestation_id"]}
-        and reply["attestation_id"] == _attestation_id(payload)
-    ):
-        return reply["attestation_id"]
-    return None
 
 
 def _validate_record_inputs(
@@ -313,41 +234,20 @@ def _verify_subject_scope(
 ) -> None:
     """Bind a non-working-tree subject to the exact bytes the scope names."""
 
-    kind = subject.get("kind")
-    if kind == "commit-range":
+    if subject["kind"] == "commit-range":
         expected_scope = f"commit-range: {subject['base_sha']}..{subject['head_sha']}"
-        committed_paths = _commit_subject_paths(project, subject) if scope == expected_scope else []
-        reply = _native_attestation_projection({
-            "kind": "verify_subject_scope", "subject": subject, "scope": scope,
-            "paths": paths, "changed_path_count": changed_path_count,
-            "committed_paths": committed_paths, "current_subject": None,
-        })
-        if reply is not None:
-            if set(reply) == {"ok", "error"} and reply["ok"] is False and type(reply["error"]) is str and reply["error"].startswith("review attestation "):
-                raise ValueError(reply["error"])
-            if reply == {"ok": True} and scope == expected_scope and paths == committed_paths and changed_path_count == len(committed_paths):
-                return
         if scope != expected_scope:
             raise ValueError("review attestation commit range scope does not match its SHAs")
+        committed_paths = _commit_subject_paths(project, subject)
         if paths != committed_paths or changed_path_count != len(committed_paths):
             raise ValueError(
                 "review attestation commit range paths do not match the exact Git diff"
             )
-    elif kind == "local-config":
+    elif subject["kind"] == "local-config":
         expected_scope = "local-config: " + ", ".join(paths)
-        current_subject = _local_config_subject(project, paths) if scope == expected_scope else {}
-        reply = _native_attestation_projection({
-            "kind": "verify_subject_scope", "subject": subject, "scope": scope,
-            "paths": paths, "changed_path_count": changed_path_count,
-            "committed_paths": [], "current_subject": current_subject,
-        })
-        if reply is not None:
-            if set(reply) == {"ok", "error"} and reply["ok"] is False and type(reply["error"]) is str and reply["error"].startswith("review attestation "):
-                raise ValueError(reply["error"])
-            if reply == {"ok": True} and scope == expected_scope and subject == current_subject and changed_path_count == len(paths):
-                return
         if scope != expected_scope:
             raise ValueError("review attestation local config scope does not match its paths")
+        current_subject = _local_config_subject(project, paths)
         if subject != current_subject or changed_path_count != len(paths):
             raise ValueError(
                 "review attestation local config subject does not match current file bytes"

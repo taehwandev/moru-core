@@ -5,7 +5,7 @@ tags, opens or merges a pull request, or runs a project publication, and
 whether a wrapper hides the program so that cannot be read.
 Allowed imports: the standard library, claude_bash_syntax,
 claude_bash_raw_lines, claude_bash_git, claude_bash_xargs,
-claude_command_effect, claude_worktree_gate and support.native_probe_transport.
+claude_command_effect and claude_worktree_gate.
 Forbidden imports: claude_pretool_gate and run evidence; a hold is decided
 from the command alone.
 Callers/tests: claude_pretool_gate (which re-exports these names);
@@ -36,11 +36,9 @@ from claude_bash_syntax import (
 from claude_bash_xargs import xargs_runs_local_program
 from claude_command_effect import github_pr_merge, github_publication, vercel_deployment
 from claude_worktree_gate import project_publication_kind
-from support.native_probe_transport import NativeProbe
 
 PUBLICATION_LEAVES_THIS_MACHINE = frozenset({"push", "tag"})
 _SHELL_RUN_VALUED_OPTIONS = frozenset({"--project", "--name", "--timeout", "--quota-exit-code"})
-_APPLE_UPLOAD_TOOLS = frozenset({"package-release.py", "xcrun", "notarytool", "altool"})
 
 # What an unreadable line must carry before an open run holds it: a word a
 # publication is spelled with, or a construct that names its program only at
@@ -75,72 +73,9 @@ def open_run_publication_hold(
     return held
 
 
-def _native_publication_before_finish_reason(root: Path, unreadable: bool) -> str | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-publication-policy",
-        {
-            "kind": "publication_before_finish_reason",
-            "root": str(root),
-            "unreadable": bool(unreadable),
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"reason"}
-        and isinstance(reply["reason"], str)
-        and reply["reason"].startswith("Moru lifecycle: ")
-    ):
-        return reply["reason"]
-    return None
-
-
-def _native_shell_run_unwrap(command: list[str]) -> tuple[bool, list[str] | None, bool] | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-publication-policy",
-        {"kind": "shell_run_unwrap", "command": command},
-    )
-    if (
-        not isinstance(reply, dict)
-        or set(reply) != {"is_shell_run", "wrapped", "readable"}
-        or type(reply["is_shell_run"]) is not bool
-        or type(reply["readable"]) is not bool
-    ):
-        return None
-    wrapped = reply["wrapped"]
-    if wrapped is not None and not (
-        isinstance(wrapped, list) and all(isinstance(item, str) for item in wrapped)
-    ):
-        return None
-    if not reply["is_shell_run"] and (wrapped is not None or not reply["readable"]):
-        return None
-    if not reply["readable"] and wrapped is not None:
-        return None
-    return reply["is_shell_run"], wrapped, reply["readable"]
-
-
-def _native_apple_upload(argv: list[str]) -> bool | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-publication-policy",
-        {"kind": "apple_upload", "argv": argv},
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"is_apple_upload"}
-        and type(reply["is_apple_upload"]) is bool
-    ):
-        return reply["is_apple_upload"]
-    return None
-
-
 def publication_before_finish_reason(root: Path, *, unreadable: bool = False) -> str:
     """Said from both places that can answer a publishing command."""
 
-    native_reason = _native_publication_before_finish_reason(root, unreadable)
-    if native_reason is not None:
-        return native_reason
     if unreadable:
         return (
             f"Moru lifecycle: this session's run in {root} is still open, and "
@@ -333,29 +268,20 @@ def _segment_hold(
             if payload is not None
             else ""
         )
-    if any("agent_shell_run.py" in token for token in command):
-        unwrapped = _native_shell_run_unwrap(command)
-        if unwrapped is not None:
-            is_shell_run, wrapped, readable = unwrapped
-        else:
-            shell_run_args = _shell_run_args(command)
-            if shell_run_args is not None:
-                wrapped, readable = _shell_run_wrapped_command(shell_run_args)
-                is_shell_run = True
-            else:
-                is_shell_run, wrapped, readable = False, None, True
-        if is_shell_run:
-            if not readable:
+    shell_run_args = _shell_run_args(command)
+    if shell_run_args is not None:
+        wrapped, readable = _shell_run_wrapped_command(shell_run_args)
+        if not readable:
+            return "unreadable"
+        if wrapped is None:
+            return ""
+        # The runner passes argv directly. Only a literal shell -c reparses
+        # its argument. Charge transport separately from shell recursion.
+        if Path(wrapped[0]).name in SHELL_PROGRAMS and wrapped[1:2] == ["-c"]:
+            if len(wrapped) < 3 or wrapped[2].startswith("-"):
                 return "unreadable"
-            if wrapped is None:
-                return ""
-            # The runner passes argv directly. Only a literal shell -c reparses
-            # its argument. Charge transport separately from shell recursion.
-            if Path(wrapped[0]).name in SHELL_PROGRAMS and wrapped[1:2] == ["-c"]:
-                if len(wrapped) < 3 or wrapped[2].startswith("-"):
-                    return "unreadable"
-                return publication_hold(wrapped[2], depth, root, cwd, wrappers + 1)
-            return _segment_hold(wrapped, depth, root, cwd, wrappers + 1)
+            return publication_hold(wrapped[2], depth, root, cwd, wrappers + 1)
+        return _segment_hold(wrapped, depth, root, cwd, wrappers + 1)
     program = Path(command[0]).name
     if _apple_upload(command):
         return "publishes"
@@ -375,17 +301,7 @@ def _segment_hold(
 
 def _apple_upload(argv: list[str]) -> bool:
     """Signing and local packaging do not upload. Notarization does."""
-    if not argv:
-        return False
     tool = Path(argv[0]).name
-    if tool not in _APPLE_UPLOAD_TOOLS and not (
-        tool.startswith("python")
-        and any(Path(arg).name in _APPLE_UPLOAD_TOOLS for arg in argv[1:] if not arg.startswith("-"))
-    ):
-        return False
-    native_upload = _native_apple_upload(argv)
-    if native_upload is not None:
-        return native_upload
     if tool.startswith("python"):
         tool = next((Path(arg).name for arg in argv[1:] if not arg.startswith("-")), "")
     if tool == "package-release.py":

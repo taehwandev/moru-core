@@ -14,7 +14,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from figma_cli_arguments import _exact_figma_policy
 from figma_native_probe import extraction_rows
 
 
@@ -130,107 +129,36 @@ class _PublicHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
-def _api_url_guard_policy_python(mode: str, url: str) -> dict[str, Any]:
-    deny = lambda host, port, err: {
-        "allowed": False, "needs_dns_check": False, "hostname": host, "port": port, "error": err,
-    }
-    bad = any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in url)
-    parsed = urllib.parse.urlsplit(url) if not bad else None
-    try:
-        raw_port = parsed.port if parsed is not None else None
-    except ValueError:
-        parsed, raw_port = None, None
-    host = (parsed.hostname or "").lower().rstrip(".") if parsed is not None else ""
-    scheme = parsed.scheme.lower() if parsed is not None else ""
-    has_user = bool(parsed and (parsed.username or parsed.password or "@" in (parsed.netloc or "")))
-    port = 443 if raw_port is None else raw_port
-    if mode == "api_origin":
-        err = "Figma API URL must use the trusted HTTPS origin."
-        if parsed is None or not host or port <= 0:
-            return deny(None, None, err)
-        if scheme != "https" or has_user or host != "api.figma.com" or port != 443:
-            return deny(host, port, err)
-        return {"allowed": True, "needs_dns_check": False, "hostname": host, "port": port, "error": None}
-    if mode == "public_asset":
-        if parsed is None or not host or port <= 0:
-            return deny(None, None, "Figma asset URL must be public HTTPS.")
-        if scheme != "https" or has_user:
-            return deny(host, port, "Figma asset URL must be public HTTPS.")
-        if host == "localhost" or host.endswith(_LOCAL_HOST_SUFFIXES):
-            return deny(host, port, "Figma asset URL must not target a local host.")
-        try:
-            address = ipaddress.ip_address(host.strip("[]"))
-        except ValueError:
-            return {"allowed": True, "needs_dns_check": True, "hostname": host, "port": port, "error": None}
-        if not address.is_global:
-            return deny(host, port, "Figma asset URL must not target a private address.")
-        return {"allowed": True, "needs_dns_check": False, "hostname": host, "port": port, "error": None}
-    raise ValueError(f"unsupported url guard mode: {mode}")
-
-
-def _api_url_guard_policy(mode: str, url: str, *, native: bool = True) -> dict[str, Any]:
-    return _exact_figma_policy(
-        "figma-api-url-guard", {"mode": mode, "url": url},
-        _api_url_guard_policy_python(mode, url), native=native,
-    )
-
-
-def _download_guard_policy_python(payload: dict[str, Any]) -> dict[str, Any]:
-    fmt = payload["expected_format"].lower()
-    if fmt == "jpeg":
-        fmt = "jpg"
-    if fmt not in {"png", "jpg", "svg", "pdf"}:
-        return {"valid": False, "normalized_format": None, "error": "Unsupported rendered asset format."}
-    raw_len = payload.get("content_length")
-    if raw_len is not None:
-        try:
-            length = int(raw_len.strip())
-        except ValueError:
-            return {"valid": False, "normalized_format": fmt, "error": "Figma asset returned an invalid Content-Length."}
-        if length < 0 or length > int(payload["max_download_bytes"]):
-            return {"valid": False, "normalized_format": fmt, "error": "Figma asset exceeded the configured size limit."}
-    raw_ct = payload.get("content_type")
-    if raw_ct:
-        media = raw_ct.split(";", 1)[0].strip().lower()
-        allowed = {
-            "png": {"image/png", "application/octet-stream"},
-            "jpg": {"image/jpeg", "application/octet-stream"},
-            "svg": {"image/svg+xml", "text/xml", "application/xml", "application/octet-stream"},
-            "pdf": {"application/pdf", "application/octet-stream"},
-        }[fmt]
-        if media not in allowed:
-            return {"valid": False, "normalized_format": fmt, "error": "Figma asset returned an unexpected content type."}
-    return {"valid": True, "normalized_format": fmt, "error": None}
-
-
-def _download_guard_policy(payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
-    return _exact_figma_policy(
-        "figma-api-download-guard", payload, _download_guard_policy_python(payload), native=native,
-    )
-
-
 def _validate_api_url(url: str) -> None:
-    guard = _api_url_guard_policy("api_origin", url, native=False)
-    if not guard["allowed"]:
-        raise RuntimeError(guard["error"])
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or _origin(parsed) != _API_ORIGIN:
+        raise RuntimeError("Figma API URL must use the trusted HTTPS origin.")
 
 
 def _validate_public_https_url(url: str) -> None:
-    guard = _api_url_guard_policy("public_asset", url, native=False)
-    if not guard["allowed"]:
-        raise RuntimeError(guard["error"])
-    if guard["needs_dns_check"]:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme.lower() != "https" or not host or parsed.username or parsed.password:
+        raise RuntimeError("Figma asset URL must be public HTTPS.")
+    if host == "localhost" or host.endswith(_LOCAL_HOST_SUFFIXES):
+        raise RuntimeError("Figma asset URL must not target a local host.")
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
         try:
             addresses = {
                 ipaddress.ip_address(sockaddr[0])
                 for _, _, _, _, sockaddr in socket.getaddrinfo(
-                    guard["hostname"], guard["port"], type=socket.SOCK_STREAM
+                    host, parsed.port or 443, type=socket.SOCK_STREAM
                 )
             }
         except (OSError, ValueError) as error:
             raise RuntimeError("Figma asset host could not be resolved safely.") from error
         if not addresses or any(not candidate.is_global for candidate in addresses):
             raise RuntimeError("Figma asset URL must not target a private address.")
+        return
+    if not address.is_global:
+        raise RuntimeError("Figma asset URL must not target a private address.")
 
 
 def _origin(parsed: urllib.parse.SplitResult) -> str:
@@ -282,22 +210,30 @@ def _header(headers: Any, name: str) -> str | None:
 
 
 def _validate_content_length(response: Any, limit: int) -> None:
-    guard = _download_guard_policy({
-        "expected_format": "png", "content_length": _header(getattr(response, "headers", None), "Content-Length"),
-        "content_type": None, "max_download_bytes": limit,
-    }, native=False)
-    if not guard["valid"]:
-        raise RuntimeError(guard["error"])
+    value = _header(getattr(response, "headers", None), "Content-Length")
+    if value is None:
+        return
+    try:
+        length = int(value)
+    except ValueError as error:
+        raise RuntimeError("Figma asset returned an invalid Content-Length.") from error
+    if length < 0 or length > limit:
+        raise RuntimeError("Figma asset exceeded the configured size limit.")
 
 
 def _validate_content_type(response: Any, image_format: str) -> None:
-    guard = _download_guard_policy({
-        "expected_format": image_format, "content_length": None,
-        "content_type": _header(getattr(response, "headers", None), "Content-Type"),
-        "max_download_bytes": _MAX_DOWNLOAD_BYTES,
-    }, native=False)
-    if not guard["valid"]:
-        raise RuntimeError(guard["error"])
+    value = _header(getattr(response, "headers", None), "Content-Type")
+    if not value:
+        return
+    media_type = value.split(";", 1)[0].strip().lower()
+    allowed = {
+        "png": {"image/png", "application/octet-stream"},
+        "jpg": {"image/jpeg", "application/octet-stream"},
+        "svg": {"image/svg+xml", "text/xml", "application/xml", "application/octet-stream"},
+        "pdf": {"application/pdf", "application/octet-stream"},
+    }[image_format]
+    if media_type not in allowed:
+        raise RuntimeError("Figma asset returned an unexpected content type.")
 
 
 def _stream_validated_file(response: Any, output_path: Path, image_format: str, limit: int) -> None:

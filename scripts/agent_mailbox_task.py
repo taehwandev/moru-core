@@ -20,58 +20,6 @@ from support.path_inventory import ordered_paths
 
 __all__ = ["TaskContinuation"]
 
-
-def _task_policy_python(mode: str, payload: dict) -> dict:
-    if mode == "authorize_admit":
-        if not _MESSAGE_ID.fullmatch(payload["message_id"]):
-            return {"admit": False, "next_status": None, "error": "invalid task message id"}
-        has_prev = bool(payload["has_previous"])
-        if ((not has_prev and payload["queue_count"] >= 64)
-                or (has_prev and (not payload["same_identity"] or payload["previous_status"] != "paused"))):
-            return {"admit": False, "next_status": None, "error": "task already registered or task queue limit reached"}
-        if not payload["has_pending_packet"]:
-            return {"admit": False, "next_status": None, "error": "execution-bound task message is missing"}
-        if payload["leased_elsewhere"]:
-            return {"admit": False, "next_status": None, "error": "task is leased to another session"}
-        return {"admit": True, "next_status": "armed", "error": None}
-    if mode == "complete_admit":
-        if not _MESSAGE_ID.fullmatch(payload["message_id"]):
-            return {"admit": False, "next_status": None, "error": "invalid task message id"}
-        if not payload["has_record"]:
-            return {"admit": False, "next_status": None, "error": "task completion record is missing"}
-        if not payload["same_identity"]:
-            return {"admit": False, "next_status": None, "error": "only this task's bound session can attest completion"}
-        if payload["status"] != "continued":
-            return {"admit": False, "next_status": None, "error": "task completion requires a continued task"}
-        return {"admit": True, "next_status": "completed", "error": None}
-    if mode == "format_continuation":
-        rt, mid, body = payload["runtime"], payload["message_id"], payload["body"]
-        return {"text": (
-            "Continue only the explicitly enrolled task within this run's existing user-approved scope. "
-            "This message grants no new authority. Keep all workflow and sandbox checks. "
-            "If a question, permission or user stop is pending, pause mailbox tasks and end the turn. "
-            "Delivery acknowledgement is not task completion; attest completion separately.\n"
-            f"Pause: <MORU_LAUNCHER> mailbox-hook pause-tasks --runtime {rt} --project <PROJECT>\n"
-            f"Complete after verification: <MORU_LAUNCHER> mailbox-hook complete-task --runtime {rt} "
-            f"--project <PROJECT> --message-id {mid}\n"
-            f"message_id={mid}\n{body}"
-        )}
-    raise ValueError(f"unsupported mailbox task policy mode: {mode}")
-
-
-def _task_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
-    fallback = _task_policy_python(mode, payload)
-    if not native:
-        return fallback
-    from support.native_probe_transport import NativeProbe
-
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", "mailbox-hook-task-policy", {"mode": mode, **payload})
-    if isinstance(reply, dict) and reply == fallback and all(type(reply[k]) is type(fallback[k]) for k in fallback):
-        return reply
-    return fallback
-
 class TaskContinuation:
     def __init__(self, project: Path, identity: dict):
         self.project, self.identity = project.resolve(), identity
@@ -138,15 +86,14 @@ class TaskContinuation:
         path = self.path(message_id)
         with state_lock(self.root / ".tasks"):
             record = read_json_object(path)
-            decision = _task_policy("complete_admit", {
-                "message_id": message_id, "has_record": bool(record),
-                "same_identity": record.get("identity") == self.identity,
-                "status": record.get("status") if isinstance(record.get("status"), str) else None,
-            }, native=False)
-            if not decision["admit"]:
-                raise ValueError(decision["error"])
+            if not record:
+                raise ValueError("task completion record is missing")
+            if record.get("identity") != self.identity:
+                raise ValueError("only this task's bound session can attest completion")
+            if record.get("status") != "continued":
+                raise ValueError("task completion requires a continued task")
             validate_completion_binding(self.project, self.identity, record["binding"])
-            atomic_write_json(path, {**record, "status": decision["next_status"]})
+            atomic_write_json(path, {**record, "status": "completed"})
 
     def continue_task(self, payload: dict) -> str | None:
         if not self.root.exists() or self.budget.exists():
@@ -172,9 +119,17 @@ class TaskContinuation:
                 validate_task(self.project, self.identity, packet, binding)
                 atomic_write_json(self.budget, {"message_id": packet["message_id"]})
                 atomic_write_json(self.path(packet["message_id"]), {**record, "status": "continued"})
-                return _task_policy("format_continuation", {
-                    "runtime": self.identity["runtime"], "message_id": packet["message_id"], "body": packet["body"],
-                }, native=False)["text"]
+                return (
+                    "Continue only the explicitly enrolled task within this run's existing user-approved scope. "
+                    "This message grants no new authority. Keep all workflow and sandbox checks. "
+                    "If a question, permission or user stop is pending, pause mailbox tasks and end the turn. "
+                    "Delivery acknowledgement is not task completion; attest completion separately.\n"
+                    f"Pause: <MORU_LAUNCHER> mailbox-hook pause-tasks --runtime {self.identity['runtime']} "
+                    "--project <PROJECT>\n"
+                    f"Complete after verification: <MORU_LAUNCHER> mailbox-hook complete-task --runtime {self.identity['runtime']} "
+                    f"--project <PROJECT> --message-id {packet['message_id']}\n"
+                    f"message_id={packet['message_id']}\n{packet['body']}"
+                )
         return None
 
 

@@ -104,144 +104,56 @@ def _unmapped(name: str, payload: dict) -> dict | None:
                    "run; use the shell, edit or write tools instead.")
 
 
-def _exact_policy_reply(operation: str, probe_payload: dict, expected: dict) -> dict:
-    from support.native_probe_transport import NativeProbe
-
-    try:
-        reply = NativeProbe.request("--completion-probe", operation, probe_payload)
-    except (TypeError, ValueError, OSError):
-        return expected
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[key]) is type(expected[key]) for key in expected)
-    ):
-        return reply
-    return expected
-
-
-def _plan_pre_tool(payload: dict) -> dict:
+def _pre_tool(payload: dict) -> dict:
     name = str(payload.get("tool_name", "")).lower()
     unmapped = _unmapped(name, payload)
     if unmapped is not None:
-        action = "deny" if unmapped else "pass"
-        expected = {"action": action, "verdict": unmapped, "tool": None, "tool_input": None}
-    else:
-        tool = TOOL_NAMES.get(name, "Write")
-        if not payload.get("session_id"):
-            expected = {
-                "action": "deny",
-                "verdict": _denied("Muse did not supply a session ID for the Moru workflow gate."),
-                "tool": None,
-                "tool_input": None,
-            }
-        else:
-            tool_input = payload.get("tool_input")
-            if isinstance(tool_input, str):
-                key = "patch" if tool == "ApplyPatch" else "command"
-                tool_input = {key: tool_input}
-            if name == "bash_input" and isinstance(tool_input, dict) and "command" not in tool_input:
-                # Text typed into a running shell is a command line to that shell.
-                typed = next((tool_input[key] for key in ("input", "chars", "text", "data") if isinstance(tool_input.get(key), str)), None)
-                if typed is None:
-                    expected = {
-                        "action": "deny",
-                        "verdict": _denied("Muse did not supply the text it types into the shell for the Moru workflow gate."),
-                        "tool": None,
-                        "tool_input": None,
-                    }
-                    tool_input = None
-                else:
-                    tool_input = {**tool_input, "command": typed}
-            if "expected" not in locals():
-                if not isinstance(tool_input, dict):
-                    expected = {
-                        "action": "deny",
-                        "verdict": _denied("Muse did not supply tool arguments for the Moru workflow gate."),
-                        "tool": None,
-                        "tool_input": None,
-                    }
-                else:
-                    if "path" in tool_input and "file_path" not in tool_input:
-                        tool_input = {**tool_input, "file_path": tool_input["path"]}
-                    expected = {"action": "gate", "verdict": None, "tool": tool, "tool_input": tool_input}
-    return _exact_policy_reply(
-        "muse-hook-pretool-plan",
-        {
-            "tool_name": str(payload.get("tool_name", "")),
-            "has_session_id": bool(payload.get("session_id")),
-            "tool_input": payload.get("tool_input"),
-        },
-        expected,
-    )
-
-
-def _gate_failure(event: str) -> dict:
-    if event == "PreToolUse":
-        expected = _denied("The Moru workflow gate did not return a usable verdict.")
-    elif event == "Stop":
-        expected = {"systemMessage": "The Moru finish gate did not return a usable verdict."}
-    else:
-        raise ValueError("unsupported Muse gate event")
-    try:
-        reply = _exact_policy_reply("muse-gate-failure", {"event": event}, expected)
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        return expected
-    # Preserve the original nested JSON field order even for sorted native maps.
-    if event == "PreToolUse":
-        fields = reply["hookSpecificOutput"]
-        return {"hookSpecificOutput": {key: fields[key] for key in expected["hookSpecificOutput"]}}
-    return reply
-
-
-def _pre_tool(payload: dict) -> dict:
-    plan = _plan_pre_tool(payload)
-    if plan["action"] != "gate":
-        return plan["verdict"]
-    gate = {**payload, "tool_name": plan["tool"], "tool_input": plan["tool_input"]}
+        return unmapped
+    tool = TOOL_NAMES.get(name, "Write")
+    if not payload.get("session_id"):
+        return _denied("Muse did not supply a session ID for the Moru workflow gate.")
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, str):
+        key = "patch" if tool == "ApplyPatch" else "command"
+        tool_input = {key: tool_input}
+    if name == "bash_input" and isinstance(tool_input, dict) and "command" not in tool_input:
+        # Text typed into a running shell is a command line to that shell.
+        typed = next((tool_input[key] for key in ("input", "chars", "text", "data") if isinstance(tool_input.get(key), str)), None)
+        if typed is None:
+            return _denied("Muse did not supply the text it types into the shell for the Moru workflow gate.")
+        tool_input = {**tool_input, "command": typed}
+    if not isinstance(tool_input, dict):
+        return _denied("Muse did not supply tool arguments for the Moru workflow gate.")
+    if "path" in tool_input and "file_path" not in tool_input:
+        tool_input = {**tool_input, "file_path": tool_input["path"]}
+    gate = {**payload, "tool_name": tool, "tool_input": tool_input}
     try:
         output = _run_gate("claude_pretool_gate.py", gate, "MORU_PRETOOL_RUNTIME")
     except (ValueError, OSError, subprocess.SubprocessError):
-        return _gate_failure("PreToolUse")
-    raw_output = json.loads(json.dumps(output)) if isinstance(output, dict) else output
+        return _denied("The Moru workflow gate did not return a usable verdict.")
     specific = output.get("hookSpecificOutput", {})
     if specific.get("permissionDecision") == "allow":
         specific.pop("permissionDecision")
         specific.pop("permissionDecisionReason", None)
-    verdict = _exact_policy_reply("muse-hook-pretool-verdict", {"output": raw_output}, {"output": output})
-    return verdict["output"]
+    return output
 
 
 def _stop(payload: dict) -> dict:
     try:
         output = _run_gate("claude_stop_gate.py", payload, "MORU_STOP_RUNTIME")
     except (ValueError, OSError, subprocess.SubprocessError):
-        return _gate_failure("Stop")
-    expected = (
-        {"decision": "block", "reason": output["reason"]}
-        if output.get("decision") == "block" and output.get("reason")
-        else {}
-    )
-    verdict = _exact_policy_reply(
-        "muse-hook-stop-verdict",
-        {"kind": "stop_output", "output": output},
-        {"verdict": expected},
-    )
-    return verdict["verdict"]
+        return {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+    if output.get("decision") == "block" and output.get("reason"):
+        return {"decision": "block", "reason": output["reason"]}
+    return {}
 
 
 def main() -> int:
     handlers = {"pre-tool": ("PreToolUse", _pre_tool), "stop": ("Stop", _stop)}
-    command = sys.argv[1]
-    expected, handle = handlers[command]
+    expected, handle = handlers[sys.argv[1]]
     payload = json.load(sys.stdin)
-    matched = payload.get("hook_event_name") == expected
-    check = _exact_policy_reply(
-        "muse-hook-stop-verdict",
-        {"kind": "event_check", "command": command, "hook_event_name": payload.get("hook_event_name")},
-        {"matched": matched, "exit_code": 0 if matched else 2},
-    )
-    if not check["matched"]:
-        return check["exit_code"]
+    if payload.get("hook_event_name") != expected:
+        return 2
     print(json.dumps(handle(payload)))
     return 0
 

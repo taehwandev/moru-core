@@ -141,72 +141,11 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
                 self.assertEqual({"completed_bindings": ["old", "current", None],
                                   "expected_binding": "current"}, probe.call_args.args[2])
 
-    def test_rejected_review_reconciles_duplicates_and_keeps_private_rows_local(self):
-        gate = "review hook"
-        other = {"gate": "tests", "signal": "SUCCESS", "evidence": "private"}
-        signals = [{"gate": gate, "signal": "SUCCESS"}, other, {"gate": gate}]
-        missed = []
-        replacement = {"gate": gate, "signal": "FAIL", "status": "failed"}
-        reply = {"keep": [False, True, False], "replacement": replacement}
-        with (
-            patch.object(finish, "enforce_review_hook_attestation",
-                         side_effect=lambda **kw: kw["gate_evidence"].pop(gate)),
-            patch.object(NativeProbe, "request", return_value=reply) as probe,
-        ):
-            finish._revalidate_review_attestation_after_final_checks(
-                {}, ROOT, ROOT, ROOT, {gate: "private"}, {}, missed, signals, []
-            )
-        probe.assert_called_once_with("--completion-probe", "finish-reconcile-signals", {
-            "target": gate, "gates": [gate, "other", gate],
-        })
-        self.assertEqual([gate], missed)
-        self.assertIs(other, signals[0])
-        self.assertEqual([other, {**replacement, "evidence":
-            "review attestation no longer matched after the final checks"}], signals)
-
-    def test_memory_reconciliation_preserves_failures_on_decline_or_forgery(self):
-        gate = "retrospective check"
-        replacement = {"gate": gate, "signal": "FAIL", "status": "failed"}
-        valid = {"keep": [True, False], "replacement": replacement}
-        other = {"gate": "review hook", "signal": "FAIL"}
-        for reply in (
-            valid, None, {}, {**valid, "keep": [False, True]}, {**valid, "keep": []},
-            {**valid, "keep": [False, False]},
-            {**valid, "replacement": {**replacement, "signal": "SUCCESS"}},
-        ):
-            signals = [other, {"gate": gate, "signal": "SUCCESS"}]
-            failures, policy = ["stale"], []
-            with (
-                self.subTest(reply=reply),
-                patch.object(steps, "project_memory_closeout_failures", return_value=["stale", "missing"]),
-                patch.object(NativeProbe, "request", return_value=reply) as probe,
-            ):
-                steps.revalidate_project_memory_closeout({}, ROOT, {}, signals, failures, policy)
-            probe.assert_called_once_with("--completion-probe", "finish-reconcile-signals", {
-                "target": gate, "gates": ["review hook", gate],
-            })
-            self.assertEqual(["stale", "missing"], failures)
-            self.assertEqual(failures, policy)
-            self.assertEqual([other, {**replacement, "evidence": "stale; missing"}], signals)
-
-    def test_fresh_gates_do_not_probe_for_reconciliation(self):
-        with (
-            patch.object(steps, "project_memory_closeout_failures", return_value=[]),
-            patch.object(finish, "enforce_review_hook_attestation"),
-            patch.object(NativeProbe, "request") as probe,
-        ):
-            steps.revalidate_project_memory_closeout({}, ROOT, {}, [], [], [])
-            finish._revalidate_review_attestation_after_final_checks(
-                {}, ROOT, ROOT, ROOT, {"review hook": "valid"}, {}, [], [], []
-            )
-            probe.assert_not_called()
-
     def test_transport_isolates_check_step_probes(self) -> None:
         for op in (
             "finish-request-intake-check",
             "finish-grill-me-check",
             "finish-readonly-and-vibeguard",
-            "finish-reconcile-signals",
             "finish-gate-bindings-check",
         ):
             with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):

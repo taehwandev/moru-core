@@ -66,7 +66,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
         with (patch.object(verify.NativeProbe, "available", return_value=True),
               patch.object(verify.NativeProbe, "request", return_value=reply) as send):
             self.assertEqual(verify._native_round_summary(rows)[1], [key, key])
-            self.assertEqual(send.call_args.args[-1], {"outcomes": "CPU"})
+            self.assertEqual(send.call_args.args[-1], {"rows": ["contradicted", None, "unverified"]})
             for stale in (dict(reply, counts=[1, 2, 0, 0]), dict(reply, failing=[key, key]), None):
                 send.return_value = stale
                 self.assertIsNone(verify._native_round_summary(rows))
@@ -85,7 +85,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     self.assertEqual(summary[0]["unchecked"], 1)
                 else:
                     self.assertIsNone(summary)
-                self.assertEqual(request.call_args.args[-1], {"outcomes": "PC" + "P" * 1022 + "X"})
+                rows = request.call_args.args[-1]["rows"]
+                self.assertEqual(rows, [None, "contradicted"] + [None] * 1022 + ["unchecked"])
 
     def test_effect_log_uses_native_counts_and_recovers_from_invalid_reply(self):
         results = [
@@ -94,12 +95,11 @@ class OfflineProbeCallerTests(unittest.TestCase):
             {"id": "second", "verdict": "fail"},
         ]
         fallback = {"pass": 1, "contradicted": 1, "unverified": 1, "unchecked": 0}
-        for reply in (
-            {"counts": [1, 1, 1, 0], "failing": [1, 2]},
-            {"counts": [1, 0, 2, 0], "failing": [1, 2]},
-            {"counts": [1, True, 1, 0], "failing": [1, 2]},
-            {"counts": [1, 1, 1, 0], "failing": ["first", "second"]},
-            None,
+        for reply, counts in (
+            ({"counts": [1, 0, 2, 0], "failing": ["first", "second"]},
+             {"pass": 1, "contradicted": 0, "unverified": 2, "unchecked": 0}),
+            ({"counts": [1, True, 1, 0], "failing": ["first", "second"]}, fallback),
+            (None, fallback),
         ):
             with (self.subTest(reply=reply),
                   tempfile.TemporaryDirectory() as tmp,
@@ -109,10 +109,11 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 with patch.dict("os.environ", {"MORU_VERIFY_EFFECT_LOG": str(log)}):
                     verify.log_round([], results, False, 12)
                 entry = json.loads(log.read_text())
-                self.assertEqual(fallback, entry["counts"])
+                self.assertEqual(counts, entry["counts"])
                 self.assertEqual(["first", "second"], entry["failing"])
-                request.assert_called_once_with("--completion-probe", "page-verify-round-outcomes",
-                                                {"outcomes": "PUC"})
+                request.assert_called_once_with("--completion-probe", "page-verify-effect-summary", {
+                    "rows": [[None, None], ["unverified", "first"], ["contradicted", "second"]],
+                })
 
     def test_project_fingerprint_uses_native_result_or_preserves_cached_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

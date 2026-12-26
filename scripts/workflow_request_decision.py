@@ -2,47 +2,12 @@
 
 from __future__ import annotations
 
-from support.native_probe_transport import NativeProbe
 from workflow_common import ANSWER_ONLY_CLARITY
-
-_DECISION_FLAG_KEYS = (
-    "has_broad", "has_exact", "has_scoped", "has_risky", "has_direct_question",
-    "asks_agent_action", "has_branch_cleanup_action", "asks_drill", "has_review_action",
-    "has_commit_action", "has_release_action", "has_refactor_action", "has_test_action",
-    "has_workflow_setup_action", "has_ui_feature_action", "commit_release_substep",
-    "commit_risk_blocked", "has_release_scope", "release_risk_blocked", "has_inspection",
-    "inspection_lacks_target", "has_mutation_request", "has_follow_up_approval",
-    "has_vague", "short_without_target", "underspecified_action",
-)
-
-
-def _native_classification_decision(
-    flags: dict[str, object],
-) -> tuple[str, bool, str, str] | None:
-    payload = {"flags": {key: bool(flags.get(key, False)) for key in _DECISION_FLAG_KEYS}}
-    res = NativeProbe.request("--completion-probe", "workflow-request-decision", payload)
-    if (
-        isinstance(res, dict)
-        and set(res) == {"route", "grill_me", "response_mode", "reason", "clarity", "effort"}
-        and type(res["route"]) is str and bool(res["route"])
-        and type(res["grill_me"]) is bool
-        and res["response_mode"] in ("answer_first", "clarify_first", "work")
-        and type(res["reason"]) is str and bool(res["reason"])
-        and type(res["clarity"]) is str and bool(res["clarity"])
-        and res["effort"] in ("quick", "standard", "deep")
-    ):
-        flags["clarity"] = res["clarity"]
-        flags["effort"] = res["effort"]
-        return res["route"], res["grill_me"], res["response_mode"], res["reason"]
-    return None
 
 
 def classification_decision(flags: dict[str, object]) -> tuple[str, bool, str, str]:
     """Return the advisory route shape for already-computed request flags."""
 
-    native = _native_classification_decision(flags)
-    if native is not None:
-        return native
     decision = _intake_gate_decision(flags)
     if decision is None:
         decision = _explicit_action_decision(flags)

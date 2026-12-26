@@ -6,7 +6,6 @@ Verification: test_native_memory_status, test_native_memory_status_batch and tra
 """
 from itertools import islice
 import json
-import re
 from pathlib import Path
 import unicodedata
 
@@ -84,39 +83,6 @@ def _verified_status(verified, files):
     if prior is not None and "unverified_sources" in prior:
         return dict(prior, unverified_sources=prior["unverified_sources"].copy())
     return prior
-
-
-_SNAPSHOT = re.compile(r"[0-9a-f]{64}")
-
-
-def filter_analysis_snapshots(candidates, projected, inputs):
-    """Trim ungrouped candidates and matching output rows before source checks."""
-    original = candidates, projected
-    if (type(inputs) is not str or not _SNAPSHOT.fullmatch(inputs) or type(candidates) is not list
-            or not 1 < len(candidates) <= 512
-            or (projected is not None and (type(projected) is not list or len(projected) != len(candidates)))
-            or not NativeMemory._ordinary(candidates)):
-        return original
-    snapshots = []
-    for row in candidates:
-        binding = row.get("analysis") if type(row) is dict else None
-        digest = binding.get("inputs") if type(binding) is dict else None
-        if type(digest) is not str or not _SNAPSHOT.fullmatch(digest):
-            return original
-        snapshots.append(digest)
-    if all(digest == inputs for digest in snapshots):
-        return original
-    reply = NativeProbe.request("--completion-probe", "memory-analysis-freshness", {
-        "current": inputs, "snapshots": snapshots,
-    })
-    if type(reply) is not dict or reply.keys() != {"positions"}:
-        return original
-    positions = reply["positions"]
-    if (type(positions) is not list or any(type(i) is not int for i in positions)
-            or positions != [i for i, digest in enumerate(snapshots) if digest == inputs]):
-        return original
-    rows = None if projected is None else [projected[i] for i in positions]
-    return [candidates[i] for i in positions], rows
 
 
 def analysis_charge(size, used, limit):

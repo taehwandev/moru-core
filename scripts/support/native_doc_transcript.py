@@ -17,10 +17,6 @@ def _integer(value):
     return type(value) is int and -(1 << 63) <= value < 1 << 63
 
 
-def _digit_limit() -> int:
-    return getattr(sys, "get_int_max_str_digits", lambda: 0)()
-
-
 def _value(result):
     return result["value"] if type(result) is dict and set(result) == {"value"} else None
 
@@ -218,59 +214,26 @@ def agy_delivery_request(*, payload=None, raw=None) -> tuple[str, list[str], str
                 return None
             args = {"raw": raw}
         else:
-            fields = _agy_event(payload)
-            if fields is None:
+            if type(payload) is not dict or any(type(key) is not str for key in payload):
+                return None
+            fields = {key: payload.get(key) for key in ("conversationId", "workspacePaths", "transcriptPath")}
+            workspaces = fields["workspacePaths"]
+            if workspaces is not None and (type(workspaces) is not list
+                                           or any(type(path) is not str for path in workspaces)):
+                return None
+            if any(fields[key] is not None and type(fields[key]) is not str
+                   for key in ("conversationId", "transcriptPath")):
                 return None
             args = {"payload": fields}
         value = _value(NativeProbe.request("--doc-transcript-probe", "agy-delivery-request", args))
     except (OSError, ValueError, RuntimeError):
         return None
-    return _agy_request(value)
-
-
-def _agy_event(payload) -> dict | None:
-    if type(payload) is not dict or any(type(key) is not str for key in payload):
-        return None
-    fields = {key: payload.get(key) for key in ("conversationId", "workspacePaths", "transcriptPath")}
-    workspaces = fields["workspacePaths"]
-    if workspaces is not None and (type(workspaces) is not list
-                                   or any(type(path) is not str for path in workspaces)):
-        return None
-    if any(fields[key] is not None and type(fields[key]) is not str
-           for key in ("conversationId", "transcriptPath")):
-        return None
-    return fields
-
-
-def _agy_request(value) -> tuple[str, list[str], str] | None:
     if type(value) is list and len(value) == 3:
         conversation, workspaces, transcript = value
         if (type(conversation) is str and type(transcript) is str
                 and type(workspaces) is list and all(type(path) is str for path in workspaces)):
             return conversation, workspaces, transcript
     return None
-
-
-def agy_invocation(payload, states: list[str] | None) -> tuple[tuple[str, list[str], str], int | None, list] | None:
-    """One model step's request, compaction count and an unproven run row for each workspace."""
-    event = _agy_event(payload)
-    if event is None:
-        return None
-    try:
-        reply = NativeProbe.request("--completion-probe", "agy-invocation-context", {
-            "event": event, "states": states, "digit_limit": _digit_limit()})
-    except (OSError, ValueError, RuntimeError):
-        return None
-    if type(reply) is not dict or set(reply) != {"request", "compactions", "runs"}:
-        return None
-    request, count, rows = _agy_request(reply["request"]), reply["compactions"], reply["runs"]
-    conversation, workspaces = event["conversationId"] or "", event["workspacePaths"] or []
-    transcript = (event["transcriptPath"] or "") if conversation and workspaces else ""
-    if (request != (conversation, workspaces, transcript)
-            or type(rows) is not list or len(rows) != len(workspaces)
-            or not (count is None or (_integer(count) and count >= 0))):
-        return None
-    return request, count, rows
 
 
 def agy_skill_read_note(path: Path, start, end) -> str | None:
@@ -487,7 +450,8 @@ class NativeDocTranscript:
 
     @staticmethod
     def agy_compaction_count(path: Path) -> int | None:
-        return NativeDocTranscript._query("agy-compaction-count", path, {"digit_limit": _digit_limit()}, int)
+        limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+        return NativeDocTranscript._query("agy-compaction-count", path, {"digit_limit": limit}, int)
 
     @staticmethod
     def aligned(path, fallback):

@@ -54,12 +54,8 @@ class StructureDeclarationBatchTests(unittest.TestCase):
                   patch.object(structure.NativeProbe, "request", return_value=dict(reply, names=order)) as probe):
                 rows = structure._review_source_batch(
                     Path("."), list(map(Path, names)), creative_paths=["src/scenes/**"], creative_flags=flags)
-            # Creative-path replay may separately validate glob policy.
-            reads = [call for call in probe.call_args_list if call.args[1] == "structure-source-read"]
-            self.assertEqual(len(reads), 1)
-            self.assertEqual(reads[0].args[2]["creative_paths"], ["src/scenes/**"])
-            self.assertTrue(all(call.args[1] in {"structure-source-read", "structure-glob-policy"}
-                                for call in probe.call_args_list))
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[2]["creative_paths"], ["src/scenes/**"])
             if order == names:
                 self.assertEqual(flags, {names[1]: True})
                 self.assertEqual(rows, [(["a"], None), (["b"], False), (None, None)])

@@ -17,7 +17,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from claude_bash_git import git_subcommand, names_unsafe_git_option
-from support.native_probe_transport import NativeProbe
 
 
 def names_a_protected_branch(words: list[str], protected: frozenset[str] | None) -> bool:
@@ -33,25 +32,18 @@ def names_a_protected_branch(words: list[str], protected: frozenset[str] | None)
     two through.
     """
 
-    expected = True if (protected is None or not words) else False
-    if not expected:
-        for word in words:
-            candidate = word.split(":")[-1].strip()
-            if not candidate:
-                continue
-            for prefix in ("refs/heads/", "heads/"):
-                if candidate.startswith(prefix):
-                    candidate = candidate[len(prefix) :]
-            if candidate in protected:
-                expected = True
-                break
-    reply = NativeProbe.request("--completion-probe", "codex-pretool-git-hazard", {
-        "kind": "protected_branch", "words": list(words),
-        "protected": sorted(protected) if protected is not None else None,
-    })
-    if isinstance(reply, dict) and set(reply) == {"matches"} and reply["matches"] is expected:
-        return reply["matches"]
-    return expected
+    if protected is None or not words:
+        return True
+    for word in words:
+        candidate = word.split(":")[-1].strip()
+        if not candidate:
+            continue
+        for prefix in ("refs/heads/", "heads/"):
+            if candidate.startswith(prefix):
+                candidate = candidate[len(prefix) :]
+        if candidate in protected:
+            return True
+    return False
 
 
 def _shared_history_hazard(
@@ -113,15 +105,38 @@ def _shared_history_hazard(
     return ""
 
 
-def _shared_repository_hazard_reference(
-    subcommand: str | None, arguments: list[str], global_names: set[str],
-    has_unsafe_opt: bool, protected: frozenset[str] | None,
+def shared_repository_hazard(
+    tokens: list[str], protected: frozenset[str] | None = None
 ) -> str:
+    """Why this Git command deserves one question, or "" for the ordinary kind.
+
+    A linked worktree isolates the working tree and nothing else. Refs,
+    remotes, tags, config, the object store and the reflog live in the common
+    Git directory every worktree shares, so a handful of commands reach exactly
+    what they would reach from the protected checkout.
+
+    That is a reason to name those commands, not to distrust Git. Committing,
+    branching, merging, stashing and pushing inside your own worktree is the
+    work, and stopping it stops everything for the sake of the rare case. So
+    this returns a reason only for the short list below, where losing
+    work or escaping through an output/execution option is the command's actual
+    effect -- and the answer there is `ask`, not `deny`, because each of these
+    is sometimes precisely what was meant.
+    """
+
+    if not tokens or Path(tokens[0]).name != "git":
+        return ""
+    subcommand, arguments = git_subcommand(tokens)
     if subcommand is None:
         return "uses a Git option this gate cannot read, so what it does is unknown"
-    if subcommand and global_names & {"-c", "--config-env", "--exec-path"}:
-        return "changes configuration or executable lookup for this Git invocation"
-    if has_unsafe_opt:
+    if subcommand:
+        subcommand_index = len(tokens) - len(arguments) - 1
+        global_names = {
+            token.split("=", 1)[0] for token in tokens[1:subcommand_index]
+        }
+        if global_names & {"-c", "--config-env", "--exec-path"}:
+            return "changes configuration or executable lookup for this Git invocation"
+    if any(names_unsafe_git_option(argument) for argument in arguments):
         return "names an option that can write output or execute another program"
     flags = {argument.split("=", 1)[0] for argument in arguments}
     words = [argument for argument in arguments if not argument.startswith("-")]
@@ -134,16 +149,29 @@ def _shared_repository_hazard_reference(
     }
 
     if subcommand == "branch":
+        # `-d` refuses to drop unmerged work; `-D`, `-M`, and `-f` do not.
+        # Git accepts bundled short flags, so `-vD` must be read as containing
+        # `-D`, not mistaken for an unrelated listing option.
         forced_long = "--force" in flags and flags & {"--delete", "--move"}
         if short_flags & {"D", "M", "f"} or forced_long:
+            # Which branch decides, not which flag. A squash merge leaves the
+            # topic branch looking unmerged to `-d`, so `-D` is the ordinary way
+            # to clean it up -- and asking about every one of those put a prompt
+            # on the last step of every task. What must not go quietly is the
+            # branch this repository names as protected.
             if names_a_protected_branch(words, protected):
                 return "deletes or overwrites a branch this repository protects"
     if subcommand == "push":
         if "f" in short_flags or flags & {"--force", "--force-with-lease", "--mirror"}:
             return "rewrites or deletes a published branch"
         deleting = "--delete" in flags or "d" in short_flags
+        # `git push origin :main` deletes main too: a refspec with an empty
+        # source pushes nothing onto the target. It carries no flag, so a check
+        # that looked only at `--delete` let the older spelling through.
         colon_deletes = [word for word in words[1:] if word.startswith(":")]
         if deleting or colon_deletes:
+            # `git push <remote> --delete <branch>`: the first word is the
+            # remote, so the branches are what follow it.
             if names_a_protected_branch(colon_deletes or words[1:], protected):
                 return "deletes a published branch this repository protects"
         if any(word.startswith("+") for word in words):
@@ -169,50 +197,30 @@ def _shared_repository_hazard_reference(
     )
 
 
-def shared_repository_hazard(
-    tokens: list[str], protected: frozenset[str] | None = None
-) -> str:
-    """Why this Git command deserves one question, or "" for the ordinary kind."""
-
-    if not tokens or Path(tokens[0]).name != "git":
-        return ""
-    subcommand, arguments = git_subcommand(tokens)
-    global_names = (
-        {token.split("=", 1)[0] for token in tokens[1 : len(tokens) - len(arguments) - 1]}
-        if subcommand else set()
-    )
-    has_unsafe_opt = any(names_unsafe_git_option(argument) for argument in arguments)
-    expected = _shared_repository_hazard_reference(
-        subcommand, arguments, global_names, has_unsafe_opt, protected,
-    )
-    reply = NativeProbe.request("--completion-probe", "codex-pretool-git-hazard", {
-        "kind": "hazard", "subcommand": subcommand, "global_names": sorted(global_names),
-        "has_unsafe_opt": has_unsafe_opt, "arguments": arguments,
-        "protected": sorted(protected) if protected is not None else None,
-    })
-    if isinstance(reply, dict) and set(reply) == {"reason"} and reply["reason"] == expected:
-        return reply["reason"]
-    return expected
-
-
 def discards_only_worktree_files(tokens: list[str]) -> bool:
-    """Whether this hazard only rewrites files of the checkout it runs in."""
+    """Whether this hazard only rewrites files of the checkout it runs in.
+
+    `git checkout -- <paths>` and `git restore <paths>` put tracked files back
+    from the index or a commit. No ref, remote or object moves; in a linked
+    worktree the files lost are that worktree's own uncommitted edits, which
+    the session there is the one making. A hook `ask` overrides allow rules and
+    offers no "don't ask again", so asking here re-prompted the same restore on
+    every rerun. These defer to Claude's own permission flow, like the
+    deletions `git clean` belongs to.
+
+    Branch-moving spellings (`-b`, `-B`, `-f`, `--force`) and anything with a
+    global option or an output/execution option stay hazards.
+    """
 
     if not tokens or Path(tokens[0]).name != "git":
         return False
     subcommand, arguments = git_subcommand(tokens)
-    has_unsafe_opt = any(names_unsafe_git_option(argument) for argument in arguments)
-    prefix_len = len(tokens) - len(arguments)
-    expected = (
-        False if (subcommand not in {"checkout", "restore"} or prefix_len != 2 or has_unsafe_opt)
-        else True if subcommand == "restore"
-        else False if ("--" not in arguments or arguments[-1] == "--")
-        else not any(argument.startswith("-") for argument in arguments[: arguments.index("--")])
-    )
-    reply = NativeProbe.request("--completion-probe", "codex-pretool-git-hazard", {
-        "kind": "worktree_only_discard", "subcommand": subcommand,
-        "token_minus_arg_len": prefix_len, "has_unsafe_opt": has_unsafe_opt, "arguments": arguments,
-    })
-    if isinstance(reply, dict) and set(reply) == {"worktree_only"} and reply["worktree_only"] is expected:
-        return reply["worktree_only"]
-    return expected
+    if subcommand not in {"checkout", "restore"} or len(tokens) - len(arguments) != 2:
+        return False
+    if any(names_unsafe_git_option(argument) for argument in arguments):
+        return False
+    if subcommand == "restore":
+        return True
+    if "--" not in arguments or arguments[-1] == "--":
+        return False
+    return not any(argument.startswith("-") for argument in arguments[: arguments.index("--")])

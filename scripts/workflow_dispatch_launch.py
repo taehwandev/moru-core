@@ -32,8 +32,6 @@ from workflow_dispatch_handoff import (
     build_worker_result_packet,
     execution_policy,
     prepare_worker_output_dir,
-    worker_output_layout,
-    worker_output_location,
     worker_output_paths,
 )
 from workflow_dispatch_retry import DEFAULT_MAX_RETRIES, WorkerOutcome, read_worker_outcome, recovery_message
@@ -46,72 +44,6 @@ from workflow_request import CODEX_MODEL_BY_TIER
 LEASE_RENEWAL_SECONDS = 600
 
 
-def _admit_dispatch_launch(
-    manifest: Mapping[str, object], *, has_runner: bool,
-) -> tuple[Mapping[str, object], Mapping[str, object], bool]:
-    mode = manifest.get("execution_mode")
-    cap = manifest.get("capability_profile")
-    work_dir_kind = cap.get("working_dir_kind") if isinstance(cap, Mapping) else None
-    iso_req = bool(manifest.get("isolation_required"))
-    isolated = (work_dir_kind == "worktree") or iso_req
-    handoff = manifest.get("handoff_state")
-    profile = manifest.get("work_profile")
-    has_handoff, has_profile = isinstance(handoff, Mapping), isinstance(profile, Mapping)
-    worker_verif = manifest.get("worker_owned_verification") is True
-    work_kind, command = manifest.get("work_kind"), manifest.get("command")
-    allow_findings = work_kind in {"analysis", "review"} or command in {"analysis", "review", "code-review"}
-    must_fail = (
-        mode in {"native", "inline"} or (has_runner and isolated)
-        or not (has_handoff and has_profile) or (worker_verif and not isolated)
-    )
-    opt_strs = (mode, work_dir_kind, work_kind, command)
-    if all(v is None or type(v) is str for v in opt_strs):
-        reply = NativeProbe.request("--completion-probe", "dispatch-launch-admit", {
-            "execution_mode": mode, "has_runner": has_runner, "working_dir_kind": work_dir_kind,
-            "isolation_required": iso_req, "has_handoff": has_handoff, "has_profile": has_profile,
-            "worker_owned_verification": worker_verif, "work_kind": work_kind, "command": command,
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"ok", "error", "isolated", "allow_findings"}
-            and type(reply["ok"]) is bool and type(reply["error"]) is str
-            and reply["ok"] == (reply["error"] == "")
-            and reply["isolated"] is isolated and reply["allow_findings"] is allow_findings
-            and (not must_fail or not reply["ok"])
-        ):
-            if not reply["ok"]:
-                raise ValueError(reply["error"])
-            return handoff, profile, reply["allow_findings"]
-    if mode == "native":
-        raise ValueError("Native dispatch requires the runtime's spawn tool; --execute cannot launch it.")
-    if mode == "inline":
-        raise ValueError(
-            "Inline dispatch is a decision only and cannot execute work in the parent process; "
-            "omit --execute or require isolation."
-        )
-    if has_runner and isolated:
-        raise ValueError(
-            "injected-runner execution cannot honor worktree isolation; "
-            "isolated manifests must launch the real worker process"
-        )
-    if not has_handoff or not has_profile:
-        raise ValueError("Dispatch manifest is missing handoff state or work profile")
-    if worker_verif and not isolated:
-        raise ValueError("Required worker verification needs an isolated checkout")
-    return handoff, profile, allow_findings
-
-
-def _launch_output_paths(prepared: Mapping[str, object]) -> dict[str, str]:
-    """Accept only the complete expected layout before binding any path to the run."""
-    root, slot = worker_output_location(prepared)
-    expected = worker_output_layout(slot)
-    paths = expected
-    if slot.isascii() and len(slot) <= 4096 and NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "dispatch-launch-outputs", {"slot": slot})
-        if type(reply) is dict and reply == expected:
-            paths = reply
-    return {key: str(root / paths[key]) for key in expected}
-
-
 def execute_dispatch_manifest(
     manifest: Mapping[str, object],
     *,
@@ -121,11 +53,33 @@ def execute_dispatch_manifest(
     codex_argv: Callable[..., list[str]],
     build_handoff_prompt: Callable[..., str],
 ) -> int:
-    handoff, profile, allow_findings = _admit_dispatch_launch(manifest, has_runner=runner is not None)
+    if manifest.get("execution_mode") == "native":
+        raise ValueError("Native dispatch requires the runtime's spawn tool; --execute cannot launch it.")
+    if manifest.get("execution_mode") == "inline":
+        raise ValueError(
+            "Inline dispatch is a decision only and cannot execute work in the parent process; "
+            "omit --execute or require isolation."
+        )
+    if runner is not None and _is_worktree_isolated(manifest):
+        # The injected runner returns before ``_bind_worker_working_dir`` and so
+        # never creates the worktree; letting it proceed would silently run an
+        # isolated worker with ``--cd`` pointed at the shared checkout. Fail closed
+        # before claiming any scheduler task -- isolated manifests must launch the
+        # real worker process (runner=None) that binds a real git worktree.
+        raise ValueError(
+            "injected-runner execution cannot honor worktree isolation; "
+            "isolated manifests must launch the real worker process"
+        )
+    handoff = manifest.get("handoff_state")
+    profile = manifest.get("work_profile")
+    if not isinstance(handoff, Mapping) or not isinstance(profile, Mapping):
+        raise ValueError("Dispatch manifest is missing handoff state or work profile")
     launcher = require_moru_launcher() if runner is None else None
     project = Path(str(manifest["project"])).resolve()
     worker_checkout = None
     if manifest.get("worker_owned_verification") is True:
+        if not _is_worktree_isolated(manifest):
+            raise ValueError("Required worker verification needs an isolated checkout")
         required, spec = requires_verification(None, required_verification=manifest.get("required_verification"))
         if not required or spec.get("invalid") or not spec.get("selectors"):
             raise ValueError("Worker-owned verification requires a valid named test selection")
@@ -146,7 +100,7 @@ def execute_dispatch_manifest(
         non_authoring=str(manifest.get("authoring_policy", "")).startswith("read-only"),
         continuation_scope=str(manifest.get("continuation_scope", "")),
     )
-    output_paths = _launch_output_paths(prepared)
+    output_paths = worker_output_paths(prepared)
     prepared["worker_output_paths"] = output_paths
     last_message_path = Path(output_paths["last_message_path"])
     stream_log_path = Path(output_paths["stream_log_path"])
@@ -165,8 +119,9 @@ def execute_dispatch_manifest(
         "working_dir": str(project),
         "required_verification": manifest.get("required_verification"),
         "authoring_policy": str(manifest.get("authoring_policy") or ""),
-        "allow_findings": allow_findings,
     }
+    task_context["allow_findings"] = (manifest.get("work_kind") in {"analysis", "review"}
+                                     or manifest.get("command") in {"analysis", "review", "code-review"})
     if runner:
         return _run_scheduled_worker(argv, runner, project, scheduler_task, heartbeat_interval_seconds=heartbeat_interval,
                                      task_context=task_context)
@@ -443,40 +398,12 @@ def _run_worker_attempt(argv, runner, project, current_task, heartbeat_interval_
         heartbeat_thread.join(timeout=max(1.0, heartbeat_interval_seconds))
 
 
-def _retry_decision(action: str, attempt: int, max_attempts: int, has_partial: bool) -> dict[str, object]:
-    retry = action == "retry_transient" and attempt < max_attempts
-    shown = "retry_budget_exhausted" if action == "retry_transient" and not retry else action
-    terminal_state = "cancelled" if action == "honor_cancellation" else "failed"
-    emit_failure = terminal_state != "cancelled"
-    requeue_mode = "" if not retry else ("resume" if has_partial else "retry")
-    log_line = f"Worker recovery: {shown}; attempt={attempt}; retry={'yes' if retry else 'no'}"
-    if attempt >= 1 and max_attempts >= 1:
-        reply = NativeProbe.request("--completion-probe", "dispatch-retry-decision", {
-            "action": action, "attempt": attempt, "max_attempts": max_attempts,
-            "has_partial_result": has_partial,
-        })
-        keys = {"retry", "shown_action", "terminal_state", "emit_failure_event", "requeue_mode", "log_line"}
-        if (
-            isinstance(reply, dict) and set(reply) == keys
-            and reply["retry"] is retry and reply["shown_action"] == shown
-            and reply["terminal_state"] == terminal_state
-            and reply["emit_failure_event"] is emit_failure
-            and reply["requeue_mode"] == requeue_mode and reply["log_line"] == log_line
-        ):
-            return reply
-    return {
-        "retry": retry, "shown_action": shown, "terminal_state": terminal_state,
-        "emit_failure_event": emit_failure, "requeue_mode": requeue_mode, "log_line": log_line,
-    }
-
-
 def _retry_failed_worker(project, task, outcome, events_enabled):
     task_id, attempt = str(task["task_id"]), int(task.get("attempt") or 1)
-    decision = _retry_decision(
-        str(outcome.action), attempt, int(task.get("max_attempts") or 1), bool(task.get("partial_result_id")),
-    )
-    retry = bool(decision["retry"])
-    print(str(decision["log_line"]), file=sys.stderr)
+    action = outcome.action
+    retry = action == "retry_transient" and attempt < int(task.get("max_attempts") or 1)
+    shown = "retry_budget_exhausted" if action == "retry_transient" and not retry else action
+    print(f"Worker recovery: {shown}; attempt={attempt}; retry={'yes' if retry else 'no'}", file=sys.stderr)
     if retry:
         if heartbeat_task(project, task_id, expected_attempt=attempt) is None:
             return None
@@ -485,32 +412,16 @@ def _retry_failed_worker(project, task, outcome, events_enabled):
         except BaseException:
             transition_task(project, task_id, "cancelled", expected_state="running", expected_attempt=attempt)
             raise
-    state = str(decision["terminal_state"])
+    state = "cancelled" if action == "honor_cancellation" else "failed"
     if transition_task(project, task_id, state, expected_state="running", expected_attempt=attempt) is None:
         return None
-    if events_enabled and decision["emit_failure_event"]:
+    if events_enabled and state != "cancelled":
         emit_worker_failure(project, run_id=str(task["run_id"]), task_id=task_id,
                             worker_id=f"worker-{task_id}", attempt=attempt)
     if not retry:
         return None
-    requeue = resume_task if decision["requeue_mode"] == "resume" else retry_task
+    requeue = resume_task if task.get("partial_result_id") else retry_task
     return requeue(project, task_id, expected_attempt=attempt)
-
-
-def _launch_evidence_action(*, reusable: bool, reserved: bool, has_token: bool) -> str:
-    if reusable:
-        expected = "reuse"
-    elif reserved:
-        expected = "verify" if has_token else "reject"
-    else:
-        expected = "reserve"
-    try:
-        reply = NativeProbe.request("--completion-probe", "dispatch-launch-evidence", {
-            "reusable": reusable, "reserved": reserved, "has_token": has_token,
-        })
-    except (OSError, ValueError, RuntimeError):
-        return expected
-    return reply["action"] if type(reply) is dict and reply == {"action": expected} else expected
 
 
 def prepare_launch_handoff(
@@ -553,17 +464,12 @@ def prepare_launch_handoff(
         parent_context_reusable=prepared.get("parent_context_reusable") is True,
     )
     capsule = prepared["execution_capsule"]
-    token = prepared.get("worker_reservation_token")
-    action = _launch_evidence_action(
-        reusable=isinstance(capsule, Mapping) and bool(capsule.get("reusable")),
-        reserved=bool(prepared.get("worker_evidence_reserved")),
-        has_token=bool(token),
-    )
-    if action == "reuse":
+    if isinstance(capsule, Mapping) and capsule.get("reusable"):
         return prepared
     worker_evidence = Path(str(prepared["worker_preflight_evidence"])).resolve()
-    if action != "reserve":
-        if action != "verify" or not worker_reservation_matches(worker_evidence.parent, str(token)):
+    token = prepared.get("worker_reservation_token")
+    if prepared.get("worker_evidence_reserved"):
+        if not token or not worker_reservation_matches(worker_evidence.parent, str(token)):
             raise ValueError("Fallback worker reservation token does not match the reserved evidence path.")
     else:
         worker_evidence = isolated_worker_evidence(
@@ -584,48 +490,22 @@ def worker_environment(
     worktree_path: str = "",
 ) -> dict[str, str]:
     environment = dict(os.environ)
-    capsule = handoff.get("execution_capsule")
-    reusable = bool(isinstance(capsule, Mapping) and capsule.get("reusable"))
-    has_ev = "worker_preflight_evidence" in handoff
-    has_tok = "worker_reservation_token" in handoff
-    ev = str(handoff["worker_preflight_evidence"]) if (not reusable and has_ev) else None
-    tok = str(handoff["worker_reservation_token"]) if (not reusable and has_tok) else None
-    tid = str(task["task_id"]) if (task and task.get("task_id")) else None
-    rid = str(task["partial_result_id"]) if (task and task.get("partial_result_id")) else None
-    if reusable or (has_ev and has_tok):
-        expected: dict[str, str] = {}
-        if worktree_path:
-            expected["MORU_WORKER_WORKTREE"] = worktree_path
-        if reusable:
-            expected["MORU_PARENT_EVIDENCE_READONLY"] = "1"
-            expected["MORU_CAPABILITY_ENFORCEMENT"] = "parent-evidence-readonly"
-        else:
-            expected["MORU_WORKER_EVIDENCE"] = ev
-            expected["MORU_WORKER_RESERVATION_TOKEN"] = tok
-            expected["MORU_CAPABILITY_ENFORCEMENT"] = "worker-evidence-and-state"
-            if tid:
-                expected["MORU_TASK_ID"] = tid
-            if rid:
-                expected["MORU_RESUME_RESULT_ID"] = rid
-        reply = NativeProbe.request("--completion-probe", "dispatch-worker-env", {
-            "worktree_path": worktree_path, "capsule_reusable": reusable,
-            "worker_preflight_evidence": ev, "worker_reservation_token": tok,
-            "task_id": tid, "partial_result_id": rid,
-        })
-        if isinstance(reply, dict) and set(reply) == {"env"} and reply["env"] == expected:
-            environment.update(reply["env"])
-            return environment
-        environment.update(expected)
-        return environment
     if worktree_path:
         environment["MORU_WORKER_WORKTREE"] = worktree_path
+    capsule = handoff.get("execution_capsule")
+    if isinstance(capsule, Mapping) and capsule.get("reusable"):
+        environment["MORU_PARENT_EVIDENCE_READONLY"] = "1"
+        environment["MORU_CAPABILITY_ENFORCEMENT"] = "parent-evidence-readonly"
+        return environment
     environment["MORU_WORKER_EVIDENCE"] = str(handoff["worker_preflight_evidence"])
-    environment["MORU_WORKER_RESERVATION_TOKEN"] = str(handoff["worker_reservation_token"])
+    environment["MORU_WORKER_RESERVATION_TOKEN"] = str(
+        handoff["worker_reservation_token"]
+    )
     environment["MORU_CAPABILITY_ENFORCEMENT"] = "worker-evidence-and-state"
-    if tid:
-        environment["MORU_TASK_ID"] = tid
-    if rid:
-        environment["MORU_RESUME_RESULT_ID"] = rid
+    if task and task.get("task_id"):
+        environment["MORU_TASK_ID"] = str(task["task_id"])
+    if task and task.get("partial_result_id"):
+        environment["MORU_RESUME_RESULT_ID"] = str(task["partial_result_id"])
     return environment
 
 

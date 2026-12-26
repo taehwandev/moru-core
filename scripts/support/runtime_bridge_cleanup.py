@@ -16,7 +16,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from support.native_probe_transport import NativeProbe
 from support.runtime_bridge import LEGACY_RUNTIME_BRIDGE_BEGIN, LEGACY_RUNTIME_BRIDGE_END
 
 # Renaming a marker once orphaned every block written under the old name, so match the
@@ -63,28 +62,6 @@ def files_with_bridge_blocks(home: Path | None = None) -> list[Path]:
     return found
 
 
-def _plan_bridge_cleanup(text: str, *, is_moru_owned: bool, dry_run: bool) -> dict:
-    blocks = bridge_blocks(text)
-    remaining = without_bridge_blocks(text)
-    delete_file = is_moru_owned and not remaining.strip()
-    status = "" if not blocks else (
-        ("would_delete" if dry_run else "deleted") if delete_file
-        else ("would_remove" if dry_run else "removed")
-    )
-    if len(text.encode("utf-8")) <= 512 * 1024:
-        reply = NativeProbe.request("--completion-probe", "setup-bridge-cleanup-plan", {
-            "text": text, "is_moru_owned": is_moru_owned, "dry_run": dry_run,
-        })
-        if (
-            isinstance(reply, dict)
-            and set(reply) == {"removed", "remaining", "delete_file", "status"}
-            and reply["removed"] == blocks and reply["remaining"] == remaining
-            and reply["delete_file"] is delete_file and reply["status"] == status
-        ):
-            return reply
-    return {"removed": blocks, "remaining": remaining, "delete_file": delete_file, "status": status}
-
-
 def cleanup_runtime_bridges(dry_run: bool, home: Path | None = None) -> list[dict]:
     """Remove the managed bridge blocks; with `dry_run`, only report each block it would remove."""
 
@@ -100,15 +77,19 @@ def cleanup_runtime_bridges(dry_run: bool, home: Path | None = None) -> list[dic
         except (OSError, UnicodeDecodeError):
             results.append({"path": str(path), "status": "unreadable", "removed": []})
             continue
-        plan = _plan_bridge_cleanup(text, is_moru_owned=path in owned, dry_run=dry_run)
-        if not plan["removed"]:
+        blocks = bridge_blocks(text)
+        if not blocks:
             continue
+        remaining = without_bridge_blocks(text)
+        delete_file = path in owned and not remaining.strip()
         if not dry_run:
-            if plan["delete_file"]:
+            if delete_file:
                 path.unlink()
             else:
-                path.write_bytes(plan["remaining"].encode("utf-8"))
-        results.append({"path": str(path), "status": plan["status"], "removed": plan["removed"]})
+                path.write_bytes(remaining.encode("utf-8"))
+        status = ("would_delete" if dry_run else "deleted") if delete_file else (
+            "would_remove" if dry_run else "removed")
+        results.append({"path": str(path), "status": status, "removed": blocks})
     return results
 
 

@@ -14,61 +14,6 @@ LAUNCH_AGENT_LABEL = "com.taehwandev.moru-core.maintenance"
 MAINTENANCE_INTERVAL_SECONDS = 24 * 60 * 60
 
 
-def _same_json(left, right) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(
-            k in right and _same_json(v, right[k]) for k, v in left.items()
-        )
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_scheduler_policy(payload: dict, fallback: dict) -> dict:
-    from support.native_probe_transport import NativeProbe
-
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", "maintenance-scheduler-policy", payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _plan_scheduler_action(
-    *, platform: str, dry_run: bool, matches: bool, loaded: bool,
-    isolated_home: bool, health_status: str,
-) -> dict:
-    if platform != "darwin":
-        expected = {
-            "supported": False, "write_plist": False, "bootout": False,
-            "bootstrap": False, "final_status": "unsupported",
-        }
-    elif isolated_home:
-        expected = {
-            "supported": True, "write_plist": not dry_run and not matches,
-            "bootout": False, "bootstrap": False, "final_status": health_status,
-        }
-    elif not dry_run and health_status == "missing":
-        expected = {
-            "supported": True, "write_plist": not matches, "bootout": loaded,
-            "bootstrap": True, "final_status": "installed",
-        }
-    else:
-        expected = {
-            "supported": True, "write_plist": False, "bootout": False,
-            "bootstrap": False, "final_status": health_status,
-        }
-    return _exact_scheduler_policy(
-        {
-            "kind": "action_plan", "platform": platform, "dry_run": bool(dry_run),
-            "matches": bool(matches), "loaded": bool(loaded),
-            "isolated_home": bool(isolated_home), "health_status": health_status,
-        },
-        expected,
-    )
-
-
 def _scheduler_health(matches: bool, loaded: bool, isolated_home: bool) -> str:
     from support.native_probe_transport import NativeProbe
 
@@ -104,23 +49,28 @@ def configure_maintenance_scheduler(root: Path, dry_run: bool) -> list[dict]:
     service = f"{domain}/{LAUNCH_AGENT_LABEL}"
     matches = current == expected
     isolated_home = Path.home().resolve() != _account_home().resolve()
-    loaded = False if isolated_home else (_launchctl(["print", service]).returncode == 0)
-    health_status = _scheduler_health(matches, loaded, isolated_home)
-    plan = _plan_scheduler_action(
-        platform=sys.platform, dry_run=dry_run, matches=matches,
-        loaded=loaded, isolated_home=isolated_home, health_status=health_status,
-    )
-    if plan["write_plist"]:
-        _write_atomic(target, expected)
-    if plan["bootout"]:
-        stopped = _launchctl(["bootout", service])
-        if stopped.returncode != 0:
-            raise RuntimeError("could not unload the stale Moru maintenance LaunchAgent")
-    if plan["bootstrap"]:
+    if isolated_home:
+        # launchd has one domain per account, not per HOME. A setup run under a
+        # redirected HOME (a sandbox, a test) replaced the account's real agent
+        # with one pointing at the sandbox checkout under the same label.
+        if not dry_run and not matches:
+            _write_atomic(target, expected)
+        return [{"tool": "moru", "hook": "maintenance.launchd",
+                 "status": _scheduler_health(matches, False, isolated_home), "path": str(target)}]
+    loaded = _launchctl(["print", service]).returncode == 0
+
+    status = _scheduler_health(matches, loaded, isolated_home)
+    if not dry_run and status == "missing":
+        if not matches:
+            _write_atomic(target, expected)
+        if loaded:
+            stopped = _launchctl(["bootout", service])
+            if stopped.returncode != 0:
+                raise RuntimeError("could not unload the stale Moru maintenance LaunchAgent")
         started = _launchctl(["bootstrap", domain, str(target)])
         if started.returncode != 0:
             raise RuntimeError("could not load the Moru maintenance LaunchAgent")
-    status = plan["final_status"]
+        status = "installed"
 
     return [
         {
@@ -133,12 +83,11 @@ def configure_maintenance_scheduler(root: Path, dry_run: bool) -> list[dict]:
 
 
 def _launch_agent_plist(root: Path) -> bytes:
-    script_path = str(root / "scripts" / "agent-os-maintenance.py")
-    expected = {
+    payload = {
         "Label": LAUNCH_AGENT_LABEL,
         "ProgramArguments": [
             sys.executable,
-            script_path,
+            str(root / "scripts" / "agent-os-maintenance.py"),
             "--all-projects",
             "--project",
             str(root),
@@ -151,18 +100,6 @@ def _launch_agent_plist(root: Path) -> bytes:
         "ProcessType": "Background",
         "Nice": 10,
     }
-    payload = _exact_scheduler_policy(
-        {
-            "kind": "plist_spec",
-            "label": LAUNCH_AGENT_LABEL,
-            "python_executable": sys.executable,
-            "root": str(root),
-            "script_path": script_path,
-            "interval_seconds": MAINTENANCE_INTERVAL_SECONDS,
-            "max_records": 100,
-        },
-        expected,
-    )
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False)
 
 

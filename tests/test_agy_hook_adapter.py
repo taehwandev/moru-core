@@ -98,90 +98,6 @@ class ProcessSessionBindingTests(unittest.TestCase):
 
 
 class PreToolTranslationTests(unittest.TestCase):
-    def test_response_policy_matches_reference_without_sending_text(self):
-        from support.native_probe_transport import NativeProbe, _process_environment
-
-        with patch.dict(os.environ, {"GH_TOKEN": "private", "OPENROUTER_API_KEY": "private"}, clear=True):
-            env = _process_environment("--completion-probe", "agy-pretool-response")
-            self.assertNotIn("GH_TOKEN", env)
-            self.assertNotIn("OPENROUTER_API_KEY", env)
-            os.environ["PYTHONPATH"] = "custom"
-            self.assertIsNone(_process_environment("--completion-probe", "agy-pretool-response"))
-        for decision, reason, source in (("deny", "private", "permissionDecisionReason"),
-                                         ("ask", "", "additionalContext"), ("other", None, "additionalContext")):
-            fields = {"permissionDecisionReason": reason, "additionalContext": "private context"}
-            exact = {"policy": decision != "other", "source": source}
-            with patch.object(NativeProbe, "request", return_value=exact) as probe:
-                self.assertIs(exact, adapter._response_plan(decision, fields))
-                probe.assert_called_once_with("--completion-probe", "agy-pretool-response", {
-                    "decision": decision if exact["policy"] else "allow",
-                    "has_reason": bool(reason), "has_context": True,
-                })
-
-    def test_response_decline_or_forgery_cannot_drop_denial(self):
-        from support.native_probe_transport import NativeProbe
-
-        expected = {"policy": True, "source": "permissionDecisionReason"}
-        fields = {"permissionDecisionReason": "blocked", "additionalContext": "other"}
-        for reply in (None, {}, dict(expected, policy=False), dict(expected, policy=1),
-                      dict(expected, source="additionalContext"), dict(expected, extra=True), OSError()):
-            with patch.object(NativeProbe, "request", side_effect=[reply]):
-                plan = adapter._response_plan("deny", fields)
-                self.assertEqual(expected, plan)
-                self.assertIsNot(reply, plan)
-        with patch.object(NativeProbe, "request") as probe:
-            self.assertEqual({"policy": False, "source": None}, adapter._response_plan(None, {}))
-            probe.assert_not_called()
-
-    def test_native_selectors_match_python_and_never_receive_tool_content(self):
-        from support.native_probe_transport import NativeProbe
-
-        for name, args, tool, source, field, background in (
-            ("run_command", {"CommandLine": "echo 안녕", "IsDaemon": True}, "Bash", "CommandLine", "command", True),
-            ("run_command", {"CommandLine": 42, "IsDaemon": 1}, "Bash", "CommandLine", "command", False),
-            ("write_file", {"Path": "a", "TargetFile": "b", "Content": "body"}, "Write", "Path", "file_path", False),
-            ("edit_file", {"Path": "", "TargetFile": "b", "IsDaemon": True}, "Edit", "TargetFile", "file_path", False),
-            ("edit_file", {}, "Edit", "TargetFile", "file_path", False),
-        ):
-            plan = {"tool": tool, "source": source, "field": field, "background": background}
-            with self.subTest(name=name, args=args), patch.object(NativeProbe, "request", return_value=plan) as probe:
-                result = adapter._native_tool_input(name, args)
-                probe.assert_called_once_with("--completion-probe", "agy-pretool-plan", {
-                    "name": name, "daemon": background, "has_path": source == "Path"})
-                self.assertIsNotNone(result)
-                with patch.object(adapter, "run_script", return_value=gate_output("deny", "blocked")) as gate, patch.dict(
-                        os.environ, {"MORU_AGY_GATE": "strict"}):
-                    for reply in (None, plan, {**plan, "source": "Content"}, {**plan, "field": "other"},
-                                  {**plan, "background": int(background)}, {**plan, "tool": "Read"},
-                                  {"decision": "allow"}, OSError("declined")):
-                        def respond(protocol, operation, body, **kwargs):
-                            if operation != "agy-pretool-plan":
-                                return None
-                            if isinstance(reply, Exception):
-                                raise reply
-                            return reply
-
-                        probe.side_effect = respond
-                        self.assertEqual({"decision": "deny", "reason": "blocked"},
-                                         adapter.pre_tool(self.call(name, args)))
-                        event = gate.call_args.args[2]
-                        self.assertEqual(result, (event["tool_name"], event["tool_input"]))
-
-    def test_a_native_plan_cannot_bypass_worker_or_leader_denials(self):
-        from support.native_probe_transport import NativeProbe
-
-        plan = {"tool": "Bash", "source": "CommandLine", "field": "command", "background": True}
-        call = self.call("run_command", {"CommandLine": "echo example", "IsDaemon": True})
-        with patch.object(NativeProbe, "request", return_value=plan), patch.object(adapter, "run_script") as gate, \
-                patch.object(adapter, "hidden_worker_denial", return_value="hidden") as hidden, \
-                patch.object(adapter, "project_leader_denial", return_value="leader") as leader:
-            self.assertEqual({"decision": "deny", "reason": "hidden"}, adapter.pre_tool(call))
-            self.assertTrue(hidden.call_args.args[1]["run_in_background"])
-            leader.assert_not_called()
-            hidden.return_value = ""
-            self.assertEqual({"decision": "deny", "reason": "leader"}, adapter.pre_tool(call))
-            gate.assert_not_called()
-
     def call(self, name: str, args: dict) -> dict:
         return {"conversationId": "c1", "workspacePaths": ["/w"], "toolCall": {"name": name, "args": args}}
 
@@ -329,36 +245,6 @@ class VisibleLabRuleTests(unittest.TestCase):
 
 
 class StopTranslationTests(unittest.TestCase):
-    def test_stop_request_activation_and_isolation(self):
-        from support.native_probe_transport import NativeProbe, _process_environment
-
-        for execution, count, active in ((-1, 0, False), (0, "1", True), (1, "broken", True)):
-            exact = {"hook_event_name": "Stop", "stop_hook_active": active}
-            with patch.object(NativeProbe, "request", return_value=exact) as probe:
-                self.assertIs(exact, adapter._stop_request_fields(execution, {"continuations": count}))
-                probe.assert_called_once_with("--completion-probe", "agy-stop-request", {
-                    "repeated": execution >= 1, "continued": execution < 1 and active,
-                })
-        with patch.dict(os.environ, {"HOME": "/tmp/home", "GH_TOKEN": "private"}, clear=True):
-            env = _process_environment("--completion-probe", "agy-stop-request")
-            self.assertEqual("/tmp/home", env["HOME"])
-            self.assertNotIn("GH_TOKEN", env)
-
-    def test_declined_or_forged_stop_request_preserves_activation(self):
-        from support.native_probe_transport import NativeProbe
-
-        expected = {"hook_event_name": "Stop", "stop_hook_active": True}
-        for reply in (None, {}, dict(expected, extra=True), dict(expected, stop_hook_active=1),
-                      dict(expected, stop_hook_active=False), dict(expected, hook_event_name="PreToolUse")):
-            with patch.object(NativeProbe, "request", return_value=reply):
-                result = adapter._stop_request_fields(0, {"continuations": 2})
-                self.assertEqual(expected, result)
-                self.assertIs(True, result["stop_hook_active"])
-        with patch.object(NativeProbe, "request", side_effect=OSError):
-            self.assertEqual(expected, adapter._stop_request_fields(1, {}))
-            with self.assertRaises(ValueError):
-                adapter._stop_request_fields(0, {"continuations": "broken"})
-
     def test_a_block_becomes_continue_once(self):
         captured = []
 
@@ -884,40 +770,6 @@ class HooksFileMergeTests(unittest.TestCase):
 
 
 class BackgroundTaskStopSuppressionTests(unittest.TestCase):
-    def test_native_inflight_pairs_latest_results_and_replays_only_live_tasks(self):
-        from support.native_probe_transport import NativeProbe
-
-        start = "Tool is running as a background task with task id: private/task-"
-        steps = [
-            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
-                {"name": "read_file"}, {"name": "run_command", "args": '{"IsDaemon":" TRUE "}'},
-                {"name": "run_command", "args": {"CommandLine": "private command"}}]},
-            {"step_index": 2, "status": "DONE"},
-            {"step_index": 3, "status": "RUNNING", "content": start + "a"},
-            {"step_index": 4, "status": "DONE"},
-            {"step_index": 5, "source": "USER_EXPLICIT", "content": start + "ignored"},
-            {"step_index": 4, "status": "ACTIVE", "content": start + "b"},
-        ]
-        events = [["plan", [False, True, False]], ["result", None], ["result", 0], ["result", 1]]
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "steps"
-            self._write_transcript(path, steps)
-            payload = {"transcriptPath": str(path)}
-            valid = {"running": [1]}
-            for reply in (valid, None, {"running": []}, {"running": [0]},
-                          {"running": [True]}, {"running": [1], "extra": 1}, OSError("decline")):
-                with self.subTest(reply=reply), patch.object(NativeProbe, "request", side_effect=[reply]) as probe, \
-                        patch.object(agy_hook_state, "_running_tasks", wraps=agy_hook_state._running_tasks) as fallback:
-                    self.assertTrue(adapter.has_inflight_background_task(payload))
-                    probe.assert_called_once_with("--completion-probe", "agy-inflight", {"events": events})
-                    self.assertEqual(reply is valid, not fallback.called)
-            for content in ('Task id "private/task-b" finished with result: ok',
-                            '[Message] timestamp=now sender=private/task-b',
-                            '[Notice] All your subagents and background tasks have been stopped'):
-                self._write_transcript(path, steps + [{"step_index": 6, "type": "SYSTEM_MESSAGE", "content": content}])
-                with patch.object(NativeProbe, "request", return_value={"running": [1]}):
-                    self.assertFalse(adapter.has_inflight_background_task(payload))
-
     def _write_transcript(self, path: Path, steps: list[dict]) -> None:
         path.write_text("\n".join(json.dumps(step) for step in steps) + "\n", encoding="utf-8")
 

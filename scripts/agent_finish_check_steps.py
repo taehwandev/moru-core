@@ -140,32 +140,6 @@ def project_memory_closeout_failures(route: dict[str, Any], gate_evidence: dict[
     )
 
 
-def reconcile_failed_gate(
-    signals: list[dict[str, str]], target: str, evidence: str
-) -> None:
-    """Replace all stale signals in place after a final freshness rejection."""
-    known = (REVIEW_HOOK_GATE, "retrospective check")
-    gates = [row.get("gate") for row in signals]
-    reply = NativeProbe.request("--completion-probe", "finish-reconcile-signals", {
-        "target": target,
-        "gates": [gate if gate in known else "other" for gate in gates],
-    })
-    # Never let an adapter retain a revoked success or discard another gate.
-    if type(reply) is dict and reply.keys() == {"keep", "replacement"}:
-        keep = reply["keep"]
-        replacement = reply["replacement"]
-        if (
-            type(keep) is list and len(keep) == len(signals)
-            and all(flag is (gate != target) for flag, gate in zip(keep, gates))
-            and replacement == {"gate": target, "signal": "FAIL", "status": "failed"}
-        ):
-            signals[:] = [row for row, retain in zip(signals, keep) if retain]
-            add_gate_signal(signals, replacement["signal"], target, replacement["status"], evidence)
-            return
-    signals[:] = [row for row in signals if row.get("gate") != target]
-    add_gate_signal(signals, "FAIL", target, "failed", evidence)
-
-
 def revalidate_project_memory_closeout(
     route: dict[str, Any],
     project: Path,
@@ -180,20 +154,8 @@ def revalidate_project_memory_closeout(
         return
     failures.extend(error for error in memory_failures if error not in failures)
     gate_policy_failures.extend(error for error in memory_failures if error not in gate_policy_failures)
-    reconcile_failed_gate(gate_signals, "retrospective check", "; ".join(memory_failures))
-
-
-def _required_signals(present: list[bool]) -> list[list[str]]:
-    expected = [["SUCCESS", "executed"] if flag else ["FAIL", "missed"] for flag in present]
-    if not present or len(present) > 256:
-        return expected
-    try:
-        reply = NativeProbe.request("--completion-probe", "finish-required-signals", {"present": present})
-    except (OSError, ValueError, RuntimeError):
-        return expected
-    if type(reply) is dict and reply == {"signals": expected}:
-        return reply["signals"]
-    return expected
+    gate_signals[:] = [signal for signal in gate_signals if signal.get("gate") != "retrospective check"]
+    add_gate_signal(gate_signals, "FAIL", "retrospective check", "failed", "; ".join(memory_failures))
 
 
 def check_required_gates(
@@ -217,10 +179,12 @@ def check_required_gates(
         allowed_skill_ids=allowed_skill_ids,
         project=project, missing=missed_gates,
     )
-    evidence_rows = [gate_evidence.get(gate, "") for gate in required_gates]
-    signals = _required_signals([bool(row) for row in evidence_rows])
-    for gate, evidence, (signal, status) in zip(required_gates, evidence_rows, signals):
-        add_gate_signal(gate_signals, signal, gate, status, evidence or "missing evidence")
+    for gate in required_gates:
+        evidence = gate_evidence.get(gate, "")
+        if evidence:
+            add_gate_signal(gate_signals, "SUCCESS", gate, "executed", evidence)
+        else:
+            add_gate_signal(gate_signals, "FAIL", gate, "missed", "missing evidence")
 
     if missed_gates:
         failures.append("missing required gate evidence: " + ", ".join(missed_gates))

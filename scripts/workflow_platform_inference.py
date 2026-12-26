@@ -40,31 +40,22 @@ def infer_platform(request: str, continuation_scope: str = "") -> str | None:
     current intake independently before using this hint.
     """
     text = f"{request}\n{continuation_scope}".lower()
-    mentions = [platform for platform, name in _NAMES.items() if re.search(name, text)]
-    if not mentions:
+    mentions = {
+        platform for platform, name in _NAMES.items() if re.search(name, text)
+    }
+    if len(mentions) != 1:
         return None
-    # Mixed targets always abstain, so only a single candidate needs clause scans.
-    scoped = excluded = uncertain = False
-    if len(mentions) == 1:
-        name = _NAMES[mentions[0]]
-        scoped = bool(re.search(name + _SCOPE, text))
-        for clause in re.split(r"[.!?;\n]", text):
-            if not re.search(name, clause):
-                continue
-            # Behavior preservation alone does not exclude the named platform.
-            scope_clause = re.sub(_BEHAVIOR_PRESERVATION, "", clause)
-            excluded = bool(re.search(_NEGATIVE, scope_clause))
-            uncertain = bool(re.search(_UNCERTAIN, scope_clause))
-            if excluded or uncertain:
-                break
-
-    expected = mentions[0] if len(mentions) == 1 and scoped and not (excluded or uncertain) else None
-    reply = NativeProbe.request("--completion-probe", "workflow-platform-hint", {
-        "mentions": mentions, "scoped": scoped, "excluded": excluded, "uncertain": uncertain,
-    })
-    if type(reply) is dict and reply == {"platform": expected}:
-        return reply["platform"]
-    return expected
+    platform = next(iter(mentions))
+    name = _NAMES[platform]
+    for clause in re.split(r"[.!?;\n]", text):
+        if not re.search(name, clause):
+            continue
+        # A behavior-preservation constraint does not exclude its platform.
+        # Remove only that bounded phrase; other exclusions still veto the hint.
+        scope_clause = re.sub(_BEHAVIOR_PRESERVATION, "", clause)
+        if re.search(_NEGATIVE, scope_clause) or re.search(_UNCERTAIN, scope_clause):
+            return None
+    return platform if re.search(name + _SCOPE, text) else None
 
 
 _KMP_DIRECT_LAYOUTS = ("shared/src/commonMain", "composeApp/src/commonMain")

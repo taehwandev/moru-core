@@ -27,13 +27,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
-import re
 import stat
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import live_device_arm
 from live_web_checks import _relative, _same_file, _since_epoch, _strings
@@ -45,269 +43,6 @@ MISSING_EXIT = 5
 TAIL_BYTES = 128 * 1024
 MAX_PROBE_ROWS = 4096
 RESULTS = {"applied", "unchanged", "failed", "needs_rebuild"}
-_NEGATIVE_NUM_RE = re.compile(r"^-(?:\d+(?:\.\d+)?|\.\d+)\n?\Z")
-_SUBCOMMAND_FLAGS: dict[str, tuple[str, ...]] = {
-    "status": ("--help", "--project", "--json"),
-    "check": ("--help", "--project", "--json", "--files", "--since"),
-    "start": ("--help", "--project", "--json", "--platform", "--wait", "--link"),
-    "open": ("--help", "--project", "--json", "--link"),
-    "stop": ("--help", "--project", "--json"),
-}
-
-
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_live_device_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
-    if not NativeProbe.available():
-        return fallback
-    try:
-        json.dumps(payload, allow_nan=False)
-    except (TypeError, ValueError):
-        return fallback
-    reply = NativeProbe.request("--completion-probe", operation, payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _match_cli_flag(name: str, flags: tuple[str, ...]) -> tuple[str, Optional[str]]:
-    if len(name) < 3 or not name.startswith("--"):
-        return "none", None
-    if name in flags:
-        return "unique", name
-    matches = [flag for flag in flags if flag.startswith(name)]
-    return ("unique", matches[0]) if len(matches) == 1 else (("ambiguous", None) if matches else ("none", None))
-
-
-def _ordinary_val(value: str) -> bool:
-    return not value.startswith("-") or value == "-" or bool(_NEGATIVE_NUM_RE.match(value))
-
-
-def _cli_reply(
-    status_value: str, *, command: Optional[str] = None, project: str = ".", as_json: bool = False,
-    files: Optional[list[str]] = None, since: Optional[str] = None, platform: Optional[str] = None,
-    wait: float = 300.0, link: Optional[str] = None, exit_code: int = 0,
-    error_kind: Optional[str] = None, error_detail: Optional[str] = None,
-) -> dict[str, Any]:
-    return {
-        "status": status_value, "command": command, "project": project, "json": as_json,
-        "files": list(files or []), "since": since, "platform": platform, "wait": wait, "link": link,
-        "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
-    }
-
-
-def _parse_cli_args_python(argv: list[str]) -> Optional[dict[str, Any]]:
-    err = lambda kind, detail: _cli_reply("error", exit_code=2, error_kind=kind, error_detail=detail)
-    if not argv:
-        return err("missing_command", "command")
-    first = argv[0]
-    if first == "--" or (first.startswith("-h") and first != "-h"):
-        return None
-    if first == "-h" or (len(first) >= 3 and "--help".startswith(first)):
-        return _cli_reply("help")
-    head, sep, _ = first.partition("=")
-    if sep and len(head) >= 3 and "--help".startswith(head):
-        return err("ignored_argument", "-h/--help")
-    flags = _SUBCOMMAND_FLAGS.get(first)
-    if flags is None:
-        return err("invalid_command", first)
-    project, as_json, files, since, platform, wait, link = ".", False, [], None, None, 300.0, None
-    extras: list[str] = []
-    after_dd, idx = False, 1
-    while idx < len(argv):
-        tok, idx = argv[idx], idx + 1
-        if after_dd:
-            extras.append(tok)
-            continue
-        if tok == "--":
-            after_dd = True
-            continue
-        if tok == "-h":
-            return _cli_reply("help")
-        if tok.startswith("-h"):
-            return None
-        name, has_eq, inline = tok.partition("=")
-        kind, matched = _match_cli_flag(name, flags)
-        if kind == "ambiguous":
-            return err("ambiguous_option", name)
-        if kind == "none":
-            extras.append(tok)
-            continue
-        if matched == "--help":
-            return err("ignored_argument", "-h/--help") if has_eq else _cli_reply("help")
-        if matched == "--json":
-            if has_eq:
-                return err("ignored_argument", "--json")
-            as_json = True
-            continue
-        if matched == "--files":
-            collected: list[str] = [inline] if has_eq else []
-            while not has_eq and idx < len(argv) and _ordinary_val(argv[idx]):
-                collected.append(argv[idx])
-                idx += 1
-            if not collected:
-                return err("expected_argument", "--files")
-            files = collected
-            continue
-        if has_eq:
-            val = inline
-        elif idx < len(argv) and _ordinary_val(argv[idx]):
-            val, idx = argv[idx], idx + 1
-        else:
-            return err("expected_argument", matched)
-        if matched == "--project":
-            project = val
-        elif matched == "--since":
-            since = val
-        elif matched == "--link":
-            link = val
-        elif matched == "--platform":
-            if val not in ("android", "ios"):
-                return err("invalid_choice", "--platform")
-            platform = val
-        elif matched == "--wait":
-            trimmed = val.strip()
-            if not trimmed:
-                return err("invalid_float", "--wait")
-            if "_" in trimmed or not trimmed.isascii() or "inf" in trimmed.lower() or "nan" in trimmed.lower():
-                return None
-            try:
-                parsed_wait = float(trimmed)
-            except ValueError:
-                return err("invalid_float", "--wait")
-            if not math.isfinite(parsed_wait):
-                return None
-            wait = parsed_wait
-    if first == "open" and link is None:
-        return err("missing_required", "--link")
-    if extras:
-        return err("unrecognized_arguments", " ".join(extras))
-    return _cli_reply("ok", command=first, project=project, as_json=as_json, files=files, since=since,
-                      platform=platform, wait=wait, link=link)
-
-
-def _parse_cli_args(argv: list[str]) -> Optional[dict[str, Any]]:
-    fallback = _parse_cli_args_python(argv)
-    return None if fallback is None else _exact_live_device_policy("live-device-cli-parse", {"argv": list(argv)}, fallback)
-
-
-def _format_entry_body_python(row: dict[str, Any], rebuild_outcome: Optional[str]) -> str:
-    kind = str(row.get("event", ""))
-    files = ", ".join(_strings(row.get("files"))) or "(no files)"
-    text = f"{kind} {row.get('time', '?')} {files}"
-    if isinstance(row.get("ms"), int):
-        text += f" in {row['ms'] / 1000:.1f}s"
-    if kind == "needs_rebuild":
-        text += {"ready": "; rebuilt and relaunched", "failed": "; the automatic rebuild failed (see status)"}.get(
-            rebuild_outcome, "; rebuilding and relaunching by itself")
-    for key in ("reason", "detail"):
-        if row.get(key):
-            text += f"; {key}: {str(row[key]).splitlines()[0]}"
-    return text
-
-
-def _evaluate_outcome_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    if mode == "save_result":
-        kind = payload.get("kind")
-        if kind is None:
-            return {"state": "pending", "rebuild_outcome": None}
-        if kind == "needs_rebuild":
-            outcome = next((str(ev.get("event", "")) for ev in payload.get("later_events", [])
-                            if str(ev.get("event", "")) == "ready"
-                            or (str(ev.get("event", "")) == "failed" and ev.get("reason") == "prepare")), None)
-            return {"state": {"ready": "ok", "failed": "problem"}.get(outcome, "pending"), "rebuild_outcome": outcome}
-        return {"state": {"applied": "ok", "unchanged": "ok", "failed": "problem"}.get(kind, "pending"),
-                "rebuild_outcome": None}
-    if mode == "check_verdict":
-        states = set(payload.get("states", []))
-        code = PROBLEM_EXIT if "problem" in states else MISSING_EXIT if "pending" in states else 0
-        return {"exit_code": code, "status": {0: "ok", PROBLEM_EXIT: "problems", MISSING_EXIT: "pending"}[code]}
-    if mode == "status_verdict":
-        armed_codes = payload.get("armed_codes")
-        if armed_codes is not None:
-            return {"exit_code": next((c for c in (PROBLEM_EXIT, ARMED_EXIT) if c in armed_codes), 0)}
-        return {"exit_code": PROBLEM_EXIT if payload.get("has_preparation") else 0 if payload.get("has_live") else MISSING_EXIT}
-    if mode == "ready_line":
-        since = payload["since"]
-        for row in reversed(payload.get("entries", [])):
-            kind = str(row.get("event", ""))
-            if kind == "preparing":
-                return {"line": None}
-            moment = row.get("moment") or 0.0
-            if kind == "ready":
-                return {"line": f"ready for {row.get('package', '?')}" if moment >= since else None}
-            if kind == "failed" and row.get("reason") == "prepare" and moment >= since:
-                return {"line": _format_entry_body_python(row, None)}
-        return {"line": None}
-    raise ValueError(f"unsupported outcome mode: {mode}")
-
-
-def _evaluate_outcome_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return _exact_live_device_policy("live-device-outcome-policy", {"mode": mode, **payload},
-                                     _evaluate_outcome_policy_python(mode, payload))
-
-
-def _format_describe_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    name = payload["name"]
-    if mode == "describe":
-        row = payload.get("entry")
-        return {"line": f"{name}: no result yet" if row is None else f"{name}: {_format_entry_body_python(row, payload.get('rebuild_outcome'))}"}
-    if mode == "live_line":
-        prep = payload.get("preparation")
-        if prep is not None:
-            return {"line": f"{name}: {_format_entry_body_python(prep, None)}"}
-        last = payload["last"]
-        app = payload["ready_package"] if payload.get("ready_package") is not None else "?"
-        return {"line": f"{name}: Live on for {app}, last {last.get('event', '')} {last.get('time', '?')}"}
-    raise ValueError(f"unsupported describe mode: {mode}")
-
-
-def _format_describe_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return _exact_live_device_policy("live-device-describe-policy", {"mode": mode, **payload},
-                                     _format_describe_policy_python(mode, payload))
-
-
-def _evaluate_arm_policy_python(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    if mode == "describe":
-        name = f"{payload.get('platform', '?')} {payload.get('device', '?')}"
-        if payload.get("owned"):
-            return {"line": f"{name}: Live runs from this worktree ({payload.get('state', '?')})"}
-        if payload.get("owner"):
-            return {"line": f"{name}: Live runs from {payload['owner']}; run live_device.py start to bring it to this worktree (no reinstall)"}
-        return {"line": f"{name}: Live is not running; run live_device.py start to run it from this worktree"}
-    if mode == "start_plan":
-        flags = payload["owned_flags"]
-        if not flags:
-            return {"available": False, "action": "unavailable", "fresh": False, "exit_code": MISSING_EXIT,
-                    "message": "Live is not available for this project; build and run as usual"}
-        fresh = not all(flags)
-        return {"available": True, "action": "request_start" if fresh else ("request_open" if payload["has_link"] else "noop"),
-                "fresh": fresh, "exit_code": 0, "message": None}
-    if mode == "wait_verdict":
-        rows = payload["results"]
-        lines = [f"{r['name']}: {r.get('result') or 'still preparing'}" for r in rows]
-        code = (MISSING_EXIT if any(r.get("result") is None for r in rows)
-                else PROBLEM_EXIT if any(str(r.get("result", "")).startswith("failed") for r in rows if r.get("result")) else 0)
-        return {"exit_code": code, "lines": lines}
-    if mode == "send_plan":
-        names = payload["owned_names"]
-        if not names:
-            return {"allowed": False, "exit_code": MISSING_EXIT,
-                    "lines": ["Live does not run from this worktree; run live_device.py start first"]}
-        what = f"open {payload.get('link')}" if payload["action"] == "open" else "stop"
-        return {"allowed": True, "exit_code": 0, "lines": [f"{n}: asked Moru to {what}" for n in names]}
-    raise ValueError(f"unsupported arm mode: {mode}")
-
-
-def _evaluate_arm_policy(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return _exact_live_device_policy("live-device-arm-policy", {"mode": mode, **payload},
-                                     _evaluate_arm_policy_python(mode, payload))
 
 
 def events_log(project: Path) -> Path:
@@ -349,23 +84,7 @@ def by_device(entries: list[dict]) -> dict[str, list[dict]]:
 
 def live_devices(entries: list[dict]) -> dict[str, list[dict]]:
     """Devices whose last event is not ``stopped``, with their events."""
-    groups = by_device(entries)
-    if not 1 < len(groups) <= MAX_PROBE_ROWS:
-        return {name: items for name, items in groups.items() if _kind(items[-1]) != "stopped"}
-    stopped = [_kind(items[-1]) == "stopped" for items in groups.values()]
-    if not any(stopped):
-        return groups
-    if all(stopped):
-        return {}
-    expected = [i for i, ended in enumerate(stopped) if not ended]
-    try:
-        indices = _exact_live_device_policy(
-            "live-device-active", {"stopped": stopped}, {"indices": expected},
-        )["indices"]
-    except OSError:
-        indices = expected
-    names = list(groups)
-    return {names[i]: groups[names[i]] for i in indices}
+    return {name: items for name, items in by_device(entries).items() if _kind(items[-1]) != "stopped"}
 
 
 def _preparation_result(items: list[dict]) -> Optional[dict]:
@@ -419,46 +138,34 @@ def _rebuild_outcome(later: list[dict]) -> Optional[str]:
 def describe(name: str, entry: Optional[dict], items: list[dict]) -> str:
     if entry is None:
         return f"{name}: no result yet"
-    row = {"time": entry.get("time", "?"), **entry["event"]}
-    outcome = _rebuild_outcome(items[items.index(entry) + 1:]) if _kind(entry) == "needs_rebuild" else None
-    return f"{name}: {_format_entry_body_python(row, outcome)}"
-
-
-def _ready_index(events: list[list[Any]]) -> Optional[int]:
-    selected = None
-    for index in reversed(range(len(events))):
-        kind, current = events[index]
-        if kind == "preparing" or (kind == "ready" and not current):
-            break
-        if current:
-            selected = index
-            break
-    if not events or len(events) > MAX_PROBE_ROWS:
-        return selected
-    return _exact_live_device_policy(
-        "live-device-ready-selection", {"events": events}, {"index": selected},
-    )["index"]
+    event = entry["event"]
+    kind = _kind(entry)
+    files = ", ".join(_strings(event.get("files"))) or "(no files)"
+    text = f"{name}: {kind} {entry.get('time', '?')} {files}"
+    if isinstance(event.get("ms"), int):
+        text += f" in {event['ms'] / 1000:.1f}s"
+    if kind == "needs_rebuild":
+        outcome = _rebuild_outcome(items[items.index(entry) + 1:])
+        text += {"ready": "; rebuilt and relaunched", "failed": "; the automatic rebuild failed (see status)"}.get(
+            outcome, "; rebuilding and relaunching by itself")
+    for key in ("reason", "detail"):
+        if event.get(key):
+            text += f"; {key}: {str(event[key]).splitlines()[0]}"
+    return text
 
 
 def ready_line(project: Path, name: str, since: float) -> Optional[str]:
     """How ``name``'s newest start ended at or after ``since``: ready or failed; None while it prepares."""
-    candidates, events = [], []
-    for entry in by_device(read_events(project)).get(name, []):
+    for entry in reversed(by_device(read_events(project)).get(name, [])):
         kind = _kind(entry)
-        if kind not in ("ready", "preparing") and not (
-            kind == "failed" and entry["event"].get("reason") == "prepare"
-        ):
-            continue
-        candidates.append(entry)
-        events.append([kind, (_since_epoch(entry.get("time", "")) or 0.0) >= since])
-    index = _ready_index(events)
-    if index is None:
-        return None
-    entry = candidates[index]
-    ev = entry["event"]
-    if _kind(entry) == "ready":
-        return f"ready for {ev.get('package', '?')}"
-    return _format_entry_body_python({**ev, "time": entry.get("time", "?")}, None)
+        if kind == "preparing":
+            return None
+        moment = _since_epoch(entry.get("time", "")) or 0.0
+        if kind == "ready":
+            return f"ready for {entry['event'].get('package', '?')}" if moment >= since else None
+        if kind == "failed" and entry["event"].get("reason") == "prepare" and moment >= since:
+            return describe(name, entry, []).split(": ", 1)[1]
+    return None
 
 
 def _live_line(name: str, last: dict, ready: Optional[dict], preparation: Optional[dict]) -> str:
@@ -670,16 +377,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             command.add_argument("--wait", type=float, default=300.0, help="seconds to wait for ready; 0 returns at once")
         if name in ("start", "open"):
             command.add_argument("--link", required=name == "open", default=None)
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    parsed = _parse_cli_args(raw_argv) if (not raw_argv or raw_argv[0] not in ("status", "check")) else None
-    if parsed is not None and parsed["status"] == "ok":
-        args = argparse.Namespace(
-            command=parsed["command"], project=parsed["project"], json=parsed["json"],
-            files=parsed["files"], since=parsed["since"], platform=parsed["platform"],
-            wait=parsed["wait"], link=parsed["link"],
-        )
-    else:
-        args = parser.parse_args(argv)
+    args = parser.parse_args(argv)
     project = Path(args.project).expanduser().resolve()
     if args.command in ("status", "check"):
         return status(project, args) if args.command == "status" else check(project, args)

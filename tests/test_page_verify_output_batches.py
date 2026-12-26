@@ -201,7 +201,7 @@ class PageOutputBatchTests(unittest.TestCase):
                   patch.dict(verify.os.environ, {"MORU_VERIFY_EFFECT_LOG": str(Path(tmp) / "effect.jsonl")}),
                   patch.object(verify, "find_dist", return_value=Path(tmp)),
                   patch.object(verify, "judge_configured", return_value=False),
-                  patch.object(verify, "judge_settings", return_value={"backend": "none", "model": "offline", "effort": "low"}),
+                  patch.object(verify, "judge_settings", return_value={"model": "offline"}),
                   patch("socket.socket"), patch.object(verify.subprocess, "Popen"), patch("time.sleep"),
                   patch.object(verify, "observe_with_mobile", return_value={}),
                   patch.object(verify, "native_basic_round", return_value=rows),

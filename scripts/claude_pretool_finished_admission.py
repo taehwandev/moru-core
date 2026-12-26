@@ -5,8 +5,8 @@ a bounded rebase and a finished worktree's fast-forward, alone or chained with
 read-only observations, plus the refusal that names the failing cause.
 Allowed imports: the standard library, claude_bash_git, claude_bash_raw_lines,
 claude_bash_syntax, claude_command_effect, claude_worktree_gate,
-claude_pretool_worktree_integration, support.native_probe_transport, and the
-publication/rebase admission modules (lazily).
+claude_pretool_worktree_integration, and the publication/rebase admission
+modules (lazily).
 Forbidden imports: claude_pretool_gate; run evidence arrives as FinishedRuns.
 Callers/tests: claude_pretool_gate (which re-exports these names);
 tests/test_agent_publication_admission.py, test_agent_rebase_admission.py,
@@ -35,7 +35,6 @@ from claude_pretool_worktree_integration import (
     pushes_finished_checkout_commit,
 )
 from claude_worktree_gate import bash_command_kind, project_publication_kind
-from support.native_probe_transport import NativeProbe
 
 # The steps the lifecycle names after finish: "before final report, commit,
 # release, or handoff". Deliberately not the ordinary-Git set, which also holds
@@ -139,59 +138,6 @@ def publishes_finished_work(
     return True
 
 
-def _native_finished_publication_effect(
-    program: str,
-    git_sub: str,
-    is_gh: bool,
-    is_vercel: bool,
-    is_apple: bool,
-    project_kind: str,
-) -> str | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-publication-policy",
-        {
-            "kind": "finished_publication_effect",
-            "program": program,
-            "git_subcommand": git_sub,
-            "is_github_publication": is_gh,
-            "is_vercel_deployment": is_vercel,
-            "is_apple_notarization": is_apple,
-            "project_publication_kind": project_kind,
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"effect"}
-        and reply["effect"] in {"", "git_write", "external_write"}
-    ):
-        return reply["effect"]
-    return None
-
-
-def _native_finished_publication_denial(
-    refusal: str, unadmitted_pr_merge: bool, gh_pr_merge_reason: str
-) -> str | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-publication-policy",
-        {
-            "kind": "finished_publication_denial",
-            "refusal": refusal,
-            "unadmitted_pr_merge": unadmitted_pr_merge,
-            "gh_pr_merge_reason": gh_pr_merge_reason,
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"reason"}
-        and isinstance(reply["reason"], str)
-        and reply["reason"].startswith("Moru lifecycle: ")
-    ):
-        return reply["reason"]
-    return None
-
-
 def _publication_effect(root: Path, command: list[str], cwd: Path) -> str:
     """The effect a post-finish publication needs, or "" when it is not one.
 
@@ -199,29 +145,14 @@ def _publication_effect(root: Path, command: list[str], cwd: Path) -> str:
     the two can never disagree about what a command requires.
     """
 
-    program = Path(command[0]).name
-    if program == "git":
+    if Path(command[0]).name == "git":
         subcommand, _arguments = git_subcommand(command)
-        native_effect = _native_finished_publication_effect(
-            program, subcommand or "", False, False, False, ""
-        )
-        if native_effect is not None:
-            return native_effect
         if subcommand not in PUBLICATION_GIT_SUBCOMMANDS:
             return ""
         return "external_write" if subcommand == "push" else "git_write"
     kind = project_publication_kind(root, command, cwd)
-    is_gh = bool(github_publication(command))
-    is_vercel = bool(vercel_deployment(command))
-    is_apple = bool(apple_notarization(command))
-    if not (is_gh or is_vercel or is_apple or kind):
-        return ""
-    native_effect = _native_finished_publication_effect(
-        program, "", is_gh, is_vercel, is_apple, kind
-    )
-    if native_effect is not None:
-        return native_effect
-    if is_gh or is_vercel or is_apple or kind == "publishes":
+    if (github_publication(command) or vercel_deployment(command) or apple_notarization(command)
+            or kind == "publishes"):
         return "external_write"
     if kind == "not_publication":
         # A declared check form (for example `create_pr.py --check`) guards the
@@ -261,46 +192,37 @@ def finished_publication_denial(
 ) -> str:
     """Say why a completed run cannot admit this publication, not every reason it might."""
 
-    refusal = ""
-    unadmitted_pr_merge = False
+    cause = "the command is not a lone admissible publication; run it without chained writes"
     evidence = runs.evidence(root, session_id)
     for segment in _publication_segments(command) or []:
         tokens = command_behind_wrappers(segment)
         effect = _publication_effect(root, tokens, cwd) if tokens else ""
         if not effect and tokens and github_pr_merge(tokens) == "unadmitted":
-            unadmitted_pr_merge = True
+            cause = GH_PR_MERGE_REASON
             break
         if not effect or evidence is None:
             continue
         from agent_publication_admission import PublicationAdmission
 
         refusal = PublicationAdmission.refusal(root, evidence, effect)
-        break
-    native_reason = _native_finished_publication_denial(
-        refusal, unadmitted_pr_merge, GH_PR_MERGE_REASON
-    )
-    if native_reason is not None:
-        return native_reason
-    cause = "the command is not a lone admissible publication; run it without chained writes"
-    if unadmitted_pr_merge:
-        cause = GH_PR_MERGE_REASON
-    elif refusal.startswith("effect:"):
-        granted, needed = refusal.removeprefix("effect:").split("<")
-        cause = (
-            f"the run was admitted for {granted} and this publication needs {needed}. "
-            "When the user's request authorizes push, pull-request creation or merge, start "
-            "that run with --approved-effect external_write so its finish admits them"
-        )
-    elif refusal:
-        cause = _REFUSAL_CAUSES.get(refusal, refusal)
-        if refusal in {"project_changed", "rules_changed"}:
-            return (
-                f"Moru lifecycle: this publication is blocked because {cause}. "
-                "The completed run is immutable. Wait for concurrent changes to settle and reconcile the "
-                "intended diff. Use a fresh start in this checkout with the same authorized scope. "
-                "Revalidate affected checks, then run review and finish on the current inputs before retrying. "
-                "Keep unrelated edits out of the publication."
+        if refusal.startswith("effect:"):
+            granted, needed = refusal.removeprefix("effect:").split("<")
+            cause = (
+                f"the run was admitted for {granted} and this publication needs {needed}. "
+                "When the user's request authorizes push, pull-request creation or merge, start "
+                "that run with --approved-effect external_write so its finish admits them"
             )
+        elif refusal:
+            cause = _REFUSAL_CAUSES.get(refusal, refusal)
+            if refusal in {"project_changed", "rules_changed"}:
+                return (
+                    f"Moru lifecycle: this publication is blocked because {cause}. "
+                    "The completed run is immutable. Wait for concurrent changes to settle and reconcile the "
+                    "intended diff. Use a fresh start in this checkout with the same authorized scope. "
+                    "Revalidate affected checks, then run review and finish on the current inputs before retrying. "
+                    "Keep unrelated edits out of the publication."
+                )
+        break
     return (
         "Moru lifecycle: a completed run exists for this session, but it cannot "
         f"admit this publication: {cause}. Do not open another run or repeat finish "

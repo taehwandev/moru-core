@@ -201,29 +201,6 @@ def has_unreported_edits(root: Path, session_id: str, *, max_age_seconds: float 
     return blocked is None or edited > blocked
 
 
-def _edits_answered(root: Path, session_id: str, answer: str, max_age_seconds: float | None) -> bool:
-    """Confirm the one marker a native Stop snapshot says already answers for these edits."""
-    edited = marker_mtime(edit_activity_marker(root, session_id))
-    if edited is None or answer == "none":
-        return edited is None
-    if answer == "stale":
-        return max_age_seconds is not None and (time.time() - edited) > max_age_seconds
-    if answer == "shared":
-        answered = shared_finish_mtime(root, session_id)
-    elif marker := {"reported": blocked_marker, "finished": finished_marker, "settled": settled_marker}.get(answer):
-        answered = marker_mtime(marker(root, session_id))
-    else:
-        return False
-    return answered is not None and edited <= answered
-
-
-def edits_owe_report(root: Path, session_id: str, answer: str, *, max_age_seconds: float | None = None) -> bool:
-    """True unless a close or an earlier report covers this session's edits; unconfirmed answers are re-read."""
-    return (not _edits_answered(root, session_id, answer, max_age_seconds)
-            and not session_closed(root, session_id)
-            and has_unreported_edits(root, session_id, max_age_seconds=max_age_seconds))
-
-
 def record_block(root: Path, session_id: str) -> None:
     marker = blocked_marker(root, session_id)
     try:
@@ -318,50 +295,20 @@ def session_projects(session_id: str, cwd_root: Path | None) -> list[Path]:
         recorded = index.read_text(encoding="utf-8").splitlines()
     except OSError:
         recorded = []
-    roots.extend(Path(name) for line in recorded if (name := line.strip()))
-    first: dict[Path, int] = {}
-    for position, root in enumerate(roots):
-        first.setdefault(root, position)
-    if len(first) < 2 or len(roots) > 4096:
-        return list(first)
-    try:
-        from support.native_probe_transport import NativeProbe
-
-        if not NativeProbe.available():
-            return list(first)
-        reply = NativeProbe.request("--completion-probe", "claude-stop-projects", {
-            "projects": [str(root) for root in roots],
-        })
-    except (ImportError, OSError, ValueError, RuntimeError):
-        return list(first)
-    if (type(reply) is dict and reply == {"indexes": list(first.values())}
-            and all(type(index) is int for index in reply["indexes"])):
-        return [roots[index] for index in reply["indexes"]]
-    return list(first)
+    for line in recorded:
+        candidate = Path(line.strip())
+        if line.strip() and candidate not in roots:
+            roots.append(candidate)
+    return roots
 
 
 def block_reason(root: Path) -> str:
     from shlex import join
-    launcher, project = str(stable_launcher_path()), str(root)
-    command = join([launcher, "finish", "--project", project])
-    expected = (
+    command = join([str(stable_launcher_path()), "finish", "--project", str(root)])
+    return (
         f"Moru Core: unverified edits. Record tests and review, then run `{command}`. "
         "If blocked, begin your final answer with `NOT FINISHED:` and list the unverified checks."
     )
-    try:
-        from support.native_probe_transport import NativeProbe
-
-        if (all(0 < len(word.encode()) <= 4096 and "\0" not in word for word in (launcher, project))
-                and NativeProbe.available()):
-            reply = NativeProbe.request("--completion-probe", "claude-stop-edit-reason", {
-                "launcher": launcher, "root": project,
-            })
-            if (type(reply) is dict and type(reply.get("reason")) is str
-                    and reply == {"reason": expected}):
-                return reply["reason"]
-    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-        pass
-    return expected
 
 
 def _stop_runtime() -> str:
@@ -404,18 +351,6 @@ def _is_running_leader(cwd: Path) -> bool:
         return False
 
 
-def _stop_contexts(limits: dict[Path, float | None], runtime: str, session_id: str) -> dict:
-    """Prepare every project's Stop facts together; a project left out is read separately."""
-    if not limits:
-        return {}
-    try:
-        from agent_mailbox_task_binding import stop_contexts
-
-        return stop_contexts(limits, {"runtime": runtime, "session_id": session_id}, safe_session_id(session_id))
-    except Exception:  # noqa: BLE001 - the separate reads decide, and fail, as before
-        return {}
-
-
 def gate_enabled() -> bool:
     return os.environ.get("MORU_CLAUDE_STOP_GATE", "").strip() != "0"
 
@@ -439,17 +374,14 @@ def decide(payload: dict) -> int:
         return block(reason)
     cwd_root = find_project_root(cwd)
     leader = _is_running_leader(cwd)
-    limits = {root: None if (cwd_root is not None and root == cwd_root) else STALE_CROSS_REPO_EDIT_SECONDS
-              for root in session_projects(session_id, cwd_root)}
-    contexts = _stop_contexts(limits, runtime, session_id)
-    for root, cross_repo_age in limits.items():
-        context, edits = contexts.get(root, (None, ""))
+    for root in session_projects(session_id, cwd_root):
+        cross_repo_age = None if (cwd_root is not None and root == cwd_root) else STALE_CROSS_REPO_EDIT_SECONDS
         from agent_stop_continuation import continuation_reason as work_continuation
 
-        if reason := work_continuation(payload, runtime, root, context=context):
+        if reason := work_continuation(payload, runtime, root):
             return block(reason)
         from agent_mailbox_task_binding import stop_signal_ready
-        signal_ready = stop_signal_ready(payload, {"runtime": runtime, "session_id": session_id}, context)
+        signal_ready = stop_signal_ready(payload, {"runtime": runtime, "session_id": session_id})
         if (signal_ready
                 and (reason := _pending_publication(root, session_id, runtime))):
             return block(reason)
@@ -457,17 +389,20 @@ def decide(payload: dict) -> int:
             signal_ready
             and not leader
             and not payload.get("stop_hook_active")
-            and edits_owe_report(root, session_id, edits, max_age_seconds=cross_repo_age)
+            and not session_closed(root, session_id)
+            and has_unreported_edits(root, session_id, max_age_seconds=cross_repo_age)
         ):
             record_block(root, session_id)
             return block(block_reason(root))
         from agent_run_interruption import record_turn_boundary
-        if record_turn_boundary(root, runtime, session_id, context=context):
+        if record_turn_boundary(root, runtime, session_id):
             continue
         # Preserve the legacy once-per-stop guard after versioned handling.
         if payload.get("stop_hook_active"):
             continue
-        if leader or not edits_owe_report(root, session_id, edits, max_age_seconds=cross_repo_age):
+        if leader or session_closed(root, session_id):
+            continue
+        if not has_unreported_edits(root, session_id, max_age_seconds=cross_repo_age):
             continue
         record_block(root, session_id)
         return block(block_reason(root))

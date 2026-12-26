@@ -173,68 +173,35 @@ def _foreign_definition(lines: list[str], name: str) -> bool:
     return any(child_form.match(line) for line in lines[parent_table[0] + 1:parent_table[1]])
 
 
-def _same_setup_json(left: object, right: object) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_setup_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_setup_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _merge_table_policy_python(payload: dict) -> dict:
-    original, name = payload["original"], payload["table"]
-    entries, dry_run = payload["entries"], bool(payload["dry_run"])
-    if payload["has_conflict"]:
-        return {"status": "conflict", "should_write": False, "updated_text": None}
-    lines = original.splitlines()
-    table = _find_table(lines, name)
-    if table is None:
-        if dry_run:
-            return {"status": "missing", "should_write": False, "updated_text": None}
-        separator = "" if not original or original.endswith("\n\n") else ("\n" if original.endswith("\n") else "\n\n")
-        body = "\n".join(f"{key} = {value}" for key, value in entries)
-        return {"status": "installed", "should_write": True, "updated_text": f"{original}{separator}[{name}]\n{body}\n"}
-    keys = _table_keys(lines, *table)
-    if all(keys.get(key, (0, None))[1] == value for key, value in entries):
-        return {"status": "ok", "should_write": False, "updated_text": None}
-    if dry_run:
-        return {"status": "would_update", "should_write": False, "updated_text": None}
-    insert_at = table[1]
-    while insert_at > table[0] + 1 and not lines[insert_at - 1].strip():
-        insert_at -= 1
-    added = []
-    for key, value in entries:
-        if key in keys:
-            lines[keys[key][0]] = f"{key} = {value}"
-        else:
-            added.append(f"{key} = {value}")
-    lines[insert_at:insert_at] = added
-    return {"status": "installed", "should_write": True, "updated_text": "\n".join(lines) + "\n"}
-
-
-def _merge_table_policy(payload: dict, *, native: bool = True) -> dict:
-    fallback = _merge_table_policy_python(payload)
-    if not native or not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request("--completion-probe", "grok-statusline-setup-plan", payload)
-    return reply if isinstance(reply, dict) and _same_setup_json(reply, fallback) else fallback
-
-
 def _merge_table(target: Path, name: str, desired: dict[str, str], dry_run: bool) -> str:
     text = _read_text(target)
     lines = text.splitlines()
-    plan = _merge_table_policy({
-        "original": text,
-        "table": name,
-        "entries": [[key, value] for key, value in desired.items()],
-        "dry_run": bool(dry_run),
-        "has_conflict": _foreign_definition(lines, name),
-    }, native=False)
-    if plan["should_write"] and isinstance(plan["updated_text"], str):
-        _write_text(target, plan["updated_text"])
-    return plan["status"]
+    table = _find_table(lines, name)
+    if _foreign_definition(lines, name):
+        return "conflict"
+    if table is None:
+        separator = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
+        body = "\n".join(f"{key} = {value}" for key, value in desired.items())
+        updated = f"{text}{separator}[{name}]\n{body}\n"
+    else:
+        keys = _table_keys(lines, *table)
+        if all(keys.get(key, (0, None))[1] == value for key, value in desired.items()):
+            return "ok"
+        insert_at = table[1]
+        while insert_at > table[0] + 1 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        added = []
+        for key, value in desired.items():
+            if key in keys:
+                lines[keys[key][0]] = f"{key} = {value}"
+            else:
+                added.append(f"{key} = {value}")
+        lines[insert_at:insert_at] = added
+        updated = "\n".join(lines) + "\n"
+    if dry_run:
+        return "missing" if table is None else "would_update"
+    _write_text(target, updated)
+    return "installed"
 
 
 def _write_text(target: Path, text: str) -> None:

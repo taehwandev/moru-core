@@ -7,7 +7,7 @@ from typing import Any
 
 from figma_api import FigmaApi
 from figma_bundle_output import FigmaBundleOutput
-from figma_cli_arguments import FigmaCliArguments, _exact_figma_policy
+from figma_cli_arguments import FigmaCliArguments
 from figma_flow_fetch import FigmaFlowFetcher
 from figma_metadata_fetch import FigmaMetadataFetcher
 from figma_native_probe import prepared_indices
@@ -144,30 +144,10 @@ def _render_assets(
             warnings, args.scale, args.max_assets,
         )
     )
-    candidates = summary.get("assetCandidates", [])
-    if (paths and type(candidates) is list and 0 < len(candidates) <= 16384 - len(paths)
-            and all(type(row) is dict and "id" in row and type(row["id"]) is str for row in candidates)
-            and all(type(key) is str for key in paths)):
-        values = list(paths.values())
-        for index, position in _asset_bindings(candidates, paths):
-            candidates[index]["assetPath"] = values[position]
-        return paths
-    for candidate in candidates:
+    for candidate in summary.get("assetCandidates", []):
         if candidate.get("id") in paths:
             candidate["assetPath"] = paths[candidate["id"]]
     return paths
-
-
-def _asset_bindings(candidates: list[dict[str, Any]], paths: dict[str, str]) -> list[list[int]]:
-    # Share only equality classes, never node identifiers or local paths.
-    ids: dict[str, int] = {}
-    rows = [ids.setdefault(row["id"], len(ids)) for row in candidates]
-    exports = [ids.setdefault(key, len(ids)) for key in paths]
-    positions = {key: index for index, key in enumerate(paths)}
-    expected = [[i, positions[row["id"]]] for i, row in enumerate(candidates) if row["id"] in positions]
-    return _exact_figma_policy(
-        "figma-asset-bindings", {"candidates": rows, "exports": exports}, {"bindings": expected},
-    )["bindings"]
 
 
 def _style_details(

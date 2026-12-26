@@ -120,40 +120,16 @@ def rejected_until(payload: dict, runtime: str) -> float:
     event = payload.get("hook_event_name")
     if payload.get("error") == "rate_limit" or (row.get("isApiErrorMessage") is True and row.get("error") == "rate_limit"):
         until = _rejection_deadline(payload, row, now, previous)
-        should_publish, publish_until, return_until = True, until, until
     elif event == "Stop" and not row.get("isApiErrorMessage") and (runtime != "claude" or (row and not row.get("error"))):
-        should_publish, publish_until, return_until = True, 0, 0
+        until = 0
     elif event == "UserPromptSubmit" and 0 < previous <= now:
         # Retry outstanding leases once. A later ordinary Stop can acknowledge the retry.
-        should_publish, publish_until, return_until = True, 0, previous
+        until = 0
     else:
-        should_publish, publish_until, return_until = False, 0, (previous if previous > now else 0)
-    limits = payload.get("quotaLimits") or row.get("quotaLimits") or {}
-    reset = limits.get("resetsAt") if isinstance(limits, dict) else None
-    from support.native_probe_transport import NativeProbe
-    reply = NativeProbe.request("--completion-probe", "claude-prompt-quota-decision", {
-        "runtime": runtime, "is_subagent": False, "now": now,
-        "resume_ms": resume if type(resume) is int else 0,
-        "event": event if isinstance(event, str) else None,
-        "payload_error": payload.get("error") if isinstance(payload.get("error"), str) else None,
-        "row_present": bool(row), "row_api_error_flag": row.get("isApiErrorMessage") is True,
-        "row_api_error_truthy": bool(row.get("isApiErrorMessage")),
-        "row_has_error": bool(row.get("error")), "row_is_rate_limit": row.get("error") == "rate_limit",
-        "row_stamp": _row_time(row, now) if row.get("error") == "rate_limit" else 0.0,
-        "resets_at": float(reset) if type(reset) in (int, float) else None,
-    })
-    expected_ms = int(publish_until * 1000)
-    if (isinstance(reply, dict) and set(reply) == {"should_publish", "publish_resume_at_ms", "return_until"}
-            and reply["should_publish"] is should_publish and type(reply["publish_resume_at_ms"]) is int
-            and reply["publish_resume_at_ms"] == expected_ms
-            and type(reply["return_until"]) in (int, float) and not isinstance(reply["return_until"], bool)
-            and abs(float(reply["return_until"]) - float(return_until)) <= 1e-9):
-        should_publish = reply["should_publish"]
-    if not should_publish:
-        return return_until
+        return previous if previous > now else 0
     if path:
         try:
-            _publish(path, saved, runtime, publish_until)
+            _publish(path, saved, runtime, until)
         except (OSError, ValueError, ImportError, TypeError, RuntimeError, OverflowError):
             pass
-    return return_until
+    return previous if event == "UserPromptSubmit" and not until else until

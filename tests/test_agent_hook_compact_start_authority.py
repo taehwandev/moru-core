@@ -313,59 +313,5 @@ class CompactStartAuthorityTests(unittest.TestCase):
         self.assertEqual("fix_start_failures", normalize_intent_slug(envelope["intent"]))
 
 
-class PreflightOptionTests(unittest.TestCase):
-    def setUp(self):
-        self.args = Namespace(
-            project=Path("/p"), rules=Path("/r"), command="build", request_classified=True,
-            classification_evidence="proof", request="", platform=["mac", "mac"], concern=["cli"],
-            surface_path=["a", "b"], runtime="codex", read_only=True, evidence=Path("/proof"),
-            worker_reservation_token="private-token",
-        )
-        self.base = ["--project", "/p", "--rules", "/r", "--command", "build"]
-        self.tail = [
-            "--runtime", "codex", "--platform", "mac", "--platform", "mac",
-            "--concern", "cli", "--surface-path", "a", "--surface-path", "b",
-            "--read-only", "--evidence", "/proof", "--worker-reservation-token", "private-token",
-        ]
-        self.prefix = self.base + ["--request-classified", "--classification-evidence", "proof"]
-
-    def test_exact_plan_and_isolation(self):
-        from support.native_probe_transport import _process_environment
-
-        expected = self.prefix + self.tail
-        options = [item for item in expected if item.startswith("--")]
-        with patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
-            agent_hook.NativeProbe, "request", return_value={"options": options}
-        ) as probe:
-            self.assertEqual(expected, agent_hook._preflight_arguments(self.args))
-        protocol, op, payload = probe.call_args.args
-        self.assertEqual(("--completion-probe", "hook-preflight-options"), (protocol, op))
-        self.assertEqual(2, payload["counts"]["--platform"])
-        self.assertFalse(payload["request_present"])
-        self.assertNotIn("private-token", repr(payload))
-        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "fixture"}, clear=True):
-            self.assertNotIn("OPENROUTER_API_KEY", _process_environment(protocol, op))
-
-    def test_absent_binary_preserves_empty_unclassified_request(self):
-        self.args.request_classified = False
-        with patch.object(agent_hook.NativeProbe, "available", return_value=False), patch.object(
-            agent_hook.NativeProbe, "request"
-        ) as probe:
-            self.assertEqual(self.base + ["--request", ""] + self.tail, agent_hook._preflight_arguments(self.args))
-            probe.assert_not_called()
-
-    def test_decline_and_forgery_preserve_classified_request_and_read_only(self):
-        self.args.request = "private-request"
-        expected = self.prefix + ["--request", self.args.request] + self.tail
-        options = [item for item in expected if item.startswith("--")]
-        for reply in (None, {}, {"options": True}, {"options": options, "extra": 1},
-                      {"options": options[::-1]}, {"options": [x for x in options if x != "--read-only"]}):
-            with self.subTest(reply=reply), patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
-                agent_hook.NativeProbe, "request", return_value=reply
-            ) as probe:
-                self.assertEqual(expected, agent_hook._preflight_arguments(self.args))
-                self.assertNotIn(self.args.request, repr(probe.call_args))
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,6 @@ from agent_skill_state import (
     staged_path,
     valid_candidate_record,
 )
-from support.native_probe_transport import NativeProbe
 
 
 __all__ = ["skill_followup_failures"]
@@ -116,13 +115,6 @@ def _current_records(directory: Path, occurrence_key: str, *, require_snapshot: 
             yield row, 0
 
 
-def _native_followup_policy(mode: str, data: dict[str, Any]) -> dict[str, Any] | None:
-    if not NativeProbe.available():
-        return None
-    reply = NativeProbe.request("--completion-probe", "hook-skill-state-policy", {"kind": "followup_policy", "mode": mode, "data": data})
-    return reply if type(reply) is dict else None
-
-
 def _retrospective_fields(gate_evidence_ledger: dict[str, Any] | None) -> dict[str, Any]:
     """Read the retrospective fields the agent actually recorded.
 
@@ -138,10 +130,7 @@ def _retrospective_fields(gate_evidence_ledger: dict[str, Any] | None) -> dict[s
     made, and the correction is what the finish is judging.
     """
 
-    if not gate_evidence_ledger:
-        return {}
-    ledger = gate_evidence_ledger
-    expected: dict[str, Any] = {}
+    ledger = gate_evidence_ledger or {}
     entries = ledger.get("entries")
     if isinstance(entries, list):
         fields: dict[str, Any] = {}
@@ -152,17 +141,13 @@ def _retrospective_fields(gate_evidence_ledger: dict[str, Any] | None) -> dict[s
             if isinstance(recorded, dict):
                 fields = recorded
         if fields:
-            expected = fields
-    if not expected:
-        entry_fields = ledger.get("entry_fields")
-        if isinstance(entry_fields, dict):
-            recorded = entry_fields.get("retrospective check")
-            if isinstance(recorded, dict):
-                expected = recorded
-    reply = _native_followup_policy("retrospective_fields", {"gate_evidence_ledger": gate_evidence_ledger})
-    if reply is not None and set(reply) == {"fields"} and reply["fields"] == expected:
-        return reply["fields"]
-    return expected
+            return fields
+    entry_fields = ledger.get("entry_fields")
+    if isinstance(entry_fields, dict):
+        recorded = entry_fields.get("retrospective check")
+        if isinstance(recorded, dict):
+            return recorded
+    return {}
 
 
 def _valid_current_observation(payload: dict[str, Any], occurrence_key: str) -> bool:
@@ -185,48 +170,43 @@ def _candidate_failures(
         "completed": state_root / completed_path(candidate),
     }
     existing = {state: path for state, path in records.items() if path.exists()}
-    payload = read_json(next(iter(existing.values()))) if len(existing) == 1 else {}
     if len(existing) > 1:
-        expected = {f"skill follow-up state invalid: candidate={candidate}"}
-    elif not existing:
-        expected = {f"skill follow-up curation pending: candidate={candidate}"}
-    else:
-        state = next(iter(existing))
-        if state == "bounded review" and valid_candidate_record(payload, candidate, expected_status="review_ready"):
-            expected = {f"skill follow-up curation pending: candidate={candidate}"} if not required_gap_types.issubset(candidate_gap_types(payload)) else {f"skill follow-up bounded review pending: candidate={candidate}"}
-        elif state == "verified maintenance" and valid_candidate_record(payload, candidate, expected_status="staged_patch"):
-            expected = {f"skill follow-up verified maintenance pending: candidate={candidate}"}
-        elif state == "completed" and _valid_completed_record(payload, candidate):
-            expected = set() if required_gap_types.issubset(candidate_gap_types(payload)) else {f"skill follow-up curation pending: candidate={candidate}"}
-        else:
-            expected = {f"skill follow-up state invalid: candidate={candidate}"}
-    reply = _native_followup_policy("candidate_failures", {
-        "candidate": candidate, "existing_states": list(existing),
-        "payload": payload, "required_gap_types": sorted(required_gap_types),
-    })
-    if reply is not None and set(reply) == {"failures"} and type(reply["failures"]) is list and set(reply["failures"]) == expected:
-        return set(reply["failures"])
-    return expected
+        return {f"skill follow-up state invalid: candidate={candidate}"}
+    if not existing:
+        return {f"skill follow-up curation pending: candidate={candidate}"}
+
+    state, path = next(iter(existing.items()))
+    payload = read_json(path)
+    if state == "bounded review":
+        if valid_candidate_record(payload, candidate, expected_status="review_ready"):
+            if not required_gap_types.issubset(candidate_gap_types(payload)):
+                return {f"skill follow-up curation pending: candidate={candidate}"}
+            return {f"skill follow-up bounded review pending: candidate={candidate}"}
+    elif state == "verified maintenance":
+        if valid_candidate_record(payload, candidate, expected_status="staged_patch"):
+            return {f"skill follow-up verified maintenance pending: candidate={candidate}"}
+    elif _valid_completed_record(payload, candidate):
+        if required_gap_types.issubset(candidate_gap_types(payload)):
+            return set()
+        return {f"skill follow-up curation pending: candidate={candidate}"}
+    return {f"skill follow-up state invalid: candidate={candidate}"}
 
 
 def _valid_completed_record(payload: dict[str, Any], candidate: str) -> bool:
     status = str(payload.get("status") or "")
     if status not in {"no_change", "applied", "rejected"}:
-        expected = False
-    elif not valid_candidate_record(payload, candidate, expected_status=status) or payload.get("next_action") != "none":
-        expected = False
-    elif status == "no_change":
-        expected = payload.get("review_decision") == "no_change"
-    else:
-        expected = (
-            payload.get("review_decision") == "stage_patch"
-            and payload.get("maintenance_outcome") == status
-            and safe_slug(str(payload.get("gap_type") or ""))
-            and safe_slug(str(payload.get("change_type") or ""))
-            and safe_slug(str(payload.get("promotion_target") or ""))
-            and safe_slug(str(payload.get("verification_kind") or ""))
-        )
-    reply = _native_followup_policy("valid_completed", {"payload": payload, "candidate": candidate})
-    if reply is not None and set(reply) == {"valid"} and reply["valid"] is expected:
-        return reply["valid"]
-    return expected
+        return False
+    if not valid_candidate_record(payload, candidate, expected_status=status):
+        return False
+    if payload.get("next_action") != "none":
+        return False
+    if status == "no_change":
+        return payload.get("review_decision") == "no_change"
+    return (
+        payload.get("review_decision") == "stage_patch"
+        and payload.get("maintenance_outcome") == status
+        and safe_slug(str(payload.get("gap_type") or ""))
+        and safe_slug(str(payload.get("change_type") or ""))
+        and safe_slug(str(payload.get("promotion_target") or ""))
+        and safe_slug(str(payload.get("verification_kind") or ""))
+    )

@@ -25,7 +25,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from support.native_probe_transport import NativeProbe
 from support.runtime_quota import BLUE, SEPARATOR, paint, remaining_summary
 
 
@@ -43,64 +42,6 @@ PATH_LIMIT = 34
 ELISION = "…"
 
 
-def _same_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_statusline_policy(operation: str, payload: dict[str, Any], fallback: dict[str, Any], *,
-                             native: bool = True) -> dict[str, Any]:
-    if not native or not NativeProbe.available():
-        return fallback
-    try:
-        json.dumps(payload, allow_nan=False)
-    except (TypeError, ValueError):
-        return fallback
-    reply = NativeProbe.request("--completion-probe", operation, payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _chained_output_plan(operation: str, mine: str, chained: str) -> dict:
-    line = "  ".join(part for part in (mine, chained) if part)
-    fallback = {"line": line, "write_stdout": bool(line), "exit_code": 0}
-    if not chained:
-        return fallback
-    try:
-        return _exact_statusline_policy(operation, {"mine": mine, "chained": chained}, fallback)
-    except (OSError, ValueError, RuntimeError):
-        return fallback
-
-
-def _render_policy_python(payload: dict[str, Any]) -> dict[str, Any]:
-    parsed = parse(payload["payload_text"])
-    home_str = payload["home"]
-    home = Path(home_str) if home_str else None
-    color = bool(payload["color"])
-    model = model_segment(parsed)
-    location = shorten_path(session_directory(parsed), home)
-    if color and location:
-        location = paint(location, BLUE)
-    mine = SEPARATOR.join(
-        segment
-        for segment in (model, location, remaining_summary(parsed.get("rate_limits"), color=color))
-        if segment
-    )
-    chained = payload["chained_output"]
-    line = "  ".join(segment for segment in (mine, chained) if segment)
-    return {"mine": mine, "line": line}
-
-
-def _render_policy(payload: dict[str, Any], *, native: bool = True) -> dict[str, Any]:
-    return _exact_statusline_policy(
-        "agy-statusline-render-policy", payload, _render_policy_python(payload), native=native,
-    )
-
-
 def render(payload_text: str, chain: str = "", *, color: bool = False) -> str:
     """The whole line, for a payload the runtime already sent.
 
@@ -110,17 +51,35 @@ def render(payload_text: str, chain: str = "", *, color: bool = False) -> str:
     competing with the number that says when to stop.
     """
 
-    try:
-        home_str = str(Path.home())
-    except (OSError, RuntimeError):
-        home_str = ""
+    payload = parse(payload_text)
+
+    # Moru's own segments are divided the same way the windows inside the quota
+    # summary are, so the line reads as one thing. What the chain returns is
+    # someone else's text and gets plain space instead: a divider would claim it
+    # as part of this layout.
+    #
+    # Model, then where, then what is left -- the order the operator asked for.
+    # The location keeps a colour of its own so it stands apart from the quota
+    # beside it, whose colours mean how much is left.
+    #
+    # The open Moru run (`refactor 5/8`) is not drawn. Its count is gates
+    # recorded, not work done, so it read as progress it was not; the operator
+    # asked for it to go.
+    model = model_segment(payload)
+    location = location_segment(payload)
+    if color and location:
+        location = paint(location, BLUE)
+    mine = SEPARATOR.join(
+        segment
+        for segment in (
+            model,
+            location,
+            remaining_summary(payload.get("rate_limits"), color=color),
+        )
+        if segment
+    )
     chained = run_chained(chain, payload_text)
-    return _render_policy({
-        "payload_text": payload_text,
-        "home": home_str,
-        "color": bool(color),
-        "chained_output": chained,
-    }, native=False)["line"]
+    return "  ".join(segment for segment in (mine, chained) if segment)
 
 
 def color_enabled(environment: dict[str, str] | None = None) -> bool:

@@ -459,32 +459,15 @@ def _native_renderable(value, depth=0):
     return value is None or type(value) in (str, int, bool)
 
 
-def _exact_packet_reply(reply, expected):
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[k]) is type(expected[k]) for k in expected)
-    ):
-        return reply
-    return expected
-
-
-def _static_path_error(label, rel):
+def _guard(root, label, rel):
     if not isinstance(rel, str) or not rel or len(rel) > _MAX_FIELD or not rel.isprintable():
-        return f"{label}: expected a printable repo-relative path"
+        raise _PacketError(f"{label}: expected a printable repo-relative path")
     parts = rel.split("/")
     if rel[0] == "~" or "\\" in rel or ":" in rel or any(part in ("", ".", "..") for part in parts):
-        return f"{label}: path must be normalized, repo-relative and free of '..'"
+        raise _PacketError(f"{label}: path must be normalized, repo-relative and free of '..'")
     for name in (part.lower() for part in parts):
         if name == ".git" or name.startswith(".env") or name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
-            return f"{label}: .git, env-like and credential paths are not allowed"
-    return None
-
-
-def _guard(root, label, rel):
-    static_error = _static_path_error(label, rel)
-    if static_error is not None:
-        raise _PacketError(static_error)
-    parts = rel.split("/")
+            raise _PacketError(f"{label}: .git, env-like and credential paths are not allowed")
     current = root
     for part in parts:
         current = os.path.join(current, part)
@@ -586,32 +569,15 @@ def _omit(kind, path, reason, symbol=None):
 
 
 def _checks(checks):
-    ref_error = None
     if not isinstance(checks, (list, tuple)) or len(checks) > _MAX_CHECKS:
-        ref_error = f"checks must be a list of at most {_MAX_CHECKS} recorded entries"
-    else:
-        for number, item in enumerate(checks):
-            valid = isinstance(item, dict) and set(item) == {"check", "result"}
-            for value in item.values() if valid else ():
-                valid = valid and isinstance(value, str) and bool(value.strip()) and len(value) <= _MAX_FIELD and value.isprintable()
-            if not valid:
-                ref_error = f"checks[{number}]: expected exactly non-empty printable 'check' and 'result' strings"
-                break
-    expected = (
-        {"valid": False, "error": ref_error}
-        if ref_error is not None
-        else {"valid": True, "items": [{"check": item["check"], "result": item["result"]} for item in checks]}
-    )
-    if _native_renderable(checks):
-        verdict = _exact_packet_reply(
-            NativeProbe.request("--completion-probe", "review-packet-validate-checks", {"checks": list(checks) if isinstance(checks, tuple) else checks}),
-            expected,
-        )
-    else:
-        verdict = expected
-    if not verdict["valid"]:
-        raise _PacketError(verdict["error"])
-    return verdict["items"]
+        raise _PacketError(f"checks must be a list of at most {_MAX_CHECKS} recorded entries")
+    for number, item in enumerate(checks):
+        valid = isinstance(item, dict) and set(item) == {"check", "result"}
+        for value in item.values() if valid else ():
+            valid = valid and isinstance(value, str) and bool(value.strip()) and len(value) <= _MAX_FIELD and value.isprintable()
+        if not valid:
+            raise _PacketError(f"checks[{number}]: expected exactly non-empty printable 'check' and 'result' strings")
+    return [{"check": item["check"], "result": item["result"]} for item in checks]
 
 
 def _definition_sections(entry, index, names, called, rows, previous, diff):
@@ -645,103 +611,20 @@ def _explicit_context(entry, symbol, node, rows, sources, deferred_rows):
     return section
 
 
-def _nested_line_plan(ordered):
-    owner = None
-    expected = []
-    for section in ordered:
-        start, end = section["start_line"], section["end_line"]
-        share = (owner is not None and owner["start_line"] < start <= end <= owner["end_line"]
-                 and section["symbol"].startswith(owner["symbol"] + "."))
-        expected.append(share)
-        if not share:
-            owner = section
-    if not 1 < len(ordered) <= 512:
-        return expected
-    # Preserve qualified-name prefixes without disclosing source or names.
-    ids = {}
-    spans = [[s["start_line"], s["end_line"],
-              [ids.setdefault(part, len(ids)) for part in s["symbol"].split(".")]] for s in ordered]
-    try:
-        reply = NativeProbe.request("--completion-probe", "review-packet-nested-lines", {"rows": spans})
-    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
-        return expected
-    if (type(reply) is dict and reply == {"borrowed": expected}
-            and all(type(flag) is bool for flag in reply["borrowed"])):
-        return reply["borrowed"]
-    return expected
-
-
 def _share_nested_rows(sections, rows):
     # Preserve selection order. Only selected, enclosing definitions may
     # supply lines, never an entire modified file or a gap between siblings.
-    ordered = sorted(sections, key=lambda item: (item["start_line"], -item["end_line"]))
-    borrowed = _nested_line_plan(ordered)
-    for section, share in zip(ordered, borrowed):
-        if not share:
-            section["lines"] = rows[section["start_line"] - 1:section["end_line"]]
-    return any(borrowed)
-
-
-def _prepare_build_targets(project, paths, contexts, checks, findings, max_bytes):
-    ref_error = None
-    findings_valid = isinstance(findings, (list, tuple)) and not any(
-        not isinstance(item, (dict, str)) or (isinstance(item, str) and not item.strip())
-        for item in findings
-    )
-    specs = []
-    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not _MIN_BYTES <= max_bytes <= _MAX_BYTES:
-        ref_error = f"max_bytes must be an integer between {_MIN_BYTES} and {_MAX_BYTES}"
-    else:
-        for name, value in (("paths", paths), ("contexts", contexts)):
-            bad = not isinstance(value, (list, tuple)) or len(value) > _MAX_FILES or len(set(map(repr, value))) != len(value)
-            if bad or (name == "paths" and not value):
-                ref_error = f"{name} must be a list of unique entries (at most {_MAX_FILES}; paths needs one)"
-                break
-        if ref_error is None and not findings_valid:
-            ref_error = "findings must be a list of finding dicts or non-empty strings"
-        if ref_error is None:
-            specs = [spec.partition(":")[::2] if isinstance(spec, str) else ("", "") for spec in contexts]
-            for number, (rel, symbol) in enumerate(specs):
-                if not rel.endswith(".py") or not symbol or not all(part.isidentifier() for part in symbol.split(".")):
-                    ref_error = f"contexts[{number}]: expected path.py:Qualified.Symbol"
-                    break
-    expected_inputs = (
-        {"valid": False, "error": ref_error}
-        if ref_error is not None
-        else {"valid": True, "specs": [[rel, symbol] for rel, symbol in specs]}
-    )
-    if (
-        type(max_bytes) in (int, bool) and isinstance(paths, (list, tuple))
-        and isinstance(contexts, (list, tuple))
-        and all(isinstance(v, str) for v in (*paths, *contexts))
-    ):
-        verdict = _exact_packet_reply(
-            NativeProbe.request("--completion-probe", "review-packet-validate-inputs", {
-                "max_bytes": max_bytes, "paths": list(paths),
-                "contexts": list(contexts), "findings_valid": findings_valid,
-            }),
-            expected_inputs,
-        )
-    else:
-        verdict = expected_inputs
-    if not verdict["valid"]:
-        raise _PacketError(verdict["error"])
-    specs = [(rel, symbol) for rel, symbol in verdict["specs"]]
-    recorded, root = _checks(checks), os.path.realpath(project)
-    targets = [(f"paths[{number}]", rel) for number, rel in enumerate(paths)]
-    targets += [(f"contexts[{number}]", rel) for number, (rel, _) in enumerate(specs)]
-    for label, rel in targets:
-        static_err = _static_path_error(label, rel)
-        expected_guard = {"allowed": static_err is None, "error": static_err}
-        guard_verdict = _exact_packet_reply(
-            NativeProbe.request("--completion-probe", "review-packet-path-guard", {
-                "label": label, "rel": rel if isinstance(rel, str) else None,
-            }),
-            expected_guard,
-        )
-        if not guard_verdict["allowed"]:
-            raise _PacketError(guard_verdict["error"])
-    return specs, recorded, root, targets
+    owner = None
+    shared = False
+    for section in sorted(sections, key=lambda item: (item["start_line"], -item["end_line"])):
+        start, end = section["start_line"], section["end_line"]
+        if (owner and owner["start_line"] < start <= end <= owner["end_line"]
+                and section["symbol"].startswith(owner["symbol"] + ".")):
+            shared = True
+        else:
+            section["lines"] = rows[start - 1:end]
+            owner = section
+    return shared
 
 
 class ReviewPacket:
@@ -755,9 +638,24 @@ class ReviewPacket:
 
     @staticmethod
     def _build(project, paths, *, contexts, checks, findings, max_bytes, render_output):
-        specs, recorded, root, targets = _prepare_build_targets(
-            project, paths, contexts, checks, findings, max_bytes
-        )
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not _MIN_BYTES <= max_bytes <= _MAX_BYTES:
+            raise _PacketError(f"max_bytes must be an integer between {_MIN_BYTES} and {_MAX_BYTES}")
+        for name, value in (("paths", paths), ("contexts", contexts)):
+            bad = not isinstance(value, (list, tuple)) or len(value) > _MAX_FILES or len(set(map(repr, value))) != len(value)
+            if bad or (name == "paths" and not value):
+                raise _PacketError(f"{name} must be a list of unique entries (at most {_MAX_FILES}; paths needs one)")
+        if not isinstance(findings, (list, tuple)) or any(
+            not isinstance(item, (dict, str)) or (isinstance(item, str) and not item.strip())
+            for item in findings
+        ):
+            raise _PacketError("findings must be a list of finding dicts or non-empty strings")
+        specs = [spec.partition(":")[::2] if isinstance(spec, str) else ("", "") for spec in contexts]
+        for number, (rel, symbol) in enumerate(specs):
+            if not rel.endswith(".py") or not symbol or not all(part.isidentifier() for part in symbol.split(".")):
+                raise _PacketError(f"contexts[{number}]: expected path.py:Qualified.Symbol")
+        recorded, root = _checks(checks), os.path.realpath(project)
+        targets = [(f"paths[{number}]", rel) for number, rel in enumerate(paths)]
+        targets += [(f"contexts[{number}]", rel) for number, (rel, _) in enumerate(specs)]
         head, loaded, combined_snapshot = _guard_and_load_targets(root, targets)
         files, fixed, diffs, sources, selections = [], [], [], [], {}
         context_files = {rel for rel, _ in specs}
@@ -1080,29 +978,14 @@ def _main(argv=None):
         findings = []
         if args.findings_file:
             raw_findings = _read_bounded_json(args.findings_file)
-            use_key = isinstance(raw_findings, dict) and "findings" in raw_findings
-            unwrap = _exact_packet_reply(
-                NativeProbe.request("--completion-probe", "review-packet-cli-error", {
-                    "kind": "unwrap_findings", "is_dict": isinstance(raw_findings, dict),
-                    "has_findings_key": isinstance(raw_findings, dict) and "findings" in raw_findings,
-                }),
-                {"use_key": use_key},
-            )
-            findings = raw_findings["findings"] if unwrap["use_key"] else raw_findings
+            findings = raw_findings["findings"] if isinstance(raw_findings, dict) and "findings" in raw_findings else raw_findings
         output = ReviewPacket._build(Path(args.project), args.paths, contexts=args.contexts, checks=checks,
                                      findings=findings, max_bytes=args.max_bytes, render_output=True)
         _write_output(args.output, output)
     except (OSError, ValueError) as error:
-        is_packet_error = isinstance(error, _PacketError)
-        safe = str(error) if is_packet_error else "a local file could not be read, parsed or written"
-        verdict = _exact_packet_reply(
-            NativeProbe.request("--completion-probe", "review-packet-cli-error", {
-                "kind": "safe_error", "is_packet_error": is_packet_error, "message": str(error),
-            }),
-            {"stderr_line": f"error: {safe}", "exit_code": 2},
-        )
-        print(verdict["stderr_line"], file=sys.stderr)
-        return verdict["exit_code"]
+        safe = str(error) if isinstance(error, _PacketError) else "a local file could not be read, parsed or written"
+        print(f"error: {safe}", file=sys.stderr)
+        return 2
     return 0
 
 

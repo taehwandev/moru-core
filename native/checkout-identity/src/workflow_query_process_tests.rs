@@ -12,32 +12,6 @@ fn query(operation: &str, payload: Value) -> Option<Value> {
     WorkflowQueryProcess::dispatch(operation, || Some(payload))
 }
 
-#[test]
-fn manifest_resolution_prioritizes_missing_over_search_results() {
-    let op = "doc-manifest-resolution";
-    for (backend, seeded, status) in [
-        ("not-run", true, "not_searched"),
-        ("owner-lookup", false, "resolved"),
-        ("fixed-route", false, "resolved"),
-        ("deterministic-route", false, "resolved"),
-        ("wikimap", false, "no_matches"),
-        ("legacy", true, "resolved"),
-    ] {
-        let mut input = json!({"backend":backend,"seeded":seeded,"missing":false});
-        let result = query(op, input.clone()).unwrap();
-        assert_eq!(result["status"], status);
-        assert_eq!(result["terminal"], true);
-        input["missing"] = json!(true);
-        assert_eq!(
-            query(op, input),
-            Some(json!({"status":"invalid_manifest","terminal":true,
-                "reason":"Route references missing document paths."}))
-        );
-    }
-    assert!(query(op, json!({"backend":"legacy","missing":0,"seeded":true})).is_none());
-    assert!(query(op, json!({"backend":"new","missing":false,"seeded":true})).is_none());
-}
-
 fn scratch() -> SmokeWorkspace {
     SmokeWorkspace::allocate(&std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }

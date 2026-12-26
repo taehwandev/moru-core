@@ -12,44 +12,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import agent_loop_inputs as owner
 from agent_loop_inputs import LoopInputs
 from support.native_probe_transport import NativeProbe
-
-
-class LoopPathPolicyTests(unittest.TestCase):
-    def test_native_order_matches_reference_without_replaying_it(self):
-        owned = ["한" * 4096, "nested/a", ".gitignore", "a b"]
-        verifiers = ["z.py", "a.py"]
-        expected = owner._paths(owned, "owned"), owner._paths(verifiers, "verifiers")
-        reply = {"owned": list(expected[0]), "verifiers": list(expected[1])}
-        with (patch.object(NativeProbe, "request", return_value=reply) as probe,
-              patch.object(owner, "_paths", side_effect=AssertionError("unexpected replay"))):
-            self.assertEqual(expected, owner._input_paths(owned, verifiers))
-        probe.assert_called_once_with("--completion-probe", "loop-input-paths",
-                                      {"owned": owned, "verifiers": verifiers})
-
-    def test_decline_or_substitution_replays_original_scope(self):
-        for reply in (None, {}, {"owned": ["other", "z"], "verifiers": ["v"]},
-                      {"owned": ["z", "a"], "verifiers": ["v"]},
-                      {"owned": ["a", "z"], "verifiers": [False]}):
-            with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply):
-                self.assertEqual((("a", "z"), ("v",)), owner._input_paths(["z", "a"], ["v"]))
-
-    def test_forged_acceptance_cannot_bypass_original_diagnostics(self):
-        for owned, verifiers, message in (
-            (["a", "a"], ["v"], "owned contains duplicate paths"),
-            (["v"], ["v"], "owned and verifier files must be disjoint"),
-            (["a"], [".git/hooks/x"], "verifiers requires normalized literal project paths"),
-            (["../a"], ["./v"], "owned requires normalized literal project paths"),
-            (["x//y"], ["v"], "owned requires normalized literal project paths"),
-            (["a*"], ["v"], "owned requires normalized literal project paths"),
-        ):
-            reply = {"owned": owned, "verifiers": verifiers}
-            with (self.subTest(owned=owned), patch.object(NativeProbe, "request", return_value=reply),
-                  self.assertRaises(ValueError) as raised):
-                owner._input_paths(owned, verifiers)
-            self.assertEqual(message, str(raised.exception))
 
 
 class LoopInputsTests(unittest.TestCase):
@@ -231,13 +195,6 @@ class LoopInputsTests(unittest.TestCase):
                                  (["owned.txt"], ["owned.txt"])):
             with self.subTest(owned=owned), self.assertRaises(ValueError):
                 LoopInputs(self.project, owned, verifiers)
-
-    def test_native_enrollment_still_checks_symlinks(self):
-        (self.project / "alias").symlink_to("owned.txt")
-        reply = {"owned": ["alias"], "verifiers": ["verify.py"]}
-        with patch.object(NativeProbe, "request", return_value=reply) as probe, self.assertRaises(ValueError):
-            LoopInputs(self.project, ["alias"], ["verify.py"])
-        probe.assert_called_once()
 
     def test_rejects_directory_missing_verifier_and_symlink_inputs(self) -> None:
         (self.project / "directory").mkdir()

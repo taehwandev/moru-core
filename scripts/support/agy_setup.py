@@ -7,7 +7,6 @@ from pathlib import Path
 from support.permission_entries import agy_legacy_permission_entries, agy_permission_entries
 from support.setup_config_files import merge_permissions_allow, quote, read_json, write_json
 from support.stable_launcher import is_disposable_root, stable_launcher_path
-from support.statusline import _exact_statusline_policy
 
 AGY_HOOK_GROUP = "moru-core"
 AGY_DOCS_HOOK_SCRIPT = "agy_required_docs_hook.py"
@@ -198,46 +197,46 @@ def _keeps_durable_hook_from_worktree(old_command: str, installer_root: Path) ->
     )
 
 
-def _merge_statusline_policy_python(payload: dict) -> dict:
-    existing, command, dry_run = payload["existing_statusline"], payload["command"], bool(payload["dry_run"])
-    existing_command = (
-        str(existing.get("command") or "")
-        if isinstance(existing, dict) and str(existing.get("type") or "") == "command"
-        else ""
-    )
-    chained = _chained_command(existing_command) if _is_managed_statusline(existing_command) else existing_command
-    while _is_managed_statusline(chained):
-        chained = _chained_command(chained)
-    desired = f"{command} --chain {quote(chained)}" if chained.strip() else command
-    if existing_command == desired:
-        status, should_write = "ok", False
-    elif dry_run:
-        status, should_write = "would_update", False
-    else:
-        status, should_write = "installed", True
-    return {
-        "status": status, "should_write": should_write, "desired_command": desired,
-        "chained_command": chained, "entry": {"type": "command", "command": desired, "enabled": True},
-    }
-
-
-def _merge_statusline_policy(payload: dict, *, native: bool = True) -> dict:
-    return _exact_statusline_policy(
-        "agy-statusline-merge-policy", payload, _merge_statusline_policy_python(payload), native=native,
-    )
-
-
 def _merge_agy_statusline(target: Path, command: str, dry_run: bool) -> str:
-    """Put Moru in the status line without evicting whoever already holds it."""
+    """Put Moru in the status line without evicting whoever already holds it.
+
+    Antigravity CLI settings have one statusLine slot. Taking it would silently
+    switch other tools off, so Moru inserts itself in front of what is there and
+    hands the same payload on through `--chain`, keeping that output beside its own.
+
+    Reinstalling must not nest a second copy of the chain, so an existing
+    managed entry is replaced whole and the chain it already carried is what
+    gets preserved.
+    """
 
     config = read_json(target)
-    plan = _merge_statusline_policy({
-        "existing_statusline": config.get("statusLine"), "command": command, "dry_run": bool(dry_run),
-    }, native=False)
-    if plan["should_write"]:
-        config["statusLine"] = plan["entry"]
-        write_json(target, config)
-    return plan["status"]
+    existing = config.get("statusLine")
+    existing_command = ""
+    if isinstance(existing, dict) and str(existing.get("type") or "") == "command":
+        existing_command = str(existing.get("command") or "")
+
+    if _is_managed_statusline(existing_command):
+        chained = _chained_command(existing_command)
+    else:
+        chained = existing_command
+    while _is_managed_statusline(chained):
+        chained = _chained_command(chained)
+
+    desired = command
+    if chained.strip():
+        desired = f"{command} --chain {quote(chained)}"
+
+    # The installer's report reads these words literally and prints anything it
+    # does not recognise as MISSING, so an entry that is already correct has to
+    # say "ok". This copy inherited "unchanged" from the Claude installer along
+    # with the rest of the shape.
+    if existing_command == desired:
+        return "ok"
+    if dry_run:
+        return "would_update"
+    config["statusLine"] = {"type": "command", "command": desired, "enabled": True}
+    write_json(target, config)
+    return "installed"
 
 
 def _is_managed_statusline(command: str) -> bool:

@@ -87,38 +87,6 @@ def matches_request(aliases: list[str], request_lc: str) -> bool:
     return any(request_name_matches(alias, request_lc, allow_generic=True) for alias in aliases)
 
 
-def normalize_workspace_groups_policy(registry: dict[str, object]) -> list[dict[str, Any]]:
-    """Fail-closed normalized active workspace group records for native policy callers."""
-    from support.native_probe_transport import NativeProbe
-
-    expected: list[dict[str, Any]] = []
-    for group in workspace_groups(registry):
-        members_out: list[dict[str, Any]] = []
-        for idx, member in enumerate(group_members(group)):
-            raw_root = member.get("root") or member.get("path")
-            root_str = raw_root if isinstance(raw_root, str) and raw_root else None
-            explicit_role = member.get("role") or member.get("name")
-            m_aliases = [explicit_role] if isinstance(explicit_role, str) and explicit_role else []
-            members_out.append({
-                "role": member_role(member, idx),
-                "raw_root": root_str,
-                "aliases": unique([*m_aliases, *_string_list(member.get("aliases", []))]),
-            })
-        expected.append({
-            "name": group_name(group),
-            "aliases": group_aliases(group),
-            "members": members_out,
-        })
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "agent-entry-scope-policy", {
-            "mode": "normalize_workspace_groups",
-            "raw_groups": registry.get("workspace_groups", []),
-        })
-        if isinstance(reply, dict) and set(reply) == {"groups"} and reply["groups"] == expected:
-            return reply["groups"]
-    return expected
-
-
 def _string_list(raw: object) -> list[str]:
     if not isinstance(raw, list):
         return []

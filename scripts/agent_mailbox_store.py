@@ -21,7 +21,6 @@ from agent_mailbox_dedupe import (
 )
 from agent_state_lock import state_lock
 from support.global_state import project_state_dir_target
-from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 
 
@@ -139,59 +138,27 @@ class MailboxStore:
         }
 
 
-def _build_packet_with_native(
-    *, schema_version: int, sender: str, recipient: str, kind: str, body: str, ttl_seconds: int,
-    moru_session_id: str | None, dedupe_key: str | None, message_id: str,
-    created_at: str, expires_at: str, binding: dict[str, str], expected: dict[str, object],
-) -> dict[str, object]:
-    if type(ttl_seconds) is int and len(body.encode("utf-8")) <= _MAX_BODY_BYTES:
-        reply = NativeProbe.request("--completion-probe", "mailbox-packet-build", {
-            "schema_version": schema_version, "sender": sender, "recipient": recipient,
-            "kind": kind, "body": body, "ttl_seconds": ttl_seconds,
-            "moru_session_id": moru_session_id, "dedupe_key": dedupe_key,
-            "message_id": message_id, "created_at": created_at, "expires_at": expires_at,
-            "binding": binding,
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"ok", "error", "packet"}
-            and reply["ok"] is True and reply["error"] == "" and reply["packet"] == expected
-        ):
-            return reply["packet"]
-    return expected
-
-
 def _enqueue_run_packet(
     store: MailboxStore, *, sender: str, recipient: str, kind: str, body: str,
     ttl_seconds: int, moru_session_id: str | None, dedupe_key: str | None,
 ) -> dict[str, object]:
-    raw_sender, raw_recipient = sender, recipient
     sender, recipient = _sender(sender), _runtime(recipient)
     target_session = _moru_session_id(moru_session_id)
     key = validate_dedupe_key(dedupe_key)
     _validate_content(kind, body, ttl_seconds)
     run_id, evidence_fingerprint = _source_binding(store.project, store.evidence_path)
     now = _aware(store._clock())
-    message_id = uuid.uuid4().hex
-    created_at, expires_at = now.isoformat(), (now + timedelta(seconds=ttl_seconds)).isoformat()
-    proj_fp = _project_fingerprint(store.project)
-    expected: dict[str, object] = {
-        "schema_version": 1, "message_id": message_id,
-        "project_fingerprint": proj_fp,
+    packet: dict[str, object] = {
+        "schema_version": 1, "message_id": uuid.uuid4().hex,
+        "project_fingerprint": _project_fingerprint(store.project),
         "source_run_id": run_id, "evidence_fingerprint": evidence_fingerprint,
         "sender": sender, "recipient": recipient, "kind": kind, "body": body.strip(),
-        "created_at": created_at, "expires_at": expires_at,
+        "created_at": now.isoformat(), "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
     }
     if target_session:
-        expected["moru_session_id"] = target_session
+        packet["moru_session_id"] = target_session
     if key:
-        expected["dedupe_key"] = key
-    packet = _build_packet_with_native(
-        schema_version=1, sender=raw_sender, recipient=raw_recipient, kind=kind, body=body,
-        ttl_seconds=ttl_seconds, moru_session_id=moru_session_id, dedupe_key=dedupe_key,
-        message_id=message_id, created_at=created_at, expires_at=expires_at,
-        binding={"project_fingerprint": proj_fp, "source_run_id": run_id, "evidence_fingerprint": evidence_fingerprint},
-        expected=expected,
-    )
+        packet["dedupe_key"] = key
     _require_local_path(store.project, store.root)
     inbox = store.root / "runs" / run_id / "inbox" / recipient
     inbox.mkdir(parents=True, exist_ok=True)
@@ -337,58 +304,36 @@ def _read_packet(path: Path, project: Path, run_id: str, recipient: str) -> dict
     return packet
 
 
-def _native_store_validate(payload: dict[str, object]) -> dict[str, object] | None:
-    reply = NativeProbe.request("--completion-probe", "mailbox-store-packet-validate", payload)
-    return reply if isinstance(reply, dict) else None
-
-
-def _project_acknowledgement(
-    schema_version: int, packet_meta: dict[str, object], consumed_at: str, expected: dict[str, object],
-) -> dict[str, object]:
-    reply = _native_store_validate({"kind": "acknowledgement_project", "schema_version": schema_version,
-                                    "packet": packet_meta, "consumed_at": consumed_at})
-    return reply["receipt"] if (reply is not None and set(reply) == {"receipt"} and reply["receipt"] == expected) else expected
-
-
 def _validate_packet(packet: object, project: Path, run_id: str, recipient: str, message_id: str) -> None:
-    expected_pfp, local_error, lifetime = _project_fingerprint(project), "", 1.0
-    try:
-        if (not isinstance(packet, dict)
-                or not (_PACKET_FIELDS <= set(packet) <= (_PACKET_FIELDS | _OPTIONAL_PACKET_FIELDS))
-                or packet.get("schema_version") != 1):
-            raise ValueError("local agent mailbox packet uses an unsupported schema")
-        if packet.get("project_fingerprint") != expected_pfp:
-            raise ValueError("local agent mailbox packet belongs to a different project")
-        if packet.get("source_run_id") != run_id:
-            raise ValueError("local agent mailbox packet belongs to a different Moru run")
-        if packet.get("message_id") != message_id or not _MESSAGE_ID.fullmatch(message_id):
-            raise ValueError("local agent mailbox packet has an invalid message id")
-        if packet.get("recipient") != recipient or _sender(str(packet.get("sender") or "")) == "":
-            raise ValueError("local agent mailbox packet has an invalid runtime binding")
-        if "moru_session_id" in packet and (not isinstance(packet.get("moru_session_id"), str)
-                                            or not _moru_session_id(packet["moru_session_id"])):
+    if (
+        not isinstance(packet, dict)
+        or not (_PACKET_FIELDS <= set(packet) <= (_PACKET_FIELDS | _OPTIONAL_PACKET_FIELDS))
+        or packet.get("schema_version") != 1
+    ):
+        raise ValueError("local agent mailbox packet uses an unsupported schema")
+    if packet.get("project_fingerprint") != _project_fingerprint(project):
+        raise ValueError("local agent mailbox packet belongs to a different project")
+    if packet.get("source_run_id") != run_id:
+        raise ValueError("local agent mailbox packet belongs to a different Moru run")
+    if packet.get("message_id") != message_id or not _MESSAGE_ID.fullmatch(message_id):
+        raise ValueError("local agent mailbox packet has an invalid message id")
+    if packet.get("recipient") != recipient or _sender(str(packet.get("sender") or "")) == "":
+        raise ValueError("local agent mailbox packet has an invalid runtime binding")
+    if "moru_session_id" in packet:
+        raw_session = packet.get("moru_session_id")
+        if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
             raise ValueError("local agent mailbox packet has an invalid moru_session_id")
-        if "dedupe_key" in packet and (not isinstance(packet.get("dedupe_key"), str)
-                                       or not validate_dedupe_key(packet["dedupe_key"])):
+    if "dedupe_key" in packet:
+        raw_key = packet.get("dedupe_key")
+        if not isinstance(raw_key, str) or not validate_dedupe_key(raw_key):
             raise ValueError("local agent mailbox packet has an invalid dedupe_key")
-        if not is_sha256(packet.get("evidence_fingerprint")):
-            raise ValueError("local agent mailbox packet has an invalid evidence binding")
-        _validate_content(str(packet.get("kind") or ""), str(packet.get("body") or ""), 1)
-        lifetime = (_parse_time(packet.get("expires_at")) - _parse_time(packet.get("created_at"))).total_seconds()
-        if lifetime <= 0 or lifetime > _MAX_TTL_SECONDS:
-            raise ValueError("local agent mailbox packet has an invalid TTL")
-    except ValueError as error:
-        local_error = str(error)
-    expected = {"ok": not local_error, "error": local_error}
-    body_ok = not isinstance(packet, dict) or len(str(packet.get("body") or "").encode("utf-8")) <= _MAX_BODY_BYTES + 4096
-    reply = _native_store_validate({
-        "kind": "validate_v1_packet", "packet": packet, "expected_project_fingerprint": expected_pfp,
-        "expected_run_id": run_id, "expected_recipient": recipient,
-        "expected_message_id": message_id, "lifetime_seconds": float(lifetime),
-    }) if body_ok and local_error != "local agent mailbox packet has an invalid timestamp" else None
-    verdict = reply if (reply == expected) else expected
-    if not verdict["ok"]:
-        raise ValueError(str(verdict["error"]))
+    if not is_sha256(packet.get("evidence_fingerprint")):
+        raise ValueError("local agent mailbox packet has an invalid evidence binding")
+    _validate_content(str(packet.get("kind") or ""), str(packet.get("body") or ""), 1)
+    created = _parse_time(packet.get("created_at"))
+    lifetime = (_parse_time(packet.get("expires_at")) - created).total_seconds()
+    if lifetime <= 0 or lifetime > _MAX_TTL_SECONDS:
+        raise ValueError("local agent mailbox packet has an invalid TTL")
 
 
 def _require_local_path(project: Path, path: Path) -> None:
@@ -435,9 +380,14 @@ def _receipt_path(root: Path, run_id: str, recipient: str, message_id: str) -> P
 
 
 def _acknowledgement(packet: Mapping[str, object], now: datetime) -> dict[str, object]:
-    consumed_at = _aware(now).isoformat()
-    meta = {k: packet[k] for k in ("message_id", "project_fingerprint", "source_run_id", "recipient")}
-    return _project_acknowledgement(1, meta, consumed_at, {"schema_version": 1, **meta, "consumed_at": consumed_at})
+    return {
+        "schema_version": 1,
+        "message_id": packet["message_id"],
+        "project_fingerprint": packet["project_fingerprint"],
+        "source_run_id": packet["source_run_id"],
+        "recipient": packet["recipient"],
+        "consumed_at": _aware(now).isoformat(),
+    }
 
 
 def _expired(packet: Mapping[str, object], now: datetime) -> bool:

@@ -274,25 +274,18 @@ impl OverheadAggregate {
         }
         Some(())
     }
-    // First-seen position breaks count ties before the partition boundary.
-    pub(super) fn rank_counts<T: Ord>(
-        mut values: Vec<(Reverse<i64>, usize, T)>,
-        limit: usize,
-    ) -> Vec<(Reverse<i64>, usize, T)> {
+    fn common(counter: Counts<'_>, limit: usize) -> Value {
+        let mut values: Vec<_> = counter
+            .into_iter()
+            .map(|(key, (count, position))| (Reverse(count), position, key))
+            .collect();
         if values.len() > limit {
             values.select_nth_unstable(limit);
             values.truncate(limit);
         }
         values.sort_unstable();
-        values
-    }
-    fn common(counter: Counts<'_>, limit: usize) -> Value {
-        let values = counter
-            .into_iter()
-            .map(|(key, (count, position))| (Reverse(count), position, key))
-            .collect();
         let mut result = Object::new();
-        for (Reverse(count), _, key) in Self::rank_counts(values, limit) {
+        for (Reverse(count), _, key) in values {
             result.insert(key.to_owned(), Self::exact_integer(i128::from(count)));
         }
         Value::Object(result)

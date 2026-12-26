@@ -6,7 +6,7 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **84 execution units** across **33 primary runtime units and 51 ancillary
+Track **83 execution units** across **33 primary runtime units and 50 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
@@ -77,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 83 of 84 units. Eighty-two
-are partial and one needs revalidation. The remaining unit has an
+The ledger records native implementation coverage for 73 of 83 units. Seventy-two
+are partial and one needs revalidation. Another 9 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -189,16 +189,16 @@ and compatibility remain Python; these helpers add no inventory unit.
 | 19 | `scripts/claude_continuation_hook.py` | claude-continuation-hook | Partial native shared doc transcript scans | Session binding/checkpoints/delivery state and remaining adapter logic |
 | 20 | `scripts/claude_pretool_gate.py` | claude-pretool-gate | Partial native plain-query callback | Exact deferral/error/fallback parity; complex/write branches remain Python |
 | 21 | `scripts/claude_statusline.py` | claude-statusline | Shared native renderer on performance branch | Repeated-call latency with context/state/delivery correctness |
-| 22 | `scripts/claude_stop_gate.py` | claude-stop-gate | Partial native quiet/settled Stop and edited-project snapshot | Rust reads every edited project's active run, any unanswered approval and what already answers for its edits in one request; Python replays them, then keeps continuation, publication, edit report and interruption decisions, mailbox ack and fallback |
+| 22 | `scripts/claude_stop_gate.py` | claude-stop-gate | Partial native quiet/settled Stop | Preserve active continuation, interruption, legacy edits, indexed projects and mailbox ack |
 | 23 | `scripts/codex_operator_review.py` | operator-review | Python candidate | Permission and negative-authority regressions before latency |
 | 24 | `scripts/codex_pretool_gate.py` | codex-pretool-gate | Partial native plain-query callback | Codex metadata boundary and no-Python query execution; other branches retain Python |
-| 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop and active-run snapshot | Rust finds the session's exact active run and any unanswered approval in one request; Python replays both, then keeps continuation, publication and closeout decisions, mailbox ack and fallback |
+| 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop | Exact active evidence/authority handling and mailbox ack through Python |
 | 26 | `scripts/project-discover.py` | project-discover | Partial native traversal/facts/root lookup; Python compatibility retained | Same formats/ranking/bounds/symlinks; native-only supported CLI |
 | 27 | `scripts/setup-agent-hooks.py` | setup-agent-hooks | Partial native | Owned operator work; preserve effect boundaries during native conversion |
 | 28 | `scripts/workflow.py` | workflow | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 29 | `scripts/workflow_dispatch.py` | workflow-dispatch | Partial native | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 30 | `scripts/workflow_dispatch_launch.py` | workflow-dispatch-launch | Partial native admitted worker guardian | Existing spooler/result and authority flow; native lifetime/receipt execution; CLI/orchestration remain Python |
-| 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native shared doc transcript scans and one request for each model step's compactions, request and active runs | Native and installed acceptance of the step request, both adapter boundaries, PreInvocation guidance/marker flow and gate/Stop/verifier state |
+| 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native shared doc transcript scans | Both adapter boundaries, PreInvocation read/render/evidence/marker flow and gate/Stop/verifier state |
 | 67 | `scripts/grok_hook_adapter.py` | grok-hook | Partial native | Translate Grok events and shared gate results, preserving enforced-by-default verdicts and the advisory opt-out (`adapter_gate_policy.py`). |
 | 68 | `scripts/grok_statusline.py` | grok-statusline | Partial native | Ordinary payload-only model, location, context, cost and token rendering runs in Rust. File-backed session usage, plan usage, rate-limit markers and refresh remain in Python. |
 
@@ -216,7 +216,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 32 | `scripts/agent-structure-check.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
 | 33 | `scripts/agent_experience_eval.py` | `experience-eval` and direct CLI | Partial native | Default source-bound evaluation runs in Rust. Historical, exceptional, and installed-platform acceptance remain. |
 | 34 | `scripts/agent_unittest_result.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
-| 35 | `scripts/build_native_runtime.py` | Direct CLI | Partial native | Rust validates POSIX/toolchain preflight plans, offline/locked cargo/probe commands, runtime source-input filtering/ordering, and `build.json` artifact/source-SHA receipts behind `--completion-probe`; subprocess build execution, atomic binary publication, CLI, and native/installed acceptance remain open (Rust SDK remains developer-only) |
+| 35 | `scripts/build_native_runtime.py` | Direct CLI | Planned native | Port owned build orchestration; Rust SDK remains developer-only |
 | 36 | `scripts/check_android_external_skill_manifest.py` | check-android-skill-manifest | Partial native | Local snapshot comparison and bounded Git identity; exceptional inputs remain open |
 | 37 | `scripts/check_react_rn_external_skill_manifest.py` | check-react-rn-skill-manifest | Partial native | Local provenance and source hashes; remote and exceptional inputs remain open |
 | 38 | `scripts/device-mcp.py` | Direct CLI | Python retained | Owned protocol boundary; port with fake-device tests before any live effects |
@@ -235,7 +235,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 51 | `scripts/runs-prune.py` | runs-prune; direct Python compatibility CLI | Partial native ordinary read-only report | Exact output/options; Python apply, exceptional IO and maintenance remain open |
 | 52 | `scripts/support/codex_statusline_setup.py` | `codex-statusline-setup`, setup import and direct Python CLI | Native ordinary regular-file setup, including plan and apply in the installer | Legacy direct CLI and exceptional compatibility remain owned scope; actual config setup requires matching authority |
 | 53 | `scripts/third_party/wikimap/wikimap.py` | Direct CLI | Python retained | Upstream dependency; retain ownership/license boundary and optimize adapters separately |
-| 54 | `scripts/native-runtime-bundle.py` | Direct CLI | Partial native | Rust validates bundle manifests, host/source/artifact digests, and pack/install metadata plans behind `--completion-probe`; tar/gzip I/O, atomic staging, CLI, and native/installed acceptance remain open |
+| 54 | `scripts/native-runtime-bundle.py` | Direct CLI | Python delivery tooling | Explicit local pack/install, host/source/hash checks; no compiler on consumer |
 | 55 | `scripts/page_verify/judge_service.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
 | 56 | `scripts/page_verify/verify.py` | Direct CLI | Partial native | Owned tooling; native conversion required by full Goal |
 | 57 | `scripts/agent_behavior_eval.py` | `behavior-eval` and direct CLI | Partial native | Ordinary source-bound grading without Python startup; direct and exceptional compatibility and installed evidence remain |
@@ -251,12 +251,12 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Partial native | Compile the read-only context bundle with optional worker slicing. |
 | 70 | `scripts/agent_finish_status.py` | agent-finish-status; direct Python CLI | Partial native | Read and render project finish evidence for the selected run. |
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Partial native | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
-| 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Partial native | Enforce the existing write scope, path restrictions and verdict contract. Rust resolves and judges paths; Python replays the name rules, checks Bash text, reads hook input and handles fallback. |
+| 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
 
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |
 | 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
-| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Partial native | Prepare session-bound Moru evidence before launching an HQ sub-run. Rust resolves directories, selects effects and reads start evidence; Python replays those rules, checks the branch, runs start and handles fallback. |
+| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
 | 77 | `scripts/support/bg_worker.py` | Direct tracked background worker CLI | Partial native | Manage worker process lifecycle and receipts; shared launcher selection has native support. |
 | 78 | `scripts/agent_aux_worktrees.py` | Direct Python CLI | Partial native | Create and reclaim detached worktrees with ownership, liveness and integration checks. |
 | 79 | `scripts/agent_context_budget.py` | context-budget; direct Python CLI | Partial native | Measure UTF-8 context bytes while preserving the source file. |
@@ -264,7 +264,6 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Partial native | Preview, archive and restore HQ history while protecting active continuations. |
 | 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Partial native | Check integration or explicit discard authority before retiring recovery archives. |
 | 83 | `scripts/agent_retire_delivery.py` | Direct Python CLI | Python retained | Verify delivery, archive evidence and retire only the approved checkout and branch. |
-| 84 | `scripts/agent_skill_delivery.py` | Direct Python CLI | Partial native | Classify skill delivery from local Git history. |
 
 ## Delivery order
 

@@ -1,4 +1,4 @@
-//! Owner: finish final-check planning and signal folding, non-Git audit report verification, and review-validation record schema.
+//! Owner: finish final-check signal folding, non-Git audit report verification, and review-validation record schema.
 //! Allowed imports: serde_json and std fs/path only.
 //! Forbidden imports: shells, providers, or lifecycle state writes.
 //! Callers/tests: agent_finish_final_checks; test_finish_final_checks_native_callers.
@@ -24,34 +24,11 @@ pub(super) struct FinishFinalChecks;
 impl FinishFinalChecks {
     pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         match operation {
-            "finish-final-plan" => Self::final_plan(payload),
             "finish-final-signals" => Self::final_signals(payload),
             "finish-non-git-audit-report" => Self::non_git_audit_report(payload),
             "finish-review-validation-record" => Self::review_validation_record(payload),
             _ => None,
         }
-    }
-
-    fn final_plan(payload: &Value) -> Option<Value> {
-        let obj = payload.as_object()?;
-        if obj.len() != 4 {
-            return None;
-        }
-        let non_git = obj.get("non_git")?.as_bool()?;
-        let reviewed = obj.get("current_review")?.as_bool()?;
-        let read_only = obj.get("read_only")?.as_bool()?;
-        let intrinsic = obj.get("intrinsic")?.as_bool()?;
-        let diff = if non_git {
-            "non_git"
-        } else if reviewed {
-            "review"
-        } else if read_only && intrinsic {
-            "analysis"
-        } else {
-            "run"
-        };
-        // Neither a current diff review nor a non-Git workspace waives the audit.
-        Some(json!({"diff": diff, "audit": !read_only}))
     }
 
     fn signal_row(signal: &str, gate: &str, status: &str, evidence: &str) -> Value {
@@ -309,28 +286,5 @@ impl FinishFinalChecks {
             }
         }
         true
-    }
-}
-
-#[test]
-fn final_plan_keeps_diff_and_audit_exemptions_independent() {
-    for (non_git, reviewed, read_only, intrinsic, diff) in [
-        (true, true, false, false, "non_git"),
-        (false, true, true, true, "review"),
-        (false, true, false, false, "review"),
-        (false, false, true, true, "analysis"),
-        (false, false, true, false, "run"),
-        (false, false, false, true, "run"),
-    ] {
-        let mut facts = json!({
-            "non_git": non_git, "current_review": reviewed,
-            "read_only": read_only, "intrinsic": intrinsic
-        });
-        assert_eq!(
-            FinishFinalChecks::probe("finish-final-plan", &facts),
-            Some(json!({"diff": diff, "audit": !read_only}))
-        );
-        facts["intrinsic"] = json!(1);
-        assert!(FinishFinalChecks::final_plan(&facts).is_none());
     }
 }

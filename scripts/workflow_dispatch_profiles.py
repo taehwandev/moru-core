@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Mapping
 
-from support.native_probe_transport import NativeProbe
 from workflow_request import CODEX_MODEL_BY_TIER, requires_code_authoring
 
 
@@ -62,78 +61,39 @@ IMPLEMENTATION_COMMANDS = {
 NON_AUTHORING_REPETITIVE_COMMANDS = {"test"}
 
 
-def _same_profile_json(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_profile_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_profile_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
 def select_work_kind(
     command: str,
     classification: Mapping[str, object],
     requested_kind: str,
     complexity_evidence: str = "",
 ) -> tuple[str, str]:
-    effort = str(classification.get("effort", ""))
-    authoring = _requires_code_authoring(command, classification)
-    error: str | None = None
-    selected: str | None = None
-    selection_reason: str | None = None
     if requested_kind != "auto":
         if requested_kind == "complex_implementation":
+            effort = str(classification["effort"])
             if effort not in {"deep", "specialist"} and not complexity_evidence.strip():
-                error = (
+                raise ValueError(
                     "Complex implementation requires deep/specialist classification or "
                     "--complexity-evidence from local inspection."
                 )
-            else:
-                reason = complexity_evidence.strip() or f"{effort} effort is explicit complexity evidence"
-                selected, selection_reason = requested_kind, f"complex implementation evidence: {reason}"
-        elif requested_kind == "repetitive":
-            if authoring:
-                error = "Luna cannot write or modify code; select the Terra implementation profile instead."
-            elif command not in NON_AUTHORING_REPETITIVE_COMMANDS:
-                error = "Luna is limited to read-only non-authoring repetitive work."
-            else:
-                selected, selection_reason = requested_kind, "explicit work kind `repetitive`"
-        else:
-            selected, selection_reason = requested_kind, f"explicit work kind `{requested_kind}`"
-    else:
-        auto_work_kind = AUTO_WORK_KINDS.get(command)
-        if auto_work_kind:
-            selected, selection_reason = auto_work_kind, f"route `{command}` selects `{auto_work_kind}`"
-        elif command == "test" and effort == "quick" and not authoring:
-            selected, selection_reason = "repetitive", "quick non-authoring test route selects the read-only Luna profile"
-        elif command in IMPLEMENTATION_COMMANDS and effort in {"deep", "specialist"}:
-            selected, selection_reason = "complex_implementation", f"{effort} effort is explicit complexity evidence"
-        else:
-            selected, selection_reason = "implementation", "normal implementation defaults to Terra medium"
+            reason = complexity_evidence.strip() or f"{effort} effort is explicit complexity evidence"
+            return requested_kind, f"complex implementation evidence: {reason}"
+        if requested_kind == "repetitive":
+            if _requires_code_authoring(command, classification):
+                raise ValueError("Luna cannot write or modify code; select the Terra implementation profile instead.")
+            if command not in NON_AUTHORING_REPETITIVE_COMMANDS:
+                raise ValueError("Luna is limited to read-only non-authoring repetitive work.")
+        return requested_kind, f"explicit work kind `{requested_kind}`"
 
-    if error is None and selected in WORK_PROFILES:
-        fallback: dict[str, Any] = {
-            "ok": True, "work_kind": selected, "selection_reason": selection_reason,
-            "profile": profile_for_work_kind(selected), "error": None,
-        }
-    else:
-        fallback = {
-            "ok": False, "work_kind": None, "selection_reason": None, "profile": None,
-            "error": error or f"Unsupported work kind `{selected}`",
-        }
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "dispatch-select-work-kind", {
-            "command": command, "effort": effort, "requested_kind": requested_kind,
-            "complexity_evidence": complexity_evidence, "requires_code_authoring": authoring,
-            "codex_models": dict(CODEX_MODEL_BY_TIER),
-        })
-        if isinstance(reply, dict) and _same_profile_json(reply, fallback):
-            fallback = reply
-    if not fallback["ok"]:
-        raise ValueError(str(fallback["error"]))
-    return str(fallback["work_kind"]), str(fallback["selection_reason"])
+    auto_work_kind = AUTO_WORK_KINDS.get(command)
+    if auto_work_kind:
+        return auto_work_kind, f"route `{command}` selects `{auto_work_kind}`"
+
+    effort = str(classification["effort"])
+    if command == "test" and effort == "quick" and not _requires_code_authoring(command, classification):
+        return "repetitive", "quick non-authoring test route selects the read-only Luna profile"
+    if command in IMPLEMENTATION_COMMANDS and effort in {"deep", "specialist"}:
+        return "complex_implementation", f"{effort} effort is explicit complexity evidence"
+    return "implementation", "normal implementation defaults to Terra medium"
 
 
 def _requires_code_authoring(command: str, classification: Mapping[str, object]) -> bool:

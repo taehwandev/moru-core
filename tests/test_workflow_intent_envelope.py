@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import sys
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,60 +148,6 @@ class EffectUnionTests(unittest.TestCase):
         for command in COMMANDS:
             with self.subTest(command=command):
                 self.assertIn(command, ROUTE_MINIMUM_EFFECT)
-
-
-class NativeEffectRankTests(unittest.TestCase):
-    def test_only_ranks_cross_the_probe_and_all_refusals_keep_their_order(self):
-        def native(protocol, operation, body):
-            self.assertEqual(("--completion-probe", "workflow-effect-ranks"), (protocol, operation))
-            self.assertEqual({"required", "prohibited"}, set(body))
-            self.assertTrue(all(type(n) is int for values in body.values() for n in values))
-            rank = max(body["required"])
-            return {"effective": rank, "prohibited": max(body["prohibited"], default=None),
-                    "approval_required": rank >= 2}
-
-        for command, tool, requested, prohibited, grant in (
-            ("task", "read", ["read"], [], None),
-            ("commit", "read", ["read"], [], approval(command="commit", effect="git_write")),
-            ("release", "read", ["read"], [], approval()),
-            ("release", "read", ["read"], [], approval(target_summary="another target")),
-            ("ship", "read", ["read"], [], approval()),
-            ("pr", "read", ["read"], [], None),
-            ("unknown", "read", ["read"], [], None),
-            ("analysis", "unknown", ["read"], ["local_write"], None),
-            ("small-change", "destructive", ["read", "git_write"], ["local_write", "external_write"], None),
-            ("task", "read", ["destructive"], ["read"], approval(command="task")),
-        ):
-            env = envelope(requested_effects=requested, prohibited_effects=prohibited)
-            with self.subTest(command=command, tool=tool), patch(
-                    "support.native_probe_transport.NativeProbe.request", return_value=None) as probe:
-                expected = effect_decision(command, env, tool_effect=tool, approval=grant)
-                probe.reset_mock()
-                probe.side_effect = native
-                with patch("workflow_effect_policy.effective_effect", side_effect=AssertionError("fallback")):
-                    self.assertEqual(expected, effect_decision(command, env, tool_effect=tool, approval=grant))
-                probe.assert_called_once()
-
-    def test_untrusted_ranks_cannot_erase_a_prohibition_or_approve_a_write(self):
-        env = envelope(requested_effects=["read"], prohibited_effects=["git_write"])
-        valid = {"effective": 3, "prohibited": 2, "approval_required": True}
-        for reply in (None, {}, OSError("missing"), dict(valid, effective=0), dict(valid, effective=True),
-                      dict(valid, prohibited=None), dict(valid, prohibited=4), dict(valid, approval_required=False),
-                      dict(valid, approval_required=1), dict(valid, approved=True)):
-            with self.subTest(reply=reply), patch("support.native_probe_transport.NativeProbe.request",
-                                                  side_effect=[reply]), patch(
-                    "workflow_effect_policy.effective_effect", wraps=effective_effect) as fallback:
-                failures = effect_decision("release", env)
-                fallback.assert_called_once()
-                self.assertEqual(2, len(failures))
-                self.assertIn("prohibited", failures[0])
-                self.assertIn("requires a recorded user approval", failures[1])
-
-    def test_schema_and_size_guards_precede_dispatch(self):
-        with patch("support.native_probe_transport.NativeProbe.request") as probe:
-            self.assertTrue(effect_decision("task", envelope(requested_effects=["unknown"])))
-            self.assertTrue(effect_decision("release", envelope(requested_effects=["read"] * 65)))
-            probe.assert_not_called()
 
 
 class EffectDecisionTests(unittest.TestCase):

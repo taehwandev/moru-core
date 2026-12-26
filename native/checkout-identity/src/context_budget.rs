@@ -1,9 +1,9 @@
-//! owner: Context byte measurement; allowed imports: budget summary, launcher guard, Python input and encoding, std;
+//! owner: Context byte measurement; allowed imports: launcher guard, Python input and encoding, std;
 //! forbidden imports: context storage, worker dispatch, network;
 //! callers/tests: launcher_main and test_agent_context_budget; verification: byte and CLI parity.
 use crate::{
-    completion_process::context_budget_summary::ContextBudgetSummary, pretool_guard::CallbackGuard,
-    python_encoding::PythonEncoding, python_input_file::PythonInputFile, python_text::PythonText,
+    pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
+    python_input_file::PythonInputFile, python_text::PythonText,
 };
 use std::{
     env,
@@ -70,7 +70,10 @@ fn measurement(mut reader: impl Read) -> Option<String> {
         buffer.copy_within(valid..end, 0);
         pending = end - valid;
     }
-    Some(ContextBudgetSummary::render(raw - pairs))
+    let size = raw - pairs;
+    Some(format!(
+        r#"{{"originalBytes": {size}, "injectedBytes": {size}}}"#
+    ))
 }
 
 #[cfg(test)]

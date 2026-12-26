@@ -27,7 +27,6 @@ from agent_runtime_session import (
     record_session_close,
 )
 from agent_transfer_validate import git, validate_transfer
-from support.native_probe_transport import NativeProbe
 
 
 CANCEL_RECEIPT_NAME = "cancel.json"
@@ -46,102 +45,6 @@ FOREIGN_OWNER_IDLE_SECONDS = 30 * 60
 CANCEL_REASONS = frozenset({TRANSFERRED, NO_CHANGE, ABANDONED})
 
 
-def _native_validate_receipt(
-    cancellation: dict,
-    source_run_id: str | None,
-    request_fingerprint: str | None,
-) -> tuple[bool, str | None]:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-transfer-cancel-policy",
-        {
-            "kind": "validate_receipt",
-            "cancellation": cancellation,
-            "source_run_id": source_run_id,
-            "request_fingerprint": request_fingerprint,
-        },
-    )
-    if (
-        not isinstance(reply, dict)
-        or set(reply) != {"failure", "needs_timestamp_check"}
-        or type(reply["needs_timestamp_check"]) is not bool
-        or (reply["failure"] is not None and not isinstance(reply["failure"], str))
-    ):
-        return False, None
-    failure = reply["failure"]
-    if reply["needs_timestamp_check"]:
-        created_at = cancellation.get("created_at")
-        if not isinstance(created_at, str) or not created_at.strip():
-            return True, "cancellation receipt created_at must be a timezone-aware timestamp"
-        try:
-            created = datetime.fromisoformat(created_at)
-        except ValueError:
-            return True, "cancellation receipt created_at must be a parseable timestamp"
-        if created.tzinfo is None or created.utcoffset() is None:
-            return True, "cancellation receipt created_at must be timezone-aware"
-    if failure is None:
-        # Fail closed against forged acceptance of malformed or mismatched receipts.
-        if (
-            cancellation.get("schema_version") != 1
-            or cancellation.get("status") != "cancelled"
-            or cancellation.get("reason") not in CANCEL_REASONS
-            or (source_run_id is not None and cancellation.get("source_run_id") != source_run_id)
-            or (
-                request_fingerprint is not None
-                and cancellation.get("request_fingerprint") != request_fingerprint
-            )
-        ):
-            return False, None
-    return True, failure
-
-
-def _native_recorded_scope_refusal(changed: int | None) -> tuple[bool, list[str] | None]:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-transfer-cancel-policy",
-        {"kind": "recorded_scope_refusal", "changed": changed},
-    )
-    if not isinstance(reply, dict) or set(reply) != {"refusal"}:
-        return False, None
-    refusal = reply["refusal"]
-    if refusal is None:
-        return (changed == 0), None
-    if isinstance(refusal, list) and refusal and all(isinstance(s, str) for s in refusal):
-        return True, refusal
-    return False, None
-
-
-def _native_settlement_refusal(
-    refusals: list[str],
-    state: str,
-    is_cancellable_state: bool,
-    require_owner: bool,
-    owner_is_recorded: bool,
-    owner_matches_process: bool,
-) -> str | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "hook-transfer-cancel-policy",
-        {
-            "kind": "settlement_refusal",
-            "refusals": refusals,
-            "state": state,
-            "is_cancellable_state": is_cancellable_state,
-            "require_owner": require_owner,
-            "owner_is_recorded": owner_is_recorded,
-            "owner_matches_process": owner_matches_process,
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"refusal"}
-        and isinstance(reply["refusal"], str)
-        and bool(reply["refusal"])
-    ):
-        return reply["refusal"]
-    return None
-
-
 def cancellation_receipt_failure(
     cancellation: dict,
     *,
@@ -150,11 +53,6 @@ def cancellation_receipt_failure(
 ) -> str | None:
     """Return why a transfer-cancellation receipt cannot be trusted."""
 
-    ok, native_failure = _native_validate_receipt(
-        cancellation, source_run_id, request_fingerprint
-    )
-    if ok:
-        return native_failure
     if cancellation.get("schema_version") != 1:
         return "cancellation receipt schema_version must be 1"
     if cancellation.get("status") != "cancelled":
@@ -517,9 +415,6 @@ def abandon_run(args: Any, *, run_precondition=None) -> int:
 def _recorded_scope_refusal(changed: int | None) -> list[str] | None:
     """Why the run's own record does not show a no-change run, or None."""
 
-    ok, native_refusal = _native_recorded_scope_refusal(changed)
-    if ok:
-        return native_refusal
     if changed is None:
         return [
             "this run's continuation packet is missing or unreadable, so nothing "
@@ -687,17 +582,7 @@ def _settle_cancellation(
         current = registered_run(args.project, evidence) or {}
         state = str(current.get("state") or "")
         owner = current.get("owner")
-        native_refusal = _native_settlement_refusal(
-            refusals,
-            state,
-            state in TRANSFER_CANCELLABLE_RUN_STATES,
-            require_owner,
-            is_recorded_owner(owner),
-            owner == process_owner(),
-        )
-        if native_refusal is not None:
-            refusal = native_refusal
-        elif refusals:
+        if refusals:
             refusal = refusals[-1]
         elif state in {"completed", "cancelled"}:
             refusal = f"source run is {state}, which cannot be cancelled"

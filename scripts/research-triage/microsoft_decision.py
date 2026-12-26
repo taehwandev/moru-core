@@ -35,32 +35,20 @@ def validate_input(payload: object) -> dict:
         raise ValueError("Input needs a query and sources")
     if not payload["query"].strip() or not isinstance(payload.get("sources"), list):
         raise ValueError("Input needs a nonempty query and a sources array")
-    messages = (
-        "Each source must be an object", "Each source needs id, url, title, and text",
-        "Source ids must be unique", "required must be a boolean", "published_at must be a string",
-    )
     seen = set()
-    checks = []
-    error = None
-    probe = 0 < len(payload["sources"]) <= 16_384 and NativeProbe.available()
     for source in payload["sources"]:
-        obj = isinstance(source, dict)
-        fields = obj and all(isinstance(source.get(k), str) and source[k].strip()
-                             for k in ("id", "url", "title", "text"))
-        flags = [obj, fields, fields and source["id"] not in seen,
-                 obj and isinstance(source.get("required", False), bool),
-                 obj and isinstance(source.get("published_at", ""), str)]
-        if probe:
-            checks.append(flags)
-        if False in flags:
-            error = messages[flags.index(False)]
-            break
+        if not isinstance(source, dict):
+            raise ValueError("Each source must be an object")
+        for field in ("id", "url", "title", "text"):
+            if not isinstance(source.get(field), str) or not source[field].strip():
+                raise ValueError("Each source needs id, url, title, and text")
+        if source["id"] in seen:
+            raise ValueError("Source ids must be unique")
         seen.add(source["id"])
-    if probe:
-        reply = NativeProbe.request("--completion-probe", "triage-source-validation", {"checks": checks})
-        error = _exact_reply(reply, {"error": error})["error"]
-    if error is not None:
-        raise ValueError(error)
+        if "required" in source and not isinstance(source["required"], bool):
+            raise ValueError("required must be a boolean")
+        if "published_at" in source and not isinstance(source["published_at"], str):
+            raise ValueError("published_at must be a string")
     return payload
 
 
@@ -420,37 +408,22 @@ def _relevance(item):
 
 
 def _decision_summary(results):
-    if 0 < len(results) <= 16_384 and NativeProbe.available():
-        rows = [[item["required"], item["status"] == "unscored", _relevance(item)] for item in results]
-        if all(type(required) is bool and probability(score) for required, _, score in rows):
-            report = NativeProbe.request("--completion-probe", "triage-source-ranking", {"rows": rows})
-            unscored = sum(missing for _, missing, _ in rows)
-            if (type(report) is dict and set(report) == {"order", "unscored"}
-                    and type(report["unscored"]) is int and report["unscored"] == unscored
-                    and _exact_rank_order(report["order"], rows)):
-                order = report["order"]
+    if results and NativeProbe.available():
+        report = NativeProbe.request("--decision-cache-probe", "summarize", {
+            "rows": [(item["required"], item["status"] == "unscored", _relevance(item))
+                     for item in results],
+        })
+        if report is not None and set(report) == {"order", "unscored"}:
+            order, unscored = report["order"], report["unscored"]
+            if (type(unscored) is int and 0 <= unscored <= len(results)
+                    and type(order) is list and len(order) == len(results)
+                    and all(type(index) is int and 0 <= index < len(results) for index in order)
+                    and len(set(order)) == len(results)):
                 return [results[index]["id"] for index in order], unscored
     ranked = sorted(results, key=lambda item: (
         not (item["required"] or item["status"] == "unscored"), -_relevance(item),
     ))
     return [item["id"] for item in ranked], sum(item["status"] == "unscored" for item in results)
-
-
-def _exact_rank_order(order, rows):
-    # A strict total order including the input index rules out duplicates.
-    # At full length this proves the exact stable permutation in one pass.
-    if type(order) is not list or len(order) != len(rows):
-        return False
-    previous = None
-    for index in order:
-        if type(index) is not int or not 0 <= index < len(rows):
-            return False
-        required, missing, score = rows[index]
-        key = (not (required or missing), -score, index)
-        if previous is not None and previous >= key:
-            return False
-        previous = key
-    return True
 
 
 def _read_only_report_text(payload, options, plan, now) -> str | None:
@@ -470,100 +443,6 @@ def _read_only_report_text(payload, options, plan, now) -> str | None:
     if prepared is not None and set(prepared) == {"text"} and type(prepared["text"]) is str:
         return prepared["text"]
     return None
-
-
-def _exact_reply(reply: object, expected: dict) -> dict:
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[k]) is type(expected[k]) for k in expected)
-    ):
-        return reply
-    return expected
-
-
-def _validate_cli_options(options: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    allowed = [MODEL, PAID_MODEL]
-    ttl_ok = math.isfinite(options.ttl_hours) and options.ttl_hours > 0 and math.isfinite(options.ttl_hours * 3600)
-    ref_valid = options.model in allowed and options.max_calls >= 0 and ttl_ok
-    bounds_err = "max-calls must be nonnegative and ttl-hours must be positive and finite"
-    ref_err = None if ref_valid else ("invalid model" if options.model not in allowed else bounds_err)
-    reply = NativeProbe.request("--completion-probe", "triage-cli-policy", {
-        "model": options.model, "allowed_models": allowed, "max_calls": options.max_calls,
-        "ttl_hours": options.ttl_hours if math.isfinite(options.ttl_hours) else None,
-        "execute": bool(options.execute), "refresh": bool(options.refresh),
-    })
-    expected = (
-        {"valid": True, "mode": "execute" if options.execute else "cache_only",
-         "paid_model": options.model != allowed[0], "ttl_seconds": float(options.ttl_hours * 3600),
-         "refresh": bool(options.refresh)}
-        if ref_valid else {"valid": False, "error": ref_err}
-    )
-    verdict = _exact_reply(reply, expected)
-    if not verdict["valid"]:
-        parser.error(verdict["error"])
-
-
-def _item_gate_decision(
-    has_cached: bool, execute: bool, has_api_key: bool, can_call: bool,
-    calls: int, max_calls: int, request_bytes: int | None,
-) -> tuple[str, str | None]:
-    if has_cached:
-        expected = {"action": "cached", "reason": None, "increment_hits": True, "increment_calls": False}
-    elif not can_call or calls >= max_calls:
-        reason = "cache_miss" if not execute else (
-            "missing_key" if not has_api_key else ("call_limit" if calls >= max_calls else "provider_unavailable")
-        )
-        expected = {"action": "unscored", "reason": reason, "increment_hits": False, "increment_calls": False}
-    elif request_bytes is not None and request_bytes > MAX_REQUEST_BYTES:
-        expected = {"action": "unscored", "reason": "request_too_large", "increment_hits": False, "increment_calls": False}
-    else:
-        expected = {"action": "call_provider", "reason": None, "increment_hits": False, "increment_calls": True}
-    reply = NativeProbe.request("--completion-probe", "triage-item-gate", {
-        "has_cached": has_cached, "execute": execute, "has_api_key": has_api_key, "can_call": can_call,
-        "calls": calls, "max_calls": max_calls, "request_bytes": request_bytes, "max_request_bytes": MAX_REQUEST_BYTES,
-    })
-    verdict = _exact_reply(reply, expected)
-    return verdict["action"], verdict["reason"]
-
-
-def _classify_provider_error(kind: str, http_status: int | None = None) -> tuple[str | None, bool, str | None, bool]:
-    keep = http_status in (400, 413) if kind == "http_error" else kind == "invalid_response"
-    expected = {
-        "http_error": {"status": "unscored", "reason": "source_rejected" if keep else "provider_failed",
-                       "keep_can_call": keep, "warning": None, "record_http_status": True},
-        "network_error": {"status": "unscored", "reason": "provider_failed", "keep_can_call": False, "warning": None, "record_http_status": False},
-        "invalid_response": {"status": "unscored", "reason": "invalid_response", "keep_can_call": True, "warning": None, "record_http_status": False},
-        "cache_write_failed": {"status": "scored", "reason": None, "keep_can_call": False, "warning": "cache_write_failed", "record_http_status": False},
-    }[kind]
-    reply = NativeProbe.request("--completion-probe", "triage-error-classify", {
-        "kind": kind, "http_status": http_status if kind == "http_error" else None,
-    })
-    verdict = _exact_reply(reply, expected)
-    return verdict["reason"], verdict["keep_can_call"], verdict["warning"], verdict["record_http_status"]
-
-
-def _assemble_report(
-    model: str, calls: int, hits: int, known_costs: int, cost: float,
-    warnings: list[str], results: list[dict], ranked_ids: list[str], unscored: int,
-) -> dict:
-    expected = {
-        "model": model, "network_calls": calls, "cache_hits": hits, "unscored": unscored,
-        "new_reported_cost_usd": float(cost) if known_costs else None,
-        "cost_complete": known_costs == calls, "warnings": warnings, "ranked_ids": ranked_ids,
-    }
-    if len(results) <= 16_384 and len(warnings) <= 16_384 and math.isfinite(cost) and cost >= 0:
-        reply = NativeProbe.request("--completion-probe", "triage-report-assemble", {
-            "model": model, "network_calls": calls, "cache_hits": hits, "known_costs": known_costs,
-            "cost_total": float(cost), "warnings": warnings,
-            "rows": [[r["id"], bool(r["required"]), r["status"] == "unscored", float(_relevance(r))] for r in results],
-        })
-        expected = _exact_reply(reply, expected)
-    return {
-        "model": expected["model"], "network_calls": expected["network_calls"], "cache_hits": expected["cache_hits"],
-        "unscored": expected["unscored"], "new_reported_cost_usd": expected["new_reported_cost_usd"],
-        "cost_complete": expected["cost_complete"], "warnings": expected["warnings"],
-        "results": results, "ranked_ids": expected["ranked_ids"],
-    }
 
 
 def evaluate(payload: dict, options: argparse.Namespace, *, plan: list | None = None,
@@ -589,22 +468,18 @@ def evaluate(payload: dict, options: argparse.Namespace, *, plan: list | None = 
         if result is None and not options.refresh:
             result = read_cached(path, key, now, options.ttl_hours * 3600)
         item = {"id": source["id"], "url": source["url"], "required": source.get("required", False)}
-        request_bytes = None
-        if result is None and can_call and calls < options.max_calls:
-            request_bytes = (
-                size if size is not None else len(
-                    json.dumps(request, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
-                )
-            )
-        action, reason = _item_gate_decision(
-            result is not None, bool(options.execute), bool(api_key), can_call,
-            calls, options.max_calls, request_bytes,
-        )
-        if action == "cached":
+        if result is not None:
             item.update(status="cached", **result)
             hits += 1
-        elif action == "unscored":
+        elif not can_call or calls >= options.max_calls:
+            reason = "cache_miss" if not options.execute else "missing_key"
+            if options.execute and api_key:
+                reason = "call_limit" if calls >= options.max_calls else "provider_unavailable"
             item.update(status="unscored", reason=reason)
+        elif (size if size is not None else len(
+            json.dumps(request, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
+        )) > MAX_REQUEST_BYTES:
+            item.update(status="unscored", reason="request_too_large")
         else:
             if request is None:
                 request = request_for(payload["query"], source, options.model)
@@ -620,24 +495,26 @@ def evaluate(payload: dict, options: argparse.Namespace, *, plan: list | None = 
                 try:
                     save_cached(path, key, result)
                 except OSError:
-                    _, can_call, warning, _ = _classify_provider_error("cache_write_failed")
-                    if warning:
-                        warnings.append(warning)
+                    warnings.append("cache_write_failed")
+                    can_call = False
             except urllib.error.HTTPError as error:
-                err_reason, can_call, _, record_http = _classify_provider_error("http_error", error.code)
-                item.update(status="unscored", reason=err_reason,
-                            **({"http_status": error.code} if record_http else {}))
+                item.update(status="unscored", reason="source_rejected" if error.code in (400, 413)
+                            else "provider_failed", http_status=error.code)
+                can_call = error.code in (400, 413)
             except (urllib.error.URLError, OSError):
-                err_reason, can_call, _, _ = _classify_provider_error("network_error")
-                item.update(status="unscored", reason=err_reason)
+                item.update(status="unscored", reason="provider_failed")
+                can_call = False
             except ValueError:
-                err_reason, _, _, _ = _classify_provider_error("invalid_response")
-                item.update(status="unscored", reason=err_reason)
+                item.update(status="unscored", reason="invalid_response")
         results.append(item)
     ranked_ids, unscored = _decision_summary(results)
-    return _assemble_report(
-        options.model, calls, hits, known_costs, cost, warnings, results, ranked_ids, unscored,
-    )
+    return {
+        "model": options.model, "network_calls": calls, "cache_hits": hits,
+        "unscored": unscored,
+        "new_reported_cost_usd": cost if known_costs else None,
+        "cost_complete": known_costs == calls, "warnings": warnings,
+        "results": results, "ranked_ids": ranked_ids,
+    }
 
 
 def _read_only_cli_text(argv):
@@ -661,7 +538,8 @@ def _compatibility_cli_text(argv):
     parser.add_argument("--ttl-hours", type=float, default=24)
     parser.add_argument("--refresh", action="store_true", help="Ignore persisted decisions")
     options = parser.parse_args(argv)
-    _validate_cli_options(options, parser)
+    if options.max_calls < 0 or not math.isfinite(options.ttl_hours) or options.ttl_hours <= 0:
+        parser.error("max-calls must be nonnegative and ttl-hours must be positive and finite")
     prepared = _read_input_native(options.input, options.model)
     if prepared is None:
         payload = json.loads(options.input.read_text(encoding="utf-8"))

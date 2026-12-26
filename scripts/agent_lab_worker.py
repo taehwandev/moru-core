@@ -51,42 +51,14 @@ class WorkerError(Exception):
     pass
 
 
-def _exact_policy_reply(operation: str, payload: dict, expected: dict) -> dict:
-    try:
-        reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (TypeError, ValueError, OSError, subprocess.TimeoutExpired):
-        return expected
-    if (
-        isinstance(reply, dict) and reply == expected
-        and all(type(reply[key]) is type(expected[key]) for key in expected)
-    ):
-        return reply
-    return expected
-
-
 def _context(environ: dict[str, str]) -> dict[str, str]:
     needed = {"ade": "MORU_ADE_BIN", "project": "MORU_PROJECT_ID", "task": "MORU_TASK_ID"}
     found = {key: environ.get(name, "").strip() for key, name in needed.items()}
     missing = [needed[key] for key, value in found.items() if not value]
+    if missing:
+        raise WorkerError("Not a Moru app session (missing " + ", ".join(missing) + "); run the work directly.")
     found["catalog"] = environ.get("MORU_ADE_CATALOG_PATH", "").strip()
-    expected = (
-        {"valid": False, "error": "Not a Moru app session (missing " + ", ".join(missing) + "); run the work directly."}
-        if missing
-        else {"valid": True, "context": found}
-    )
-    verdict = _exact_policy_reply(
-        "lab-worker-context-policy",
-        {
-            "ade": environ.get("MORU_ADE_BIN", ""),
-            "project": environ.get("MORU_PROJECT_ID", ""),
-            "task": environ.get("MORU_TASK_ID", ""),
-            "catalog": environ.get("MORU_ADE_CATALOG_PATH", ""),
-        },
-        expected,
-    )
-    if not verdict["valid"]:
-        raise WorkerError(verdict["error"])
-    return dict(verdict["context"])
+    return found
 
 
 def _ade(context: dict[str, str], args: list[str], stdin: str | None = None) -> object:
@@ -221,15 +193,7 @@ def similarity(prompt: str, earlier: list[str]) -> float:
     """Word overlap (Jaccard) between a new prompt and what a worker was asked before."""
 
     new, old = _words(prompt), _words(" ".join(earlier))
-    score = len(new & old) / len(new | old) if new and old else 0.0
-    reply = NativeProbe.request("--completion-probe", "lab-worker-reuse-rank", {
-        "mode": "similarity", "prompt": prompt, "earlier": list(earlier),
-    })
-    if (isinstance(reply, dict) and set(reply) == {"score"}
-            and type(reply["score"]) in (int, float) and not isinstance(reply["score"], bool)
-            and abs(float(reply["score"]) - score) <= 1e-12):
-        return float(reply["score"])
-    return score
+    return len(new & old) / len(new | old) if new and old else 0.0
 
 
 def _registry_path(context: dict[str, str], environ: dict[str, str] | None = None) -> Path:
@@ -342,10 +306,7 @@ def _reusable_from_rows(rows: list[dict], registry: _Registry, runtime: str, mod
     user's own sessions, a Lab from before workers became terminals, or a one-off worker."""
 
     batch = registry.link(rows)
-    candidates: list[tuple[str, dict]] = []
-    # Keep the verified link batch on its single-probe path.
-    project_flags = batch is None and 2 <= len(registry.labs) <= 256
-    flags, indices = [], []
+    matched: list[tuple[str, dict]] = []
     for run_id, lab in registry.labs.items():
         if not lab.get("terminal") or lab.get("once") or lab.get("runtime") != runtime:
             continue
@@ -353,24 +314,11 @@ def _reusable_from_rows(rows: list[dict], registry: _Registry, runtime: str, mod
             continue
         row = batch[run_id] if batch is not None else _row_for(rows, run_id, lab)
         # A terminal whose agent exited lists as "terminal": typing the prompt there would run it in the shell.
-        if row is None:
+        if row is None or row.get("lab") or row.get("agent") != runtime or row.get("state") != "idle" \
+                or row.get("typing"):
             continue
-        legacy, typing = bool(row.get("lab")), bool(row.get("typing"))
-        matches, idle = row.get("agent") == runtime, row.get("state") == "idle"
-        eligible = not legacy and matches and idle and not typing
-        if project_flags:
-            if eligible:
-                indices.append(len(flags))
-            flags.append({"lab": legacy, "agent_matches": matches, "idle": idle, "typing": typing})
-        if project_flags or eligible:
-            candidates.append((run_id, lab))
-    if not project_flags:
-        return candidates
-    if len(flags) >= 2:
-        plan = _exact_policy_reply("lab-worker-eligibility", {"rows": flags}, {"indices": indices})
-        if all(type(i) is int for i in plan["indices"]):
-            indices = plan["indices"]
-    return [candidates[i] for i in indices]
+        matched.append((run_id, lab))
+    return matched
 
 
 def _best_reusable(candidates: list[tuple[str, dict]], prompt: str, model: str | None,
@@ -385,28 +333,7 @@ def _best_reusable(candidates: list[tuple[str, dict]], prompt: str, model: str |
           float(lab.get("usedAt", 0)), run_id) for run_id, lab in candidates),
         reverse=True,
     )
-    winner = scored[0][3]
-    verdict = _exact_policy_reply(
-        "lab-worker-reuse-rank",
-        {
-            "mode": "best_reusable",
-            "prompt": prompt,
-            "model": model,
-            "folder": folder,
-            "candidates": [
-                {
-                    "run_id": run_id,
-                    "model": lab.get("model"),
-                    "folder": lab.get("folder"),
-                    "prompts": [str(p) for p in lab.get("prompts", [])],
-                    "used_at": float(lab.get("usedAt", 0)),
-                }
-                for run_id, lab in candidates
-            ],
-        },
-        {"run_id": winner},
-    )
-    return verdict["run_id"]
+    return scored[0][3]
 
 
 def caller_folder(cwd: str | None = None) -> str:
@@ -465,35 +392,20 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
 
 def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None,
           task: str | None = None) -> str:
-    target = task or context["task"]
-    args = ["task", "run", "--project", context["project"], "--task", target,
+    args = ["task", "run", "--project", context["project"], "--task", task or context["task"],
             "--runtime", runtime, "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", folder]
     if model:
         args += ["--model", model]
-    args = _exact_policy_reply(
-        "lab-worker-launch-argv",
-        {"project": context["project"], "task": target, "runtime": runtime,
-         "folder": folder or "", "model": model or ""},
-        {"argv": args},
-    )["argv"]
     try:
         result = _ade(context, args, stdin=prompt)
     except WorkerError as error:
-        err_text = str(error)
-        rewritten = bool(folder and _OUTSIDE_PROJECT in err_text)
-        expected_err = (
-            f"{folder} is not part of this session's Moru Project, so a visible worker cannot open there. "
-            "Run it in the background (drop --visible), or start it from a session of that folder's Project."
-        ) if rewritten else err_text
-        verdict = _exact_policy_reply(
-            "lab-worker-turn-policy",
-            {"kind": "open_error", "folder": folder, "error_text": err_text},
-            {"rewritten": rewritten, "error": expected_err},
-        )
-        if verdict["rewritten"]:
-            raise WorkerError(verdict["error"]) from error
+        if folder and _OUTSIDE_PROJECT in str(error):
+            raise WorkerError(
+                f"{folder} is not part of this session's Moru Project, so a visible worker cannot open there. "
+                "Run it in the background (drop --visible), or start it from a session of that folder's Project."
+            ) from error
         raise
     run_id = ((result or {}).get("resolved") or {}).get("runId") if isinstance(result, dict) else None
     if not run_id:
@@ -520,27 +432,17 @@ def send(context: dict[str, str], run_id: str, prompt: str, timeout: float = 30.
     once it shows the new turn (working, or a different answer), so a following `wait` never takes the previous
     answer. `lab` is the registry entry when the caller already holds the registry lock."""
 
-    row = worker_row(context, run_id, lab) if prompt.strip() else None
-    session = (row or {}).get("sessionId")
-    pending = str((row.get("attention") or {}).get("text") or "") if (row or {}).get("state") == "waiting" else ""
-    state = str((row or {}).get("state") or "")
-    guard_error = None
     if not prompt.strip():
-        guard_error = "The prompt is empty."
-    elif not session:
-        guard_error = "That worker is not open in this Project; start a new one."
-    elif state == "waiting" or pending:
-        guard_error = (
-            "The worker waits for an answer" + (f" ({pending})" if pending else "")
-            + "; answer it in its terminal or the CEO Room first, so the follow-up is not typed into that question."
-        )
-    verdict = _exact_policy_reply(
-        "lab-worker-turn-policy",
-        {"kind": "send_guard", "prompt": prompt, "has_session": bool(session), "state": state, "attention_text": pending},
-        {"allowed": guard_error is None, "error": guard_error},
-    )
-    if not verdict["allowed"]:
-        raise WorkerError(verdict["error"])
+        raise WorkerError("The prompt is empty.")
+    row = worker_row(context, run_id, lab)
+    session = (row or {}).get("sessionId")
+    if not session:
+        raise WorkerError("That worker is not open in this Project; start a new one.")
+    pending = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
+    if row.get("state") == "waiting" or pending:
+        raise WorkerError("The worker waits for an answer" + (f" ({pending})" if pending else "")
+                          + "; answer it in its terminal or the CEO Room first, so the follow-up is not typed into "
+                          "that question.")
     before = (row or {}).get("reply")
     _ade(context, ["session", "send", "--project", context["project"], "--session", str(session),
                    "--prompt-file", "-", "--submit", "--wait-seconds", "30"], stdin=prompt)
@@ -566,17 +468,12 @@ def full_reply(context: dict[str, str], row: dict) -> str:
     except (WorkerError, OSError, subprocess.SubprocessError):
         return listed
     whole = read.get("reply") if isinstance(read, dict) else None
-    valid_whole = isinstance(whole, str) and bool(whole.strip())
-    truncated = bool(read.get("replyTruncated")) if isinstance(read, dict) else False
-    verdict = _exact_policy_reply(
-        "lab-worker-turn-policy",
-        {"kind": "full_reply", "listed": listed, "whole": whole if isinstance(whole, str) else None, "reply_truncated": truncated},
-        {"reply": whole if valid_whole else listed, "warn_truncated": valid_whole and truncated},
-    )
-    if verdict["warn_truncated"]:
+    if not isinstance(whole, str) or not whole.strip():
+        return listed
+    if read.get("replyTruncated"):
         print("The worker's answer is longer than the app returns; its end is cut (read the rest in its terminal).",
               file=sys.stderr)
-    return verdict["reply"]
+    return whole
 
 
 def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
@@ -598,27 +495,6 @@ def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
         return False
 
 
-def _wait_action(row: dict, told: str) -> tuple[str, str]:
-    state = row.get("state")
-    if state not in ("idle", "waiting"):
-        return "poll", ""
-    attention = (row.get("attention") or {}).get("text") if state == "waiting" else ""
-    has_reply = bool(row.get("reply"))
-    has_question = bool(attention)
-    repeated = has_question and attention == told
-    action = "poll"
-    if state == "idle" and has_reply:
-        action = "read"
-    elif has_question and not repeated:
-        action = "notify"
-    if not has_reply and not has_question:
-        return action, ""
-    plan = _exact_policy_reply("lab-worker-wait-action", {
-        "state": state, "has_reply": has_reply, "has_question": has_question, "repeated": repeated,
-    }, {"action": action})
-    return plan["action"], attention or ""
-
-
 def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep, clock=time.monotonic) -> str:
     """The worker's whole answer once a turn ends; a pending question is reported once and waited out. A one-off
     worker (`start --once`) is closed right after its answer is read; any other stays open and idle."""
@@ -634,12 +510,12 @@ def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep,
                 raise WorkerError("The worker is no longer open in this Project.")
         else:
             missing_since = None
-            action, attention = _wait_action(row, told)
-            if action == "read":
+            if row.get("state") == "idle" and row.get("reply"):
                 reply = full_reply(context, row)
                 close_if_once(context, run_id, row)
                 return reply
-            if action == "notify":
+            attention = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
+            if attention and attention != told:
                 print(f"The worker waits for an answer (answer it in its terminal or the CEO Room): {attention}",
                       file=sys.stderr)
                 told = attention
@@ -661,7 +537,7 @@ def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
     runtime = str(doc.get("runtime") or "")
     env = os.environ if environ is None else environ
     resume_cmd = bg_worker.resume_command(runtime, cid, moru_launcher(env))
-    expected = {
+    return {
         "runId": run_id,
         "runtime": runtime,
         "conversationId": cid,
@@ -675,18 +551,6 @@ def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
             if resume_cmd else "No conversationId recorded yet; wait for the worker to initialize."
         ),
     }
-    return _exact_policy_reply(
-        "lab-worker-open-report",
-        {
-            "run_id": run_id,
-            "runtime": runtime,
-            "conversation_id": cid,
-            "folder": doc.get("folder"),
-            "state": doc.get("state"),
-            "resume_command": resume_cmd,
-        },
-        expected,
-    )
 
 
 def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -> int:

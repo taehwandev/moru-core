@@ -83,24 +83,6 @@ def _registered_evidence_paths(
     return tuple(project / ".moru" / "runs" / claims[index][1] / claims[index][2] for index in indices)
 
 
-def claimed_evidence_path(project: Path, claim: object) -> Path | None:
-    """Replay one native claim: safe names only, and the exact registry key of its path."""
-    if type(claim) is not list or len(claim) != 3 or any(type(v) is not str for v in claim):
-        return None
-    key, run_id, name = claim
-    if (len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id)
-            or name in {"", ".", ".."} or "/" in name or "\0" in name):
-        return None
-    path = project / ".moru" / "runs" / run_id / name
-    return path if evidence_binding_key(project, path) == key else None
-
-
-def active_session_fields(project: Path, *, runtime: str, session_id: str) -> dict:
-    """Name one session's active claims for a native snapshot owned by another reader."""
-    return {**_registry_fields(project), "project": str(project), "runtime": runtime,
-            "session": session_id, "states": sorted(ACTIVE_RUN_STATES)}
-
-
 def completed_session_matches(project: Path, *, runtime: str, session_id: str) -> list[Path] | None:
     """Read every completed claim and matching session in one uncached snapshot."""
     if type(runtime) is not str or type(session_id) is not str or not NativeProbe.available():
@@ -116,9 +98,19 @@ def completed_session_matches(project: Path, *, runtime: str, session_id: str) -
             or len(matches) > len(claims)
             or any(type(i) is not int or not 0 <= i < len(claims) for i in matches)):
         return None
-    paths = [claimed_evidence_path(project, claim) for claim in claims]
-    if None in paths or len({claim[0] for claim in claims}) != len(claims):
-        return None
+    paths, keys = [], set()
+    for claim in claims:
+        if type(claim) is not list or len(claim) != 3 or any(type(v) is not str for v in claim):
+            return None
+        key, run_id, name = claim
+        if (len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id)
+                or name in {"", ".", ".."} or "/" in name or "\0" in name):
+            return None
+        path = project / ".moru" / "runs" / run_id / name
+        if key in keys or evidence_binding_key(project, path) != key:
+            return None
+        keys.add(key)
+        paths.append(path)
     selected = [paths[i] for i in matches]
     return selected if selected == sorted(set(selected)) else None
 

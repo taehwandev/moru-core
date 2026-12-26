@@ -63,40 +63,6 @@ def _git(project: Path, *args: str) -> bytes:
             raise
 
 
-def _confirmed_paths(original, ordered):
-    """Require a strictly ordered permutation of literal project-relative paths."""
-    if type(ordered) is not list or len(ordered) != len(original):
-        return False
-    previous = ""
-    for path in ordered:
-        if (type(path) is not str or path <= previous or len(path) > 4096
-                or any(part in ("", ".", "..", ".git", ".moru") for part in path.split("/"))
-                or any(char in path for char in "*?[]\\\0")):
-            return False
-        previous = path
-    return set(ordered) == set(original)
-
-
-def _input_paths(owned, verifiers):
-    if all(type(group) is list and 1 <= len(group) <= 64
-           and all(type(path) is str and len(path) <= 4096 for path in group)
-           for group in (owned, verifiers)):
-        reply = NativeProbe.request("--completion-probe", "loop-input-paths", {
-            "owned": owned, "verifiers": verifiers,
-        })
-        if (type(reply) is dict and reply.keys() == {"owned", "verifiers"}
-                and _confirmed_paths(owned, reply["owned"])
-                and _confirmed_paths(verifiers, reply["verifiers"])
-                and set(owned).isdisjoint(verifiers)):
-            return tuple(reply["owned"]), tuple(reply["verifiers"])
-    # Preserve the original diagnostic order for declined or unsupported scopes.
-    left = _paths(owned, "owned")
-    right = _paths(verifiers, "verifiers")
-    if set(left).intersection(right):
-        raise ValueError("owned and verifier files must be disjoint")
-    return left, right
-
-
 def _paths(values: list[str], label: str) -> tuple[str, ...]:
     if not isinstance(values, list) or not 1 <= len(values) <= 64:
         raise ValueError(f"{label} must contain 1..64 explicit files")
@@ -196,7 +162,10 @@ class LoopInputs:
         if project.is_symlink():
             raise ValueError("loop project must not be a symlink")
         self.project = project.resolve(strict=True)
-        self.owned, self.verifiers = _input_paths(owned, verifiers)
+        self.owned = _paths(owned, "owned")
+        self.verifiers = _paths(verifiers, "verifiers")
+        if set(self.owned).intersection(self.verifiers):
+            raise ValueError("owned and verifier files must be disjoint")
         root = os.fsdecode(_git(self.project, "rev-parse", "--show-toplevel")).rstrip("\n")
         if Path(root).resolve() != self.project:
             raise ValueError("loop project must be the Git worktree root")

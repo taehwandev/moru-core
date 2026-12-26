@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from support.native_probe_transport import NativeProbe
-
 from claude_bash_syntax import (
     PROJECT_MARKERS,
     UNRESOLVED_PATH_CHARS,
@@ -43,14 +41,6 @@ def compile_check_kind(module: str, arguments: list[str], cwd: "Path | None") ->
     paths = _named_paths(module, arguments)
     if paths is None:
         return "mutating"
-    try:
-        reply = NativeProbe.request("--completion-probe", "pretool-compile-paths", {
-            "module": module, "arguments": arguments,
-        })
-    except (OSError, ValueError, RuntimeError):
-        reply = None
-    if type(reply) is dict and type(reply.get("paths")) is list and reply == {"paths": paths}:
-        paths = reply["paths"]
     # No operand: compileall compiles `sys.path` (the interpreter's own
     # directories, skipping the current one) and py_compile compiles nothing.
     # Neither names a project, so this keeps the verdict it always had.

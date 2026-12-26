@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 from agent_skill_state import CURRENT_TASK_REVIEW_THRESHOLD
-from support.native_probe_transport import NativeProbe
 from workflow_common import LIGHTWEIGHT_WRITING_COMMANDS, SCOPE_CHANGE_LIFECYCLE_COMMANDS
 
 READ_ONLY_LOOKUP: ContextVar[bool] = ContextVar("read_only_lookup", default=False)
@@ -236,8 +235,7 @@ def add_automatic_gates(command: str, gates: list[str]) -> list[str]:
         "small refactor",
         "install or repair",
     )
-    automatic = automatic_gates(command)
-    for gate in automatic:
+    for gate in automatic_gates(command):
         if gate in result:
             continue
         if gate == SOURCE_DOCS_GATE:
@@ -334,15 +332,6 @@ def add_automatic_gates(command: str, gates: list[str]) -> list[str]:
             )
         else:
             result.append(gate)
-
-    # Never let a partial or reordered reply remove a required check.
-    if (len(result) != len(gates) and len(gates) <= 128 and len(automatic) <= 128
-            and all(type(label) is str and len(label) <= 256 for label in result)):
-        reply = NativeProbe.request("--completion-probe", "workflow-gate-order", {
-            "gates": gates, "automatic": automatic,
-        })
-        if type(reply) is dict and reply == {"gates": result}:
-            return reply["gates"]
     return result
 
 

@@ -32,97 +32,6 @@ def _native_acp_setup(payload):
     return NativeProbe.request('--completion-probe', 'review-acp-setup-validate', payload)
 
 
-def _same_json(left, right):
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return len(left) == len(right) and all(k in right and _same_json(v, right[k]) for k, v in left.items())
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def _exact_acp_policy(operation, payload, fallback):
-    if not NativeProbe.available():
-        return fallback
-    reply = NativeProbe.request('--completion-probe', operation, payload)
-    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
-
-
-def _validate_cli_policy(executable, idle_timeout, max_seconds, cancel_timeout=15):
-    exec_ok = bool(executable)
-    idle_f, max_f, cancel_f = (math.isfinite(v) for v in (idle_timeout, max_seconds, cancel_timeout))
-    if not exec_ok:
-        fb = {'valid': False, 'error_kind': 'missing_executable',
-              'error': 'an existing ACP executable is required; no runtime is installed automatically'}
-    elif not (idle_f and max_f and cancel_f and idle_timeout > 0 and max_seconds > 0 and cancel_timeout > 0):
-        fb = {'valid': False, 'error_kind': 'invalid_time_limits',
-              'error': 'time limits must be finite and positive'}
-    else:
-        fb = {'valid': True, 'error_kind': None, 'error': ''}
-    return _exact_acp_policy('review-acp-cli-validate', {
-        'executable_present': exec_ok,
-        'idle_timeout_finite': idle_f, 'idle_timeout': float(idle_timeout) if idle_f else 0.0,
-        'max_seconds_finite': max_f, 'max_seconds': float(max_seconds) if max_f else 0.0,
-        'cancel_timeout_finite': cancel_f, 'cancel_timeout': float(cancel_timeout) if cancel_f else 0.0,
-    }, fb)
-
-
-def _classify_acp_frame(session_id, expected_request_id, response_len, message, *, max_response_chars=65536):
-    def _frame(kind, activity_delta=0, append_text='', error=None, error_code=None, reply_frame=None):
-        return {'kind': kind, 'activity_delta': activity_delta, 'append_text': append_text,
-                'error': error, 'error_code': error_code, 'reply_frame': reply_frame}
-    if not isinstance(message, dict):
-        return _frame('ignore')
-    if message.get('method') == 'session/update':
-        params = message.get('params', {})
-        update = params.get('update', {}) if isinstance(params, dict) else {}
-        content = update.get('content', {}) if isinstance(update, dict) else {}
-        kind = update.get('sessionUpdate') if isinstance(update, dict) else None
-        text = content.get('text') if isinstance(content, dict) else None
-        if (isinstance(params, dict) and params.get('sessionId') == session_id
-                and kind in {'agent_message_chunk', 'agent_thought_chunk'}
-                and isinstance(content, dict) and content.get('type') == 'text'
-                and isinstance(text, str) and text):
-            if kind == 'agent_message_chunk':
-                fb = (_frame('error', 1, '', 'review_response_too_large')
-                      if response_len + len(text) > max_response_chars
-                      else _frame('progress', 1, text))
-            else:
-                fb = _frame('progress', 1, '')
-        else:
-            fb = _frame('ignore')
-    elif message.get('method') and 'id' in message:
-        if message['method'] == 'session/request_permission':
-            fb = _frame('permission_denied', reply_frame={
-                'jsonrpc': '2.0', 'id': message['id'], 'result': {'outcome': {'outcome': 'cancelled'}}})
-        else:
-            fb = _frame('method_disabled', reply_frame={
-                'jsonrpc': '2.0', 'id': message['id'],
-                'error': {'code': -32601, 'message': 'Review tools disabled'}})
-    elif message.get('id') == expected_request_id:
-        if isinstance(message.get('result'), dict):
-            fb = _frame('response')
-        else:
-            err = message.get('error', {})
-            code = err['code'] if isinstance(err, dict) and type(err.get('code')) is int else None
-            fb = _frame('protocol_error', error='protocol_error', error_code=code)
-    else:
-        fb = _frame('ignore')
-    return _exact_acp_policy('review-acp-frame-policy', {
-        'session_id': session_id, 'expected_request_id': expected_request_id,
-        'response_len': response_len, 'max_response_chars': max_response_chars, 'message': message,
-    }, fb)
-
-
-def _retry_cleanup_policy(mode, payload, fallback):
-    return _exact_acp_policy('review-acp-retry-cleanup', {'mode': mode, **payload}, fallback)
-
-
-def _cli_output_policy(mode, payload, fallback):
-    return _exact_acp_policy('review-acp-cli-output', {'mode': mode, **payload}, fallback)
-
-
 def _validate_time_limits(idle_timeout, max_seconds, cancel_timeout):
     for value in (idle_timeout, max_seconds, cancel_timeout):
         if not math.isfinite(value) or value <= 0:
@@ -392,59 +301,21 @@ def _signal_owned(pid, sig):
         pass  # The owned child exited between wait and signal.
 
 
-def _setup_requests(resume):
-    requests = [
-        {'id': 1, 'method': 'initialize', 'params': {'protocolVersion': 1, 'clientCapabilities': {}}},
-        {'id': 2, 'method': 'session/load' if resume else 'session/new', 'params': {'mcpServers': []}},
-    ]
-    if not resume:
-        requests.append({'id': 3, 'method': 'session/set_mode', 'params': {'modeId': 'plan'}})
-    try:
-        plan = _exact_acp_policy('review-acp-setup-requests', {'resume': resume}, {'requests': requests})
-    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
-        return requests
-    return plan['requests']
-
-
 def _setup(client, cwd, checkpoint, resume_session):
-    initialize, session, *modes = _setup_requests(bool(resume_session))
-    params = initialize['params']
-    client.send(initialize['method'], {'protocolVersion': params['protocolVersion'],
-                                       'clientCapabilities': params['clientCapabilities']}, initialize['id'])
-    initial = client.wait(initialize['id'], 30, 30)
+    client.send('initialize', {'protocolVersion': 1, 'clientCapabilities': {}}, 1)
+    initial = client.wait(1, 30, 30)
     if resume_session:
         client.session = resume_session
     _validate_initialize(initial, resume_session)
-    identity = {'sessionId': resume_session} if resume_session else {}
-    client.send(session['method'], {**identity, 'cwd': str(cwd), **session['params']}, session['id'])
-    result = client.wait(session['id'], 30, 30)
     if resume_session:
+        client.send('session/load', {'sessionId': resume_session, 'cwd': str(cwd), 'mcpServers': []}, 2)
+        client.wait(2, 30, 30)
         return
+    client.send('session/new', {'cwd': str(cwd), 'mcpServers': []}, 2)
+    result = client.wait(2, 30, 30)
     _validate_session_new(result, client, checkpoint)
-    mode, = modes
-    client.send(mode['method'], {'sessionId': client.session, **mode['params']}, mode['id'])
-    client.wait(mode['id'], 30, 30)
-
-
-def _cancel_plan(error, client):
-    if isinstance(error, KeyboardInterrupt):
-        failure = 'interrupt'
-    elif isinstance(error, TimeoutError):
-        failure = 'timeout'
-    else:
-        failure = 'invalid'
-    sent = client is not None and bool(client.prompt_sent)
-    expected = {
-        'cancel': sent,
-        'checkpoint_event': 'review.cancel_requested' if sent else None,
-        'failure_code': 'interrupted' if failure == 'interrupt' else None,
-    }
-    try:
-        return _exact_acp_policy('review-acp-cancel-plan', {
-            'failure': failure, 'client_created': client is not None, 'prompt_sent': sent,
-        }, expected)
-    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
-        return expected
+    client.send('session/set_mode', {'sessionId': client.session, 'modeId': 'plan'}, 3)
+    client.wait(3, 30, 30)
 
 
 def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cancel_timeout=15,
@@ -479,12 +350,17 @@ def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cance
             result['failure_code'] = 'transport_failure'
             if client is not None and not client.prompt_sent and not resume_session and attempt == 0:
                 retry_startup = True
-        except (TimeoutError, ValueError, KeyboardInterrupt) as error:
-            plan = _cancel_plan(error, client)
-            result['failure_code'] = plan['failure_code'] or str(error)
-            if plan['cancel']:
+        except (TimeoutError, ValueError) as error:
+            result['failure_code'] = str(error)
+            if client is not None and client.prompt_sent:
                 if checkpoint:
-                    checkpoint({'_event': plan['checkpoint_event']})
+                    checkpoint({'_event': 'review.cancel_requested'})
+                stopped = client.cancel(cancel_timeout)
+        except KeyboardInterrupt:
+            result['failure_code'] = 'interrupted'
+            if client is not None and client.prompt_sent:
+                if checkpoint:
+                    checkpoint({'_event': 'review.cancel_requested'})
                 stopped = client.cancel(cancel_timeout)
         except OSError:
             result['failure_code'] = 'runtime_unavailable'
@@ -522,9 +398,8 @@ def _main():
     parser.add_argument('--idle-timeout', type=float, default=120)
     parser.add_argument('--max-seconds', type=float, default=900)
     args = parser.parse_args()
-    cli_check = _validate_cli_policy(args.executable, args.idle_timeout, args.max_seconds)
-    if not cli_check['valid'] and cli_check['error_kind'] == 'missing_executable':
-        parser.error(cli_check['error'])
+    if not args.executable:
+        parser.error('an existing ACP executable is required; no runtime is installed automatically')
     prompt = args.prompt_file.read_text()
     try:
         executable = str(Path(args.executable).resolve(strict=True))
@@ -538,18 +413,10 @@ def _main():
                     journal.update({'_event': 'review.completed'})
                 journal.update({**result, 'phase': 'finished', '_event': 'review.finished'})
     except (ValueError, OSError) as error:
-        is_val = type(error) is ValueError
-        msg = str(error)
-        code = msg if is_val else 'review_record_unavailable'
-        result = _cli_output_policy('error_result', {
-            'is_value_error': is_val, 'error_message': msg,
-        }, {'status': 'blocked', 'failure_code': code, 'next_action': 'inspect_existing_record'})
-    projected = _cli_output_policy('project_output', {'result': result}, {
-        'stdout_payload': {k: v for k, v in result.items() if k != 'response'},
-        'exit_code': 0 if result['status'] == 'ok' else 1,
-    })
-    print(json.dumps(projected['stdout_payload']))
-    return projected['exit_code']
+        code = str(error) if type(error) is ValueError else 'review_record_unavailable'
+        result = {'status': 'blocked', 'failure_code': code, 'next_action': 'inspect_existing_record'}
+    print(json.dumps({k: v for k, v in result.items() if k != 'response'}))
+    return 0 if result['status'] == 'ok' else 1
 
 
 if __name__ == '__main__':

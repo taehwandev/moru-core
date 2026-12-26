@@ -1494,38 +1494,23 @@ def net_deletion_findings(
     repo-configured exclude_paths are excluded.
     """
 
-    findings: dict[int, dict[str, Any]] = {}
-    rows = []
-    probe = 0 < len(path_metadata) <= 2048 and NativeProbe.available()
-    for index, name in enumerate(sorted(path_metadata)):
+    findings: list[dict[str, Any]] = []
+    for name in sorted(path_metadata):
         if is_excluded_asset_or_build_script(
             name, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
         ):
-            if probe:
-                rows.append([True, None, None])
             continue
         metadata = path_metadata[name]
         additions = metadata.get("additions")
         deletions = metadata.get("deletions")
         if not isinstance(additions, int) or not isinstance(deletions, int):
-            if probe:
-                rows.append([False, None, None])
             continue
-        if probe:
-            # Preserve Python's legacy treatment of bool and unbounded integer counts locally.
-            probe = all(type(n) is int and 0 <= n < 2**63 for n in (additions, deletions))
-            rows.append([False, additions, deletions])
         net = deletions - additions
         if net >= REVIEW_NET_DELETION_LIMIT:
-            findings[index] = {"path": name, "additions": additions, "deletions": deletions, "net": net}
-    if probe:
-        reply = NativeProbe.request("--completion-probe", "structure-deletion-selection", {
-            "rows": rows, "limit": REVIEW_NET_DELETION_LIMIT,
-        })
-        if (type(reply) is dict and reply == {"indices": list(findings)}
-                and all(type(i) is int for i in reply["indices"])):
-            return [findings[i] for i in reply["indices"]]
-    return list(findings.values())
+            findings.append(
+                {"path": name, "additions": additions, "deletions": deletions, "net": net}
+            )
+    return findings
 
 
 def _pathspec_args(review_paths: list[str] | None) -> list[str]:
@@ -1947,34 +1932,14 @@ def _block_review_facts(
     }
 
 
-def _block_candidates(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    indices = [
-        i for i, row in enumerate(files)
-        if "block_spans" in row and not row["block_spans"]["initial"] and row["metadata"].get("status") != "A"
-    ]
-    if not indices or len(indices) == len(files) or len(files) > 2048:
-        return [files[i] for i in indices]
-    try:
-        if NativeProbe.available():
-            rows = [
-                None if "block_spans" not in row else
-                [bool(row["block_spans"]["initial"]), row.get("metadata", {}).get("status") == "A"]
-                for row in files
-            ]
-            reply = NativeProbe.request("--completion-probe", "structure-block-candidates", {"rows": rows})
-            if (type(reply) is dict and reply == {"indices": indices}
-                    and all(type(i) is int for i in reply["indices"])):
-                indices = reply["indices"]
-    except Exception:  # Probe failure cannot suppress a baseline comparison.
-        pass
-    return [files[i] for i in indices]
-
-
 def _attach_block_baselines(
     project: Path, files: list[dict[str, Any]], run_command: CommandRunner,
     baselines: dict[Path, str | Literal[False]] | None = None,
 ) -> None:
-    existing = _block_candidates(files)
+    existing = [
+        row for row in files
+        if "block_spans" in row and not row["block_spans"]["initial"] and row["metadata"].get("status") != "A"
+    ]
     if not existing:
         return
     inputs = [row.pop("block_spans") for row in existing]

@@ -5,6 +5,7 @@
 //! Verification: focused Python adapter tests and rustfmt.
 
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::Read;
 
 pub(super) fn probe(operation: &str, value: &Value) -> Option<Value> {
@@ -91,7 +92,14 @@ fn console(dto: &Value) -> Option<Value> {
 fn hq_finish(value: &Value) -> Option<Value> {
     let mut request = value.clone();
     let rows = request.as_object_mut()?.remove("signals")?;
-    let gates = super::hq_report_gates::ReportGates::select(rows.as_array()?, false)?;
+    let mut seen = HashSet::new();
+    let mut gates = Vec::new();
+    for row in rows.as_array()? {
+        let (gate, kind) = signal(row)?;
+        if kind == "SUCCESS" && !gate.is_empty() && seen.insert(gate) {
+            gates.push(gate);
+        }
+    }
     request["gates"] = json!(gates);
     super::hq_report_assembly::assemble(&request, false)
 }

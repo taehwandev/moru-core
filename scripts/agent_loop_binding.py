@@ -26,44 +26,20 @@ from workflow_effect_policy import route_minimum_effect
 class LoopBinding:
     def __init__(self, project: Path, run_id: str | None = None):
         self.project = project.resolve()
-        invalid_explicit = run_id is not None and not (isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{32}", run_id))
-        if invalid_explicit:
-            self.evidence = None
-        elif run_id is not None:
+        if run_id is not None:
+            if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+                raise ValueError("invalid loop run id")
             self.evidence = project_state_dir_target(self.project) / "runs" / run_id / "preflight.json"
         else:
             self.evidence = _current_binding(self.project)[0]
-        has_ev = self.evidence is not None
-        ev_name = self.evidence.name if has_ev else ""
-        dir_name = self.evidence.parent.name if has_ev else ""
-        loop_path = self.evidence.parent / "loop.json" if has_ev else None
-        ev_canon = bool(has_ev and self.evidence.resolve() == self.evidence)
-        loop_canon = bool(loop_path is not None and loop_path.resolve() == loop_path)
-        bad_run_dir = not re.fullmatch(r"[0-9a-f]{32}", dir_name)
-        must_fail = invalid_explicit or not has_ev or ev_name != "preflight.json" or bad_run_dir or not loop_canon or not ev_canon
-        if run_id is None or isinstance(run_id, str):
-            _check_binding_admission(
-                {
-                    "kind": "init",
-                    "explicit_run_id": run_id,
-                    "has_evidence": has_ev,
-                    "evidence_name": ev_name,
-                    "evidence_dir_name": dir_name,
-                    "evidence_is_canonical": ev_canon,
-                    "loop_path_is_canonical": loop_canon,
-                },
-                must_fail=must_fail,
-                fallback_error=(
-                    "invalid loop run id" if invalid_explicit
-                    else "loop requires an exact registered run" if (not has_ev or ev_name != "preflight.json")
-                    else "loop requires a durable run directory" if bad_run_dir
-                    else "loop state cannot follow symlinks"
-                ),
-            )
-        elif must_fail:
-            raise ValueError("invalid loop run id")
-        self.run_id = dir_name
-        self.path = loop_path
+        if self.evidence is None or self.evidence.name != "preflight.json":
+            raise ValueError("loop requires an exact registered run")
+        self.run_id = self.evidence.parent.name
+        if not re.fullmatch(r"[0-9a-f]{32}", self.run_id):
+            raise ValueError("loop requires a durable run directory")
+        self.path = self.evidence.parent / "loop.json"
+        if self.path.resolve() != self.path or self.evidence.resolve() != self.evidence:
+            raise ValueError("loop state cannot follow symlinks")
 
     @contextmanager
     def transaction(self):
@@ -78,40 +54,14 @@ class LoopBinding:
             runs = read_json_object(registry_path(self.project)).get("runs", [])
             run = next((item for item in runs if item.get("run_id") == self.run_id), {})
             route = preflight.get("route") or {}
-            exp_fp = route_fingerprint(route)
-            read_only = bool(preflight.get("execution_mode", {}).get("read_only", True))
-            same_session = bool(same_runtime_session(
-                preflight.get("runtime_session"), identity,
-                resume_generation=int(run.get("resume_generation") or 0),
-            ))
-            run_state, run_cmd, route_cmd = run.get("state"), run.get("command"), route.get("command")
-            run_fp, preflight_proj = run.get("route_fingerprint"), preflight.get("project")
-            must_fail = (
-                not owned or run_state != "running" or run_cmd != route_cmd
-                or run_fp != exp_fp or preflight_proj != str(self.project)
-                or read_only or route_minimum_effect(route_cmd if isinstance(route_cmd, str) else "") == "read"
-                or not same_session
-            )
-            opt_fields = (run_state, run_cmd, route_cmd, run_fp, preflight_proj)
-            if all(val is None or type(val) is str for val in opt_fields):
-                _check_binding_admission(
-                    {
-                        "kind": "transaction",
-                        "owned": bool(owned),
-                        "run_state": run_state,
-                        "run_command": run_cmd,
-                        "route_command": route_cmd,
-                        "run_route_fingerprint": run_fp,
-                        "expected_route_fingerprint": exp_fp,
-                        "preflight_project": preflight_proj,
-                        "expected_project": str(self.project),
-                        "read_only": read_only,
-                        "same_session": same_session,
-                    },
-                    must_fail=must_fail,
-                    fallback_error="loop requires the current writable run owner",
-                )
-            elif must_fail:
+            if (not owned or run.get("state") != "running"
+                    or run.get("command") != route.get("command")
+                    or run.get("route_fingerprint") != route_fingerprint(route)
+                    or preflight.get("project") != str(self.project)
+                    or preflight.get("execution_mode", {}).get("read_only", True)
+                    or route_minimum_effect(route.get("command", "")) == "read"
+                    or not same_runtime_session(preflight.get("runtime_session"), identity,
+                                                resume_generation=int(run.get("resume_generation") or 0))):
                 raise ValueError("loop requires the current writable run owner")
             yield
 
@@ -125,11 +75,8 @@ class LoopBinding:
     def load(self) -> tuple[dict, float]:
         state = self.read()
         now = time.time()
-        _check_binding_admission(
-            {"kind": "clock", "now": now, "updated_at": state["updated_at"]},
-            must_fail=now < state["updated_at"],
-            fallback_error="clock moved backwards; budgets cannot be extended",
-        )
+        if now < state["updated_at"]:
+            raise ValueError("clock moved backwards; budgets cannot be extended")
         state["updated_at"] = now
         return state, now
 
@@ -138,21 +85,6 @@ class LoopBinding:
         encoder = NativeProbe.encode_loop_state if NativeProbe.available() else None
         atomic_write_json(self.path, state, write_payload=encoder)
         return state
-
-
-def _check_binding_admission(payload: dict, *, must_fail: bool, fallback_error: str) -> None:
-    reply = NativeProbe.request("--completion-probe", "loop-binding-admission", payload)
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
-    ):
-        if not reply["ok"]:
-            raise ValueError(reply["error"])
-        return
-    if must_fail:
-        raise ValueError(fallback_error)
 
 
 def _current_binding(project: Path) -> tuple:

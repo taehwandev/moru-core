@@ -60,7 +60,6 @@ from claude_bash_moru_scripts import (
     is_trusted_moru_script as _moru_script_trusted,
     workflow_read_only_args,
 )
-from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path, stable_root_pointer_path
 
 
@@ -210,98 +209,8 @@ HOOKS_READING_RULES = frozenset(
 RUNTIME_CONTROL_KIND = "runtime_control"
 
 
-def _native_strip_env(mode: str, tokens: list[str]) -> tuple[bool, list[str] | None]:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-bash-readonly-policy",
-        {"kind": "strip_env", "mode": mode, "tokens": tokens},
-    )
-    if not isinstance(reply, dict) or set(reply) != {"command"}:
-        return False, None
-    cmd = reply["command"]
-    if cmd is None:
-        return True, None
-    if not (isinstance(cmd, list) and all(isinstance(t, str) for t in cmd)):
-        return False, None
-    if len(cmd) > len(tokens):
-        return False, None
-    # Fail closed: forged strip_env must never strip a non-inert executor env assignment.
-    if mode == "assignments":
-        stripped = tokens[: len(tokens) - len(cmd)]
-        if tokens[len(stripped) :] != cmd or not all(inert_env_assignment(t) for t in stripped):
-            return False, None
-    return True, cmd
-
-
-def _native_classify_builtin_command(executable: str, args: list[str]) -> str | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-bash-readonly-policy",
-        {"kind": "classify_builtin_command", "executable": executable, "args": args},
-    )
-    if (
-        not isinstance(reply, dict)
-        or set(reply) != {"kind"}
-        or reply["kind"] not in {"read_only", "mutating", "unhandled"}
-    ):
-        return None
-    kind = reply["kind"]
-    if kind == "read_only":
-        if executable == "rg" and any(a == "--pre" or a.startswith("--pre=") for a in args):
-            return None
-        if executable in {"vibeguard", "npx"} and any(
-            a == "--fix" or a.startswith("--fix=") for a in args
-        ):
-            return None
-    return kind
-
-
-def _native_pending_publication_kind(arguments: list[str]) -> tuple[bool, str | None]:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-bash-readonly-policy",
-        {"kind": "pending_publication_kind", "arguments": arguments},
-    )
-    if not isinstance(reply, dict) or set(reply) != {"kind"}:
-        return False, None
-    kind = reply["kind"]
-    if kind not in (None, "read_only", RUNTIME_CONTROL_KIND):
-        return False, None
-    return True, kind
-
-
-def _native_message_value_indices(
-    tokens: list[str], offset: int, start: int, subcommand: str
-) -> list[int] | None:
-    reply = NativeProbe.request(
-        "--completion-probe",
-        "pretool-bash-readonly-policy",
-        {
-            "kind": "message_value_indices",
-            "tokens": tokens,
-            "offset": offset,
-            "start": start,
-            "subcommand": subcommand,
-        },
-    )
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"indices"}
-        and isinstance(reply["indices"], list)
-        and all(
-            type(idx) is int and offset + start <= idx < offset + len(tokens)
-            for idx in reply["indices"]
-        )
-    ):
-        return reply["indices"]
-    return None
-
-
 def _pending_publication_kind(arguments: list[str]) -> str | None:
     """Recognize only the receipt CLI's exact options, with no output path."""
-    ok, native_kind = _native_pending_publication_kind(arguments)
-    if ok:
-        return native_kind
     if not arguments or arguments[0] not in {"status", "settle", "closeout"} or len(arguments) % 2 == 0:
         return None
     options = dict(zip(arguments[1::2], arguments[2::2]))
@@ -352,11 +261,6 @@ def strip_env_assignments(tokens: list[str]) -> list[str] | None:
     `LD_PRELOAD=... cat file`.
     """
 
-    if not tokens or "=" not in tokens[0]:
-        return tokens
-    ok, native_cmd = _native_strip_env("assignments", tokens)
-    if ok:
-        return native_cmd
     index = 0
     while index < len(tokens) and ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
         if not inert_env_assignment(tokens[index]):
@@ -748,9 +652,6 @@ def _gh_api_read_only(arguments: list[str]) -> bool:
 def gh_command_kind(arguments: list[str]) -> str:
     """Read-only when the subcommand only reports and nothing writes a file."""
 
-    native_kind = _native_classify_builtin_command("gh", arguments)
-    if native_kind in {"read_only", "mutating"}:
-        return native_kind
     if arguments[:1] == ["api"]:
         return "read_only" if _gh_api_read_only(arguments[1:]) else "mutating"
     words = [argument for argument in arguments if not argument.startswith("-")]
@@ -1106,9 +1007,6 @@ def find_writes(args: list[str]) -> bool:
     a test or a traversal option and opens nothing.
     """
 
-    native_kind = _native_classify_builtin_command("find", args)
-    if native_kind in {"read_only", "mutating"}:
-        return native_kind == "mutating"
     return any(
         argument in {"-delete", "-fls"}
         or argument.startswith(("-exec", "-ok", "-fprint"))
@@ -1127,9 +1025,6 @@ def sort_writes(args: list[str]) -> bool:
     (`-uo out`, `-uT .`), so the cluster's letters decide.
     """
 
-    native_kind = _native_classify_builtin_command("sort", args)
-    if native_kind in {"read_only", "mutating"}:
-        return native_kind == "mutating"
     unsafe_long_options = (
         "--compress-program",
         "--output",
@@ -1444,14 +1339,10 @@ def _declared_read_indices(tokens: list[str], offset: int, cwd: Path | None = No
     if Path(tokens[0]).name == "git":
         subcommand, arguments = git_subcommand(tokens)
         if subcommand in MESSAGE_SUBCOMMANDS:
-            msg_start = len(tokens) - len(arguments)
-            native_indices = _native_message_value_indices(tokens, offset, msg_start, subcommand)
-            if native_indices is not None:
-                return native_indices
             return _message_value_indices(
                 tokens,
                 offset,
-                msg_start,
+                len(tokens) - len(arguments),
                 MESSAGE_SUBCOMMANDS[subcommand],
                 MESSAGE_VALUE_OPTIONS[subcommand],
             )
@@ -1787,11 +1678,6 @@ def strip_env_wrapper(tokens: list[str]) -> list[str] | None:
     selects which checkout's scripts the launcher will run.
     """
 
-    if not tokens or Path(tokens[0]).name != "env":
-        return tokens
-    ok, native_cmd = _native_strip_env("wrapper", tokens)
-    if ok:
-        return native_cmd
     command = tokens
     for _ in range(len(tokens) + 1):
         if not command or Path(command[0]).name != "env":
@@ -1845,9 +1731,6 @@ def xargs_runs_reader(arguments: list[str]) -> bool:
     `rg` runs a program for `--pre`, so it qualifies only when the appended
     input lands after `--` and therefore cannot become an option.
     """
-    native_kind = _native_classify_builtin_command("xargs", arguments)
-    if native_kind in {"read_only", "mutating"}:
-        return native_kind == "read_only"
     index = 0
     while index < len(arguments) and arguments[index].startswith("-"):
         word = arguments[index]
@@ -1942,9 +1825,6 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
     if executable == "adb":
         return adb_command_kind(command[1:])
     if executable == "vibeguard":
-        native_kind = _native_classify_builtin_command("vibeguard", command[1:])
-        if native_kind in {"read_only", "mutating"}:
-            return native_kind
         args = command[1:]
         if args in (["evidence"], ["evidence", "."], ["evidence", "--json"],
                     ["evidence", ".", "--json"]):
@@ -1952,9 +1832,6 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
         writes = any(arg == "--fix" or arg.startswith("--fix=") for arg in args)
         return "read_only" if args and args[0] == "audit" and not writes else "mutating"
     if executable == "npx":
-        native_kind = _native_classify_builtin_command("npx", command[1:])
-        if native_kind in {"read_only", "mutating"}:
-            return native_kind
         args = command[1:]
         while args and args[0] in {"--yes", "-y", "--no-install"}:
             args = args[1:]

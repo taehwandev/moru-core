@@ -19,7 +19,7 @@ from support.global_state import project_state_dir_target
 
 
 def record_turn_boundary(
-    project: Path, runtime: str, session_id: str, evidence: Path | None = None, *, context=None,
+    project: Path, runtime: str, session_id: str, evidence: Path | None = None,
 ) -> bool:
     """Handle v2/unknown Stop without continuation; return False for legacy.
 
@@ -27,7 +27,6 @@ def record_turn_boundary(
     state. The transaction rechecks the exact run instance and generation.
     Valid packets may refresh their measured baseline, never their verification.
     No finish receipt is authored, and failed writes permit turn end.
-    A Stop ``context`` names the active run, or none, instead of a new lookup.
     """
     identity = {"runtime": runtime, "session_id": session_id}
     if not session_id or not runtime:
@@ -46,7 +45,7 @@ def record_turn_boundary(
             )
         if not path.is_file():
             return handled
-        evidence = evidence or (resolve_runtime_evidence(project, identity) if context is None else context.evidence)
+        evidence = evidence or resolve_runtime_evidence(project, identity)
         matches = _matches(project, read_registry_state(path), identity, evidence)
         handled = handled or bool(matches)
         if len(matches) != 1:

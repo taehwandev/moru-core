@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +19,6 @@ from agent_execution_capsule_state import (
     capsule_path_for_evidence,
     contained_doc_path,
     doc_hash_record,
-    exact_capsule_policy,
     file_hash_record,
     git_states_for_paths,
     is_sha256,
@@ -37,107 +34,6 @@ from agent_execution_capsule_docs import current_required_docs
 from agent_gate_evidence import gate_evidence_path_for_preflight
 from agent_route_state import request_fingerprint, required_docs_for_route, route_fingerprint
 from support.native_doc_transcript import validated_doc_hashes
-
-_REFRESH_CLI_FLAGS = ("--help", "--project", "--rules", "--evidence", "--output")
-_CHECK_CLI_FLAGS = ("--help", "--project", "--rules", "--evidence", "--capsule")
-_NEG_NUM_RE = re.compile(r"^-\d+$|^-\d*\.\d+$")
-
-
-def validate_capsule_cli_args(argv: list[str]) -> dict[str, Any]:
-    """Fail-closed CLI argument classification mirroring _parser()."""
-    def _res(status: str, *, action: str | None = None, project: str | None = None,
-             rules: str | None = None, evidence: str | None = None, output: str | None = None,
-             capsule: str | None = None, exit_code: int = 0,
-             error_kind: str | None = None, error_detail: str | None = None) -> dict[str, Any]:
-        return {
-            "status": status, "action": action, "project": project, "rules": rules,
-            "evidence": evidence, "output": output, "capsule": capsule,
-            "exit_code": exit_code, "error_kind": error_kind, "error_detail": error_detail,
-        }
-
-    def _ref() -> dict[str, Any]:
-        if not argv:
-            return _res("error", exit_code=2, error_kind="missing_action", error_detail="action")
-        if argv[0] == "-h" or (len(argv[0]) >= 3 and "--help".startswith(argv[0])):
-            return _res("help")
-        action = argv[0]
-        if action == "refresh":
-            flags = _REFRESH_CLI_FLAGS
-        elif action == "check":
-            flags = _CHECK_CLI_FLAGS
-        else:
-            return _res("error", exit_code=2, error_kind="invalid_action", error_detail=action)
-        project = rules = evidence = output = capsule = None
-        extras: list[str] = []
-        after_dd, idx = False, 1
-        while idx < len(argv):
-            tok = argv[idx]
-            idx += 1
-            if after_dd or tok == "--":
-                after_dd = True
-                extras.append(tok)
-                continue
-            if tok == "-h":
-                return _res("help")
-            if tok.startswith("-h"):
-                return _res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
-            name, sep, inline = tok.partition("=")
-            matched = next((f for f in flags if len(name) >= 3 and f.startswith(name)), None)
-            if matched == "--help":
-                return (_res("error", exit_code=2, error_kind="ignored_argument", error_detail="-h/--help")
-                        if sep else _res("help"))
-            if matched is not None:
-                if sep:
-                    val = inline
-                elif idx < len(argv) and (not argv[idx].startswith("-") or argv[idx] == "-" or bool(_NEG_NUM_RE.match(argv[idx]))):
-                    val = argv[idx]
-                    idx += 1
-                else:
-                    return _res("error", exit_code=2, error_kind="expected_argument", error_detail=matched)
-                if matched == "--project":
-                    project = val
-                elif matched == "--rules":
-                    rules = val
-                elif matched == "--evidence":
-                    evidence = val
-                elif matched == "--output":
-                    output = val
-                elif matched == "--capsule":
-                    capsule = val
-            else:
-                extras.append(tok)
-        missing = [k for k, v in (("--project", project), ("--rules", rules), ("--evidence", evidence)) if v is None]
-        if missing:
-            return _res("error", exit_code=2, error_kind="missing_required", error_detail=", ".join(missing))
-        if extras:
-            return _res("error", exit_code=2, error_kind="unrecognized_arguments", error_detail=" ".join(extras))
-        return _res("ok", action=action, project=project, rules=rules, evidence=evidence,
-                    output=output, capsule=capsule)
-
-    fallback = _ref()
-    if not isinstance(argv, list) or not all(type(item) is str for item in argv):
-        return fallback
-    return exact_capsule_policy("capsule-policy-cli-parse", {"argv": list(argv)}, fallback)
-
-
-def plan_capsule_refresh_policy(
-    evidence_name: str, *, output_matches_default: bool, docs_available: bool, ledger_valid: bool,
-) -> dict[str, Any]:
-    """Fail-closed refresh phase and default-capsule eligibility plan."""
-    capsule_filename = (
-        CAPSULE_FILENAME if evidence_name == "preflight.json"
-        else f"{Path(evidence_name).stem}-{CAPSULE_FILENAME}"
-    )
-    fallback = {
-        "capsule_filename": capsule_filename,
-        "phase": "ready" if docs_available and ledger_valid else "preflight",
-        "native_refresh_eligible": evidence_name == "preflight.json" and bool(output_matches_default),
-    }
-    return exact_capsule_policy("capsule-refresh-policy", {
-        "mode": "phase_plan", "evidence_name": evidence_name,
-        "output_matches_default": bool(output_matches_default),
-        "docs_available": bool(docs_available), "ledger_valid": bool(ledger_valid),
-    }, fallback)
 
 
 def refresh_execution_capsule(
@@ -165,13 +61,7 @@ def refresh_execution_capsule(
         "project_git": project_git,
         "rules_git": rules_git,
     }
-    plan = plan_capsule_refresh_policy(
-        evidence_path.name,
-        output_matches_default=(selected_output == evidence_path.with_name(CAPSULE_FILENAME)),
-        docs_available=(docs is not None),
-        ledger_valid=(not ledger_failures),
-    )
-    if plan["native_refresh_eligible"]:
+    if evidence_path.name == "preflight.json" and selected_output == evidence_path.with_name(CAPSULE_FILENAME):
         outbound = {"path": selected_output, "payload": observed}
         assert_no_continuation_outbound(outbound, boundary="execution_capsule")
         assert_no_continuation_outbound(outbound, boundary="artifact")
@@ -186,7 +76,7 @@ def refresh_execution_capsule(
     capsule = {
         "schema_version": SCHEMA_VERSION,
         "created_at": observed["created_at"],
-        "phase": plan["phase"],
+        "phase": "ready" if docs is not None and not ledger_failures else "preflight",
         "route_fingerprint": observed["route_fingerprint"],
         "request_fingerprint": observed["request_fingerprint"],
         "preflight_evidence": file_hash_record(evidence_path),
@@ -280,15 +170,10 @@ def _write_execution_capsule(path: Path, payload: dict[str, Any]) -> None:
 def read_execution_capsule(path: Path) -> dict[str, Any]:
     """Read a capsule without raising for a missing or malformed JSON file."""
 
-    if type(path) is type(Path()):
-        eligible = path.name == CAPSULE_FILENAME and path.parent.parent.name == "runs"
-        if exact_capsule_policy("capsule-state-policy", {
-            "mode": "native_io_admit", "submode": "path_eligible",
-            "filename": path.name, "grandparent_name": path.parent.parent.name,
-        }, {"eligible": eligible})["eligible"]:
-            native = native_capsule_probe("capsule-read", {"path": str(path)})
-            if native is not None and type(native.get("record")) is dict:
-                return native["record"]
+    if type(path) is type(Path()) and path.name == CAPSULE_FILENAME and path.parent.parent.name == "runs":
+        native = native_capsule_probe("capsule-read", {"path": str(path)})
+        if native is not None and type(native.get("record")) is dict:
+            return native["record"]
     return read_json_object(path)
 
 
@@ -340,27 +225,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _check_report(path: str | None, reasons: list[str]) -> dict:
-    report = {"reusable": not reasons, "reasons": reasons}
-    if path is not None:
-        report["capsule"] = path
-    fallback = {"report": report, "exit": int(bool(reasons))}
-    if len(reasons) > 256:
-        return fallback
-    try:
-        if sum(len(text.encode("utf-8")) for text in [path or "", *reasons]) <= 65536:
-            return exact_capsule_policy("capsule-check-report", {
-                "capsule": path, "reasons": reasons,
-            }, fallback)
-    except (OSError, RuntimeError, TypeError, ValueError):
-        pass
-    return fallback
-
-
 def main(argv: list[str] | None = None) -> int:
-    raw = sys.argv[1:] if argv is None else argv
-    if isinstance(raw, list) and raw[:1] != ["check"] and all(type(a) is str for a in raw):
-        validate_capsule_cli_args(raw)
     args = _parser().parse_args(argv)
     try:
         if args.action == "check":
@@ -371,17 +236,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.capsule is not None:
                 options.append(f"--capsule={args.capsule}")
             native = native_capsule_probe("capsule-check", {"options": options})
-            if native is not None:
-                accept_ref = (
-                    set(native) == {"capsule", "reasons", "reusable"}
+            if (native is not None and set(native) == {"capsule", "reasons", "reusable"}
                     and type(native["capsule"]) is str and native["reasons"] == []
-                    and native["reusable"] is True
-                )
-                if exact_capsule_policy("capsule-state-policy", {
-                    "mode": "native_io_admit", "submode": "check_reply", "reply": native,
-                }, {"accept": accept_ref})["accept"]:
-                    print(json.dumps(native, sort_keys=True))
-                    return 0
+                    and native["reusable"] is True):
+                print(json.dumps(native, sort_keys=True))
+                return 0
         evidence = args.evidence.resolve()
         route = _load_route(evidence)
         if args.action == "refresh":
@@ -399,11 +258,15 @@ def main(argv: list[str] | None = None) -> int:
             evidence,
             route,
         )
-        outcome = _check_report(str(capsule_path), failures)
+        print(json.dumps({
+            "capsule": str(capsule_path),
+            "reusable": not failures,
+            "reasons": failures,
+        }, sort_keys=True))
+        return 0 if not failures else 1
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-        outcome = _check_report(None, [str(error)])
-    print(json.dumps(outcome["report"], sort_keys=True))
-    return outcome["exit"]
+        print(json.dumps({"reusable": False, "reasons": [str(error)]}, sort_keys=True))
+        return 1
 
 
 if __name__ == "__main__":

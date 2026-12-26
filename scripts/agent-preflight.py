@@ -5,7 +5,6 @@ from __future__ import annotations
 
 
 import argparse
-import functools
 import json
 import os
 import sys
@@ -61,65 +60,42 @@ from agent_command_runtime import (
 
 
 def route_command(args: argparse.Namespace, moru_root: Path) -> list[str]:
-    script = str(moru_root / "scripts" / "workflow.py")
-    project = str(args.project.resolve())
-    req_val = args.request
-    ev_val = args.classification_evidence
-    can_native = (
-        type(script) is str and bool(script)
-        and type(args.command) is str and bool(args.command)
-        and type(project) is str and bool(project)
-        and (type(req_val) is str or (args.request_classified and req_val is None))
-        and (type(ev_val) is str or (not args.request_classified and ev_val is None))
-    )
-    if can_native:
-        reply = NativeProbe.request("--completion-probe", "preflight-route-command", {
-            "script": script,
-            "command": args.command,
-            "project": project,
-            "request": req_val or "",
-            "request_classified": bool(args.request_classified),
-            "classification_evidence": ev_val or "",
-            "continuation_scope": str(getattr(args, "continuation_scope", "") or ""),
-            "intent_envelope": str(getattr(args, "intent_envelope", "") or ""),
-            "approval_record": str(getattr(args, "approval_record", "") or ""),
-            "runtime_session_id": str(getattr(args, "runtime_session_id", "") or ""),
-            "parent_evidence": str(args.parent_evidence) if getattr(args, "parent_evidence", None) else "",
-            "platforms": list(args.platform),
-            "concerns": list(args.concern),
-            "surface_paths": list(args.surface_path),
-        })
-        if (
-            isinstance(reply, dict) and set(reply) == {"argv"}
-            and type(reply["argv"]) is list and all(type(item) is str for item in reply["argv"])
-            and len(reply["argv"]) >= 8 and reply["argv"][:4] == ["python3", script, "route", args.command]
-        ):
-            return reply["argv"]
-    command = ["python3", script, "route", args.command, "--format", "json", "--project", project]
+    command = [
+        "python3",
+        str(moru_root / "scripts" / "workflow.py"),
+        "route",
+        args.command,
+        "--format",
+        "json",
+        "--project",
+        str(args.project.resolve()),
+    ]
     if args.request_classified:
         command.extend(["--request-classified", "--classification-evidence", args.classification_evidence])
         if args.request:
             command.extend(["--request", args.request])
     else:
         command.extend(["--request", args.request])
-    for flag, attr in (
-        ("--continuation-scope", "continuation_scope"),
-        ("--intent-envelope", "intent_envelope"),
-        ("--approval-record", "approval_record"),
-        ("--runtime-session-id", "runtime_session_id"),
-    ):
-        val = getattr(args, attr, "")
-        if val:
-            command.extend([flag, val])
+    continuation_scope = getattr(args, "continuation_scope", "")
+    if continuation_scope:
+        command.extend(["--continuation-scope", continuation_scope])
+    intent_envelope = getattr(args, "intent_envelope", "")
+    if intent_envelope:
+        command.extend(["--intent-envelope", intent_envelope])
+    approval_record = getattr(args, "approval_record", "")
+    if approval_record:
+        command.extend(["--approval-record", approval_record])
+    runtime_session_id = getattr(args, "runtime_session_id", "")
+    if runtime_session_id:
+        command.extend(["--runtime-session-id", runtime_session_id])
     if getattr(args, "parent_evidence", None):
         command.extend(["--parent-evidence", str(args.parent_evidence)])
-    for flag, items in (
-        ("--platform", args.platform),
-        ("--concern", args.concern),
-        ("--surface-path", args.surface_path),
-    ):
-        for item in items:
-            command.extend([flag, item])
+    for platform in args.platform:
+        command.extend(["--platform", platform])
+    for concern in args.concern:
+        command.extend(["--concern", concern])
+    for path in args.surface_path:
+        command.extend(["--surface-path", path])
     return command
 
 
@@ -395,72 +371,34 @@ def resolve_evidence_path(args: argparse.Namespace, project: Path) -> Path:
         except ValueError:
             relative = requested.relative_to(lexical_worker_root)
     except ValueError:
-        has_token = bool(args.worker_reservation_token)
-        err = _worker_evidence_error(
-            under_root=False, parts_len=0, filename=requested.name, root_symlink=False,
-            parent_dir=True, parent_symlink=False, has_token=has_token, token_matches=False,
-        )
-        if err:
-            raise ValueError(err)
+        if args.worker_reservation_token:
+            raise ValueError(
+                "worker reservation tokens are valid only under the project worker evidence root"
+            )
         return requested.resolve()
     requested = worker_root / relative
-    parts_len = len(relative.parts)
-    filename = relative.parts[-1] if relative.parts else ""
-    root_symlink = worker_root.resolve() != worker_root
-    parent_dir = requested.parent.is_dir()
-    parent_symlink = requested.parent.resolve() != requested.parent if parent_dir else False
-    has_token = bool(args.worker_reservation_token)
-    token_matches = (
-        parts_len == 2 and filename == "preflight.json" and not root_symlink
-        and parent_dir and not parent_symlink and has_token
-        and worker_reservation_matches(requested.parent, args.worker_reservation_token)
-    )
-    err = _worker_evidence_error(
-        under_root=True, parts_len=parts_len, filename=filename, root_symlink=root_symlink,
-        parent_dir=parent_dir, parent_symlink=parent_symlink,
-        has_token=has_token, token_matches=token_matches,
-    )
-    if err:
-        raise ValueError(err)
-    return requested
-
-
-def _worker_evidence_error(
-    *, under_root: bool, parts_len: int, filename: str, root_symlink: bool,
-    parent_dir: bool, parent_symlink: bool, has_token: bool, token_matches: bool,
-) -> str:
-    must_fail = (
-        has_token if not under_root else (
-            parts_len != 2 or filename != "preflight.json" or root_symlink
-            or not parent_dir or parent_symlink or not has_token or not token_matches
+    if len(relative.parts) != 2 or relative.parts[-1] != "preflight.json":
+        raise ValueError(
+            "worker evidence must use one reserved worker directory and preflight.json"
         )
-    )
-    reply = NativeProbe.request("--completion-probe", "preflight-worker-evidence", {
-        "under_worker_root": under_root, "relative_parts_len": parts_len,
-        "filename": filename, "root_is_symlink": root_symlink,
-        "parent_is_dir": parent_dir, "parent_is_symlink": parent_symlink,
-        "has_token": has_token, "token_matches": token_matches,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
+    if worker_root.resolve() != worker_root:
+        raise ValueError("worker evidence root must not resolve through a symlink")
+    if not requested.parent.is_dir() or requested.parent.resolve() != requested.parent:
+        raise ValueError(
+            "worker evidence directory must already be exclusively reserved and must not be a symlink"
+        )
+    if not args.worker_reservation_token:
+        raise ValueError(
+            "worker evidence requires a single-use worker reservation token"
+        )
+    if not worker_reservation_matches(
+        requested.parent,
+        args.worker_reservation_token,
     ):
-        return reply["error"]
-    if not under_root:
-        return "worker reservation tokens are valid only under the project worker evidence root" if has_token else ""
-    if parts_len != 2 or filename != "preflight.json":
-        return "worker evidence must use one reserved worker directory and preflight.json"
-    if root_symlink:
-        return "worker evidence root must not resolve through a symlink"
-    if not parent_dir or parent_symlink:
-        return "worker evidence directory must already be exclusively reserved and must not be a symlink"
-    if not has_token:
-        return "worker evidence requires a single-use worker reservation token"
-    if not token_matches:
-        return "worker reservation token does not match this evidence path"
-    return ""
+        raise ValueError(
+            "worker reservation token does not match this evidence path"
+        )
+    return requested
 
 
 def claim_worker_evidence_reservation(
@@ -486,54 +424,25 @@ def claim_worker_evidence_reservation(
 
 def _enforce_worker_environment(args: argparse.Namespace) -> None:
     enforcement = os.environ.get("MORU_CAPABILITY_ENFORCEMENT", "")
-    parent_readonly = os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "")
-    expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
-    expected_path = str(Path(expected).expanduser().resolve()) if expected else ""
-    actual = str(args.evidence.expanduser().resolve()) if (expected and args.evidence) else None
-    expected_token = os.environ.get("MORU_WORKER_RESERVATION_TOKEN", "")
-    actual_token = str(getattr(args, "worker_reservation_token", "") or "")
-    must_fail = (
-        parent_readonly == "1"
-        or (not expected and bool(enforcement) and enforcement != "worker-evidence-and-state")
-        or (
-            bool(expected)
-            and (
-                enforcement != "worker-evidence-and-state"
-                or actual != expected_path
-                or not expected_token
-                or actual_token != expected_token
-            )
-        )
-    )
-    reply = NativeProbe.request("--completion-probe", "preflight-worker-env", {
-        "enforcement": enforcement, "parent_readonly": parent_readonly,
-        "expected_evidence": expected_path, "actual_evidence": actual,
-        "expected_token": expected_token, "actual_token": actual_token,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
-    ):
-        if reply["error"]:
-            raise ValueError(reply["error"])
-        return
-    if parent_readonly == "1":
+    if os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "") == "1":
         if enforcement != "parent-evidence-readonly":
             raise ValueError("reusable worker is missing parent-evidence-readonly enforcement")
         raise ValueError(
             "this worker received a reusable parent capsule and cannot create or overwrite parent evidence"
         )
+    expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
     if not expected:
         if enforcement and enforcement != "worker-evidence-and-state":
             raise ValueError("worker capability enforcement scope is unsupported")
         return
     if enforcement != "worker-evidence-and-state":
         raise ValueError("isolated worker is missing worker-evidence-and-state enforcement")
+    expected_path = Path(expected).expanduser().resolve()
+    actual = args.evidence.expanduser().resolve() if args.evidence else None
     if actual != expected_path:
         raise ValueError("worker start must use the launcher-issued isolated evidence path")
-    if not expected_token or actual_token != expected_token:
+    expected_token = os.environ.get("MORU_WORKER_RESERVATION_TOKEN", "")
+    if not expected_token or args.worker_reservation_token != expected_token:
         raise ValueError("worker start must use the launcher-issued single-use reservation token")
 
 
@@ -582,31 +491,6 @@ def route_command_record(
     if route_result.get("returncode") != 0 or route_payload is None:
         return route_result
     return {key: value for key, value in route_result.items() if key != "stdout"}
-
-
-def _evidence_plan(
-    result: dict[str, Any], route: dict[str, Any] | None, failures: list[str]
-) -> tuple[dict[str, Any], bool]:
-    """Project ordered command fields without sending route or diagnostic values."""
-    snapshot = not failures and bool(route)
-    status = result.get("returncode")
-    if type(status) is int and (route is None or type(route) is dict) and all(
-        type(key) is str for key in result
-    ):
-        reply = NativeProbe.request("--completion-probe", "preflight-evidence-plan", {
-            "status": status,
-            "fields": list(result),
-            "route": "absent" if route is None else ("present" if route else "empty"),
-            "failed": bool(failures),
-        })
-        if type(reply) is dict and reply.keys() == {"fields", "snapshot"}:
-            keep_stdout = status != 0 or route is None
-            fields = reply["fields"]
-            if reply["snapshot"] is snapshot and fields == [
-                key for key in result if keep_stdout or key != "stdout"
-            ]:
-                return {key: result[key] for key in fields}, reply["snapshot"]
-    return route_command_record(result, route), snapshot
 
 
 def collect_failures(
@@ -670,19 +554,7 @@ def _collect_failures_python(
 
 
 def effective_read_only(command: str, requested: bool) -> bool:
-    expected_floor = route_minimum_effect(command)
-    expected = bool(requested) or expected_floor == "read"
-    reply = NativeProbe.request("--completion-probe", "preflight-read-only-mode", {
-        "command": command, "requested_read_only": bool(requested),
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"route_minimum_effect", "read_only", "skip_vibeguard"}
-        and reply["route_minimum_effect"] == expected_floor
-        and type(reply["read_only"]) is bool and type(reply["skip_vibeguard"]) is bool
-        and reply["read_only"] is expected and reply["skip_vibeguard"] is expected
-    ):
-        return reply["read_only"]
-    return expected
+    return requested or route_minimum_effect(command) == "read"
 
 
 def _attach_project_route_docs(preflight: dict, project: Path, route: dict) -> None:
@@ -751,7 +623,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
         "disk_headroom": disk_headroom(project),
         "route": route_payload,
         "route_parse_error": route_parse_error,
-        "route_command": route_result_payload,
+        "route_command": route_command_record(route_result_payload, route_payload),
         "git_status": git_status,
         "vibeguard": vibeguard,
         "global_lessons": global_lessons,
@@ -760,13 +632,14 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     with stage("runtime_hooks"):
         hook_warnings, hook_failures = check_agent_hooks(moru_root)
     failures = collect_failures(
-        route_result_payload, route_payload, route_parse_error,
-        git_status, vibeguard, hook_failures,
+        route_result_payload,
+        route_payload,
+        route_parse_error,
+        git_status,
+        vibeguard,
+        hook_failures,
     )
-    preflight["route_command"], bind_snapshot = _evidence_plan(
-        route_result_payload, route_payload, failures
-    )
-    if bind_snapshot:
+    if not failures and route_payload:
         try:
             with stage("snapshot"):
                 preflight["execution_snapshot"] = create_preflight_snapshot(
@@ -780,7 +653,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     # Publish once, including diagnostics on failure, before binding the ledger.
     with stage("evidence_write"):
         write_json(evidence_path, preflight)
-    if _gate_outcome(bool(failures), bool(route_payload))[0]:
+    if not failures and route_payload:
         try:
             with stage("gate_init"):
                 reset_and_record_preflight_gate(evidence_path, preflight)
@@ -829,29 +702,12 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     return _preflight_result_with_label(failures, route_payload)
 
 
-@functools.lru_cache(maxsize=4)
-def _gate_outcome(failed: bool, routed: bool) -> tuple[bool, bool, int]:
-    """Cache only immutable decisions, keyed by current failure and route presence."""
-    accepted = routed and not failed
-    expected = (accepted, accepted, int(failed))
-    reply = NativeProbe.request("--completion-probe", "preflight-gate-outcome", {
-        "failed": failed, "routed": routed,
-    })
-    if (type(reply) is dict and set(reply) == {"initialize_gate", "update_label", "exit_code"}
-            and reply["initialize_gate"] is accepted and reply["update_label"] is accepted
-            and type(reply["exit_code"]) is int and reply["exit_code"] == expected[2]):
-        return reply["initialize_gate"], reply["update_label"], reply["exit_code"]
-    return expected
-
-
 def _preflight_result_with_label(failures: list[str], route: dict | None) -> int:
     """Only an accepted preflight may replace runtime workflow context."""
-    # Gate initialization can add a failure after the evidence was written.
-    _, update_label, code = _gate_outcome(bool(failures), bool(route))
-    if update_label and route:
+    if not failures and route:
         task_type, stage = SPILL_ROUTE_LABELS[route["command"]]
         write_spill_label(task_type, stage)
-    return code
+    return 1 if failures else 0
 
 
 def main() -> int:

@@ -550,10 +550,8 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                   patch.object(self.mod, "round", create=True, wraps=round) as rounding):
                 output = allocate()
                 self.assertTrue(output == expected)
-                self.assertEqual(probe.call_count, 2 if reply is good else 1)
-                if reply is good:
-                    self.assertEqual(probe.call_args.args[1], "marketing-stage-advice")
-                packet = probe.call_args_list[0].args[-1]
+                probe.assert_called_once()
+                packet = probe.call_args.args[-1]
                 self.assertEqual(packet["version"], 5)
                 self.assertEqual(packet["observations"], [[99, 7, 512], [99, 7, 512], [101, 140, 1]])
                 self.assertEqual(packet["paid"], [0, 0, -1])

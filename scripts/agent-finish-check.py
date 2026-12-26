@@ -28,7 +28,6 @@ from agent_finish_check_steps import (
     check_read_only_execution,
     check_request_intake,
     check_required_gates,
-    reconcile_failed_gate,
     revalidate_project_memory_closeout,
     enforce_review_hook_attestation,
     read_preflight,
@@ -220,31 +219,6 @@ def print_result(output_path: Path, required_gates: list[str], overall: str, res
         )
 
 
-def _retrospective_decision_local(
-    missed_gates: list[str], gate_policy_failures: list[str], failures: list[str],
-) -> tuple[bool, bool, list[str]]:
-    repair_required = [f for f in failures if not _is_intrinsic_analysis_workspace_drift(f)]
-    retro = requires_retrospective(missed_gates, gate_policy_failures, repair_required)
-    stale_review_only = bool(
-        failures
-        and all(
-            f in {
-                "review hook attestation project worktree binding is stale",
-                "review hook attestation rules worktree binding is stale",
-                "missing required gate evidence: review hook",
-            }
-            for f in failures
-        )
-        and any("binding is stale" in f for f in failures)
-    )
-    if stale_review_only and not gate_policy_failures and set(missed_gates) <= {"review hook"}:
-        retro = False
-    drifted = sorted({
-        f.split(": ", 1)[1] for f in failures if f.startswith(_DRIFT_PREFIXES) and ": " in f
-    })
-    return retro, stale_review_only, drifted
-
-
 def process_failure_learning(
     *,
     preflight: dict[str, Any],
@@ -255,27 +229,26 @@ def process_failure_learning(
     rules: Path | None = None,
     evidence_path: Path | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    expected_retro, expected_stale, expected_drifted = _retrospective_decision_local(
-        missed_gates, gate_policy_failures, failures,
+    repair_required_failures = [
+        failure
+        for failure in failures
+        if not _is_intrinsic_analysis_workspace_drift(failure)
+    ]
+    retrospective_required = requires_retrospective(
+        missed_gates,
+        gate_policy_failures,
+        repair_required_failures,
     )
-    reply = NativeProbe.request("--completion-probe", "finish-retrospective-decision", {
-        "missed_gates": list(missed_gates),
-        "gate_policy_failures": list(gate_policy_failures),
-        "failures": list(failures),
-    })
-    if (
-        isinstance(reply, dict)
-        and set(reply) == {"retrospective_required", "stale_review_only", "drifted_required_docs"}
-        and reply["retrospective_required"] is expected_retro
-        and reply["stale_review_only"] is expected_stale
-        and reply["drifted_required_docs"] == expected_drifted
-    ):
-        retrospective_required = reply["retrospective_required"]
-        drifted_docs = reply["drifted_required_docs"]
-    else:
-        retrospective_required = expected_retro
-        drifted_docs = expected_drifted
-    if drifted_docs:
+    stale_review_only = failures and all(
+        failure in {"review hook attestation project worktree binding is stale",
+                    "review hook attestation rules worktree binding is stale",
+                    "missing required gate evidence: review hook"}
+        for failure in failures
+    ) and any("binding is stale" in failure for failure in failures)
+    if stale_review_only and not gate_policy_failures and set(missed_gates) <= {"review hook"}:
+        retrospective_required = False
+    if any(f.startswith(("execution capsule required doc size changed: ",
+                         "execution capsule required doc hash changed: ")) for f in failures):
         failures.append(_required_doc_drift_recovery(
             rules or Path("."), failures, evidence_path=evidence_path, preflight=preflight))
     lesson = write_retrospective_candidate(
@@ -316,7 +289,6 @@ def _report_finish_failures(
 
     if not failures:
         return emit_finish_compact_verdict(0, missed_gates, failures)
-    exit_code = 3 if pending_closeout else 1
     try:
         groups = finish_policy_groups(
             [gate for gate in required_gates if gate_evidence.get(gate, "").strip()],
@@ -329,18 +301,10 @@ def _report_finish_failures(
         for gate, gate_failures in groups:
             checkpoint_signatures[gate] = failure_signature(gate_failures)
         checkpoint_signatures["finish"] = failure_signature(failures)
-        rejected = [gate for gate, _ in groups]
-        checkpoints = [*missed_gates, *rejected, "finish"]
-        reply = NativeProbe.request("--completion-probe", "finish-failure-plan", {
-            "pending_closeout": pending_closeout, "missed": missed_gates, "rejected": rejected,
-        })
-        if (isinstance(reply, dict) and type(reply.get("exit_code")) is int
-                and reply == {"exit_code": exit_code, "checkpoints": checkpoints}):
-            exit_code, checkpoints = reply["exit_code"], reply["checkpoints"]
         record_failure_checkpoints(
             evidence_path=evidence_path,
             preflight=preflight,
-            checkpoints=checkpoints,
+            checkpoints=[*missed_gates, *(gate for gate, _ in groups), "finish"],
             signature=checkpoint_signatures["finish"],
             checkpoint_signatures=checkpoint_signatures,
         )
@@ -348,7 +312,7 @@ def _report_finish_failures(
         pass
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    return emit_finish_compact_verdict(exit_code, missed_gates, failures)
+    return emit_finish_compact_verdict(3 if pending_closeout else 1, missed_gates, failures)
 
 
 def process_skill_followup(
@@ -369,24 +333,15 @@ def process_skill_followup(
             gate_evidence_ledger=gate_evidence_ledger,
         )
     except (OSError, ValueError):
-        pending = None
-    if pending == []:
-        return []
-    count = None if pending is None else len(pending)
-    if pending is None:
         pending = ["skill follow-up state unavailable"]
-    # Keep candidate identifiers local. The probe refers to diagnostics by position.
-    expected = [
-        {"gate": "skill learning follow-up", "signal": "FAIL", "status": "failed",
-         "evidence": failure if count is None else index}
-        for index, failure in enumerate(pending)
-    ]
-    reply = NativeProbe.request("--completion-probe", "finish-skill-followup", {"pending_count": count})
-    if (isinstance(reply, dict) and reply == {"signals": expected}
-            and (count is None or all(type(row["evidence"]) is int for row in reply["signals"]))):
-        expected = reply["signals"]
-    for row, failure in zip(expected, pending):
-        gate_signals.append({**row, "evidence": failure})
+    for failure in pending:
+        add_gate_signal(
+            gate_signals,
+            "FAIL",
+            "skill learning follow-up",
+            "failed",
+            failure,
+        )
         failures.append(failure)
     return pending
 
@@ -438,20 +393,10 @@ def effective_read_only(
     preflight: dict[str, Any],
     route: dict[str, Any],
 ) -> bool:
-    command = str(route.get("command") or "")
-    declared = bool((preflight.get("execution_mode") or {}).get("read_only"))
-    expected_floor = route_minimum_effect(command)
-    expected = declared or expected_floor == "read"
-    reply = NativeProbe.request("--completion-probe", "finish-read-only-mode", {
-        "command": command, "declared_read_only": declared,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"route_minimum_effect", "read_only"}
-        and reply["route_minimum_effect"] == expected_floor
-        and reply["read_only"] is expected
-    ):
-        return reply["read_only"]
-    return expected
+    return bool(
+        (preflight.get("execution_mode") or {}).get("read_only")
+        or route_minimum_effect(str(route.get("command") or "")) == "read"
+    )
 
 
 _DRIFT_PREFIXES = (
@@ -499,7 +444,6 @@ def _required_doc_drift_recovery(
         "checkpoint first. Either way this binds the verified final document without "
         "bypassing the snapshot check"
     ]
-    documents = []
     for relative in drifted:
         baseline = (
             required_doc_baseline_sha256(evidence_path, preflight, relative)
@@ -513,10 +457,6 @@ def _required_doc_drift_recovery(
             "document; a receipt cannot bind without one)"
         )
         current = _current_doc_record(rules, relative)
-        documents.append({
-            "path": relative, "baseline": baseline or None,
-            "current": {key: current[key] for key in ("sha256", "size_bytes")} if current else None,
-        })
         if current:
             lines.append(
                 f"required-doc drift recovery for {relative}: {baseline_text} "
@@ -532,10 +472,6 @@ def _required_doc_drift_recovery(
                 "bytes are unreadable from the rules root, so compute final_sha256 and "
                 "final_size_bytes from the document itself"
             )
-    if documents:
-        reply = NativeProbe.request("--completion-probe", "finish-drift-receipts", {"documents": documents})
-        if isinstance(reply, dict) and reply == {"lines": lines[1:]}:
-            return "; ".join([lines[0], *reply["lines"]])
     return "; ".join(lines)
 
 
@@ -566,18 +502,10 @@ def _validated_gate_evidence(
         from agent_next_action import pending_observed_batch
 
         count, batch = pending_observed_batch(project, rules, evidence_path)
-        first = batch[0] if count else None
-        failure = (f"tests verification has {count} pending targets; "
-                   f"run the next verification batch (first: {first})") if count else None
-        reply = NativeProbe.request("--completion-probe", "finish-pending-verification", {
-            "count": count, "first": first,
-        })
-        if (isinstance(reply, dict) and reply.get("withdraw") is bool(count)
-                and reply == {"withdraw": bool(count), "failure": failure}):
-            failure = reply["failure"]
-        if failure is not None:
+        if count:
             gate_evidence.pop("tests")
-            failures.append(failure)
+            failures.append(f"tests verification has {count} pending targets; "
+                            f"run the next verification batch (first: {batch[0]})")
     enforce_review_hook_attestation(
         route=route,
         project=project,
@@ -604,36 +532,15 @@ def _validated_gate_evidence(
 
 
 def _no_change_test_exemption(route, project, evidence_path, gate_evidence, ledger) -> bool:
-    route_has_tests = "tests" in (route.get("gates") or [])
-    tests_in_evidence = "tests" in gate_evidence
-    has_observed = bool(ledger.get("has_observed_test_attempt"))
-    tests_has_errors = any(
-        "tests" in (ledger.get(field) or {})
-        for field in ("failed_gates", "invalid_statuses", "missing_fields")
-    )
-    review_in_evidence = REVIEW_HOOK_GATE in gate_evidence
-    review_valid = (ledger.get("review_attestation") or {}).get("valid") is True
+    if ("tests" not in (route.get("gates") or []) or "tests" in gate_evidence
+            or ledger.get("has_observed_test_attempt")
+            or any("tests" in (ledger.get(field) or {})
+                   for field in ("failed_gates", "invalid_statuses", "missing_fields"))
+            or REVIEW_HOOK_GATE not in gate_evidence
+            or (ledger.get("review_attestation") or {}).get("valid") is not True):
+        return False
     fields = (ledger.get("entry_fields") or {}).get(REVIEW_HOOK_GATE) or {}
-    review_scope = str(fields.get("review_scope") or "")
-    expected_eligible = (
-        route_has_tests and not tests_in_evidence and not has_observed and not tests_has_errors
-        and review_in_evidence and review_valid and review_scope == "no-change"
-    )
-    reply = NativeProbe.request("--completion-probe", "finish-no-change-exemption", {
-        "route_has_tests": route_has_tests,
-        "tests_in_evidence": tests_in_evidence,
-        "has_observed_test_attempt": has_observed,
-        "tests_has_ledger_errors": tests_has_errors,
-        "review_hook_in_evidence": review_in_evidence,
-        "review_attestation_valid": review_valid,
-        "review_scope": review_scope,
-    })
-    eligible = (
-        reply["eligible"]
-        if isinstance(reply, dict) and set(reply) == {"eligible"} and reply["eligible"] is expected_eligible
-        else expected_eligible
-    )
-    if not eligible:
+    if fields.get("review_scope") != "no-change":
         return False
     from agent_hook_runtime import git_status
     from agent_review_hook import _verified_no_change_scope
@@ -669,9 +576,18 @@ def _revalidate_review_attestation_after_final_checks(
     if REVIEW_HOOK_GATE in gate_evidence:
         return
     missed_gates.append(REVIEW_HOOK_GATE)
-    reconcile_failed_gate(
+    # The SUCCESS recorded before the final checks describes an attestation
+    # that has just been rejected, and it was left in the reported signals: the
+    # run failed while still advertising the review gate as passed. Drop the
+    # stale row and state the outcome the revalidation reached.
+    gate_signals[:] = [
+        signal for signal in gate_signals if signal.get("gate") != REVIEW_HOOK_GATE
+    ]
+    add_gate_signal(
         gate_signals,
+        "FAIL",
         REVIEW_HOOK_GATE,
+        "failed",
         "review attestation no longer matched after the final checks",
     )
 
@@ -818,15 +734,8 @@ def _evaluate_route_gates(
     gate_signals: list[dict[str, str]] = []
     gate_route = route
     if gate_evidence_ledger.get("tests_not_applicable"):
+        gate_route = {**route, "gates": [gate for gate in route["gates"] if gate != "tests"]}
         add_gate_signal(gate_signals, "SUCCESS", "tests", "not applicable", "verified no-change review")
-        remaining = [gate for gate in route["gates"] if gate != "tests"]
-        reply = NativeProbe.request("--completion-probe", "finish-exempt-route", {
-            "gates": route["gates"], "tests_not_applicable": gate_evidence_ledger["tests_not_applicable"],
-        })
-        if isinstance(reply, dict) and reply == {"gates": remaining, "signal": gate_signals[0]}:
-            remaining = reply["gates"].copy()
-            gate_signals[0] = reply["signal"].copy()
-        gate_route = {**route, "gates": remaining}
     required_gates, missed_gates, gate_policy_failures = check_required_gates(
         gate_route,
         gate_evidence,
@@ -862,35 +771,12 @@ def _evaluate_route_gates(
 
 
 def _apply_worker_evidence_boundary(args: argparse.Namespace) -> str:
-    parent_readonly = os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "")
-    expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
-    expected_path = Path(expected).expanduser().resolve() if expected else None
-    actual_str = str(args.evidence.resolve()) if args.evidence else None
-    expected_str = str(expected_path) if expected_path is not None else ""
-    must_fail = parent_readonly == "1" or (
-        bool(expected_str) and actual_str is not None and actual_str != expected_str
-    )
-    reply = NativeProbe.request("--completion-probe", "finish-worker-boundary", {
-        "parent_readonly": parent_readonly,
-        "expected_evidence": expected_str,
-        "actual_evidence": actual_str,
-    })
-    if (
-        isinstance(reply, dict) and set(reply) == {"ok", "error", "evidence"}
-        and type(reply["ok"]) is bool and type(reply["error"]) is str
-        and reply["ok"] == (reply["error"] == "")
-        and (not must_fail or not reply["ok"])
-        and (not reply["ok"] or not expected_str or reply["evidence"] == expected_str)
-    ):
-        if not reply["ok"]:
-            return reply["error"]
-        if expected_path is not None:
-            args.evidence = expected_path
-        return ""
-    if parent_readonly == "1":
+    if os.environ.get("MORU_PARENT_EVIDENCE_READONLY", "") == "1":
         return "reusable worker capsule cannot run a finish check against parent evidence"
-    if expected_path is None:
+    expected = os.environ.get("MORU_WORKER_EVIDENCE", "")
+    if not expected:
         return ""
+    expected_path = Path(expected).expanduser().resolve()
     if args.evidence and args.evidence.resolve() != expected_path:
         return "worker finish check must use the launcher-issued isolated evidence path"
     args.evidence = expected_path

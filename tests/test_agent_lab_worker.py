@@ -16,7 +16,7 @@ import unittest
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 from scripts import agent_lab_worker as worker
 
@@ -227,16 +227,11 @@ class LabWorkerTests(unittest.TestCase):
         context = worker._context(self.env)
         with patch.object(worker.NativeProbe, "request", return_value={"task_index": 1}) as probe:
             worker.start_or_reuse(context, "claude", "brief", None, sleep=self.fail)
-        self.assertEqual(probe.call_args_list, [
-            call("--completion-probe", "lab-continuation-task", {
-                "rows": [("배포 확인", 6), ("배포 확인 (2)", 0), ("다른 일 (2)", 0)],
-                "base": "배포 확인",
-                "limit": 6,
-            }),
-            call("--completion-probe", "lab-worker-launch-argv", {
-                "project": "proj", "task": "task-2", "runtime": "claude", "folder": "", "model": "",
-            }),
-        ])
+        probe.assert_called_once_with("--completion-probe", "lab-continuation-task", {
+            "rows": [("배포 확인", 6), ("배포 확인 (2)", 0), ("다른 일 (2)", 0)],
+            "base": "배포 확인",
+            "limit": 6,
+        })
         self.assertFalse(any("create" in c["args"] for c in self.calls()), "an empty continuation is reused, not duplicated")
         self.assertEqual(self._opened_in(), "task-2")
 
