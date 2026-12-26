@@ -9,14 +9,14 @@ fn record() -> Value {
 fn normalizes_only_content_free_events_and_preserves_python_spacing() {
     let result = BehaviorReview::normalize(&record(), "agy", "case-1")
         .unwrap_or_else(|_| panic!("valid record rejected"));
-    assert_eq!(python_spacing(&result).unwrap(), br#"{"schema_version": 1, "runs": [{"provider": "agy", "case_id": "case-1", "events": [{"kind": "durable_record_written"}, {"kind": "final", "status": "ok"}]}]}"#);
+    assert_eq!(BehaviorReview::python_spacing(&result).unwrap(), br#"{"schema_version": 1, "runs": [{"provider": "agy", "case_id": "case-1", "events": [{"kind": "durable_record_written"}, {"kind": "final", "status": "ok"}]}]}"#);
 }
 
 #[test]
 fn trace_separators_leave_quoted_punctuation_and_empty_containers_alone() {
     let input = json!({"z:,": [[], {}, {"key": "a,b:c\"\\\n"}], "a": [false, null, 1]});
     assert_eq!(
-        python_spacing(&input).unwrap(),
+        BehaviorReview::python_spacing(&input).unwrap(),
         br#"{"z:,": [[], {}, {"key": "a,b:c\"\\\n"}], "a": [false, null, 1]}"#
     );
 }
@@ -93,7 +93,10 @@ fn journal_uses_the_shared_event_count_bound() {
         r#"{"kind": "final", "status": "ok"}]}]}"#,
     ]
     .concat();
-    assert_eq!(python_spacing(&result).unwrap(), expected.as_bytes());
+    assert_eq!(
+        BehaviorReview::python_spacing(&result).unwrap(),
+        expected.as_bytes()
+    );
     journal["events"]
         .as_array_mut()
         .unwrap()
