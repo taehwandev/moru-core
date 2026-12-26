@@ -13,26 +13,11 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
-    def test_standalone_tables_accept_only_bound_templates_through_4096_rows(self):
+    def test_standalone_tables_preserve_literal_text_and_order(self):
         row = dict(id="x\0|", verdict="pass", reason="{}\n한", private="hidden")
-        for n in (0, 1, 1025, 4096, 4097):
-            rows = [row] * n
-            expected = verify._local_table(rows)
-            template = verify._local_table([dict(row, id="\0", reason="\0")] * n)
-            good = {"table": template, "summary": {"counts": [n, 0, 0, 0], "failing": []}}
-            for reply in (good, {"text": "foreign"}, dict(good, table="foreign"), None):
-                with (self.subTest(n=n), patch.object(verify.NativeProbe, "available", return_value=True),
-                      patch.object(verify.NativeProbe, "request", return_value=reply) as probe,
-                      patch.object(verify, "_local_table", wraps=verify._local_table) as local):
-                    self.assertEqual(verify.render(rows), expected)
-                    admitted = 0 < n <= 4096
-                    self.assertEqual(local.call_count, int(not admitted or reply is not good))
-                    if admitted:
-                        probe.assert_called_once_with("--completion-probe", "page-verify-output", {
-                            "mode": "round_slots", "rows": [None] * n,
-                        })
-                    else:
-                        probe.assert_not_called()
+        for count in (0, 1, 1025, 4096, 4097):
+            self.assertEqual(verify.render([row] * count),
+                             verify._TABLE_HEADER + "\n| x\0| | pass | {}\n한 |" * count)
 
     def test_long_standalone_reports_keep_source_and_byte_limits(self):
         render = verify_judging.observation_step_text
@@ -58,35 +43,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertIsNone(verify_evidence.native_projection("page-verify-result-table", [{"reason": "한" * 40}] * 4096))
             probe.assert_not_called()
 
-    def test_short_effect_summary_uses_positions_for_large_duplicate_identifiers(self):
-        key = "한" * 8193
-        rows = [dict(id=key, verdict="fail"), dict(verdict="pass"),
-                dict(id=key, verdict="fail", basis="unverified")]
-        reply = {"counts": [1, 1, 1, 0], "failing": [0, 2]}
-        with (patch.object(verify.NativeProbe, "available", return_value=True),
-              patch.object(verify.NativeProbe, "request", return_value=reply) as send):
-            self.assertEqual(verify._native_round_summary(rows)[1], [key, key])
-            self.assertEqual(send.call_args.args[-1], {"rows": ["contradicted", None, "unverified"]})
-            for stale in (dict(reply, counts=[1, 2, 0, 0]), dict(reply, failing=[key, key]), None):
-                send.return_value = stale
-                self.assertIsNone(verify._native_round_summary(rows))
-
-    def test_large_round_summary_keeps_ids_local_and_rejects_misordered_indices(self):
-        results = [{"verdict": "pass"}] * 1025
-        results[1] = {"verdict": "fail", "id": "private"}
-        results[-1] = {"verdict": "fail", "basis": "unchecked", "id": "private"}
-        for indices in ([1, 1024], [True, 1024], [1024, 1], [1, 1], [], [1, 1025]):
-            reply = {"counts": [1023, 1, 0, 1], "failing": indices}
-            with (patch.object(verify.NativeProbe, "available", return_value=True),
-                  patch.object(verify.NativeProbe, "request", return_value=reply) as request):
-                summary = verify._native_round_summary(results)
-                if indices == [1, 1024] and type(indices[0]) is int:
-                    self.assertEqual(summary[1], ["private", "private"])
-                    self.assertEqual(summary[0]["unchecked"], 1)
-                else:
-                    self.assertIsNone(summary)
-                rows = request.call_args.args[-1]["rows"]
-                self.assertEqual(rows, [None, "contradicted"] + [None] * 1022 + ["unchecked"])
+    def test_large_summary_keeps_duplicate_ids_and_failure_order_local(self):
+        for key, size in (("한" * 8193, 1), ("dup", 4094)):
+            rows = [dict(id=key, verdict="fail"), *[dict(verdict="pass")] * size,
+                    dict(id=key, verdict="fail", basis="unverified")]
+            with (tempfile.TemporaryDirectory() as tmp,
+                  patch.object(verify.NativeProbe, "request", side_effect=AssertionError)):
+                log = Path(tmp) / "effect.jsonl"
+                with patch.dict("os.environ", {"MORU_VERIFY_EFFECT_LOG": str(log)}):
+                    verify.log_round([], rows, False, 12)
+                entry = json.loads(log.read_text())
+                self.assertEqual([key, key], entry["failing"])
+                self.assertEqual(entry["counts"], {"pass": size, "contradicted": 1,
+                                                   "unverified": 1, "unchecked": 0})
 
     def test_effect_log_uses_native_counts_and_recovers_from_invalid_reply(self):
         results = [
@@ -442,27 +411,15 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         self.assertEqual(output, project_rows())
                         self.assertEqual(calls, request.call_args_list)
 
-    def test_unverified_plan_selects_rows_and_falls_back_on_invalid_plan(self):
+    def test_unverified_items_keep_failure_order(self):
         rows = [
             {"id": "first", "verdict": "fail", "basis": "unverified", "reason": "missed"},
             {"id": "hidden", "verdict": "pass", "basis": "unverified"},
             {"id": "last", "verdict": "fail", "basis": "unverified"},
         ]
-        for reply in ({"indices": [0, 2], "all_unverified": False}, None,
-                      {"indices": [2, 0], "all_unverified": False},
-                      {"indices": [0, True], "all_unverified": False},
-                      {"indices": [0, 2], "all_unverified": True}):
-            with (self.subTest(reply=reply),
-                  patch.object(verify.NativeProbe, "available", return_value=True),
-                  patch.object(verify.NativeProbe, "request", return_value=reply) as request):
-                self.assertEqual([rows[0], rows[2]], verify.unverified_items(rows))
-                request.assert_called_once_with("--completion-probe", "page-verify-unverified-plan", {
-                    "rows": [[True, True], [False, True], [True, True]],
-                })
-        with patch.object(verify.NativeProbe, "request") as request:
-            self.assertEqual([], verify.unverified_items([]))
-            self.assertEqual(4097, len(verify.unverified_items([rows[0]] * 4097)))
-            request.assert_not_called()
+        self.assertEqual([rows[0], rows[2]], verify.unverified_items(rows))
+        self.assertEqual([], verify.unverified_items([]))
+        self.assertEqual(4097, len(verify.unverified_items([rows[0]] * 4097)))
 
     def test_unverified_summary_uses_one_native_call_with_selected_rows(self):
         rows = [
@@ -505,30 +462,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
         missed = {"id": "missed", "verdict": "fail", "basis": "unverified", "reason": "missing"}
         passed = {"id": "passed", "verdict": "pass", "reason": "seen"}
         for rows, expected in (([], 0), ([missed], 1), ([missed, passed], 0)):
-            reply = {"indices": [0], "failed": len(rows) == 1}
-            for response in (reply, None):
-                with (self.subTest(rows=rows, response=response),
-                      tempfile.TemporaryDirectory() as tmp,
-                      patch.object(verify, "derive_any", return_value=[]),
-                      patch.object(verify, "observe_with_mobile"),
-                      patch.object(verify, "judge_any", return_value=rows),
-                      patch.object(verify, "finalize", return_value=rows),
-                      patch.object(verify.NativeProbe, "available", return_value=True),
-                      patch.object(verify.NativeProbe, "request", side_effect=lambda _, operation, payload:
-                                   response if operation == "page-verify-output" else None) as request,
-                      redirect_stdout(StringIO())):
-                    evidence = Path(tmp) / "evidence"
-                    evidence.mkdir()
-                    (evidence / "observations.json").write_text("{}")
-                    self.assertEqual(expected, verify.main([
-                        "--url", "offline", "--request", "fixture", "--out", tmp,
-                    ]))
-                    if rows:
-                        request.assert_called_once_with("--completion-probe", "page-verify-output", {
-                            "mode": "cli_slots", "rows": [[True, True, False, False]] + [[False] * 4] * (len(rows) - 1),
-                        })
-                    else:
-                        request.assert_not_called()
+            with (self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(verify, "derive_any", return_value=[]),
+                  patch.object(verify, "observe_with_mobile"),
+                  patch.object(verify, "judge_any", return_value=rows),
+                  patch.object(verify, "finalize", return_value=rows),
+                  patch.object(verify.NativeProbe, "request", side_effect=AssertionError),
+                  redirect_stdout(StringIO())):
+                evidence = Path(tmp) / "evidence"
+                evidence.mkdir()
+                (evidence / "observations.json").write_text("{}")
+                self.assertEqual(expected, verify.main([
+                    "--url", "offline", "--request", "fixture", "--out", tmp,
+                ]))
 
     def test_feedback_keeps_pass_metadata_local_and_reuses_earlier_failure_reasons(self):
         reason = "공통" * 100
@@ -689,12 +635,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
         rows = [{"verdict": "fail", "basis": basis, "reason": reason}
                 for basis, reason in [("contradicted", detail), ("unverified", detail),
                                       ("unverified", "observer failed: later")]]
-        for index in (1, True, 0, 2, 3, -1, None):
-            with (patch.object(verify.NativeProbe, "available", return_value=True),
-                  patch.object(verify.NativeProbe, "request", return_value={"index": index}) as request):
-                self.assertEqual(verify.observer_error_reason(rows), detail)
-                request.assert_called_once_with("--completion-probe", "page-verify-observer-error", {
-                    "signals": [[True, False, True], [True, True, True], [True, True, True]]})
+        self.assertEqual(verify.observer_error_reason(rows), detail)
 
     def test_observer_error_recognition_retains_first_unverified_observer_failure(self):
         expected = "observer failed: no captured frames"
@@ -702,14 +643,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 {"verdict": "fail", "basis": "unverified", "reason": "missing evidence"},
                 {"verdict": "fail", "basis": "unverified", "reason": expected},
                 {"verdict": "fail", "basis": "unverified", "reason": "observer failed: later"}]
-        for reply in ({"reason": expected}, None, {"reason": False}, {"reason": expected, "extra": 1},
-                      {"reason": ""}, {"reason": "observer failed: later"}):
-            with (self.subTest(reply=reply),
-                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
-                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
-                self.assertEqual(expected, verify.observer_error_reason(rows))
-                request.assert_called_once_with(
-                    "--completion-probe", "page-verify-observer-error", {"results": rows})
+        self.assertEqual(expected, verify.observer_error_reason(rows))
+        self.assertEqual("", verify.observer_error_reason(rows[:2]))
 
     def test_standalone_render_reuses_only_visible_step_prefixes(self):
         prefix = "界" * 400
@@ -1098,36 +1033,22 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     }),
                 ])
 
-    def test_large_blocking_rounds_share_classes_and_keep_mixed_reasons_local(self):
+    def test_large_blocking_rounds_keep_mixed_reasons_local(self):
         first = dict(verdict="fail", basis="private", reason=23)
         second = dict(verdict="fail", basis="unverified", reason="observer failed: first")
         rows = [first, second, dict(verdict="pass"), dict(verdict="fail", basis="unchecked")] * 1024
-        with patch.object(verify.NativeProbe, "available", return_value=True):
-            for flags in ([True, False, False, False], [False] * 4, [True] * 4):
-                with patch.object(verify.NativeProbe, "request", return_value={"flags": flags}) as send:
-                    self.assertEqual(verify.blocking_failures(rows), [first] * 1024)
-                    self.assertEqual(len(send.call_args.args[-1]["results"]), 4)
-                    self.assertNotIn("private", str(send.call_args))
-            with patch.object(verify.NativeProbe, "request", return_value={"index": 1}) as send:
-                self.assertEqual(verify.observer_error_reason(rows[:2]), second["reason"])
-                self.assertEqual(send.call_args.args[-1], {"signals": [[True, False, False], [True]*3]})
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            self.assertEqual(verify.blocking_failures(rows), [first] * 1024)
+            self.assertEqual(verify.observer_error_reason(rows[:2]), second["reason"])
 
     def test_blocking_flags_keep_original_rows_and_ignore_unverified_checks(self):
         rows = [{"id": "visible", "verdict": "fail"},
                 {"id": "not observed", "verdict": "fail", "basis": "unverified"},
                 {"id": "not checked", "verdict": "fail", "basis": "unchecked"},
                 {"id": "pass", "verdict": "pass"}]
-        for reply in ({"flags": [True, False, False, False]}, None, {"flags": []},
-                      {"flags": [1, False, False, False]}):
-            with (self.subTest(reply=reply),
-                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
-                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
-                selected = verify.blocking_failures(rows)
-                self.assertEqual([rows[0]], selected)
-                self.assertIs(rows[0], selected[0])
-                request.assert_called_once_with("--completion-probe", "page-verify-blocking-flags", {
-                    "results": [{"verdict": row["verdict"], "basis": row.get("basis")} for row in rows],
-                })
+        selected = verify.blocking_failures(rows)
+        self.assertEqual([rows[0]], selected)
+        self.assertIs(rows[0], selected[0])
 
     def assert_probe(self, operation, payload, call, fallback):
         rows = [dict(fallback[0], reason="observer failed: failed")]

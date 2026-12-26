@@ -82,25 +82,6 @@ def judge_any(items: list[dict], evidence_dir: Path, source: str = "") -> list[d
 def blocking_failures(results: list[dict]) -> list[dict]:
     """Failures contradicted by observed evidence (excludes unverified/unchecked items)."""
 
-    if 0 < len(results) <= 4096 and NativeProbe.available():
-        positions = None
-        if len(results) > 1024:
-            # Only three basis classes affect blocking. Never send arbitrary
-            # labels or reasons when a few repeated classes cover the round.
-            classes = {}
-            positions = []
-            for row in results:
-                fail = row.get("verdict") == "fail"
-                basis = row.get("basis") if fail and row.get("basis") in {"unverified", "unchecked"} else None
-                positions.append(classes.setdefault((fail, basis), len(classes)))
-            rows = [{"verdict": "fail" if fail else "pass", "basis": basis} for fail, basis in classes]
-        else:
-            rows = [{"verdict": row.get("verdict"), "basis": row.get("basis")} for row in results]
-        flags = native_flags("page-verify-blocking-flags", {"results": rows}, len(rows))
-        if flags is not None and all(flag == _blocks_feedback(row) for row, flag in zip(rows, flags)):
-            if positions is not None:
-                return [row for row, i in zip(results, positions) if flags[i]]
-            return [row for row, blocking in zip(results, flags) if blocking]
     return [row for row in results if _blocks_feedback(row)]
 
 
@@ -108,61 +89,14 @@ def _blocks_feedback(row: dict) -> bool:
     return row.get("verdict") == "fail" and row.get("basis") not in {"unverified", "unchecked"}
 
 
-def _unverified_plan(results: list[dict]) -> tuple[list[int], bool]:
-    """Plan disclosure and CLI failure using only bounded verdict categories."""
-    if 0 < len(results) <= 4096 and NativeProbe.available():
-        rows = [[row.get("verdict") == "fail", row.get("basis") == "unverified"] for row in results]
-        native = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {"rows": rows})
-        if isinstance(native, dict) and set(native) == {"indices", "all_unverified"}:
-            indices = native["indices"]
-            all_unverified = native["all_unverified"]
-            if (type(indices) is list
-                    and indices == [i for i, pair in enumerate(rows) if all(pair)]
-                    and all(type(index) is int and 0 <= index < len(results) for index in indices)
-                    and all(left < right for left, right in zip(indices, indices[1:]))
-                    and type(all_unverified) is bool
-                    and all_unverified == (len(indices) == len(results))):
-                return indices, all_unverified
-    indices = [
-        index for index, row in enumerate(results)
-        if row.get("verdict") == "fail" and row.get("basis") == "unverified"
-    ]
-    return indices, bool(results) and len(indices) == len(results)
-
-
 def unverified_items(results: list[dict]) -> list[dict]:
     """Items that could not be confirmed and should be reported without blocking."""
-    indices, _ = _unverified_plan(results)
-    return [results[index] for index in indices]
+    return [row for row in results if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
 
 
 def observer_error_reason(results: list[dict]) -> str:
     """Return the observer failure detail if items were unverified due to an observer error."""
 
-    available = 0 < len(results) <= 4096 and NativeProbe.available()
-    if (available
-            and all(type(row.get("reason")) in (str, int, float, bool, type(None)) for row in results)
-            and (len(results) > 1024 or any(type(row.get("reason")) not in (str, type(None)) for row in results)
-                 or sum(len(row.get("reason") or "") for row in results) > 16_384)):
-        signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
-                    type(row.get("reason")) is str and "observer failed:" in row["reason"]] for row in results]
-        native = NativeProbe.request("--completion-probe", "page-verify-observer-error", {"signals": signals})
-        if type(native) is dict and set(native) == {"index"}:
-            index = native["index"]
-            if (type(index) is int and 0 <= index <= len(results)
-                    and not any(map(all, signals[:index]))
-                    and (index == len(results) or all(signals[index]))):
-                return "" if index == len(results) else results[index]["reason"]
-    elif available:
-        native = NativeProbe.request("--completion-probe", "page-verify-observer-error", {
-            "results": [{key: row.get(key) for key in ("verdict", "basis", "reason")} for row in results],
-        })
-        if isinstance(native, dict) and set(native) == {"reason"} and type(native["reason"]) is str:
-            candidate = native["reason"]
-            eligible = (r.get("reason") for r in results if r.get("verdict") == "fail"
-                        and r.get("basis") == "unverified")
-            if candidate == next((v for v in eligible if "observer failed:" in str(v or "")), ""):
-                return candidate
     for r in results:
         if r.get("verdict") == "fail" and r.get("basis") == "unverified":
             reason = str(r.get("reason") or "")
@@ -171,51 +105,10 @@ def observer_error_reason(results: list[dict]) -> str:
     return ""
 
 
-def _disclosure_report(results):
-    """Bind a complete disclosure to source positions without transmitting the literals."""
-    signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified"] for row in results]
-    expected = [i for i, pair in enumerate(signals) if all(pair)]
-    fields = ["0"] * len(results)
-    for i in expected:
-        fields[i] = str(int("claim" in results[i]) + 2 * ("reason" in results[i]))
-    reply = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {
-        "disclosure": signals, "presence": "".join(fields),
-    })
-    if (type(reply) is not dict or set(reply) != {"indices", "text"}
-            or type(reply["indices"]) is not list or reply["indices"] != expected
-            or any(type(i) is not int for i in reply["indices"]) or type(reply["text"]) is not str):
-        return None
-    return _bind_disclosure(reply["text"], results, expected, fields)
-
-
-def _bind_disclosure(text, results, indices, fields=None):
-    if not indices:
-        return "" if text == "" else None
-    lines = text.split("\n")
-    if (len(lines) != len(indices) + 2 or lines[0] != "Reported unverified items (not blocking):"
-            or lines[-1] != "Do not claim these items passed; state them plainly as unverified in your final report."):
-        return None
-    templates = ("- \0:  (unverified)", "- \0: \0 (unverified)", "- \0:  (\0)", "- \0: \0 (\0)")
-    literals = []
-    for i, line in zip(indices, lines[1:-1]):
-        mask = 3 if fields is None else int(fields[i])
-        if line != templates[mask]:
-            return None
-        row = results[i]
-        literals.append(row["id"])
-        if mask & 1:
-            literals.append(row.get("claim", ""))
-        if mask & 2:
-            literals.append(row["reason"])
-    # The entire format string is checked above. Braces, newlines and NUL
-    # characters in local strings are inserted only after parsing the slots.
-    return text.replace("\0", "{}").format(*literals)
-
-
 def reported_unverified_text(results: list[dict]) -> str:
     """Human-readable non-blocking summary of items that could not be confirmed."""
 
-    items = [row for row in results if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
+    items = unverified_items(results)
     if 0 < len(items) <= 4096 and NativeProbe.available():
         rows = [
             {"id": row["id"], "claim": row.get("claim", ""), "reason": row.get("reason", "unverified")}
@@ -227,8 +120,7 @@ def reported_unverified_text(results: list[dict]) -> str:
             if (type(results) in (list, tuple) and len(results) <= 4096
                     and sum(64 + 12 * sum(map(len, row.values())) for row in rows) > 1024 * 1024
                     and all(type(row) is dict for row in results)):
-                report = _disclosure_report(results)
-                return report if report is not None else _format_unverified_items(items)
+                return _format_unverified_items(items)
             literals = {}
             extended = len(items) > 1024
             for index, row in enumerate(rows):
@@ -301,45 +193,6 @@ _FEEDBACK_FRAMES = {
 }
 
 
-def _bind_feedback(native, rows, bases, mode):
-    """Check the complete slot grammar before substituting arbitrary local literals once."""
-    if type(native) is not dict:
-        return None
-    skipped = [row["id"] for row, basis in zip(rows, bases) if basis == "unchecked"]
-    if mode:
-        if set(native) != {"text"} or type(native["text"]) is not str:
-            return None
-        if None not in bases:
-            return native if not native["text"] else None
-        head, note, end = _FEEDBACK_FRAMES[mode]
-        parts = native["text"].split("\n")
-        if len(parts) < 3 or parts[0] != head or parts[-1] != end:
-            return None
-        if skipped and parts[-2] != note + ": " + ", ".join(["\0"] * len(skipped)) + ".":
-            return None
-        lines = parts[1:-2] if skipped else parts[1:-1]
-    else:
-        if set(native) != {"lines", "unchecked"} or native["unchecked"] != ["\0"] * len(skipped):
-            return None
-        lines = native["lines"]
-    if type(lines) is not list or len(lines) + len(skipped) != len(rows):
-        return None
-    values = []
-    for row, basis in zip(rows, bases):
-        if basis == "unchecked":
-            continue
-        expected = ("- \0: \0 Could not be confirmed (\0); report this as unverified rather than claiming it passed."
-                    if basis == "unverified" else "- \0: \0 Observed: \0")
-        if lines[len(values)] != expected:
-            return None
-        values.append((row["id"], row["claim"], row["reason"]))
-    if mode:
-        literals = [text for triple in values for text in triple] + skipped
-        return {"text": native["text"].replace("\0", "{}").format(*literals)}
-    return {"lines": [line.replace("\0", "{}").format(*args) for line, args in zip(lines, values)],
-            "unchecked": skipped}
-
-
 def _request_feedback(rows, mode=None):
     # Charge repeated output even when its wire representation is a short reference.
     size = 0
@@ -349,11 +202,8 @@ def _request_feedback(rows, mode=None):
         size += len(row["id"]) + len(row.get("basis") or "") + len(row.get("claim", ""))
         size += len(row.get("reason", ""))
     payload = {"message": mode} if mode else {}
-    if len(rows) <= 4096 and (len(rows) > 1024 or size > 64_000):
-        bases = [r.get("basis") if r.get("basis") in ("unchecked", "unverified") else None for r in rows]
-        payload["bases"] = bases
-        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", payload)
-        return _bind_feedback(native, rows, bases, mode)
+    if len(rows) > 1024 or size > 64_000:
+        return None
     # Only the literal protocol needs to intern long reasons. These rows are
     # private projections, never the original checklist dictionaries.
     first = {}
@@ -461,9 +311,9 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
         results = _judged_floor(items, evidence)
         if not results:
             results = finalize(judge_any(items, out / "evidence", collect_source(project)), evidence)
-    table = _record_round(results, judged, time.time() - started, include_table=True)
+    _record_round(results, judged, time.time() - started, include_table=True)
     (out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-    (out / "report.md").write_text(table if table is not None else _local_table(results), encoding="utf-8")
+    (out / "report.md").write_text(_local_table(results), encoding="utf-8")
     return items, results
 
 
@@ -620,35 +470,22 @@ _TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
     if not 0 < len(results) <= 4096 or not NativeProbe.available():
         return None
-    compact = len(results) > 1024 or sum(
+    if len(results) > 1024 or sum(
         len(row["id"]) for row in results if row.get("verdict") == "fail" and type(row.get("id")) is str
-    ) > 16_384
+    ) > 16_384:
+        return None
     rows = []
     for result in results:
         if result.get("verdict") == "pass":
-            rows.append(None if compact else [None, None])
+            rows.append([None, None])
         else:
             basis = result.get("basis", "contradicted")
             item_id = result.get("id")
             if result.get("verdict") != "fail" or type(basis) is not str or type(item_id) is not str:
                 return None
-            rows.append(basis if compact else [basis, item_id])
+            rows.append([basis, item_id])
     reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
-    if compact:
-        return _positional_summary(reply, rows, results)
     return _round_summary_fields(reply, len(results))
-
-
-def _positional_summary(reply, rows, results):
-    if type(reply) is not dict or set(reply) != {"counts", "failing"}:
-        return None
-    indices = reply["failing"]
-    if (type(indices) is not list or any(type(i) is not int for i in indices)
-            or reply["counts"] != [rows.count(key) for key in (None, *_ROUND_BUCKETS[1:])]
-            or indices != [i for i, basis in enumerate(rows) if basis is not None]):
-        return None
-    bound = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
-    return _round_summary_fields(bound, len(results))
 
 
 def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None:
@@ -664,60 +501,19 @@ def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None
     return None
 
 
-def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
-    """Bind the table and counts to the same positions, keeping all report literals local."""
-    rows = native_verdict_fields(results, 4096)
-    if rows is None:
-        return None
-    effects = []
-    for row in rows:
-        if row["verdict"] == "pass":
-            effects.append(None)
-        elif row["verdict"] == "fail":
-            basis = row.get("basis", "contradicted")
-            if type(basis) is not str or basis not in _ROUND_BUCKETS[1:]:
-                return None
-            effects.append(basis)
-        else:
-            return None
-    reply = NativeProbe.request("--completion-probe", "page-verify-output", {
-        "mode": "round_slots", "rows": effects,
-    })
-    if type(reply) is not dict or set(reply) != {"table", "summary"} or type(reply["table"]) is not str:
-        return None
-    summary = _positional_summary(reply["summary"], effects, rows)
-    table = _bind_table(reply["table"], rows) if summary is not None else None
-    return (table, summary) if table is not None else None
-
-
-def _bind_table(text, rows):
-    lines = text.split("\n")
-    if len(lines) != len(rows) + 2 or lines[:2] != _TABLE_HEADER.split("\n"):
-        return None
-    expected = {"pass": "| \0 | pass | \0 |", "fail": "| \0 | fail | \0 |"}
-    if any(line != expected[row["verdict"]] for line, row in zip(lines[2:], rows)):
-        return None
-    # Parse only the checked template. Source strings can contain any delimiters.
-    fields = [row[key] for row in rows for key in ("id", "reason")]
-    return text.replace("\0", "{}").format(*fields)
-
-
 def log_round(items: list[dict], results: list[dict], judged: bool, seconds: float) -> None:
     """One local line per check, so the person can see what a judge found and what it cost, and decide to keep it."""
 
     _record_round(results, judged, seconds, include_table=False)
 
 
-def _record_round(results: list[dict], judged: bool, seconds: float, *, include_table: bool) -> str | None:
+def _record_round(results: list[dict], judged: bool, seconds: float, *, include_table: bool) -> None:
     import time
 
     settings = judge_settings()
-    if include_table:
-        # After a declined combined report, keep both outputs local instead of
-        # sending the same round to separate summary and table probes.
-        table, summary = _native_round_report(results) or (None, None)
-    else:
-        table, summary = None, _native_round_summary(results)
+    # Project reports keep all identifiers local. Only standalone short logs
+    # use the aggregate that computes buckets and failing IDs.
+    summary = None if include_table else _native_round_summary(results)
     if summary is None:
         counts = dict.fromkeys(_ROUND_BUCKETS, 0)
         for r in results:
@@ -735,7 +531,6 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
             handle.write(json.dumps(line) + "\n")
     except OSError:
         pass
-    return table
 
 
 def _normalize_retry(settled: list[dict]) -> list[dict] | None:
@@ -803,8 +598,7 @@ def finalize(results: list[dict], evidence: dict) -> list[dict]:
 
 
 def render(results: list[dict]) -> str:
-    report = _native_round_report(results)
-    return report[0] if report is not None else _local_table(results)
+    return _local_table(results)
 
 
 def _local_table(results: list[dict]) -> str:
@@ -814,39 +608,8 @@ def _local_table(results: list[dict]) -> str:
 
 
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
-    available = 0 < len(results) <= 4096 and NativeProbe.available()
-    if available and all(type(row.get("reason")) is str for row in results):
-        # Keep report literals local even for short rounds.
-        signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
-                    row.get("basis") == "unchecked", "observer failed:" in row["reason"]]
-                   for row in results]
-        slots = all(type(row) is dict and type(row.get("id")) is str
-                    and type(row.get("verdict")) is str and row["verdict"] in ("pass", "fail")
-                    and type(row.get("claim", "")) is str for row in results)
-        plan = NativeProbe.request("--completion-probe", "page-verify-output", {
-            "mode": "cli_slots" if slots else "cli_plan", "rows": signals,
-        })
-        basic = {"indices", "failed"}
-        if type(plan) is dict and (set(plan) == basic or (slots and set(plan) == basic | {"table", "summary"})):
-            indices = plan["indices"]
-            if (type(plan["failed"]) is bool and type(indices) is list
-                    and len(indices) == sum(fail and unknown for fail, unknown, _, _ in signals)
-                    and all(type(i) is int and 0 <= i < len(results)
-                            and signals[i][0] and signals[i][1] for i in indices)
-                    and all(a < b for a, b in zip(indices, indices[1:]))
-                    and plan["failed"] == (len(indices) == len(results) or any(
-                        fail and not skipped and (not unknown or observer)
-                        for fail, unknown, skipped, observer in signals))):
-                if type(plan.get("table")) is str and type(plan.get("summary")) is str:
-                    table = _bind_table(plan["table"], results)
-                    summary = _bind_disclosure(plan["summary"], results, indices)
-                    if table is not None and summary is not None:
-                        return table, summary, int(plan["failed"])
-                summary = _format_unverified_items([results[i] for i in indices])
-                return _local_table(results), summary, int(plan["failed"])
-    # A declined plan must not re-export the rows through individual probes.
     table = _local_table(results)
-    unknown = [row for row in results if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
+    unknown = unverified_items(results)
     failed = (any(map(_blocks_feedback, results))
               or any("observer failed:" in str(row.get("reason") or "") for row in unknown)
               or (bool(results) and len(unknown) == len(results)))
