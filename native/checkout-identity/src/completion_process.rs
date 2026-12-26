@@ -45,6 +45,8 @@ mod review_doc_metadata;
 mod app_worker_availability;
 #[path = "app_worker_policy.rs"]
 mod app_worker_policy;
+#[path = "app_worker_response.rs"]
+mod app_worker_response;
 #[path = "managed_worker_launch.rs"]
 mod managed_worker_launch;
 pub(crate) use managed_worker_launch::launcher as managed_worker_launcher;
@@ -888,6 +890,7 @@ impl CompletionProcess {
                 | "exhaustive-record-policy"),
             ) => exhaustive_record_policy::ExhaustiveRecordPolicy::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
+            Some("app-worker-cli-response") => app_worker_response::project(&payload),
             Some(
                 operation @ ("app-worker-validate-start"
                 | "app-worker-plan-command"

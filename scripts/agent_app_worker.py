@@ -180,6 +180,22 @@ def stop_worker(binary: Path, project_id: str, task_id: str, run_id: str) -> dic
     return _exact_app_worker_policy("app-worker-pick-id", {"kind": "stop_result", "run_id": run_id}, expected)["result"]
 
 
+def _emit_response(action: str, result: dict[str, Any] | None, detail: str = "") -> int:
+    # Keep exception text local. A failed projection must never retry an app action.
+    if result is None:
+        expected = {"stream": "stderr", "exit_code": 1, "text": f"app worker {action} failed: "}
+    else:
+        expected = {"stream": "stdout", "exit_code": 0, "text": json.dumps(result, ensure_ascii=False)}
+    try:
+        reply = _exact_app_worker_policy(
+            "app-worker-cli-response", {"action": action, "result": result}, expected,
+        )
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        reply = expected
+    print(reply["text"] + detail, file=sys.stderr if reply["stream"] == "stderr" else sys.stdout)
+    return reply["exit_code"]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Visible Moru app worker sessions for a lead agent.")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -217,10 +233,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = stop_worker(binary, args.project_id, args.task_id, args.run_id)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
-        print(f"app worker {args.action} failed: {error}", file=sys.stderr)
-        return 1
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
+        return _emit_response(args.action, None, str(error))
+    return _emit_response(args.action, result)
 
 
 if __name__ == "__main__":

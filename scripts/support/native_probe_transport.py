@@ -92,6 +92,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "android-manifest-delegation-policy", "android-manifest-drift-report",
     "android-manifest-filter-policy", "app-worker-available",
     "app-worker-parse-output", "app-worker-pick-id", "app-worker-plan-command",
+    "app-worker-cli-response",
     "app-worker-validate-start", "aux-worktree-cli-policy", "aux-worktree-cwd-policy",
     "aux-worktree-guard-policy", "aux-worktree-owner-policy",
     "behavior-eval-cli-parse", "behavior-eval-grade-trace",

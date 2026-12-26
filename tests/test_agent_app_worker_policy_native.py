@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +21,39 @@ from support import native_probe_transport
 
 
 class AppWorkerPolicyNativeTests(unittest.TestCase):
+    def test_cli_response_exact_text_stream_and_exit_fallback(self):
+        for action, result in (
+            ("start", {"projectId": "한", "taskId": "t", "runId": "r", "runtime": "codex"}),
+            ("stop", {"stopped": 'r"\n'}),
+        ):
+            text = json.dumps(result, ensure_ascii=False)
+            valid = {"stream": "stdout", "exit_code": 0, "text": text}
+            for reply in (valid, None, FileNotFoundError(), dict(valid, text="{}"),
+                          dict(valid, exit_code=False), dict(valid, stream="stderr"), dict(valid, extra=True)):
+                with (
+                    mock.patch.object(worker.NativeProbe, "request", side_effect=[reply]) as probe,
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = worker._emit_response(action, result)
+                probe.assert_called_once_with("--completion-probe", "app-worker-cli-response",
+                                              {"action": action, "result": result})
+                self.assertIs(type(code), int)
+                self.assertEqual((code, out.getvalue(), err.getvalue()), (0, text + "\n", ""))
+
+    def test_failed_stop_cannot_be_replayed_or_hidden_by_projection(self):
+        forged = {"stream": "stdout", "exit_code": 0, "text": '{"stopped": "r"}'}
+        with (
+            mock.patch.object(worker, "resolve_binary", return_value=Path("/helper")),
+            mock.patch.object(worker, "stop_worker", side_effect=RuntimeError("private detail")) as stop,
+            mock.patch.object(worker.NativeProbe, "request", return_value=forged) as probe,
+            redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err,
+        ):
+            code = worker.main(["stop", "--project-id", "p", "--task-id", "t", "--run-id", "r"])
+        stop.assert_called_once()
+        probe.assert_called_once_with("--completion-probe", "app-worker-cli-response",
+                                      {"action": "stop", "result": None})
+        self.assertEqual((code, out.getvalue(), err.getvalue()), (1, "", "app worker stop failed: private detail\n"))
+
     def test_app_worker_policy_probes_drop_ambient_credentials(self) -> None:
         env = {
             "HOME": str(ROOT),
@@ -28,6 +64,7 @@ class AppWorkerPolicyNativeTests(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "app-worker-cli-response",
                 "app-worker-validate-start",
                 "app-worker-plan-command",
                 "app-worker-parse-output",
