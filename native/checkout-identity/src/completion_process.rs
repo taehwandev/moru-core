@@ -499,6 +499,14 @@ mod maintenance_retention;
 mod runs_prune_policy;
 #[path = "maintenance_policy.rs"]
 mod maintenance_policy;
+#[path = "maintenance_registry_policy.rs"]
+mod maintenance_registry_policy;
+#[path = "maintenance_skill_retention_policy.rs"]
+mod maintenance_skill_retention_policy;
+#[path = "maintenance_delivery_retention_policy.rs"]
+mod maintenance_delivery_retention_policy;
+#[path = "maintenance_scheduler_policy.rs"]
+mod maintenance_scheduler_policy;
 #[path = "scheduler_recovery.rs"]
 mod scheduler_recovery;
 #[path = "watchdog_policy_probe.rs"]
@@ -1398,6 +1406,20 @@ impl CompletionProcess {
                 | "maintenance-checkout-sweep-admit"
                 | "maintenance-batch-summary"),
             ) => maintenance_policy::MaintenancePolicy::probe(operation, &payload),
+            Some("maintenance-registry-policy") => {
+                maintenance_registry_policy::MaintenanceRegistryPolicy::probe(&payload)
+            }
+            Some("maintenance-skill-retention-policy") => {
+                maintenance_skill_retention_policy::MaintenanceSkillRetentionPolicy::probe(&payload)
+            }
+            Some("maintenance-delivery-retention-policy") => {
+                maintenance_delivery_retention_policy::MaintenanceDeliveryRetentionPolicy::probe(
+                    &payload,
+                )
+            }
+            Some("maintenance-scheduler-policy") => {
+                maintenance_scheduler_policy::MaintenanceSchedulerPolicy::probe(&payload)
+            }
             Some("scheduler-stale-tasks") => scheduler_recovery::SchedulerRecovery::stale(&payload),
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
             Some(
