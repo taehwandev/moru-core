@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -15,6 +16,34 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class FigmaLiveSmokePolicyNativeTests(unittest.TestCase):
+    def test_frame_environment(self):
+        from support.native_probe_transport import _process_environment
+        with patch.dict(os.environ, {"HOME": "/fixture", "FIGMA_TOKEN": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "figma-smoke-frame-list"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_frame_dispatch_and_fallback(self):
+        names = ["frames/a.png", "frames/한.png"]
+        receipt = dict(frames=names, failures=[], svg_count=1, png_count=0)
+        with patch.object(live_smoke, "_frame_probe", return_value=receipt):
+            for reply in (None, {"valid": True}, {"valid": False}, {"valid": 0}, {"valid": False, "extra": 1}):
+                with (self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value=reply) as req):
+                    self.assertIs(live_smoke._discovered_frames({}, ROOT, 1, False), receipt)
+                    req.assert_called_once_with("--completion-probe", "figma-smoke-frame-list", {"frames": names})
+            with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+                self.assertIs(live_smoke._discovered_frames({}, ROOT, 1, False), receipt)
+                req.assert_not_called()
+
+    def test_forged_frame_admission_cannot_override_invalid_names(self):
+        for names in (["frames/a.png"] * 2, ["frames/b.png", "frames/a.png"],
+                      ["frames/../a.png"], ["frames/a\0.png"], ["other/a.png"], ["frames/a.PNG"], [1]):
+            receipt = dict(frames=names, failures=[], svg_count=1, png_count=0)
+            with (self.subTest(names=names), patch.object(live_smoke, "_frame_probe", return_value=receipt),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value={"valid": True})):
+                self.assertIsNone(live_smoke._discovered_frames({}, ROOT, 1, False))
+
     def test_isolated_completion_operations_register_figma_live_smoke_policy_ops(self) -> None:
         for op in (
             "figma-smoke-cli-plan",

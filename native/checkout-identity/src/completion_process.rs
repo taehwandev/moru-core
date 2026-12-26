@@ -479,6 +479,8 @@ mod judge_service_policy;
 mod figma_asset_bindings;
 #[path = "figma_handoff_policy.rs"]
 mod figma_handoff_policy;
+#[path = "figma_smoke_frames.rs"]
+mod figma_smoke_frames;
 #[path = "figma_live_smoke_policy.rs"]
 mod figma_live_smoke_policy;
 #[path = "figma_validate_policy.rs"]
@@ -1701,6 +1703,7 @@ impl CompletionProcess {
                 | "figma-api-download-guard"
                 | "figma-bundle-output-policy"),
             ) => figma_handoff_policy::FigmaHandoffPolicy::probe(operation, &payload),
+            Some("figma-smoke-frame-list") => figma_smoke_frames::validate(&payload),
             Some(
                 operation @ ("figma-smoke-cli-plan"
                 | "figma-smoke-coverage-policy"

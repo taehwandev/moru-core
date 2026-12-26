@@ -101,12 +101,18 @@ def _discovered_frames(summary, root, scale, quick):
                                  or not re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample)):
             return None
     previous = ""
+    valid = True
     for name in receipt["frames"]:
-        if (type(name) is not str or name <= previous or not name.startswith("frames/")
-                or name.count("/") != 1 or not name.endswith(".png") or "\0" in name):
+        if type(name) is not str:
             return None
+        if (name <= previous or not name.startswith("frames/")
+                or name.count("/") != 1 or not name.endswith(".png") or "\0" in name):
+            valid = False
         previous = name
-    return receipt
+    verdict = _exact_figma_policy(
+        "figma-smoke-frame-list", {"frames": receipt["frames"]}, {"valid": valid},
+    )
+    return receipt if verdict["valid"] else None
 
 
 def _frame_failures(summary, bundle_root, frames, scale):
