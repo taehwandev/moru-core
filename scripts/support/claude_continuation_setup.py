@@ -23,8 +23,7 @@ def configure_claude_continuation(
         f"MORU_HOOK_SOFT_FAIL=1 {quote(str(launcher_path))} {CONTINUATION_ALIAS}"
     )
     events = (
-        # Route only session starts through the optional native reader. The
-        # original command still handles every edit and Bash observation.
+        # Post events use the bare alias. Session starts carry a distinct selector.
         ("SessionStart", SESSION_START_MATCHER, command + " session-start"),
         ("PostToolUse", matcher, command),
         ("PostToolUseFailure", matcher, command),
