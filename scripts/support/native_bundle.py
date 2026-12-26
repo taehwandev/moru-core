@@ -26,6 +26,14 @@ _MAX_BYTES = 32 * 1024 * 1024
 _MAX_MANIFEST = 256 * 1024
 
 
+def bundle_cli_plan(argv: list[str], default_root: Path, expected: dict[str, str]) -> dict[str, str]:
+    """Accept only the exact command and paths selected by argparse."""
+    reply = NativeProbe.request("--completion-probe", "native-bundle-cli-plan", {
+        "argv": argv, "default_root": str(default_root),
+    })
+    return reply if type(reply) is dict and reply == expected else expected
+
+
 def _host() -> dict[str, str]:
     system = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
     arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64",
