@@ -1,7 +1,7 @@
 """Find the directory a Codex Bash call actually runs in.
 
 Owner: the Codex half of the pretool gate's cwd. Allowed imports: the standard
-library only. Callers/tests: `claude_pretool_gate.decide`;
+library and optional isolated native probe transport. Callers/tests: `claude_pretool_gate.decide`;
 `tests/test_codex_exec_workdir.py`.
 
 Codex's PreToolUse payload carries the session cwd and `tool_input.command`,
@@ -46,11 +46,35 @@ def exec_workdir(payload: dict) -> str | None:
     record = _latest_call(Path(transcript))
     if record is None:
         return None
-    workdirs = {workdir for cmd, workdir in _exec_calls(record) if cmd == command}
-    if len(workdirs) != 1:
-        return None
-    workdir = workdirs.pop()
+    workdir = _select_workdir(command, _exec_calls(record))
     return workdir if workdir and Path(workdir).is_absolute() and Path(workdir).is_dir() else None
+
+
+def _select_workdir(command: str, calls: list[tuple[str, str | None]]) -> str | None:
+    matches = {directory for cmd, directory in calls if cmd == command}
+    expected = (next(iter(matches)) or None) if len(matches) == 1 else None
+    if not 2 <= len(calls) <= 4096:
+        return expected
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available():
+            return expected
+        # Preserve exact spelling without sending transcript commands or paths.
+        ids: dict[str, int] = {}
+        groups = []
+        for position, (cmd, directory) in enumerate(calls, 1):
+            if cmd != command:
+                groups.append(None)
+            else:
+                groups.append(ids.setdefault(directory, position) if directory else 0)
+        reply = NativeProbe.request("--completion-probe", "codex-workdir-selection", {"groups": groups})
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return expected
+    group = ids.get(expected) if expected else None
+    if type(reply) is dict and reply == {"group": group} and type(reply["group"]) is type(group):
+        return calls[reply["group"] - 1][1] if group else None
+    return expected
 
 
 def _latest_call(transcript: Path) -> dict | None:

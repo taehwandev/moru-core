@@ -34,6 +34,8 @@ mod codex_operator_review;
 mod codex_statusline_insert;
 #[path = "codex_stop_retry.rs"]
 mod codex_stop_retry;
+#[path = "codex_workdir_selection.rs"]
+mod codex_workdir_selection;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
 #[path = "doctor_state_policy.rs"]
@@ -1247,6 +1249,7 @@ impl CompletionProcess {
                 | "continuation-unresumed-context"
                 | "continuation-resume-brief"),
             ) => continuation_hook_policy::ContinuationHookPolicy::probe(operation, &payload),
+            Some("codex-workdir-selection") => codex_workdir_selection::select(&payload),
             Some(
                 operation @ ("codex-pretool-verdict-shape"
                 | "codex-pretool-git-hazard"
