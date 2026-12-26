@@ -746,18 +746,17 @@ def _evaluate_route_gates(
         project=project,
     )
 
-    def bind_capsule(intake):
-        capsule_binding_failures = route_gate_capsule_binding_failures(
-            route, project, rules, evidence_path, gate_evidence, gate_evidence_ledger, intake=intake,
-        )
-        for failure in capsule_binding_failures:
-            add_gate_signal(gate_signals, "FAIL", "execution capsule", "failed", failure)
-            failures.append(failure)
-        gate_policy_failures.extend(capsule_binding_failures)
+    capsule_binding_failures = route_gate_capsule_binding_failures(
+        route, project, rules, evidence_path, gate_evidence, gate_evidence_ledger,
+    )
+    for failure in capsule_binding_failures:
+        add_gate_signal(gate_signals, "FAIL", "execution capsule", "failed", failure)
+        failures.append(failure)
+    gate_policy_failures.extend(capsule_binding_failures)
 
     grill_me_required = check_request_intake(
         route, preflight.get("request_intake") or {}, route.get("request_classification") or {},
-        gate_evidence, gate_signals, missed_gates, failures, bind_capsule=bind_capsule,
+        gate_evidence, gate_signals, missed_gates, failures,
     )
     return (
         gate_evidence,
