@@ -36,6 +36,8 @@ mod codex_statusline_insert;
 mod codex_stop_retry;
 #[path = "codex_workdir_selection.rs"]
 mod codex_workdir_selection;
+#[path = "dispatch_launch_evidence.rs"]
+mod dispatch_launch_evidence;
 #[path = "dispatch_packet_decision.rs"]
 mod dispatch_packet_decision;
 #[path = "doctor_diagnostics.rs"]
@@ -1024,6 +1026,7 @@ impl CompletionProcess {
                 | "dispatch-guardian-outcome-classify"
                 | "dispatch-guardian-replay-check"),
             ) => dispatch_guardian_policy::DispatchGuardianPolicy::probe(operation, &payload),
+            Some("dispatch-launch-evidence") => dispatch_launch_evidence::plan(&payload),
             Some(
                 operation @ ("dispatch-launch-admit"
                 | "dispatch-worker-env"
