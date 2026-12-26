@@ -89,6 +89,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "active-verify-batch", "agent-entry-cli-policy", "agent-entry-discovery-policy",
     "agent-entry-manifest-assemble", "agent-entry-report", "agent-entry-runtime-launch",
     "agent-entry-source-plan",
+    "agent-entry-text-result",
     "agy-delivery-order",
     "agent-entry-scope-policy", "agent-entry-target-scope", "agy-delivery-runs",
     "agy-pretool-response",

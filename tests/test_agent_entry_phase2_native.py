@@ -45,6 +45,26 @@ PHASE2_OPS = (
 
 
 class AgentEntryPhase2NativeTests(unittest.TestCase):
+    def test_text_result_exact_body_exit_and_declines(self):
+        for status, code in (("selected", 0), ("ambiguous", 2), ("not_found", 3)):
+            manifest = {"status": status, "runtime": "codex", "next_steps": ["읽기"]}
+            if status == "selected":
+                manifest["selected_project"] = {"path": "/repo", "instruction_files": ["AGENTS.md"]}
+            elif status == "ambiguous":
+                manifest["candidates"] = [{"path": "/b", "confidence": 90}, {"path": "/a", "confidence": 90}]
+            expected = {"text": discovery.format_entry_text(manifest), "exit_code": code}
+            exact = expected.copy()
+            for reply in (exact, None, OSError(), dict(expected, exit_code=False),
+                          dict(expected, text=expected["text"] + "\nforged"), dict(expected, extra=True)):
+                with self.subTest(status=status, reply=reply), patch.object(
+                    NativeProbe, "request", side_effect=[reply]
+                ) as probe:
+                    result = agent_entry_cli._entry_text_result(manifest)
+                    self.assertEqual(result, expected)
+                    self.assertIs(type(result["exit_code"]), int)
+                    self.assertEqual(result is reply, reply is exact)
+                    probe.assert_called_once_with("--completion-probe", "agent-entry-text-result", manifest)
+
     def test_source_plan_admission_and_projection(self):
         for cwd, slug, match, admit in ((False, False, False, False), (True, False, False, True),
                                         (True, True, False, False), (True, True, True, True)):
@@ -74,7 +94,7 @@ class AgentEntryPhase2NativeTests(unittest.TestCase):
 
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {"HOME": "/tmp/home", "OPENROUTER_API_KEY": "sk-secret", "GH_TOKEN": "gh-secret"}
-        for op in (*PHASE2_OPS, "agent-entry-source-plan"):
+        for op in (*PHASE2_OPS, "agent-entry-source-plan", "agent-entry-text-result"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):
@@ -259,7 +279,7 @@ class AgentEntryPhase2NativeTests(unittest.TestCase):
             self.assertEqual("ok", res["status"])
             self.assertEqual([], ws_reg.normalize_workspace_groups_policy({}))
 
-        # End-to-end agent-entry.py CLI rejects forged agent-entry-report text and falls back.
+        # End-to-end agent-entry.py CLI rejects forged report text and falls back.
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve()
             proj = ws / "solo-app"

@@ -140,6 +140,22 @@ def validate_entry_cli_args(argv: list[str], *, default_cwd: str | None = None) 
     return _exact_entry_cli_policy({"mode": "parse_cli", "argv": list(argv), "default_cwd": cwd}, fallback)
 
 
+def _entry_exit_code(status: str) -> int:
+    return 0 if status == "selected" else (2 if status == "ambiguous" else 3)
+
+
+def _entry_text_result(manifest: dict[str, object]) -> dict[str, Any]:
+    expected = {
+        "text": format_entry_text(manifest),
+        "exit_code": _entry_exit_code(str(manifest.get("status") or "")),
+    }
+    try:
+        reply = NativeProbe.request("--completion-probe", "agent-entry-text-result", manifest)
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    return reply if _same_json(reply, expected) else expected
+
+
 def _plan_entry_exit_and_output(
     manifest: dict[str, object], fmt: str, native_report_text: str | None,
 ) -> dict[str, Any]:
@@ -147,7 +163,7 @@ def _plan_entry_exit_and_output(
     runtime = str(manifest.get("runtime") or "")
     selected = manifest.get("selected_project")
     selected_path = str(selected["path"]) if isinstance(selected, dict) and isinstance(selected.get("path"), str) else None
-    exit_code = 0 if status == "selected" else (2 if status == "ambiguous" else 3)
+    exit_code = _entry_exit_code(status)
     if fmt == "json":
         fallback: dict[str, Any] = {"exit_code": exit_code, "output_mode": "json", "use_native_text": False}
     else:
@@ -203,18 +219,12 @@ def main(argv: list[str]) -> int:
         max_depth=args.max_depth,
         include_default_search_roots=args.include_default_search_roots and not args.no_default_search_roots,
     )
-    native_text: str | None = None
-    if args.format != "json":
-        reply = NativeProbe.request("--completion-probe", "agent-entry-report", manifest)
-        raw_text = reply.get("text") if isinstance(reply, dict) else None
-        native_text = raw_text if isinstance(raw_text, str) else None
-    plan = _plan_entry_exit_and_output(manifest, args.format, native_text)
-    if plan["output_mode"] == "json":
+    if args.format == "json":
+        plan = _plan_entry_exit_and_output(manifest, args.format, None)
         print(json.dumps(manifest, indent=2, sort_keys=True))
-    elif plan["use_native_text"] and native_text is not None:
-        print(native_text)
     else:
-        print(format_entry_text(manifest))
+        plan = _entry_text_result(manifest)
+        print(plan["text"])
     return plan["exit_code"]
 
 

@@ -10,6 +10,8 @@ mod agent_entry_assembly;
 mod agent_entry_cli_policy;
 #[path = "agent_entry_source_plan.rs"]
 mod agent_entry_source_plan;
+#[path = "agent_entry_text_result.rs"]
+mod agent_entry_text_result;
 #[path = "agent_entry_scope_policy.rs"]
 mod agent_entry_scope_policy;
 #[path = "agent_entry_discovery_policy.rs"]
@@ -1535,6 +1537,7 @@ impl CompletionProcess {
                 agent_entry_cli_policy::AgentEntryCliPolicy::probe(&payload)
             }
             Some("agent-entry-source-plan") => agent_entry_source_plan::plan(&payload),
+            Some("agent-entry-text-result") => agent_entry_text_result::project(&payload),
             Some("agent-entry-scope-policy") => {
                 agent_entry_scope_policy::AgentEntryScopePolicy::probe(&payload)
             }
