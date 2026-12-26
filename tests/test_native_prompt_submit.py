@@ -21,7 +21,7 @@ ARGS = {"claude": ["claude-prompt-hook"], "codex": ["mailbox-hook", "deliver", "
 SESSION = "synthetic-submit"
 
 
-class PromptSubmit(unittest.TestCase):
+class PromptFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.binary = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo")) / "debug/moru-native-launcher"
@@ -151,6 +151,8 @@ class PromptSubmit(unittest.TestCase):
                 self.assertEqual(before, self.snapshot())
         return actual
 
+
+class PromptSubmit(PromptFixture):
     def test_ordinary_and_empty_without_python(self):
         self.env.pop("MORU_STATE_HOME")  # Exercise the default under the disposable HOME.
         transcript = self.home / ".claude/projects/example" / (SESSION + ".jsonl")
@@ -212,7 +214,7 @@ class PromptSubmit(unittest.TestCase):
         index.parent.mkdir()
         for runtime in ARGS:
             self.warm(runtime)
-            index.write_text(str(self.project) + "\n")
+            index.write_text(str(self.project) + "\n" + str(self.case / "peer") + "\n")
             self.compare(runtime, self.raw(), native=False)
             index.unlink()
             identity = dict(runtime=runtime, session_id=SESSION)

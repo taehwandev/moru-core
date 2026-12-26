@@ -107,30 +107,6 @@ fn state_root() -> Option<PathBuf> {
     (state.is_absolute() && state.canonicalize().ok()? == state).then_some(state)
 }
 
-// A first follow-up lookup creates both project locks. Only visit an already
-// initialized Claude project, with no history here or in a session peer.
-fn no_runs(project: &Path, state: &Path, session: &str, claude: bool) -> Option<Vec<fs::File>> {
-    let index = state.join("claude-session-projects").join(session);
-    State::safe_path(state, &index)?;
-    let local = project.join(".moru");
-    State::safe_path(project, &local)?;
-    let mut locks = Vec::new();
-    for name in [".state.lock.lock", ".run-registry.json.lock"] {
-        let path = local.join(name);
-        if claude || !absent(&path) {
-            locks.push(State::lock(&path)?);
-        }
-    }
-    if !absent(&index)
-        || !absent(&local.join("run-registry.json"))
-        || !absent(&local.join("preflight.json"))
-    {
-        return None;
-    }
-    State::empty(&local.join("runs"))?;
-    Some(locks)
-}
-
 fn record(path: &Path, temp: &Path, quoted: &str) -> Option<()> {
     let now = UNIX_EPOCH.elapsed().ok()?.as_secs_f64();
     let mut file = fs::OpenOptions::new()
@@ -203,7 +179,7 @@ pub(super) fn finish(
         return None;
     }
     let state = state_root()?;
-    let _locks = no_runs(project, &state, session, claude)?;
+    let _locks = crate::stop_state::StopState::prompt_history(project, &state, session, claude)?;
     if claude {
         no_rejection(data, session)?;
         route_seen(core, project, session)?;
