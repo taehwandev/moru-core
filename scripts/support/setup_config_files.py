@@ -7,9 +7,43 @@ import os
 import re
 import stat
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
+
+
+def _retained_indexes(managed: list[list[bool] | None]) -> list[list[int] | None]:
+    expected = [None if row is None else [i for i, flag in enumerate(row) if not flag]
+                for row in managed]
+    if not managed or len(managed) > 1024 or sum(len(row or []) for row in managed) > 4096:
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "setup-hook-retention", {"managed": managed})
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    if (type(reply) is dict and reply == {"keep": expected}
+            and all(type(i) is int for row in reply["keep"] if row is not None for i in row)):
+        return reply["keep"]
+    return expected
+
+
+def retain_user_hooks(groups: list, is_managed: Callable[[dict], bool]) -> list:
+    """Keep opaque groups intact and drop list groups left with no hooks."""
+    managed = []
+    for group in groups:
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        if isinstance(hooks, list):
+            managed.append([isinstance(hook, dict) and bool(is_managed(hook)) for hook in hooks])
+        else:
+            managed.append(None)
+    cleaned = []
+    for group, indexes in zip(groups, _retained_indexes(managed)):
+        if indexes is None:
+            cleaned.append(group)
+        elif indexes:
+            cleaned.append({**group, "hooks": [group["hooks"][i] for i in indexes]})
+    return cleaned
 
 
 def merge_codex_prefix_rules(

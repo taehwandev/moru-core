@@ -82,6 +82,8 @@ mod react_rn_manifest_inventory;
 mod retire_archive_batches;
 #[path = "runs_prune_report_reads.rs"]
 mod runs_prune_report_reads;
+#[path = "setup_hook_retention.rs"]
+mod setup_hook_retention;
 #[path = "shell_wait_outcome.rs"]
 mod shell_wait_outcome;
 #[path = "triage_source_ranking.rs"]
@@ -1573,6 +1575,7 @@ impl CompletionProcess {
             }
             Some("scheduler-stale-tasks") => scheduler_recovery::SchedulerRecovery::stale(&payload),
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
+            Some("setup-hook-retention") => setup_hook_retention::plan(&payload),
             Some(
                 operation @ ("setup-cli-plan"
                 | "setup-permissions-allow-plan"
