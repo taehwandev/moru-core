@@ -112,14 +112,17 @@ impl FileQuery {
             return None;
         }
         let mut paths = Vec::new();
-        for (index, word) in values.iter().enumerate().skip(operands) {
-            if values[0] == "grep" && grep_selector(word) {
+        let mut index = operands;
+        while let Some(word) = values.get(index) {
+            if values[0] == "grep" && word.starts_with('-') {
+                index = grep_options(&values, index)?;
                 continue;
             }
             if !Self::literal_path(word) && !directory_pattern(word) {
                 return None;
             }
             paths.push(index);
+            index += 1;
         }
         if values[0] == "grep" && !stdin && paths.is_empty() {
             return None;
@@ -277,8 +280,15 @@ fn read_operand(path: &Path) -> bool {
 }
 
 fn grep_operands(words: &[&str]) -> Option<usize> {
-    let mut index = 1;
-    while let Some(flags) = words.get(index)?.strip_prefix('-') {
+    let index = grep_options(words, 1)?;
+    let pattern = words.get(index)?;
+    (!pattern.is_empty() && !pattern.starts_with('=')).then_some(index + 1)
+}
+
+// Apply the same closed options on either side of the pattern. A separate
+// numeric argument belongs to its flag and cannot hide another option.
+fn grep_options(words: &[&str], mut index: usize) -> Option<usize> {
+    while let Some(flags) = words.get(index).and_then(|s| s.strip_prefix('-')) {
         if let Some(number) = flags.strip_prefix(['A', 'B', 'C', 'm']) {
             let count = if number.is_empty() {
                 index += 1;
@@ -296,7 +306,7 @@ fn grep_operands(words: &[&str]) -> Option<usize> {
         }
         index += 1;
     }
-    (!words[index].is_empty() && !words[index].starts_with('=')).then_some(index + 1)
+    Some(index)
 }
 
 // Return the first file operand. Options with output paths or executable

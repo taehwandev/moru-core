@@ -86,6 +86,10 @@ FILE_LISTS = (
     "grep -n fruit grove/{a,b}/notes 2>&1 || true", "cat grove/{leaf,root}.txt | sort",
 )
 READS = (
+    "grep -n fruit -A4 notes", "grep -E 'apple|pear' notes -B 3 -A2",
+    "grep -n seed -r src --include=*.seed", "grep leaf src -R -n",
+    "grep berry -m 2 src/*.seed -C3 2>/dev/null || true", "cat notes | grep fruit -A 1",
+    "grep -F fruit notes -i src -B2", r"grep -E '\bseed\b|root' -r -n src",
     "ps -p 214,221 -o pid,ppid,lstart,comm=", "ps -o etime=,state= -p 205,271,288",
     "ps -ww -p 214,228 -o pid,command", "ps -axo pid,lstart,etime,command | head -3",
     "ps -axo pid,uid,tty,start,rss -m", "ps -ww -axo pid,etime,comm",
@@ -113,6 +117,13 @@ READS = (
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
 ) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES + FILE_LISTS
 UNSAFE = (
+    "grep fruit notes -A", "grep fruit notes -B -n", "grep seed -A1000001 notes",
+    "grep -n fruit notes -A -f tool", "grep fruit notes -A$(touch written)",
+    "grep fruit notes -r -f tool", "grep fruit -r src --output=written",
+    "grep seed -r src --include=*.txt | tee written", "grep fruit notes -r >written",
+    "grep -F fruit notes '-A2'", "grep fruit -C2 missing", "grep fruit -R src --pre=tool",
+    "grep fruit -r src -C2; git push", "grep fruit notes -R --exclude-from=tool",
+    "grep fruit -A2 *", "grep fruit -r src -m2 -iL", "grep fruit -r src --",
     "ps -p 15,,17 -o pid", "ps -p 15, -o pid", "ps -p 15,-1 -o pid",
     "ps -p 15,1000001 -o pid", "ps -p 15,17 -o pid,command=bad", "ps -p 15,17 -o pid,env",
     "ps -p 15,$PID -o pid", "ps -p 15,$(touch written) -o pid", "ps -p 15,17 -o pid >written",
@@ -300,11 +311,13 @@ class NativeBashTests(unittest.TestCase):
         (self.project / "link").symlink_to("link")
         (self.project / "src/cut").symlink_to(self.launcher)
         (self.project / "src/ps").symlink_to(self.launcher)
+        (self.project / "src/grep").symlink_to(self.launcher)
         (self.project / "nl").write_text("fixture")
         for alias in ALIASES:
             for cmd in ("head -13 link", "rg -i sprout link", "cat notes | nl -ba",
                         "cat link/agent_sub_run.py", "rg -n agent_sub_run.py notes | nl -ba",
                         "cd src && ps -p 214,221 -o pid,lstart",
+                        "grep fruit link -A2", "cd src && grep fruit -r .",
                         "cd src && ls -lt | cut -c1-18"):
                 with self.subTest(alias=alias, command=cmd):
                     raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
@@ -360,6 +373,9 @@ class NativeBashTests(unittest.TestCase):
         (self.project / "src/--pre").touch()
         (self.project / "src/seed").touch()
         for alias in ALIASES:
+            raw = encode(request(self.project, "grep seed -r src/--*"))
+            self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+            self.assertTrue(self.native(alias, raw))
             raw = encode(request(self.project, "rg -n fruit src/{--pre,seed}"))
             self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
             self.assertTrue(self.native(alias, raw))
@@ -427,7 +443,8 @@ class NativeBashTests(unittest.TestCase):
                 for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
                                 "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD",
                                 "ls -lt ~/.moru", "rg -n agent_sub_run.py notes",
-                                "cat grove/{twig,seed}", "ps -p 214,221 -o pid,lstart"):
+                                "cat grove/{twig,seed}", "ps -p 214,221 -o pid,lstart",
+                                "grep fruit notes -A2"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))
