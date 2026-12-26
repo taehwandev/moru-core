@@ -236,6 +236,25 @@ def _privacy_guard_policy(mode, payload):
                                         _privacy_guard_policy_python(mode, payload))
 
 
+def _export_outcome(done, *, api):
+    """Keep raw output local and avoid another process on successful exports."""
+    code, size, noisy = done.returncode, len(done.stdout), bool(done.stderr)
+    if code == 0 and not noisy and size <= MAX_BYTES:
+        return 'accept'
+    known = api and code == 65 and not noisy and done.stdout in _API_ERRORS
+    if api:
+        action = 'raise' if known else 'fallback'
+    else:
+        action = 'fallback' if code == 78 and not noisy and not size else 'reject'
+    try:
+        plan = _exact_behavior_trace_policy('behavior-trace-outcome', {
+            'api': api, 'code': code, 'size': size, 'has_stderr': noisy, 'known_error': known,
+        }, {'action': action})
+    except (OSError, ValueError, RuntimeError):
+        return action
+    return plan['action']
+
+
 def export_review(record, *, provider, case_id, native_executable):
     command = None
     # Surrogate-escaped argv bytes may form valid UTF-8 with a different JSON length.
@@ -252,12 +271,13 @@ def export_review(record, *, provider, case_id, native_executable):
     if command is not None:
         try:
             done = _run_native_export([*command, '--api-errors'])
-            if done.returncode == 0 and not done.stderr and len(done.stdout) <= MAX_BYTES:
+            outcome = _export_outcome(done, api=True)
+            if outcome == 'accept':
                 return json.loads(done.stdout)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
         else:
-            if done.returncode == 65 and not done.stderr and done.stdout in _API_ERRORS:
+            if outcome == 'raise':
                 raise ValueError(done.stdout.decode('ascii'))
     # The reference path owns ambiguous failures and custom executable behavior.
     return _export_review_python(record, provider=provider, case_id=case_id,
@@ -323,10 +343,11 @@ def _native_export(args):
     if command is None:
         return False
     done = _run_native_export(command)
-    if done.returncode == 78 and not done.stdout and not done.stderr:
+    outcome = _export_outcome(done, api=False)
+    if outcome == 'fallback':
         # Unsupported JSON encoding/depth/profile: read-only input may use the oracle.
         return False
-    if done.returncode or done.stderr or len(done.stdout) > MAX_BYTES:
+    if outcome == 'reject':
         raise ValueError('native_trace_rejected')
     # Keep Python's stream encoding/print behavior at the public CLI boundary.
     print(done.stdout.decode('ascii').removesuffix('\n'))

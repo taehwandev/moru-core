@@ -100,6 +100,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "behavior-eval-output",
     "behavior-eval-project-report", "behavior-eval-validate-rubric",
     "behavior-trace-cli-parse", "behavior-trace-normalize-export",
+    "behavior-trace-outcome",
     "behavior-trace-render",
     "behavior-trace-privacy-guard", "behavior-trace-validate-journal",
     "bg-worker-child-env", "bg-worker-parse-stream", "bg-worker-resume-command",

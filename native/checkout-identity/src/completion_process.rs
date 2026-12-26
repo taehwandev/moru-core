@@ -16,6 +16,8 @@ mod agent_entry_discovery_policy;
 mod behavior_eval_matrix;
 #[path = "behavior_eval_output.rs"]
 mod behavior_eval_output;
+#[path = "behavior_trace_outcome.rs"]
+mod behavior_trace_outcome;
 #[path = "behavior_trace_render.rs"]
 mod behavior_trace_render;
 #[path = "build_publication_plan.rs"]
@@ -1657,6 +1659,7 @@ impl CompletionProcess {
                 | "behavior-trace-normalize-export"
                 | "behavior-trace-privacy-guard"),
             ) => behavior_trace_policy::BehaviorTracePolicy::probe(operation, &payload),
+            Some("behavior-trace-outcome") => behavior_trace_outcome::classify(&payload),
             Some("behavior-trace-render") => behavior_trace_render::render(&payload),
             Some(
                 operation @ ("smoke-checks-cli-parse"

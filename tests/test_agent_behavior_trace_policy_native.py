@@ -24,12 +24,46 @@ class AgentBehaviorTracePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_behavior_trace_policy_ops(self) -> None:
         expected = {
             "behavior-trace-render",
+            "behavior-trace-outcome",
             "behavior-trace-cli-parse",
             "behavior-trace-validate-journal",
             "behavior-trace-normalize-export",
             "behavior-trace-privacy-guard",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_export_outcomes_are_content_free_and_exact(self):
+        op = "behavior-trace-outcome"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OTHER": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        known = b"review_receipt_mismatch"
+        with (mock.patch.object(NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(NativeProbe, "request") as probe):
+            for api, code, out, err, expected in (
+                (False, 78, b"", b"", "fallback"),
+                (False, 78, b"private", b"", "reject"),
+                (False, 78, b"", b"warning", "reject"),
+                (False, 0, b"x" * (trace_mod.MAX_BYTES + 1), b"", "reject"),
+                (True, 65, known, b"", "raise"),
+                (True, 65, known, b"warning", "fallback"),
+                (True, 65, b"unknown", b"", "fallback"),
+            ):
+                done = trace_mod.subprocess.CompletedProcess([], code, out, err)
+                for reply in ({"action": expected}, None, {}, {"action": "accept"},
+                              {"action": "accept", "extra": True}):
+                    probe.return_value = reply
+                    self.assertEqual(trace_mod._export_outcome(done, api=api), expected)
+                    probe.assert_called_with("--completion-probe", op, {
+                        "api": api, "code": code, "size": len(out),
+                        "has_stderr": bool(err), "known_error": expected == "raise",
+                    })
+            probe.reset_mock()
+            success = trace_mod.subprocess.CompletedProcess([], 0, b"x" * trace_mod.MAX_BYTES, b"")
+            self.assertEqual(trace_mod._export_outcome(success, api=False), "accept")
+            available.return_value = False
+            self.assertEqual(trace_mod._export_outcome(done, api=True), "fallback")
+            probe.assert_not_called()
 
     def test_render_exact_bytes_and_isolation(self):
         events = [{"kind": "worker_started"}] * 2047 + [{"kind": "final", "status": "blocked"}]
