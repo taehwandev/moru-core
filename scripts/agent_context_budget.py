@@ -20,6 +20,15 @@ LEAD_BYTES = 8192
 DEFAULT_USAGE_BUDGET = {"totalTokens": 25_000_000, "modelCalls": 500}
 
 
+def sub_run_budget(usage_budget: int | dict | None) -> dict:
+    """Routing hints and brief size never raise the caller's usage limits."""
+    limits = {**DEFAULT_USAGE_BUDGET, **(usage_budget if isinstance(usage_budget, dict) else
+              {"totalTokens": usage_budget} if usage_budget is not None else {})}
+    if any(type(limits[key]) is not int or limits[key] <= 0 for key in DEFAULT_USAGE_BUDGET):
+        raise ValueError("budget must contain positive token and model call counts")
+    return limits
+
+
 def parse_usage_budget(value: str) -> dict:
     parts = value.split(":")
     if len(parts) not in (1, 2) or any(not part.isdecimal() or int(part) <= 0 for part in parts):
