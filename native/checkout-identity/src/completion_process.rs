@@ -491,6 +491,8 @@ mod behavior_trace_policy;
 mod smoke_suite_outcome;
 #[path = "smoke_checks_policy.rs"]
 mod smoke_checks_policy;
+#[path = "experience_eval_differences.rs"]
+mod experience_eval_differences;
 #[path = "experience_eval_totals.rs"]
 mod experience_eval_totals;
 #[path = "experience_eval_policy.rs"]
@@ -1751,6 +1753,7 @@ impl CompletionProcess {
                 | "smoke-checks-validate-fixture"
                 | "smoke-checks-project-report"),
             ) => smoke_checks_policy::SmokeChecksPolicy::probe(operation, &payload),
+            Some("experience-eval-differences") => experience_eval_differences::evaluate(&payload),
             Some("experience-eval-totals") => {
                 experience_eval_totals::ExperienceTotals::aggregate(&payload)
             }

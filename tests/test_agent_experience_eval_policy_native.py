@@ -24,6 +24,7 @@ SHA_A = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 class AgentExperienceEvalPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_experience_eval_policy_ops(self) -> None:
         expected = {
+            "experience-eval-differences",
             "experience-eval-totals",
             "experience-eval-cli-parse",
             "experience-eval-validate-observation",
@@ -31,6 +32,36 @@ class AgentExperienceEvalPolicyNativeTests(unittest.TestCase):
             "experience-eval-classify-report",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_difference_batch_keeps_sorted_ids_and_excludes_listing_totals(self):
+        op = "experience-eval-differences"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        observations = [
+            ({"id": "one", "category": "listing", "expected_relevant": []}, [], ["b"], ["한"]),
+            ({"id": "two", "category": "retrieval", "expected_relevant": ["e", "a", "c"]},
+             ["private"], ["d", "c", "b"], ["private", "x", "y"]),
+        ]
+        reference = evaluator._python_metrics(observations)
+        totals = {"retrieval_case_count": 1, "total_payload_characters": 10, "metrics": {
+            "payload_characters": 9, "misses": 2, "irrelevant_selections": 2,
+            "expected": 3, "rendered": 3, "relevant_rendered": 1,
+        }}
+        valid = {"totals": totals, "differences": [[[1], []], [[1, 3], [0, 4]]]}
+        for reply in (valid, None, FileNotFoundError(), dict(valid, extra=True),
+                      dict(valid, totals=dict(totals, retrieval_case_count=True)),
+                      dict(valid, differences=[[[True], []], [[1, 3], [0, 4]]]),
+                      dict(valid, differences=[[[1], []], [[3, 1], [0, 4]]])):
+            with (mock.patch.object(NativeProbe, "available", return_value=True),
+                  mock.patch.object(evaluator, "_python_metrics", return_value=reference),
+                  mock.patch.object(NativeProbe, "request", side_effect=[None, reply]) as probe):
+                actual = evaluator._native_metrics(iter(observations))
+            self.assertEqual(json.dumps(reference), json.dumps(actual))
+            self.assertEqual(actual is reference, reply is not valid)
+            probe.assert_called_with("--completion-probe", op, {
+                "rows": [[True, [1], [], 1], [False, [3, 2, 1], [4, 0, 2], 9]],
+            })
 
     def test_compact_totals_after_decline_keep_listing_and_retrieval_separate(self):
         op = "experience-eval-totals"
