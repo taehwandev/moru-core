@@ -249,6 +249,26 @@ def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
     return decision, reason
 
 
+def _pretool_response(decision: str, reason: str, guidance: str = "") -> dict:
+    if decision == "allow":
+        context = "\n\n".join(part for part in (guidance, reason) if part)
+        if not context:
+            return NO_OPINION
+        expected = _with_context(NO_OPINION, context)
+    else:
+        expected = {"decision": decision, "reason": reason}
+    if (decision not in {"deny", "ask", "allow"} or type(reason) is not str
+            or type(guidance) is not str or len(reason) + len(guidance) > 16384):
+        return expected
+    try:
+        reply = NativeProbe.request("--completion-probe", "grok-pretool-response", {
+            "decision": decision, "reason": reason, "guidance": guidance,
+        })
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    return reply if type(reply) is dict and reply == expected else expected
+
+
 def pre_tool(payload: dict) -> dict:
     sid = session_id(payload)
     record_process_session(sid)
@@ -279,10 +299,8 @@ def pre_tool(payload: dict) -> dict:
         decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
         if decision != "allow":
             # A deny drops additionalContext, so queued guidance waits for the next call.
-            return {"decision": decision, "reason": reason}
-    guidance = take_guidance(sid)
-    context = "\n\n".join(part for part in (guidance, reason) if part)
-    return _with_context(NO_OPINION, context)
+            return _pretool_response(decision, reason)
+    return _pretool_response("allow", reason, take_guidance(sid))
 
 
 def stop(payload: dict) -> dict:

@@ -56,6 +56,8 @@ mod exhaustive_remaining_plan;
 mod figma_validation_output;
 #[path = "finish_required_signals.rs"]
 mod finish_required_signals;
+#[path = "grok_pretool_response.rs"]
+mod grok_pretool_response;
 #[path = "grok_refresh_line.rs"]
 mod grok_refresh_line;
 #[path = "live_device_ready_selection.rs"]
@@ -1245,6 +1247,7 @@ impl CompletionProcess {
                 | "grok-hook-event-classify"
                 | "grok-hook-verdict-policy"),
             ) => grok_hook_policy::GrokHookPolicy::probe(operation, &payload),
+            Some("grok-pretool-response") => grok_pretool_response::compose(&payload),
             Some("grok-refresh-line") => grok_refresh_line::compose(&payload),
             Some(
                 operation @ ("grok-statusline-render-policy"
