@@ -241,6 +241,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "native-bundle-pack-plan", "native-bundle-validate-manifest",
     "next-action-cli-gate-policy", "next-action-no-active", "next-action-porcelain-paths",
     "next-action-render-markdown", "next-action-step-decision",
+    "next-owned-evidence",
     "next-runtime-identity-policy", "next-session-resolution-policy",
     "next-verification-advice",
     "next-verification-targets", "observed-test-claude-record", "observed-test-diagnostic",

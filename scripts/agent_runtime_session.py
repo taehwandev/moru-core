@@ -513,9 +513,29 @@ def resolve_owned_runtime_evidence(
         ):
             continue
         matches.append(candidate)
-    if latest_of_several and matches:
-        return max(matches, key=_evidence_mtime)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) < 2 or len(matches) > 1024:
+        if latest_of_several and matches:
+            return max(matches, key=_evidence_mtime)
+        return matches[0] if len(matches) == 1 else None
+    times = [_evidence_mtime(path) for path in matches] if latest_of_several else None
+    index = _owned_evidence_index(len(matches), times)
+    return matches[index] if index is not None else None
+
+
+def _owned_evidence_index(count: int, times: list[float] | None) -> int | None:
+    from support.native_probe_transport import NativeProbe
+
+    expected = 0 if count == 1 else None
+    if times:
+        expected = max(range(count), key=times.__getitem__)
+    if NativeProbe.available():
+        # Null collection means unique-only. Null entries represent unreadable files.
+        stamps = None if times is None else [None if t == float("-inf") else t for t in times]
+        reply = NativeProbe.request("--completion-probe", "next-owned-evidence",
+                                    {"count": count, "mtimes": stamps})
+        if _same_json(reply, {"index": expected}):
+            return reply["index"]
+    return expected
 
 
 def _evidence_mtime(path: Path) -> float:

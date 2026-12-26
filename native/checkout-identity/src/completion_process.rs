@@ -685,6 +685,8 @@ mod next_action_policy;
 mod next_action_cli_gate_policy;
 #[path = "next_runtime_identity_policy.rs"]
 mod next_runtime_identity_policy;
+#[path = "next_owned_evidence.rs"]
+mod next_owned_evidence;
 #[path = "next_session_resolution_policy.rs"]
 mod next_session_resolution_policy;
 #[path = "review_packet_nested.rs"]
@@ -1404,6 +1406,7 @@ impl CompletionProcess {
             Some("next-runtime-identity-policy") => {
                 next_runtime_identity_policy::NextRuntimeIdentityPolicy::probe(&payload)
             }
+            Some("next-owned-evidence") => next_owned_evidence::select(&payload),
             Some("next-session-resolution-policy") => {
                 next_session_resolution_policy::NextSessionResolutionPolicy::probe(&payload)
             }
