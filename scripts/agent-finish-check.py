@@ -316,6 +316,7 @@ def _report_finish_failures(
 
     if not failures:
         return emit_finish_compact_verdict(0, missed_gates, failures)
+    exit_code = 3 if pending_closeout else 1
     try:
         groups = finish_policy_groups(
             [gate for gate in required_gates if gate_evidence.get(gate, "").strip()],
@@ -328,10 +329,18 @@ def _report_finish_failures(
         for gate, gate_failures in groups:
             checkpoint_signatures[gate] = failure_signature(gate_failures)
         checkpoint_signatures["finish"] = failure_signature(failures)
+        rejected = [gate for gate, _ in groups]
+        checkpoints = [*missed_gates, *rejected, "finish"]
+        reply = NativeProbe.request("--completion-probe", "finish-failure-plan", {
+            "pending_closeout": pending_closeout, "missed": missed_gates, "rejected": rejected,
+        })
+        if (isinstance(reply, dict) and type(reply.get("exit_code")) is int
+                and reply == {"exit_code": exit_code, "checkpoints": checkpoints}):
+            exit_code, checkpoints = reply["exit_code"], reply["checkpoints"]
         record_failure_checkpoints(
             evidence_path=evidence_path,
             preflight=preflight,
-            checkpoints=[*missed_gates, *(gate for gate, _ in groups), "finish"],
+            checkpoints=checkpoints,
             signature=checkpoint_signatures["finish"],
             checkpoint_signatures=checkpoint_signatures,
         )
@@ -339,7 +348,7 @@ def _report_finish_failures(
         pass
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    return emit_finish_compact_verdict(3 if pending_closeout else 1, missed_gates, failures)
+    return emit_finish_compact_verdict(exit_code, missed_gates, failures)
 
 
 def process_skill_followup(

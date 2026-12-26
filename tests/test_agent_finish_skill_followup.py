@@ -31,6 +31,43 @@ SPEC.loader.exec_module(finish_check)
 
 
 class AgentFinishSkillFollowupTests(unittest.TestCase):
+    def test_failure_plan_preserves_checkpoint_order_and_exit_on_decline_or_forgery(self):
+        gates = ["tests", "review", "tests", "finish"]
+        groups = [("review", ["private"]), ("tests", ["other"])]
+        for pending, code in ((False, 1), (True, 3)):
+            exact = {"exit_code": code, "checkpoints": gates}
+            for reply in (exact, None, {}, dict(exact, exit_code=True), dict(exact, exit_code=0),
+                          dict(exact, exit_code=4-code), dict(exact, checkpoints=gates[::-1]),
+                          dict(exact, extra=True)):
+                with (
+                    self.subTest(reply=reply, pending=pending),
+                    patch.object(finish_check.NativeProbe, "request", return_value=reply) as probe,
+                    patch.object(finish_check, "finish_policy_groups", return_value=groups),
+                    patch.object(finish_check, "record_failure_checkpoints") as record,
+                    redirect_stderr(io.StringIO()) as errors,
+                ):
+                    result = finish_check._report_finish_failures(
+                        failures=["private"], gate_policy_failures=["private"], required_gates=[],
+                        missed_gates=["tests"], gate_evidence={}, evidence_path=ROOT,
+                        preflight={}, pending_closeout=pending,
+                    )
+                    self.assertIs(type(result), int)
+                    self.assertEqual(result, code)
+                    self.assertEqual(errors.getvalue(), "FAIL: private\n")
+                    self.assertEqual(record.call_args.kwargs["checkpoints"], gates)
+                    probe.assert_called_once_with("--completion-probe", "finish-failure-plan", {
+                        "pending_closeout": pending, "missed": ["tests"], "rejected": ["review", "tests"],
+                    })
+
+    def test_clean_finish_needs_no_failure_plan(self):
+        with patch.object(finish_check.NativeProbe, "request") as probe:
+            result = finish_check._report_finish_failures(
+                failures=[], gate_policy_failures=[], required_gates=[], missed_gates=[],
+                gate_evidence={}, evidence_path=ROOT, preflight={}, pending_closeout=True,
+            )
+        self.assertEqual(result, 0)
+        probe.assert_not_called()
+
     def test_current_threshold_candidate_blocks_clean_finish(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)

@@ -41,6 +41,8 @@ mod workflow_routing_policy;
 
 #[path = "finish_drift_receipts.rs"]
 mod finish_drift_receipts;
+#[path = "finish_failure_plan.rs"]
+mod finish_failure_plan;
 #[path = "finish_review_freshness.rs"]
 mod finish_review_freshness;
 
@@ -1181,6 +1183,7 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-failure-plan") => finish_failure_plan::probe(&payload),
             Some("finish-drift-receipts") => finish_drift_receipts::probe(&payload),
             Some("finish-review-freshness") => finish_review_freshness::probe(&payload),
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),

@@ -61,6 +61,7 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
                 "finish-drift-receipts",
+                "finish-failure-plan",
                 "finish-worker-boundary",
                 "finish-retrospective-decision",
                 "finish-read-only-mode",
