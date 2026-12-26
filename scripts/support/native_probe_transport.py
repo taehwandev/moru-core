@@ -208,6 +208,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "maintenance-retention-options", "maintenance-scheduler-policy",
     "maintenance-skill-retention-policy", "managed-worker-launcher", "managed-worker-raw-cli",
     "mailbox-hook-json",
+    "marketing-keyword-table",
     "marketing-allocation-policy", "marketing-bot-score", "marketing-cli-parse",
     "marketing-copy-claims", "marketing-diagnosis-policy", "marketing-funnel-stage",
     "marketing-keyword-templates", "marketing-profile-ledger", "marketing-report-policy",

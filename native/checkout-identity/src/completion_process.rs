@@ -950,6 +950,7 @@ impl CompletionProcess {
             ) => marketing_decisions::probe(operation, &payload),
             Some(
                 operation @ ("marketing-cli-parse"
+                | "marketing-keyword-table"
                 | "marketing-diagnosis-policy"
                 | "marketing-allocation-policy"
                 | "marketing-report-policy"),

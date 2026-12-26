@@ -305,6 +305,16 @@ def _evaluate_report_policy(mode: str, payload: Dict[str, Any]) -> Dict[str, Any
                                    _evaluate_report_policy_python(mode, payload))
 
 
+def _keyword_table(rows: List[Dict[str, str]]) -> str:
+    lines = _evaluate_report_policy_python("keywords_table", {"rows": rows})["lines"]
+    stdout = "".join(line + "\n" for line in lines)
+    fields = ("archetype", "tier", "lang", "keyword", "utm_url")
+    return _exact_marketing_policy(
+        "marketing-keyword-table", {"rows": [[row[field] for field in fields] for row in rows]},
+        {"stdout": stdout},
+    )["stdout"]
+
+
 def generate_keywords_for_profile(
     profile: Dict[str, Any], tier: str = "all", lang: str = "all"
 ) -> List[Dict[str, str]]:
@@ -1036,8 +1046,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "keywords":
         rows = generate_keywords_for_profile(prof, args.tier, args.lang)
         if args.format == "table":
-            for line in _evaluate_report_policy("keywords_table", {"rows": rows})["lines"]:
-                print(line)
+            sys.stdout.write(_keyword_table(rows))
         else:
             print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
