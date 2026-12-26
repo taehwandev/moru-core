@@ -1138,7 +1138,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "muse-hook; direct Python CLI",
-      "remaining": "Rust returns an empty verdict for recognized Muse file searches and worker status, result, wait and list queries. This grants no approval. muse_hook_policy.rs now also owns PreToolUse tool classification, security fail-closed denial, and input normalization (muse-hook-pretool-plan), post-gate allow-stripping verdict policy (muse-hook-pretool-verdict), and Stop/CLI event-check policy (muse-hook-stop-verdict) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and callback replay acceptance, and subprocess gate execution.",
+      "remaining": "Rust returns an empty verdict for recognized Muse file searches and worker status, result, wait and list queries. This grants no approval. muse_hook_policy.rs now also owns PreToolUse tool classification, security fail-closed denial, and input normalization (muse-hook-pretool-plan), post-gate allow-stripping verdict policy (muse-hook-pretool-verdict), and Stop/CLI event-check policy (muse-hook-stop-verdict). muse_gate_failure.rs projects PreToolUse denial and Stop system messages for gate failures (muse-gate-failure) with fail-closed Python fallback. Remaining work: native compilation, native/installed parity and callback replay acceptance, and subprocess gate execution.",
       "verification": {
         "policy_probe": "Source-level Rust muse_hook_policy.rs wired into muse_hook_adapter.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }

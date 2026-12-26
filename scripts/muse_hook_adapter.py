@@ -175,6 +175,24 @@ def _plan_pre_tool(payload: dict) -> dict:
     )
 
 
+def _gate_failure(event: str) -> dict:
+    if event == "PreToolUse":
+        expected = _denied("The Moru workflow gate did not return a usable verdict.")
+    elif event == "Stop":
+        expected = {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+    else:
+        raise ValueError("unsupported Muse gate event")
+    try:
+        reply = _exact_policy_reply("muse-gate-failure", {"event": event}, expected)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return expected
+    # Preserve the original nested JSON field order even for sorted native maps.
+    if event == "PreToolUse":
+        fields = reply["hookSpecificOutput"]
+        return {"hookSpecificOutput": {key: fields[key] for key in expected["hookSpecificOutput"]}}
+    return reply
+
+
 def _pre_tool(payload: dict) -> dict:
     plan = _plan_pre_tool(payload)
     if plan["action"] != "gate":
@@ -183,7 +201,7 @@ def _pre_tool(payload: dict) -> dict:
     try:
         output = _run_gate("claude_pretool_gate.py", gate, "MORU_PRETOOL_RUNTIME")
     except (ValueError, OSError, subprocess.SubprocessError):
-        return _denied("The Moru workflow gate did not return a usable verdict.")
+        return _gate_failure("PreToolUse")
     raw_output = json.loads(json.dumps(output)) if isinstance(output, dict) else output
     specific = output.get("hookSpecificOutput", {})
     if specific.get("permissionDecision") == "allow":
@@ -197,7 +215,7 @@ def _stop(payload: dict) -> dict:
     try:
         output = _run_gate("claude_stop_gate.py", payload, "MORU_STOP_RUNTIME")
     except (ValueError, OSError, subprocess.SubprocessError):
-        return {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+        return _gate_failure("Stop")
     expected = (
         {"decision": "block", "reason": output["reason"]}
         if output.get("decision") == "block" and output.get("reason")

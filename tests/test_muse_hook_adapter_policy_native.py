@@ -26,6 +26,7 @@ class MuseHookAdapterPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-ant-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "muse-gate-failure",
                 "muse-hook-pretool-plan",
                 "muse-hook-pretool-verdict",
                 "muse-hook-stop-verdict",
@@ -33,6 +34,33 @@ class MuseHookAdapterPolicyNativeTests(unittest.TestCase):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_gate_failure_envelopes_and_forged_replies(self):
+        pre = {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "The Moru workflow gate did not return a usable verdict.",
+        }}
+        stop = {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+        reordered = {"hookSpecificOutput": dict(reversed(list(pre["hookSpecificOutput"].items())))}
+        allow = {"hookSpecificOutput": dict(pre["hookSpecificOutput"], permissionDecision="allow")}
+        for event, expected, valid in (("PreToolUse", pre, reordered), ("Stop", stop, stop)):
+            for reply in (valid, None, OSError(), {}, allow, dict(expected, extra=True), {"decision": "block"}):
+                with self.subTest(event=event, reply=reply), mock.patch.object(
+                    NativeProbe, "request", side_effect=[reply]
+                ) as request:
+                    actual = muse_hook_adapter._gate_failure(event)
+                    self.assertEqual(json.dumps(expected), json.dumps(actual))
+                    request.assert_called_once_with("--completion-probe", "muse-gate-failure", {"event": event})
+
+    def test_failed_pretool_gate_stays_denied_on_native_decline(self):
+        with mock.patch.object(NativeProbe, "request", return_value=None) as request, mock.patch.object(
+            muse_hook_adapter, "_run_gate", side_effect=subprocess.TimeoutExpired("gate", 8)
+        ):
+            result = muse_hook_adapter._pre_tool({
+                "session_id": "s1", "tool_name": "shell", "tool_input": {"command": "private"},
+            })
+            self.assertEqual("deny", result["hookSpecificOutput"]["permissionDecision"])
+            request.assert_called_with("--completion-probe", "muse-gate-failure", {"event": "PreToolUse"})
 
     def test_pretool_plan_rejects_forged_pass_on_mutating_and_unknown_tools(self) -> None:
         seen: list[str] = []

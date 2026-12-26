@@ -599,6 +599,8 @@ mod pretool_bash_readonly_policy;
 mod claude_prompt_policy;
 #[path = "claude_prompt_delivery.rs"]
 mod claude_prompt_delivery;
+#[path = "muse_gate_failure.rs"]
+mod muse_gate_failure;
 #[path = "muse_hook_policy.rs"]
 mod muse_hook_policy;
 #[path = "lab_worker_launch.rs"]
@@ -1162,6 +1164,7 @@ impl CompletionProcess {
                 | "claude-prompt-quota-decision"
                 | "claude-prompt-continuity-policy"),
             ) => claude_prompt_policy::ClaudePromptPolicy::probe(operation, &payload),
+            Some("muse-gate-failure") => muse_gate_failure::MuseGateFailure::envelope(&payload),
             Some(
                 operation @ ("muse-hook-pretool-plan"
                 | "muse-hook-pretool-verdict"
