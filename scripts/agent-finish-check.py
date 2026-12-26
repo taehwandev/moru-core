@@ -316,6 +316,7 @@ def _report_finish_failures(
 
     if not failures:
         return emit_finish_compact_verdict(0, missed_gates, failures)
+    exit_code = 3 if pending_closeout else 1
     try:
         groups = finish_policy_groups(
             [gate for gate in required_gates if gate_evidence.get(gate, "").strip()],
@@ -328,10 +329,18 @@ def _report_finish_failures(
         for gate, gate_failures in groups:
             checkpoint_signatures[gate] = failure_signature(gate_failures)
         checkpoint_signatures["finish"] = failure_signature(failures)
+        rejected = [gate for gate, _ in groups]
+        checkpoints = [*missed_gates, *rejected, "finish"]
+        reply = NativeProbe.request("--completion-probe", "finish-failure-plan", {
+            "pending_closeout": pending_closeout, "missed": missed_gates, "rejected": rejected,
+        })
+        if (isinstance(reply, dict) and type(reply.get("exit_code")) is int
+                and reply == {"exit_code": exit_code, "checkpoints": checkpoints}):
+            exit_code, checkpoints = reply["exit_code"], reply["checkpoints"]
         record_failure_checkpoints(
             evidence_path=evidence_path,
             preflight=preflight,
-            checkpoints=[*missed_gates, *(gate for gate, _ in groups), "finish"],
+            checkpoints=checkpoints,
             signature=checkpoint_signatures["finish"],
             checkpoint_signatures=checkpoint_signatures,
         )
@@ -339,7 +348,7 @@ def _report_finish_failures(
         pass
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    return emit_finish_compact_verdict(3 if pending_closeout else 1, missed_gates, failures)
+    return emit_finish_compact_verdict(exit_code, missed_gates, failures)
 
 
 def process_skill_followup(
@@ -360,15 +369,24 @@ def process_skill_followup(
             gate_evidence_ledger=gate_evidence_ledger,
         )
     except (OSError, ValueError):
+        pending = None
+    if pending == []:
+        return []
+    count = None if pending is None else len(pending)
+    if pending is None:
         pending = ["skill follow-up state unavailable"]
-    for failure in pending:
-        add_gate_signal(
-            gate_signals,
-            "FAIL",
-            "skill learning follow-up",
-            "failed",
-            failure,
-        )
+    # Keep candidate identifiers local. The probe refers to diagnostics by position.
+    expected = [
+        {"gate": "skill learning follow-up", "signal": "FAIL", "status": "failed",
+         "evidence": failure if count is None else index}
+        for index, failure in enumerate(pending)
+    ]
+    reply = NativeProbe.request("--completion-probe", "finish-skill-followup", {"pending_count": count})
+    if (isinstance(reply, dict) and reply == {"signals": expected}
+            and (count is None or all(type(row["evidence"]) is int for row in reply["signals"]))):
+        expected = reply["signals"]
+    for row, failure in zip(expected, pending):
+        gate_signals.append({**row, "evidence": failure})
         failures.append(failure)
     return pending
 
@@ -481,6 +499,7 @@ def _required_doc_drift_recovery(
         "checkpoint first. Either way this binds the verified final document without "
         "bypassing the snapshot check"
     ]
+    documents = []
     for relative in drifted:
         baseline = (
             required_doc_baseline_sha256(evidence_path, preflight, relative)
@@ -494,6 +513,10 @@ def _required_doc_drift_recovery(
             "document; a receipt cannot bind without one)"
         )
         current = _current_doc_record(rules, relative)
+        documents.append({
+            "path": relative, "baseline": baseline or None,
+            "current": {key: current[key] for key in ("sha256", "size_bytes")} if current else None,
+        })
         if current:
             lines.append(
                 f"required-doc drift recovery for {relative}: {baseline_text} "
@@ -509,6 +532,10 @@ def _required_doc_drift_recovery(
                 "bytes are unreadable from the rules root, so compute final_sha256 and "
                 "final_size_bytes from the document itself"
             )
+    if documents:
+        reply = NativeProbe.request("--completion-probe", "finish-drift-receipts", {"documents": documents})
+        if isinstance(reply, dict) and reply == {"lines": lines[1:]}:
+            return "; ".join([lines[0], *reply["lines"]])
     return "; ".join(lines)
 
 
@@ -539,10 +566,18 @@ def _validated_gate_evidence(
         from agent_next_action import pending_observed_batch
 
         count, batch = pending_observed_batch(project, rules, evidence_path)
-        if count:
+        first = batch[0] if count else None
+        failure = (f"tests verification has {count} pending targets; "
+                   f"run the next verification batch (first: {first})") if count else None
+        reply = NativeProbe.request("--completion-probe", "finish-pending-verification", {
+            "count": count, "first": first,
+        })
+        if (isinstance(reply, dict) and reply.get("withdraw") is bool(count)
+                and reply == {"withdraw": bool(count), "failure": failure}):
+            failure = reply["failure"]
+        if failure is not None:
             gate_evidence.pop("tests")
-            failures.append(f"tests verification has {count} pending targets; "
-                            f"run the next verification batch (first: {batch[0]})")
+            failures.append(failure)
     enforce_review_hook_attestation(
         route=route,
         project=project,
@@ -783,8 +818,15 @@ def _evaluate_route_gates(
     gate_signals: list[dict[str, str]] = []
     gate_route = route
     if gate_evidence_ledger.get("tests_not_applicable"):
-        gate_route = {**route, "gates": [gate for gate in route["gates"] if gate != "tests"]}
         add_gate_signal(gate_signals, "SUCCESS", "tests", "not applicable", "verified no-change review")
+        remaining = [gate for gate in route["gates"] if gate != "tests"]
+        reply = NativeProbe.request("--completion-probe", "finish-exempt-route", {
+            "gates": route["gates"], "tests_not_applicable": gate_evidence_ledger["tests_not_applicable"],
+        })
+        if isinstance(reply, dict) and reply == {"gates": remaining, "signal": gate_signals[0]}:
+            remaining = reply["gates"].copy()
+            gate_signals[0] = reply["signal"].copy()
+        gate_route = {**route, "gates": remaining}
     required_gates, missed_gates, gate_policy_failures = check_required_gates(
         gate_route,
         gate_evidence,

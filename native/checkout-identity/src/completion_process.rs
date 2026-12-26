@@ -156,8 +156,32 @@ mod unittest_empty_receipt;
 mod unittest_run_outcome;
 #[path = "workflow_review_gates.rs"]
 mod workflow_review_gates;
+#[path = "workflow_doc_attribution.rs"]
+mod workflow_doc_attribution;
+#[path = "workflow_doc_edge_order.rs"]
+mod workflow_doc_edge_order;
+#[path = "workflow_gate_order.rs"]
+mod workflow_gate_order;
+#[path = "workflow_platform_hint.rs"]
+mod workflow_platform_hint;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
+#[path = "workflow_validation_report.rs"]
+mod workflow_validation_report;
+
+#[path = "finish_drift_receipts.rs"]
+mod finish_drift_receipts;
+#[path = "finish_exempt_route.rs"]
+mod finish_exempt_route;
+#[path = "finish_failure_plan.rs"]
+mod finish_failure_plan;
+#[path = "finish_pending_verification.rs"]
+mod finish_pending_verification;
+#[path = "finish_review_freshness.rs"]
+mod finish_review_freshness;
+#[path = "finish_skill_followup.rs"]
+mod finish_skill_followup;
+
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
@@ -279,18 +303,26 @@ mod finish_admission_policy;
 mod finish_check_steps;
 #[path = "gate_record_template.rs"]
 mod gate_record_template;
+#[path = "hook_gate_field_summary.rs"]
+mod hook_gate_field_summary;
 #[path = "hook_gate_validation.rs"]
 mod hook_gate_validation;
 #[path = "hook_gate_records.rs"]
 mod hook_gate_records;
 #[path = "hook_lifecycle_policy.rs"]
 mod hook_lifecycle_policy;
+#[path = "hook_preflight_options.rs"]
+mod hook_preflight_options;
 #[path = "hook_transfer_cancel_policy.rs"]
 mod hook_transfer_cancel_policy;
 #[path = "hook_resume_policy.rs"]
 mod hook_resume_policy;
 #[path = "hook_checkpoint_policy.rs"]
 mod hook_checkpoint_policy;
+#[path = "hook_closeout_gates.rs"]
+mod hook_closeout_gates;
+#[path = "hook_review_prerequisites.rs"]
+mod hook_review_prerequisites;
 #[path = "hook_review_scope_rules.rs"]
 mod hook_review_scope_rules;
 #[path = "hook_review_attestation_projection.rs"]
@@ -1329,6 +1361,12 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-exempt-route") => finish_exempt_route::probe(&payload),
+            Some("finish-pending-verification") => finish_pending_verification::probe(&payload),
+            Some("finish-skill-followup") => finish_skill_followup::probe(&payload),
+            Some("finish-failure-plan") => finish_failure_plan::probe(&payload),
+            Some("finish-drift-receipts") => finish_drift_receipts::probe(&payload),
+            Some("finish-review-freshness") => finish_review_freshness::probe(&payload),
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
             Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
@@ -1354,7 +1392,13 @@ impl CompletionProcess {
             Some("gate-record-template") => {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
+            Some("hook-review-prerequisites") => hook_review_prerequisites::select(&payload),
+            Some("hook-closeout-gates") => hook_closeout_gates::select(&payload),
+            Some("hook-gate-field-summary") => hook_gate_field_summary::render(&payload),
             Some("hook-gate-validation") => hook_gate_validation::routes(&payload),
+            Some("hook-preflight-options") => {
+                hook_preflight_options::HookPreflightOptions::probe(&payload)
+            }
             Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some(
                 operation @ ("hook-failure-policy"
@@ -2320,6 +2364,11 @@ impl CompletionProcess {
                 | "workflow-effect-ranks"
                 | "workflow-dual-run-compare"),
             ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
+            Some("workflow-doc-attribution") => workflow_doc_attribution::select(&payload),
+            Some("workflow-doc-edge-order") => workflow_doc_edge_order::order(&payload),
+            Some("workflow-gate-order") => workflow_gate_order::order(&payload),
+            Some("workflow-platform-hint") => workflow_platform_hint::select(&payload),
+            Some("workflow-validation-report") => workflow_validation_report::report(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),

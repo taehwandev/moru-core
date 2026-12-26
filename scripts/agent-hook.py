@@ -159,18 +159,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _preflight_arguments(args: argparse.Namespace) -> list[str]:
-    command = [
-        "--project", str(args.project),
-        "--rules", str(args.rules),
-        "--command", args.command,
-    ]
+    # Keep values (especially request text and reservation tokens) local.
+    values = {
+        "--project": [str(args.project)],
+        "--rules": [str(args.rules)],
+        "--command": [args.command],
+    }
     if args.request_classified:
-        command.append("--request-classified")
-        command.extend(["--classification-evidence", args.classification_evidence])
-        if args.request:
-            command.extend(["--request", args.request])
-    else:
-        command.extend(["--request", args.request])
+        values["--request-classified"] = []
+        values["--classification-evidence"] = [args.classification_evidence]
+    if not args.request_classified or args.request:
+        values["--request"] = [args.request]
+    tail = {}
     for option, value in (
         ("--continuation-scope", getattr(args, "continuation_scope", "")),
         ("--intent-envelope", getattr(args, "intent_envelope", "")),
@@ -180,20 +180,33 @@ def _preflight_arguments(args: argparse.Namespace) -> list[str]:
         # Start validated this claim; preflight records it so a named discard can find it.
         ("--owner-message-evidence", getattr(args, "owner_message_evidence", "")),
     ):
-        if value:
-            command.extend([option, value])
-    for platform in args.platform:
-        command.extend(["--platform", platform])
-    for concern in args.concern:
-        command.extend(["--concern", concern])
-    for path in getattr(args, "surface_path", []):
-        command.extend(["--surface-path", path])
-    if args.read_only:
-        command.append("--read-only")
-    if args.evidence:
-        command.extend(["--evidence", str(args.evidence)])
-    if args.worker_reservation_token:
-        command.extend(["--worker-reservation-token", args.worker_reservation_token])
+        tail[option] = [value] if value else []
+    tail["--platform"] = list(args.platform)
+    tail["--concern"] = list(args.concern)
+    tail["--surface-path"] = list(getattr(args, "surface_path", []))
+    tail["--read-only"] = [True] if args.read_only else []
+    tail["--evidence"] = [str(args.evidence)] if args.evidence else []
+    token = args.worker_reservation_token
+    tail["--worker-reservation-token"] = [token] if token else []
+
+    counts = {name: len(items) for name, items in tail.items()}
+    options = list(values) + [name for name, count in counts.items() for _ in range(count)]
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-preflight-options", {
+            "classified": bool(args.request_classified),
+            "request_present": bool(args.request),
+            "counts": counts,
+        })
+        if reply == {"options": options}:
+            options = reply["options"]
+
+    values.update(tail)
+    streams = {name: iter(items) for name, items in values.items()}
+    command = []
+    for name in options:
+        command.append(name)
+        if name not in ("--request-classified", "--read-only"):
+            command.append(next(streams[name]))
     return command
 
 
@@ -868,10 +881,20 @@ def _review_prerequisite_lines(gates: list[str]) -> list[str]:
     ]
     if not prerequisites:
         return []
+    example = next((g for g in prerequisites if g != "commit readiness"), None)
+    if any(FIELD_REQUIREMENTS.get(g) for g in prerequisites):
+        example = None
+    if len(gates) <= 4096 and all(type(g) is str for g in gates) and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-review-prerequisites", {
+            "gates": gates,
+            "fielded": [bool(FIELD_REQUIREMENTS.get(g)) for g in gates],
+        })
+        if type(reply) is dict and reply == {"prerequisites": prerequisites, "example": example}:
+            prerequisites, example = reply["prerequisites"], reply["example"]
     return [
         f"Before review, record successful evidence for: {prerequisites}. A passing "
         "command alone records nothing; review is not for discovering missing records.",
-        *_plain_gate_record_lines(prerequisites),
+        *_plain_gate_record_lines(example),
     ]
 
 
@@ -910,7 +933,12 @@ def _closeout_record_gates(gates: list[str]) -> list[str]:
         tail = gates[gates.index("review hook") + 1:]
     else:
         tail = [gate for gate in gates if gate in _CLOSEOUT_GATES]
-    return [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
+    expected = [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
+    if gates and len(gates) <= 4096 and all(type(g) is str for g in gates) and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-closeout-gates", {"gates": gates})
+        if type(reply) is dict and reply == {"gates": expected}:
+            return reply["gates"]
+    return expected
 
 
 def _closeout_gate_lines(gates: list[str], *, reused: bool = False) -> list[str]:
@@ -957,20 +985,13 @@ def _gate_batch_guidance_lines(gates: list[str], reused: bool = False) -> list[s
     ]
 
 
-def _plain_gate_record_lines(gates: list[str]) -> list[str]:
-    """Show the record shape when no gate needs named fields.
-
-    A commit route asks for `request intake` evidence but has no fielded gate,
-    so no shape was printed and agents searched the docs for the syntax.
-    """
-
-    recordable = [gate for gate in gates if gate not in {"review hook", "commit readiness"}]
-    if not recordable or any(FIELD_REQUIREMENTS.get(gate) for gate in gates):
-        # A fielded gate already prints the shape with its field list.
+def _plain_gate_record_lines(example: str | None) -> list[str]:
+    """Show the selected example only when no gate needs named fields."""
+    if example is None:
         return []
     return [
         "gate-batch --gate-record shape: "
-        f'[{{"gate":"{recordable[0]}","status":"SUCCESS","fields":{{"evidence":"<observed evidence>"}}}}]; '
+        f'[{{"gate":"{example}","status":"SUCCESS","fields":{{"evidence":"<observed evidence>"}}}}]; '
         "record the listed gates this way before review."
     ]
 
@@ -979,6 +1000,26 @@ _TEST_EXAMPLE = (
     """Observed counts only (including skips), example: gate-batch --gate-record '{"gate":"tests","status":"SUCCESS","fields":"""
     """{"check":"swift test","executed":10,"passed":8,"failed":0,"skipped":2,"exit_code":0}}' (--gate-json FILE only)"""
 )
+
+
+def _reused_gate_field_lines(gates: list[str], required: list[tuple[str, tuple[str, ...]]], route: dict | None) -> list[str]:
+    summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
+    contract = "causal_v1"
+    if "retrospective check" in gates:
+        contract = (route or {}).get("retrospective_contract") or "causal_v1"
+        summary += f"; {contract} requires learning_decision"
+        if contract != "compact_v1":
+            summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
+    tests = "tests" in gates
+    if len(required) <= 4096 and contract in ("compact_v1", "causal_v1") and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-gate-field-summary", {
+            "required": required, "contract": contract,
+        })
+        if (type(reply) is dict and reply.get("tests") is tests
+                and reply == {"summary": summary, "tests": tests}):
+            summary, tests = reply["summary"], reply["tests"]
+    return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
+        [_TEST_EXAMPLE] if tests else [])
 
 
 def _structured_gate_field_lines(
@@ -1001,14 +1042,7 @@ def _structured_gate_field_lines(
     if not required:
         return []
     if reused:
-        summary = "; ".join(f"{gate}: {', '.join(fields)}" for gate, fields in required)
-        if "retrospective check" in gates:
-            contract = (route or {}).get("retrospective_contract") or "causal_v1"
-            summary += f"; {contract} requires learning_decision"
-            if contract != "compact_v1":
-                summary += ", alignment_evidence, causal_assessment, memory_decision, memory_reason"
-        return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"] + (
-            [_TEST_EXAMPLE] if "tests" in gates else [])
+        return _reused_gate_field_lines(gates, required, route)
     lines = [
         "Gates requiring named fields (--field name=value). "
         'gate-batch --gate-record shape: [{"gate":"<active gate>",'
