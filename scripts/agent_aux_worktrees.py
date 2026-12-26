@@ -37,7 +37,7 @@ def _exact_aux_policy(operation, payload, expected):
     return native if isinstance(native, dict) and _same_json(native, expected) else expected
 
 
-def _validate_provenance(sibling_ok, owner_name, source_val, tip_val):
+def _validate_provenance(sibling_ok, owner_name, source_val, tip_val, *, use_probe=True):
     if not sibling_ok or owner_name in {'', '.', '..'}:
         expected = {'valid': False, 'matched': False, 'error': 'owner is not a direct sibling'}
     elif source_val != owner_name:
@@ -46,6 +46,8 @@ def _validate_provenance(sibling_ok, owner_name, source_val, tip_val):
         expected = {'valid': False, 'matched': False, 'error': 'invalid archive provenance'}
     else:
         expected = {'valid': True, 'matched': True, 'error': None}
+    if not use_probe:
+        return expected
     payload = {
         'kind': 'provenance', 'sibling_ok': bool(sibling_ok), 'owner_name': owner_name,
         'source': source_val if isinstance(source_val, str) else None,
@@ -159,6 +161,18 @@ def _evidence(path):
     return data
 
 
+def _archive_index(owner, candidates, matches):
+    index = matches[0] if len(matches) == 1 else None
+    if not 1 <= len(candidates) <= 256:
+        return index
+    try:
+        return _exact_aux_policy('aux-worktree-archive-select', {
+            'owner': owner, 'candidates': candidates,
+        }, {'index': index})['index']
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return index
+
+
 def _archived_registry(work, project):
     sibling_ok = project.parent == work.parent and project.name not in {'', '.', '..'}
     if not sibling_ok:
@@ -167,19 +181,22 @@ def _archived_registry(work, project):
     root = work.parent.parent / 'cleanup-archives'
     if root.resolve(strict=True) != root:
         raise ValueError('unsafe archive root')
-    matches = []
-    for item in root.iterdir():
-        if not item.name.startswith(project.name + '-'):
-            continue
+    matches, candidates = {}, []
+    items = (item for item in root.iterdir() if item.name.startswith(project.name + '-'))
+    for position, item in enumerate(items):
         source = _evidence(item / PROVENANCE)
-        checked = _validate_provenance(True, project.name, source.get('source'), source.get('tip'))
+        checked = _validate_provenance(True, project.name, source.get('source'), source.get('tip'), use_probe=False)
         if not checked['valid']:
             raise ValueError(checked['error'])
         if checked['matched']:
-            matches.append(item / 'run-registry.json')
-    if len(matches) != 1:
+            matches[position] = item / 'run-registry.json'
+        # Unrelated provenance cannot match and need not cross the probe boundary.
+        if len(candidates) <= 256:  # Keep one overflow sentinel for Python-only selection.
+            candidates.append([project.name, source['tip']] if checked['matched'] else [None, None])
+    index = _archive_index(project.name, candidates, list(matches))
+    if index is None:
         raise ValueError('missing or ambiguous owner archive')
-    return matches[0]
+    return matches[index]
 
 
 def _settled_owner(work):

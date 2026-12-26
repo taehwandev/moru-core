@@ -24,6 +24,7 @@ class AuxWorktreesPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "aux-worktree-archive-select",
                 "aux-worktree-inspection",
                 "aux-worktree-owner-policy",
                 "aux-worktree-guard-policy",
@@ -33,6 +34,39 @@ class AuxWorktreesPolicyNativeTests(unittest.TestCase):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_archive_selection_batches_and_binds_the_unique_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / "cleanup-archives"
+            archive.mkdir()
+            work = root / "worktrees" / "aux"
+            owner = work.parent / "owner"
+            items = [archive / "owner-a", archive / "owner-b"]
+            proof = {"source": "owner", "tip": "a" * 64}
+            other = {"source": "private", "tip": "unrelated"}
+            for reply in ({"index": 1}, None, FileNotFoundError(), {"index": 0},
+                          {"index": True}, {"index": -1}, {"index": 1, "extra": True}):
+                with (mock.patch.object(Path, "iterdir", return_value=items),
+                      mock.patch.object(aux, "_evidence", side_effect=[other, proof]),
+                      mock.patch.object(aux.NativeProbe, "request", side_effect=[reply]) as probe):
+                    self.assertEqual(items[1] / "run-registry.json", aux._archived_registry(work, owner))
+                probe.assert_called_once_with("--completion-probe", "aux-worktree-archive-select", {
+                    "owner": "owner", "candidates": [[None, None], ["owner", "a" * 64]],
+                })
+            for rows in ([proof, proof], [other, other], [proof, dict(proof, tip="bad")]):
+                with (mock.patch.object(Path, "iterdir", return_value=items),
+                      mock.patch.object(aux, "_evidence", side_effect=rows),
+                      mock.patch.object(aux.NativeProbe, "request", return_value={"index": 0})):
+                    with self.assertRaises(ValueError):
+                        aux._archived_registry(work, owner)
+
+    def test_archive_index_bounds_and_strict_integer(self):
+        with mock.patch.object(aux.NativeProbe, "request", return_value={"index": False}) as probe:
+            self.assertIsNone(aux._archive_index("owner", [], []))
+            self.assertEqual(300, aux._archive_index("owner", [[None, None]] * 257, [300]))
+            probe.assert_not_called()
+            self.assertIs(type(aux._archive_index("owner", [["owner", "a" * 40]], [0])), int)
 
     def test_inspection_preserves_first_blocker_and_never_sends_paths(self):
         expected = "dirty or ignored files"

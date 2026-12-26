@@ -200,6 +200,8 @@ mod retire_archives_policy;
 mod retire_delivery_plan;
 #[path = "retire_delivery_policy.rs"]
 mod retire_delivery_policy;
+#[path = "aux_worktree_archive.rs"]
+mod aux_worktree_archive;
 #[path = "aux_worktree_inspection.rs"]
 mod aux_worktree_inspection;
 #[path = "aux_worktrees_policy.rs"]
@@ -1218,6 +1220,7 @@ impl CompletionProcess {
                 | "retire-delivery-forge-remote-policy"
                 | "retire-delivery-registered-checkout"),
             ) => retire_delivery_policy::RetireDeliveryPolicy::probe(operation, &payload),
+            Some("aux-worktree-archive-select") => aux_worktree_archive::select(&payload),
             Some("aux-worktree-inspection") => {
                 aux_worktree_inspection::AuxWorktreeInspection::evaluate(&payload)
             }
