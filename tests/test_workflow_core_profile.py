@@ -205,13 +205,13 @@ class ObservedTestAutoPromotionTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_fresh_observed_pass_auto_promotes_only_in_core_for_review_and_finish(self) -> None:
+    def test_fresh_observed_pass_promotes_in_both_profiles_unless_already_attempted(self) -> None:
         record_observed_shell_result(
             self.evidence, "python3 -m unittest tests/test_a.py", 0, project=self.project
         )
-        # Standard profile MUST NOT silently auto-promote without gate-batch
+        # A previous attempt still blocks promotion, even with a fresh pass.
         std_ev: dict[str, str] = {}
-        std_ledger: dict = {"sources": {}}
+        std_ledger: dict = {"sources": {}, "has_observed_test_attempt": True}
         std_failures: list[str] = []
         with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}, clear=False):
             enforce_observed_test_execution(
@@ -223,6 +223,19 @@ class ObservedTestAutoPromotionTests(unittest.TestCase):
                 failures=std_failures,
             )
         self.assertNotIn("tests", std_ev)
+
+        self.assertEqual([], std_failures)
+        with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}):
+            enforce_observed_test_execution(
+                route={"gates": ["tests", "review hook"]},
+                project=self.project,
+                evidence_path=self.evidence,
+                gate_evidence=std_ev,
+                gate_evidence_ledger={"sources": {}},
+                failures=std_failures,
+            )
+        self.assertEqual([], std_failures)
+        self.assertIn("exit 0", std_ev["tests"])
 
         # Core profile auto-promotes in BOTH review prerequisites and finish
         self.evidence.write_text(

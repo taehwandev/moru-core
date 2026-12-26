@@ -40,8 +40,12 @@ def refresh_project_guidance(project: Path, root: Path, *, dry_run: bool) -> dic
     if end < start:
         raise SetupConfigError(f"invalid managed routing block in {path}")
     template = (root / "templates/repo-agents-routing.md").read_text(encoding="utf-8")
-    prefix = "For a Codex leaf, use `dispatch --execute`"
-    replacement = template[template.index(prefix):template.index("\nIf the direct question", template.index(prefix))]
+    # The dispatch rule shares a paragraph with unrelated handoff guidance.
+    rules = re.findall(
+        r"Use Codex `dispatch --execute` only when isolation is explicitly required; [^.\n]+\.(?=\s|$)", template)
+    if len(rules) != 1:
+        raise SetupConfigError("expected one dispatch rule in the routing template")
+    replacement = rules[0]
     block = original[start:end]
     updated_block, count = _OLD.subn(lambda _match: replacement, block)
     if count > 1 or (not count and " ".join(replacement.split()) not in " ".join(block.split())):

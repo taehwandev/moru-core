@@ -776,11 +776,14 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
         def inspect_native(argv, **kwargs):
             self.assertIn(argv[-1], ("figma-summary-schema", "figma-smoke-file-result", "figma-smoke-result",
                                      "figma-smoke-verdict", "figma-smoke-frames", "figma-bundle-manifest",
-                                     "figma-bundle-prepare"))
+                                     "figma-bundle-prepare", "figma-bundle-projection"))
             self.assertNotIn("CUSTOM_SMOKE_TOKEN", kwargs["env"])
             self.assertNotIn(fake_token.encode(), kwargs["input"])
             calls.append(argv[-1])
             done = real_run(argv, **kwargs)
+            if argv[-1] == "figma-bundle-projection":
+                calls[-1] = (argv[-1], json.loads(json.loads(kwargs["input"])["text"])[0])
+                self.assertEqual((0, b""), (done.returncode, done.stderr))
             if argv[-1] in ("figma-bundle-manifest", "figma-bundle-prepare"):
                 self.assertEqual((0, b""), (done.returncode, done.stderr))
             if argv[-1] == "figma-bundle-prepare":
@@ -896,10 +899,15 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
                 return corrupt if operation == "figma-bundle-prepare" else probe(operation, payload, source)
 
             candidate = copy.deepcopy(before)
+            # Decline the independent dense Markdown probe as well so the
+            # malformed preparation exercises the Python overview fallback.
             with patch.dict(os.environ, self.env, clear=True), patch.object(
+                    schema, "_probe", side_effect=corrupt_prepare) as markdown_probe, patch.object(
                     figma_manifest, "_probe", side_effect=corrupt_prepare) as intercepted, patch.object(
                     figma_markdown, "_markdown_overview_reference", wraps=figma_markdown._markdown_overview_reference) as fallback:
                 self.assertEqual(expected, output.persist(candidate, ["existing"], args))
+            self.assertEqual(1, sum(call.args[0] == "figma-bundle-prepare"
+                                    for call in markdown_probe.call_args_list))
             fallback.assert_called_once()
             self.assertIn("figma-bundle-prepare", [call.args[0] for call in intercepted.call_args_list])
             self.assertEqual(summary, candidate)
@@ -1002,7 +1010,8 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             with self.subTest(reply=malformed), patch.object(live_smoke, "_probe", side_effect=analysis_reply):
                 calls.clear()
                 self.assertEqual(expected_failure, run_smoke("auto"))
-                self.assertEqual(["figma-smoke-frames"], calls)
+                self.assertEqual(["figma-smoke-frames", ("figma-bundle-projection", "asset-coverage"),
+                                  ("figma-bundle-projection", "validation-report")], calls)
         discovered = {"frames": ["frames/a.png"], "failures": [], "svg_count": 0, "png_count": 0}
         for bad in ({**discovered, "svg_count": True}, {**discovered, "frames": ["../outside.png"]},
                     {**discovered, "frames": ["frames/z.png", "frames/a.png"]}):
@@ -1448,7 +1457,7 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             self.assertEqual(result(reference), result(actual))
             probes = [f"figma-validate-cli {probe_status}"]
             if probe_status == 125:
-                probes.append("figma-validate-cli 125")
+                probes.extend(["figma-validate-cli 125", "figma-bundle-projection 125"])
             self.assertEqual(probes, log.read_text().splitlines())
             self.assertEqual(original_input, self.summary.read_bytes())
 

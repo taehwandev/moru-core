@@ -63,7 +63,7 @@ class EntrypointResolutionTests(unittest.TestCase):
         entry = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         catalog = (ROOT / "index.md").read_text(encoding="utf-8")
         self.assertNotIn("Use `index.md` or the workflow router", entry)
-        self.assertIn("fallback catalog, not an", entry)
+        self.assertIn("bounded direct search first, `index.md` fallback", entry)
         self.assertIn("not an additional startup requirement", catalog)
 
     def test_pointer_vote_excludes_project_runtime_skill_copies(self) -> None:
@@ -354,11 +354,21 @@ class RequiredDocMembershipTests(unittest.TestCase):
         self.assertEqual("explicit_required_priority", matches[0]["selection_reason"])
 
     def test_focused_routes_do_not_fill_spare_slots_with_generic_intake(self) -> None:
-        limits = {"docs": 30000, "prd": 16000, "task": 31000}
+        # The operating card now includes the shared shell queue and wait rules.
+        limits = {"docs": 30000, "prd": 16_500, "task": 31000}
         for command, budget in limits.items():
             with self.subTest(command=command):
                 route = resolve_docs(command, None, [], request_classified=True)
                 self.assertLess(sum(doc_size(ROOT, p) for p in route["required_docs"]), budget)
+                if command == "prd":
+                    self.assertEqual([
+                        OPERATING_SKILL, REVIEW_AND_COMMIT_ENTRYPOINT,
+                        "workflows/skills/prd-creation/SKILL.md",
+                        "workflows/skills/prd-creation/references/current-guidance.md",
+                        "common/skills/product-spec-to-implementation/SKILL.md",
+                        "common/skills/product-spec-to-implementation/references/current-guidance.md",
+                        "workflows/skills/ambiguity-gate/SKILL.md",
+                    ], route["required_docs"])
                 self.assertIn("workflows/skills/ambiguity-gate/SKILL.md", route["required_docs"])
                 for detail in (
                     "common/skills/task-intake-effort-routing/references/current-guidance.md",
@@ -429,9 +439,13 @@ class RequiredDocMembershipTests(unittest.TestCase):
         )
         self.assertEqual("fixed-route", route["document_search"]["backend"])
         self.assertEqual("resolved", route["document_search"]["status"])
+        # Bound each owner as well as the pair, including the settled-worktree
+        # and archive safeguards now in the cleanup reference.
+        self.assertLess(doc_size(ROOT, OPERATING_SKILL), 5_300)
+        self.assertLess(doc_size(ROOT, BRANCH_CLEANUP_REFERENCE), 15_200)
         self.assertLess(
             sum(doc_size(ROOT, doc) for doc in route["required_docs"]),
-            10_000,
+            20_500,
         )
 
     def test_cleanup_with_a_separate_risk_keeps_full_document_selection(self) -> None:

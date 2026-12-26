@@ -175,22 +175,23 @@ class NativeWorkspaceDiscoveryTests(unittest.TestCase):
 
     def test_unusual_names_homes_case_and_request_paths_replay_python(self):
         groups = [self.group(name=123), self.group(name=True), self.group(name={"value": "suite"}),
-                  self.group(members=[{"root": "~definitely_missing_moru_native_group_user"}]),
-                  self.group(name="other", aliases=["ΟΣ"])]
+                  self.group(members=[{"root": "~definitely_missing_moru_native_group_user"}])]
         for group in groups:
             with self.subTest(group=group):
                 self.write([group])
                 self.assertEqual(result(self.call(backend="python")), result(self.call()))
                 self.assertEqual(127, self.call(PATH=str(self.empty)).returncode)
-        # Alias deduplication also needs case folding after an exact group-name match.
-        self.write([self.group(aliases=["ΟΣ"])])
-        self.assertEqual(result(self.call(backend="python")), result(self.call()))
-        self.assertEqual(127, self.call(PATH=str(self.empty)).returncode)
+        # Native discovery now handles contextual Greek final sigma, including
+        # alias deduplication after an exact group-name match.
+        self.write([self.group(name="other", aliases=["ΟΣ"])])
+        self.assertEqual("not_found", self.parity()["status"])
+        self.assertEqual("ambiguous", self.parity("ος")["status"])
+        self.write([self.group(aliases=["ΟΣ", "ος"])])
+        self.assertEqual("ambiguous", self.parity()["status"])
         self.write([self.group()])
         self.parity(str(self.web))
         self.parity("'suite'")
-        self.assertEqual(result(self.call("ΟΣ", backend="python")), result(self.call("ΟΣ")))
-        self.assertEqual(127, self.call("ΟΣ", PATH=str(self.empty)).returncode)
+        self.assertEqual("not_found", self.parity("ΟΣ")["status"])
 
 
 if __name__ == "__main__":
