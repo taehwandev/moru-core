@@ -17,6 +17,27 @@ from support import native_probe_transport  # noqa: E402
 
 
 class AgentLabWorkerPolicyNativeTests(unittest.TestCase):
+    def test_wait_actions_use_only_flags_and_reject_stale_answers(self):
+        question = "private question"
+        row = {"state": "waiting", "attention": {"text": question}, "reply": "old answer"}
+        for told, action in (("", "notify"), (question, "poll"), ("different", "notify")):
+            for reply in (None, OSError(), {}, {"action": action}, {"action": "read"},
+                          {"action": "read", "extra": True}, {"action": False}):
+                with mock.patch.object(worker.NativeProbe, "request", side_effect=[reply]) as probe:
+                    self.assertEqual((action, question), worker._wait_action(row, told))
+                    probe.assert_called_once_with("--completion-probe", "lab-worker-wait-action", {
+                        "state": "waiting", "has_reply": True, "has_question": True,
+                        "repeated": told == question,
+                    })
+
+    def test_wait_only_reads_idle_answers(self):
+        with mock.patch.object(worker.NativeProbe, "request", return_value={"action": "poll"}) as probe:
+            for row in ({}, {"state": "working", "reply": "old"}, {"state": "idle", "reply": ""}):
+                self.assertEqual(("poll", ""), worker._wait_action(row, ""))
+            probe.assert_not_called()
+            self.assertEqual(("read", ""), worker._wait_action({"state": "idle", "reply": "done"}, ""))
+            probe.assert_called_once()
+
     def test_reuse_selection_keeps_only_owned_idle_agents_in_registry_order(self):
         registry = worker._Registry(ROOT / "unused")
         lab = dict(runtime="codex", terminal=True, model="private", folder="/private")
@@ -73,6 +94,7 @@ class AgentLabWorkerPolicyNativeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
                 "lab-worker-eligibility",
+                "lab-worker-wait-action",
                 "lab-worker-launch-argv",
                 "lab-worker-context-policy",
                 "lab-worker-reuse-rank",

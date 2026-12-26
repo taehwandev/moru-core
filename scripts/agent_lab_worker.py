@@ -598,6 +598,27 @@ def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
         return False
 
 
+def _wait_action(row: dict, told: str) -> tuple[str, str]:
+    state = row.get("state")
+    if state not in ("idle", "waiting"):
+        return "poll", ""
+    attention = (row.get("attention") or {}).get("text") if state == "waiting" else ""
+    has_reply = bool(row.get("reply"))
+    has_question = bool(attention)
+    repeated = has_question and attention == told
+    action = "poll"
+    if state == "idle" and has_reply:
+        action = "read"
+    elif has_question and not repeated:
+        action = "notify"
+    if not has_reply and not has_question:
+        return action, ""
+    plan = _exact_policy_reply("lab-worker-wait-action", {
+        "state": state, "has_reply": has_reply, "has_question": has_question, "repeated": repeated,
+    }, {"action": action})
+    return plan["action"], attention or ""
+
+
 def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep, clock=time.monotonic) -> str:
     """The worker's whole answer once a turn ends; a pending question is reported once and waited out. A one-off
     worker (`start --once`) is closed right after its answer is read; any other stays open and idle."""
@@ -613,12 +634,12 @@ def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep,
                 raise WorkerError("The worker is no longer open in this Project.")
         else:
             missing_since = None
-            if row.get("state") == "idle" and row.get("reply"):
+            action, attention = _wait_action(row, told)
+            if action == "read":
                 reply = full_reply(context, row)
                 close_if_once(context, run_id, row)
                 return reply
-            attention = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
-            if attention and attention != told:
+            if action == "notify":
                 print(f"The worker waits for an answer (answer it in its terminal or the CEO Room): {attention}",
                       file=sys.stderr)
                 told = attention

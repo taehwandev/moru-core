@@ -253,6 +253,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "judge-service-cli-parse", "judge-service-envelope", "judge-service-request-guard",
     "judge-service-response-policy", "judge-service-state-policy",
     "lab-worker-eligibility",
+    "lab-worker-wait-action",
     "lab-continuation-task", "lab-worker-context-policy", "lab-worker-launch-argv",
     "lab-worker-open-report", "lab-worker-reuse-rank", "lab-worker-turn-policy",
     "lesson-compaction-format-report",

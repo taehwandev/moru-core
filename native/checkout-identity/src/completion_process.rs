@@ -835,6 +835,8 @@ mod muse_hook_policy;
 mod lab_worker_eligibility;
 #[path = "lab_worker_launch.rs"]
 mod lab_worker_launch;
+#[path = "lab_worker_wait.rs"]
+mod lab_worker_wait;
 #[path = "lab_worker_policy.rs"]
 mod lab_worker_policy;
 #[path = "bg_worker_policy.rs"]
@@ -1701,6 +1703,7 @@ impl CompletionProcess {
             }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("lab-worker-eligibility") => lab_worker_eligibility::select(&payload),
+            Some("lab-worker-wait-action") => lab_worker_wait::select(&payload),
             Some("lab-worker-launch-argv") => lab_worker_launch::plan(&payload),
             Some(
                 operation @ ("lab-worker-context-policy"
