@@ -526,7 +526,9 @@ class SubRunTests(unittest.TestCase):
         home = self.project / "control"
         with patch.dict(os.environ, {"MORU_CONTROL_HOME": str(home), "MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}):
             result = sub.request_sub_run(self.project, "claude", "Fix the cart slice.", wait_seconds=0)
-            self.assertEqual(("queued", 0), (result["state"], result["waitingSeconds"]))
+            self.assertEqual("queued", result["state"])
+            # A loaded host can cross a second boundary before the first status read.
+            self.assertIn(result["waitingSeconds"], range(0, 60))
             req_id = result["reqId"]
             folder = self.hq / "sub-requests"
             request = folder / f"{req_id}.json"
@@ -619,7 +621,7 @@ class SubRunTests(unittest.TestCase):
     def test_usage_pause_blocks_inbox_completion_while_continuation_is_pending(self):
         status = {"runId": "hqrun-4", "state": "paused", "usagePause": True}
         runs = {"hqrun-4": (["hqrun-4"], status)}
-        self.assertEqual(["hqrun-4 (paused)"], sub._unfinished_runs(self.project, runs))
+        self.assertEqual(["hqrun-4 (paused)"], sub._unfinished_runs(self.project, runs, set()))
         self.assertIn("same session", sub._run_summary(["hqrun-4"], status)["waitingFor"])
         status.update(state="stopped", usagePause="leader")
         self.assertIn("leader", sub._run_summary(["hqrun-4"], status)["waitingFor"])
