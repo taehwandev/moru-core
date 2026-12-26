@@ -45,7 +45,7 @@ class _MutationPathState:
             ["git", "check-ignore", "-q", str(path)],
             cwd=project,
             check=False,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,  # Wake on EOF as for the packet's quiet ignore check.
             stderr=subprocess.DEVNULL,
         ).returncode == 0
 
