@@ -3655,7 +3655,8 @@ class NativeCompletionTests(unittest.TestCase):
                     cwd=self.project, capture_output=True, timeout=10,
                 )
                 self.assertEqual((0, b""), (reference.returncode, reference.stderr))
-                self.assertIn(b"{settle,status}", reference.stdout)
+                self.assertIn(b"{settle,status,closeout}", reference.stdout)
+                self.assertIn(b"--keep-reason KEEP_REASON", reference.stdout)
                 self.assertEqual((0, reference.stdout, b""),
                                  (native.returncode, native.stdout, native.stderr))
 
