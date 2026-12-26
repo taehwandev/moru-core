@@ -1,10 +1,12 @@
 """Observe native report CLI and formatting without Python, with exact reference parity."""
 import collections
 import datetime as dt
+import fnmatch
 import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -52,7 +54,7 @@ class NativeOverheadCliTests(unittest.TestCase):
                  "PATH":str(self.empty) if empty else os.environ.get("PATH",""),**env},
             timeout=12,umask=umask,pass_fds=pass_fds)
 
-    def parity(self,args):
+    def parity(self, args, *, reference_projects=None):
         done=self.invoke(args)
         self.assertEqual((0,b""),(done.returncode,done.stderr))
         actual=json.loads(done.stdout)
@@ -61,7 +63,10 @@ class NativeOverheadCliTests(unittest.TestCase):
         try:
             os.chdir(self.project)
             with patch.dict(os.environ,{**self.env,"MORU_LAUNCHER_BACKEND":"python"},clear=True):
-                expected=reference.build_report(reference.parse_args(args),now)
+                parsed = reference.parse_args(args)
+                if reference_projects is not None:
+                    parsed.projects_dir = str(reference_projects)
+                expected = reference.build_report(parsed, now)
         finally:
             os.chdir(previous)
         self.assertEqual(json.dumps(expected,indent=2,ensure_ascii=False)+"\n",done.stdout.decode())
@@ -250,9 +255,21 @@ class NativeOverheadCliTests(unittest.TestCase):
                ("root-**",8),("nonexistent*",0),("root-[z-a]",0),
                ("root-[!z-a]",6),("root-[a--b]",1),("root-[a--!]",6),
                ("root-[z-a-b]",1)]
+        # Older fnmatch raises for descending ranges. Only the reference gets
+        # the equivalent normalized selection; native always sees the raw glob.
+        normalized = {
+            "root-[z-a]": "nonexistent*", "root-[!z-a]": "root-?",
+            "root-[a--b]": "root-b", "root-[a--!]": "root-?", "root-[z-a-b]": "root-[-b]",
+        }
         for pattern,count in cases:
             with self.subTest(pattern=pattern):
-                actual,_=self.parity(self.args("--projects-dir",str(self.base/pattern)))
+                reference_projects = None
+                try:
+                    fnmatch.fnmatchcase("root-a", pattern)
+                except re.error:
+                    reference_projects = self.base / normalized[pattern]
+                actual, _ = self.parity(self.args("--projects-dir", str(self.base / pattern)),
+                                        reference_projects=reference_projects)
                 self.assertEqual(count,actual["all"]["assistant_turns"].get("sum",0))
         relative=os.path.relpath(self.base,self.project)+"/root-*/p/.."
         actual,_=self.parity(self.args("--projects-dir",relative,"--include-subagents"))
