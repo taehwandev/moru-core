@@ -1195,6 +1195,31 @@ def _cli_recall(project, args):
             for record in ranked]
 
 
+def _scoped_candidates(scope, ranked):
+    from support.native_probe_transport import NativeProbe
+
+    expected = {"mask": "".join(
+        "1" if (row["scope"] == scope and row["status"] != "pending" and "analysis" not in row
+                and row["source"].startswith("project: ") and row.get("source_files")) else "0"
+        for row in ranked
+    )}
+    reply = None
+    try:
+        if ranked and NativeProbe.available():
+            rows = [{
+                "scope": row["scope"], "status": row.get("status", ""), "analysis": "analysis" in row,
+                "project_source": row.get("source", "").startswith("project: "),
+                "backed": bool(row.get("source_files")),
+            } for row in ranked]
+            reply = NativeProbe.request("--completion-probe", "memory-scoped-recall", {
+                "scope": scope, "rows": rows,
+            })
+    except (OSError, RuntimeError, ValueError):
+        pass
+    mask = _exact_policy_reply(reply, expected)["mask"]
+    return [row for row, flag in zip(ranked, mask) if flag == "1"]
+
+
 def _scoped_memory(project, args):
     if args.scope is not None or args.analysis_question or args.analysis_context:
         raise ValueError("role/domain cannot be combined with --scope or analysis")
@@ -1213,10 +1238,7 @@ def _scoped_memory(project, args):
     ranked = _recall(project, scope, request=args.request, target_summary=args.target_summary,
                      target_paths=tuple(args.target_path))
     items, blobs = [], {}
-    for row in ranked:
-        if (row["scope"] != scope or row["status"] == "pending" or "analysis" in row
-                or not row["source"].startswith("project: ") or not row.get("source_files")):
-            continue
+    for row in _scoped_candidates(scope, ranked):
         item = {key: row[key] for key in ("id", "body", "source", *APPLICABILITY_FIELDS) if key in row}
         if len(json.dumps([*items, item], ensure_ascii=False)) > MAX_RECALL_CHARS:
             continue

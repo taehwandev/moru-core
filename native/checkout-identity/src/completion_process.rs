@@ -733,6 +733,8 @@ mod os_status_trend_helpers;
 mod research_triage_policy;
 #[path = "memory_recall_window.rs"]
 mod memory_recall_window;
+#[path = "memory_scoped_recall.rs"]
+mod memory_scoped_recall;
 #[path = "project_memory_policy.rs"]
 mod project_memory_policy;
 #[path = "work_cards_policy.rs"]
@@ -1458,6 +1460,7 @@ impl CompletionProcess {
                 | "triage-report-assemble"),
             ) => research_triage_policy::ResearchTriagePolicy::probe(operation, &payload),
             Some("memory-recall-window") => memory_recall_window::evaluate(&payload),
+            Some("memory-scoped-recall") => memory_scoped_recall::evaluate(&payload),
             Some(
                 operation @ ("memory-retire-policy"
                 | "memory-cli-guard"

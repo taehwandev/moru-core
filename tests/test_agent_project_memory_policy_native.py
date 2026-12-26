@@ -23,6 +23,39 @@ import agent_project_memory_consolidate as consolidate  # noqa: E402
 from support import native_probe_transport  # noqa: E402
 
 
+class ScopedRecallTests(unittest.TestCase):
+    def test_exact_scope_order_and_forged_admission(self):
+        scope = "rd_reviewer_queue"
+        row = dict(scope=scope, status="active", source="project: private", body="private",
+                   source_files=["private"])
+        ranked = [row, dict(row, scope="rd_dev_queue"), dict(row, scope="rd_reviewer_other"),
+                  dict(row, status="pending"), dict(row, analysis=None), dict(row, source="project:x"),
+                  dict(row, source_files=[]), dict(row, body="second")]
+        probe = native_probe_transport.NativeProbe
+        with mock.patch.object(probe, "available", return_value=False), mock.patch.object(probe, "request") as req:
+            expected = memory._scoped_candidates(scope, ranked)
+            self.assertEqual(expected, [row, ranked[-1]])
+            req.assert_not_called()
+        for reply in ({"mask": "10000001"}, None, OSError(), {"mask": "11111111"},
+                      {"mask": "1"}, {"mask": True}, {"mask": "00000000", "extra": 1}):
+            with (self.subTest(reply=reply), mock.patch.object(probe, "available", return_value=True),
+                  mock.patch.object(probe, "request", side_effect=[reply]) as req):
+                actual = memory._scoped_candidates(scope, ranked)
+                self.assertEqual(actual, expected)
+                self.assertIs(actual[0], row)
+                req.assert_called_once()
+                protocol, operation, payload = req.call_args.args
+                self.assertEqual((protocol, operation), ("--completion-probe", "memory-scoped-recall"))
+                self.assertEqual(payload["scope"], scope)
+                self.assertEqual(len(payload["rows"]), len(ranked))
+                self.assertNotIn("private", json.dumps(payload))
+
+    def test_isolated_environment(self):
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "PRIVATE": "hidden"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "memory-scoped-recall")
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
+
 class RecallWindowTests(unittest.TestCase):
     def setUp(self):
         self.rows = [{"body": "비공개"}, {"body": "private"}]

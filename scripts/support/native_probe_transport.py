@@ -250,6 +250,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "marketing-copy-claims", "marketing-diagnosis-policy", "marketing-funnel-stage",
     "marketing-keyword-templates", "marketing-profile-ledger", "marketing-report-policy",
     "memory-recall-window",
+    "memory-scoped-recall",
     "memory-cli-guard", "memory-retire-policy", "memory-summary-notice", "memory-analysis-freshness",
     "retire-archives-classify-item", "retire-archives-cli-validate",
     "retire-archives-project-report", "retire-archives-runtime-proof",
