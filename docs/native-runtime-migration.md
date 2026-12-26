@@ -75,9 +75,18 @@ quiet/settled Stop, next and prepared-status paths. Twenty-eight primary boundar
 coverage, all involving native work (including partial entry/discovery,
 launcher, pretool, mailbox callback/CLI, Stop, next, status and work-card listing).
 The latest native extensions add no new timing claim; earlier measurements remain historical.
-A replayed callback keeps its registry reads in its own Python process, so the
-gate no longer restarts native probes. The choice is scoped to that callback and
-is not exported to commands it starts. Replayed callbacks reuse only bytecode
+Once a callback or lifecycle command runs in Python, nested native probes are off
+by default. A probe process costs about 15 ms, while the Python owner answers
+most of these questions in about 1 ms. The choice covers the callback's threads
+and in-process adapters and is not exported to commands they start.
+`support/native_probe_transport.py` lists the callback exceptions and
+`support/lifecycle_probes.py` the lifecycle exception. Four completion decisions
+(`requirements`, `coverage`, `quality`, `progress`) have no Python owner.
+`support/completion_native.py` reaches them through `NativeProbe.sole_owner()`,
+so a cost choice can never turn them into an unavailable runtime. A comparison
+with the Python backend cannot detect their loss; keep their own tests. A new
+exception needs a measured end-to-end gain of at least 5 ms or a decision that
+exists only in Rust. Replayed callbacks reuse only bytecode
 that Python checks against the source bytes. Source freshness still hashes every
 listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
