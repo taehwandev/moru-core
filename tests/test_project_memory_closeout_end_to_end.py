@@ -296,6 +296,7 @@ class RetrospectiveMemoryCloseoutTests(unittest.TestCase):
         self.assertNotEqual(route_fingerprint(current), route_fingerprint(dict(current, project_memory_contract="unknown")))
         self.assertEqual(old_hash, route_fingerprint(dict(legacy)))
 
+    @patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "memory-closeout-fixture"})
     def test_actual_cli_closeout_explicit_recall_and_late_retirement(self):
         from support.stable_launcher import _launcher_script_text
 
