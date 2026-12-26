@@ -122,7 +122,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "input-normalizer-intent-slug", "lab-continuation-task", "lesson-repair-selection",
     "kotlin-literal-mask", "structure-action-delta",
     "live-device-check-selection", "live-device-status-snapshot", "loop-double-scan-consistency",
-    "loop-enrollment-config", "loop-frozen-verifier-selection", "loop-unittest-observation",
+    "loop-enrollment-config", "loop-frozen-verifier-selection",
     "loop-verify-candidate", "loop-verify-restored", "loop-verify-scope", "maintenance-report",
     "maintenance-retention-counts", "managed-worker-launcher", "managed-worker-raw-cli",
     "marketing-bot-score", "marketing-copy-claims", "marketing-funnel-stage",

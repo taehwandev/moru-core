@@ -139,19 +139,10 @@ class LoopCheck:
 
 def _observed_results(*runs: tuple[int, int, bool | None]) -> list[dict]:
     """Bind each decision to the original observation, in execution order."""
-    rows = [{"exit": code, "tests": count, "passed": reported}
-            for code, count, reported in runs if reported is not None]
-    decisions = [row["exit"] == 0 and row["tests"] > 0 and row["passed"] for row in rows]
-    if rows and NativeProbe.available():
-        payload = rows[0] if len(rows) == 1 else {"observations": rows}
-        reply = NativeProbe.request("--completion-probe", "loop-unittest-observation", payload)
-        if type(reply) is dict and set(reply) == {"passed"}:
-            flags = [reply["passed"]] if len(rows) == 1 else reply["passed"]
-            if type(flags) is list and flags == decisions and all(type(flag) is bool for flag in flags):
-                decisions = flags
-    observed = iter(decisions)
-    return [{"exit": code, "tests": count, "passed": next(observed) if reported is not None else False}
-            for code, count, reported in runs]
+    return [
+        {"exit": code, "tests": count, "passed": reported if code == 0 and count > 0 and reported is not None else False}
+        for code, count, reported in runs
+    ]
 
 
 def _verification_selection(checker: LoopCheck, inputs: LoopInputs, deadline: float | None) -> dict:

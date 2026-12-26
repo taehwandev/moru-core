@@ -58,74 +58,49 @@ class LoopCheckTests(unittest.TestCase):
             return LoopCheck(self.project, self.config, self.artifacts,
                              process_admission=process_admission).run(inputs, timeout)
 
-    def test_stubbed_unittest_observation_uses_native_or_exact_python_decision(self):
+    def test_identical_checks_share_one_observed_decision(self):
         self.config["goal_pattern"] = self.config["regression_pattern"]
         for observation, passed in (((0, 2, True), True), ((0, 0, True), False),
                                     ((3, 2, True), False), ((0, 2, False), False)):
-            for reply in ({"passed": passed}, {"passed": not passed}, None,
-                          {"passed": 1}, {"passed": True, "extra": False}):
-                with (self.subTest(observation=observation, reply=reply),
-                      patch("agent_loop_check.execute_unittest", return_value=observation) as runner,
-                      patch("agent_loop_check.NativeProbe") as transport):
-                    transport.available.return_value = True
-                    request = transport.request
-                    request.return_value = reply
-                    result = self.run_check()
-                    code, count, reported = observation
-                    expected = {"exit": code, "tests": count, "passed": passed}
-                    self.assertEqual(expected, result["regression"])
-                    self.assertEqual(expected, result["goal"])
-                    runner.assert_called_once()
-                    request.assert_called_once_with("--completion-probe", "loop-unittest-observation", {
-                        "exit": code, "tests": count, "passed": reported,
-                    })
-
-    def test_distinct_checks_share_one_bound_observation_request(self):
-        rows = [{"exit": 0, "tests": 3, "passed": True}, {"exit": 2, "tests": 1, "passed": True}]
-        for reply in ({"passed": [True, False]}, {"passed": [False, True]}, {"passed": [True, True]},
-                      {"passed": [True, 0]}, {"passed": [True]}, {"passed": True}, None):
-            with (self.subTest(reply=reply),
-                  patch("agent_loop_check.execute_unittest", side_effect=[(0, 3, True), (2, 1, True)]) as runner,
-                  patch("agent_loop_check.NativeProbe") as transport):
-                transport.available.return_value = True
-                transport.request.return_value = reply
+            with (self.subTest(observation=observation),
+                  patch("agent_loop_check.execute_unittest", return_value=observation) as runner):
                 result = self.run_check()
-                self.assertEqual(2, runner.call_count)
-                transport.request.assert_called_once_with("--completion-probe", "loop-unittest-observation",
-                                                          {"observations": rows})
-                self.assertEqual(rows[0], result["regression"])
-                self.assertEqual(dict(rows[1], passed=False), result["goal"])
-                self.assertIs(result["goal"]["passed"], False)
+                expected = {"exit": observation[0], "tests": observation[1], "passed": passed}
+                self.assertEqual(expected, result["regression"])
+                self.assertEqual(expected, result["goal"])
+                runner.assert_called_once()
 
-    def test_unselected_checks_are_never_sent_as_observations(self):
+    def test_distinct_checks_preserve_execution_order(self):
+        green = (0, 3, True)
+        for failed in ((2, 1, True), (0, 0, True), (0, 1, False)):
+            for pair in ((green, failed), (failed, green)):
+                with (self.subTest(pair=pair),
+                      patch("agent_loop_check.execute_unittest", side_effect=pair) as runner):
+                    result = self.run_check()
+                    self.assertEqual(2, runner.call_count)
+                    for key, row in zip(("regression", "goal"), pair):
+                        self.assertEqual(result[key], {"exit": row[0], "tests": row[1], "passed": row == green})
+
+    def test_unselected_checks_do_not_pass(self):
         for missing in ("regression", "goal"):
             self.config["regression_pattern"] = "test_regression.py"
             self.config["goal_pattern"] = "test_goal.py"
             self.config[f"{missing}_pattern"] = "absent_*.py"
-            with (self.subTest(missing=missing), patch("agent_loop_check.NativeProbe") as transport,
+            with (self.subTest(missing=missing),
                   patch("agent_loop_check.execute_unittest", return_value=(0, 1, True)) as runner):
-                transport.available.return_value = True
-                transport.request.return_value = {"passed": True}
                 result = self.run_check()
                 runner.assert_called_once()
-                transport.request.assert_called_once_with("--completion-probe", "loop-unittest-observation", {
-                    "exit": 0, "tests": 1, "passed": True,
-                })
                 other = "goal" if missing == "regression" else "regression"
                 self.assertEqual({"exit": 0, "tests": 0, "passed": False}, result[missing])
                 self.assertTrue(result[other]["passed"])
 
     def test_stubbed_invalid_observation_keeps_the_reference_error(self):
-        for invalid in ((0, -1, True), (False, 2, True), (0, True, True), (0, 1, None)):
+        for invalid in ((0, -1, True), (False, 2, True), (0, True, True), (0, 1, None), (0, 1, 1)):
             with (self.subTest(invalid=invalid),
-                  patch("agent_loop_check.execute_unittest", return_value=invalid) as runner,
-                  patch("agent_loop_check.NativeProbe") as transport):
-                transport.available.return_value = True
-                transport.request.return_value = {"passed": True}
+                  patch("agent_loop_check.execute_unittest", return_value=invalid) as runner):
                 with self.assertRaisesRegex(ValueError, "invalid observed unittest result"):
                     self.run_check()
                 runner.assert_called_once()
-                transport.request.assert_not_called()
 
     def test_real_success_has_exact_fields_and_stable_inputs(self):
         result = self.run_check()

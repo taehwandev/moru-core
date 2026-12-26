@@ -347,8 +347,6 @@ mod observed_test_history;
 mod observed_test_shell_chain;
 #[path = "evidence_reference_freshness.rs"]
 mod evidence_reference_freshness;
-#[path = "loop_unittest_observation.rs"]
-mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
 mod loop_verdict;
 #[path = "maintenance_report.rs"]
@@ -790,7 +788,6 @@ impl CompletionProcess {
             Some("hq-report-encode") => hq_report_encoding::encode(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
-            Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
             Some("loop-verify-scope") => loop_input_verification::verify(&payload, false),
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
             Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
