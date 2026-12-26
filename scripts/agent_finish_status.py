@@ -190,14 +190,25 @@ def _select_run_policy(
                 "proceed": True, "target_run_id": target_run_id, "finish_run_id": finish_run_id,
                 "finish_matches_target": finish_run_id == target_run_id, "early_status": None,
             }
-    if requested_run_id is not None and type(requested_run_id) is not str:
-        return fallback
-    return _exact_finish_status_policy(
-        "finish-status-select-run",
-        {"moru_dir_exists": moru_dir_exists, "requested_run_id": requested_run_id,
-         "preflight_evidence": preflight_str},
-        fallback,
-    )
+    payload = {"moru_dir_exists": moru_dir_exists, "requested_run_id": requested_run_id,
+               "preflight_evidence": preflight_str}
+    supported = requested_run_id is None or type(requested_run_id) is str
+    if fallback["proceed"]:
+        return _exact_finish_status_policy("finish-status-select-run", payload, fallback) if supported else fallback
+    expected = {
+        "run_id": fallback["target_run_id"],
+        "finish_verified": False,
+        "finish_status": fallback["early_status"],
+        "vibeguard_overall": None,
+        "remaining_gates": [],
+        "recorded_at": None,
+        "evidence_path": None,
+    }
+    try:
+        reply = _exact_finish_status_policy("finish-status-early", payload, expected) if supported else expected
+    except (OSError, ValueError, RuntimeError):
+        reply = expected
+    return {"proceed": False, "result": {key: reply[key] for key in expected}}
 
 
 def _classify_evidence_policy(
@@ -309,15 +320,7 @@ class FinishStatusReader:
             moru_exists, run_id, finish.get("preflight_evidence") if finish else None,
         )
         if not selection["proceed"]:
-            return {
-                "run_id": selection["target_run_id"],
-                "finish_verified": False,
-                "finish_status": selection["early_status"],
-                "vibeguard_overall": None,
-                "remaining_gates": [],
-                "recorded_at": None,
-                "evidence_path": None,
-            }
+            return selection["result"]
         registry_path = moru_dir / "run-registry.json"
         registry = cls._load_json(registry_path)
         raw_runs = registry.get("runs") if isinstance(registry, dict) and isinstance(registry.get("runs"), list) else []

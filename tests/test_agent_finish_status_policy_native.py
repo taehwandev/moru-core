@@ -18,6 +18,30 @@ from scripts.support.native_probe_transport import NativeProbe, _ISOLATED_COMPLE
 
 
 class FinishStatusPolicyNativeTests(unittest.TestCase):
+    def test_early_status_exact_order_and_fail_closed(self):
+        from scripts.support.native_probe_transport import _process_environment
+
+        op = "finish-status-early"
+        with patch.dict(os.environ, {"HOME": "/tmp", "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+        for exists, run, status in ((False, "bad/id", "unavailable"), (True, None, "unverified"),
+                                    (True, "bad/id", "invalid_run_id")):
+            expected = dict(run_id=run, finish_verified=False, finish_status=status,
+                            vibeguard_overall=None, remaining_gates=[], recorded_at=None, evidence_path=None)
+            with patch.object(afs.NativeProbe, "available", return_value=False):
+                self.assertEqual(afs._select_run_policy(exists, run, None)["result"], expected)
+            for reply in (dict(reversed(list(expected.items()))), None, OSError(),
+                          dict(expected, finish_verified=0), dict(expected, finish_verified=True),
+                          dict(expected, finish_status="completed"), dict(expected, extra=True),
+                          dict(expected, evidence_path="/foreign")):
+                with (patch.object(afs.NativeProbe, "available", return_value=True),
+                      patch.object(afs.NativeProbe, "request", side_effect=[reply]) as probe):
+                    selection = afs._select_run_policy(exists, run, None)
+                    self.assertIs(selection["proceed"], False)
+                    self.assertEqual(json.dumps(selection["result"]), json.dumps(expected))
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "moru_dir_exists": exists, "requested_run_id": run, "preflight_evidence": None})
+
     def test_projection_isolated_environment(self):
         from scripts.support.native_probe_transport import _process_environment
 
@@ -228,7 +252,7 @@ class FinishStatusPolicyNativeTests(unittest.TestCase):
             self.assertEqual("abcd1234", payload["run_id"])
             self.assertEqual("unavailable", payload["finish_status"])
             ops = [call.args[1] for call in probe.call_args_list]
-            self.assertEqual(["finish-status-cli-parse", "finish-status-read", "finish-status-select-run"], ops)
+            self.assertEqual(["finish-status-cli-parse", "finish-status-read", "finish-status-early"], ops)
 
 
 if __name__ == "__main__":
