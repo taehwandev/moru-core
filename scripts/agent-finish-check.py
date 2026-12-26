@@ -369,15 +369,24 @@ def process_skill_followup(
             gate_evidence_ledger=gate_evidence_ledger,
         )
     except (OSError, ValueError):
+        pending = None
+    if pending == []:
+        return []
+    count = None if pending is None else len(pending)
+    if pending is None:
         pending = ["skill follow-up state unavailable"]
-    for failure in pending:
-        add_gate_signal(
-            gate_signals,
-            "FAIL",
-            "skill learning follow-up",
-            "failed",
-            failure,
-        )
+    # Keep candidate identifiers local. The probe refers to diagnostics by position.
+    expected = [
+        {"gate": "skill learning follow-up", "signal": "FAIL", "status": "failed",
+         "evidence": failure if count is None else index}
+        for index, failure in enumerate(pending)
+    ]
+    reply = NativeProbe.request("--completion-probe", "finish-skill-followup", {"pending_count": count})
+    if (isinstance(reply, dict) and reply == {"signals": expected}
+            and (count is None or all(type(row["evidence"]) is int for row in reply["signals"]))):
+        expected = reply["signals"]
+    for row, failure in zip(expected, pending):
+        gate_signals.append({**row, "evidence": failure})
         failures.append(failure)
     return pending
 

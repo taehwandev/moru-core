@@ -45,6 +45,8 @@ mod finish_drift_receipts;
 mod finish_failure_plan;
 #[path = "finish_review_freshness.rs"]
 mod finish_review_freshness;
+#[path = "finish_skill_followup.rs"]
+mod finish_skill_followup;
 
 use self::capsule_doc_drift::CapsuleDocDrift;
 use crate::pending_publication_partition::PendingPublicationPartition;
@@ -1183,6 +1185,7 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-skill-followup") => finish_skill_followup::probe(&payload),
             Some("finish-failure-plan") => finish_failure_plan::probe(&payload),
             Some("finish-drift-receipts") => finish_drift_receipts::probe(&payload),
             Some("finish-review-freshness") => finish_review_freshness::probe(&payload),

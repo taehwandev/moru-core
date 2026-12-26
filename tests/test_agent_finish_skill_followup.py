@@ -68,6 +68,37 @@ class AgentFinishSkillFollowupTests(unittest.TestCase):
         self.assertEqual(result, 0)
         probe.assert_not_called()
 
+    def test_skill_followup_signal_parity_and_isolation(self):
+        from support.native_probe_transport import _process_environment
+
+        op = "finish-skill-followup"
+        with patch.dict("os.environ", {"HOME": "/tmp", "UNRELATED": "drop"}, clear=True):
+            self.assertEqual(set(_process_environment("--completion-probe", op)), {"HOME", "MORU_HOME"})
+        base = {"gate": "skill learning follow-up", "signal": "FAIL", "status": "failed"}
+        for count in (None, 2):
+            pending = ["private-a", "private-b"] if count else ["skill follow-up state unavailable"]
+            expected = [dict(base, evidence=value) for value in pending]
+            rows = [dict(base, evidence=i) for i in range(2)] if count else expected
+            for reply in (None, {"signals": rows}, {"signals": []}, {"signals": rows, "extra": True},
+                          {"signals": [dict(rows[0], signal="SUCCESS"), *rows[1:]]},
+                          {"signals": [dict(rows[0], evidence=False), *rows[1:]]},
+                          {"signals": rows[::-1]}):
+                with (
+                    self.subTest(count=count, reply=reply),
+                    patch.object(finish_check, "state_home", return_value=ROOT),
+                    patch.object(finish_check, "skill_followup_failures", return_value=pending,
+                                 side_effect=None if count else OSError("private")),
+                    patch.object(finish_check.NativeProbe, "request", return_value=reply) as probe,
+                ):
+                    signals, failures = [], []
+                    result = finish_check.process_skill_followup(
+                        preflight={}, gate_signals=signals, failures=failures,
+                    )
+                    probe.assert_called_once_with("--completion-probe", op, {"pending_count": count})
+                    self.assertEqual(result, pending)
+                    self.assertEqual(failures, pending)
+                    self.assertEqual(signals, expected)
+
     def test_current_threshold_candidate_blocks_clean_finish(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
