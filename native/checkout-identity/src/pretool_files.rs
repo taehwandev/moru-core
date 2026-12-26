@@ -1,4 +1,7 @@
 //! Closed file-query shapes and conservative filesystem eligibility.
+#[path = "pretool_jq.rs"]
+mod jq;
+
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -296,8 +299,12 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         {
             Some(end)
         }
-        ["jq", "-r" | "-c" | "-e" | "-rc" | "-cr", filter, ..] if jq_filter(filter) => Some(3),
-        ["jq", filter, ..] if jq_filter(filter) => Some(2),
+        ["jq", "-r" | "-c" | "-e" | "-rc" | "-cr" | "-s" | "-sr" | "-rs" | "-sc" | "-cs", filter, ..]
+            if jq::projection(filter) =>
+        {
+            Some(3)
+        }
+        ["jq", filter, ..] if jq::projection(filter) => Some(2),
         ["awk", script] => {
             let body = script.strip_prefix('{')?.strip_suffix('}')?;
             let printed = body.trim_matches(' ').strip_prefix("print ")?;
@@ -331,49 +338,6 @@ fn ps_columns(columns: &str) -> bool {
                 | "%mem"
         )
     })
-}
-
-fn jq_filter(filter: &str) -> bool {
-    filter.split('|').all(|item| {
-        let expr = item.trim_matches(' ');
-        if let Some(keys) = expr.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            return keys
-                .split(',')
-                .all(|key| jq_identifier(key.trim_matches(' ')));
-        }
-        if let Some(test) = expr
-            .strip_prefix("select(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            let Some((field, value)) = test.split_once("==") else {
-                return false;
-            };
-            let value = value.trim_matches(' ');
-            return field
-                .trim_matches(' ')
-                .strip_prefix('.')
-                .is_some_and(jq_identifier)
-                && (matches!(value, "true" | "false" | "null")
-                    || value
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .is_some_and(jq_identifier));
-        }
-        let path = expr
-            .strip_suffix("// empty")
-            .unwrap_or(expr)
-            .trim_end_matches(' ');
-        matches!(expr, "keys" | "length" | "values")
-            || (path.starts_with('.')
-                && path
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._[]?".contains(c)))
-    })
-}
-
-fn jq_identifier(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn find_tests(mut args: &[&str]) -> bool {

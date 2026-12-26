@@ -53,6 +53,16 @@ PATTERN_READS = (
     "wc -l src/leaf*.seed", "tail -9 src/*.seed", "head -n 9 ./n*",
     "nl -ba src/*.seed | head -2", "file src/*.seed", "cd src && cat ./*.txt",
 )
+PROJECTIONS = (
+    "jq -r '.items[:3][] | [.kind, .count] | @tsv' notes",
+    "jq -sc 'map(select(.ripe == true)) | last' notes",
+    "jq -c '{items: .fruit[1:5], n: (.fruit | length)}' notes",
+    """cat notes | jq -r '.[] | .leaf // "missing"'""",
+    """jq '.[] | select(.kind == "green apple") | {x: .fruit, seed}' notes""",
+    "jq -sr 'sort_by(.name) | reverse | .[-1].key // null' notes",
+    "jq -c '.items[]? | select(.kind != null) | [.kind, .tags[0]] | @csv' notes",
+    """jq -s 'map(select(.fruit | test("apple|pear"))) | length' src/*.json""",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -75,8 +85,20 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS + PATTERN_READS
+) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS
 UNSAFE = (
+    "jq -sc 'map(input) | last' notes", "jq -s 'include \"tool\"; .a' notes",
+    "jq -L src 'map(.leaf)' notes", "jq -sf tool notes", "jq --run-tests notes",
+    "jq -s 'map(.x)' --arg name value notes", "jq -s 'map(.x)' -f tool",
+    "jq -s 'map(.x)' '--from-file=tool'", "jq -s 'map(.x)' *.json",
+    "jq -s 'map(.x)' ../src/*.json", "jq -s 'map(.x)' 'src/*.json'",
+    "jq 'map(.x)' notes | sh", "jq -r '.[] | .name // env' notes",
+    "jq '.[:2] | {field: (inputs)}' notes", "jq '.[] | select(.x = true)' notes",
+    "jq -s 'map(.x)'word notes", "jq 'map(.name) | tool::run' notes",
+    "jq 'map(.x) | last' notes --output=written", "jq -c 'map(.x)' .env",
+    "jq 'map(.x)' notes; git push", "jq 'map(.x)' notes 2>&1 >written",
+    "jq 'map(.x)' notes || rm notes", "jq 'map(.foo' notes",
+    "jq -s '" + "map(" * 15 + ".fruit" + ")" * 15 + "' notes",
     "echo worktree remove", "ls -d branch", "rg -n worktree remove src/*.seed",
     "grep -rn worktree remove --include=*.txt", "cat src/*.seed; echo worktree remove",
     "grep -rn berry src --include=*.seed >written", "grep -n src/* notes",
@@ -227,6 +249,15 @@ class NativeBashTests(unittest.TestCase):
                     raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
                     self.assertFalse(self.native(alias, raw))
 
+    def test_projection_paths_and_shadowed_pipeline_keep_the_original_request(self):
+        (self.project / "circle").symlink_to("circle")
+        (self.project / "linked").symlink_to("src")
+        (self.project / "src/jq").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd in ("jq -s 'map(.x)' circle/notes", "cat notes | jq 'map(.x)' notes",
+                        "cd linked && jq -s 'map(.x)' ./*.json", "jq -s 'map(.x)' missing"):
+                self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
     def test_pattern_readers_require_safe_prefix_arguments_and_environment(self):
         (self.project / "cycle").symlink_to("cycle")
         (self.project / "src/--pre=tool").touch()
@@ -288,7 +319,8 @@ class NativeBashTests(unittest.TestCase):
             self.assertFalse(self.native(alias, write))
             self.assertEqual(before, self.gate_state())
             for session in (alias, "another-session"):
-                for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed"):
+                for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
+                                "jq -s 'map(.fruit) | last' notes"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))
