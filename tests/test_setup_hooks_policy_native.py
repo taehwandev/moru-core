@@ -16,6 +16,8 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from support import (  # noqa: E402
+    claude_setup,
+    codex_setup,
     native_probe_transport,
     runtime_bridge_cleanup,
     setup_agent_hooks_impl as setup_impl,
@@ -38,11 +40,51 @@ class SetupHooksPolicyNativeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
+    def test_retention_preserves_neighbors_and_sends_only_flags(self):
+        user = {"command": "private user command"}
+        managed = {"command": "launcher managed"}
+        group = {"matcher": "Bash", "hooks": [user, managed, "opaque", managed]}
+        groups = ["opaque", {"hooks": {}}, group, {"hooks": [managed]}, {"hooks": []}]
+        for reply in (None, {"keep": [None, None, [0, 2], [], []]}):
+            with mock.patch.object(native_probe_transport.NativeProbe, "request", return_value=reply) as probe:
+                for result in (
+                    claude_setup._remove_managed_hook_objects(groups, lambda cmd: "managed" in cmd),
+                    codex_setup._without_managed_hooks(groups, "managed"),
+                ):
+                    self.assertEqual(result, groups[:2] + [{"matcher": "Bash", "hooks": [user, "opaque"]}])
+                    self.assertIs(result[2]["hooks"][0], user)
+                    self.assertEqual(group["hooks"], [user, managed, "opaque", managed])
+                self.assertEqual(probe.call_args_list, [mock.call(
+                    "--completion-probe", "setup-hook-retention",
+                    {"managed": [None, None, [False, True, False, True], [True], []]},
+                )] * 2)
+
+    def test_retention_accepts_only_exact_integer_indexes(self):
+        flags = [[False, True, False]]
+        exact = [[0, 2]]
+        with mock.patch.object(native_probe_transport.NativeProbe, "request") as probe:
+            probe.return_value = {"keep": exact}
+            self.assertIs(setup_config_files._retained_indexes(flags), exact)
+            for reply in (None, [], {"keep": exact, "extra": True}, {"keep": [[False, 2]]},
+                          {"keep": [[2, 0]]}, {"keep": [[1]]}, {"keep": [[0, 0]]}):
+                probe.return_value = reply
+                result = setup_config_files._retained_indexes(flags)
+                self.assertEqual(result, exact)
+                if isinstance(reply, dict):
+                    self.assertIsNot(result, reply["keep"])
+            probe.side_effect = FileNotFoundError
+            self.assertEqual(setup_config_files._retained_indexes(flags), exact)
+            probe.reset_mock()
+            self.assertEqual(setup_config_files._retained_indexes([[True] * 4097]), [[]])
+            probe.assert_not_called()
+
     def test_new_setup_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "setup-hook-retention",
                 "setup-cli-plan",
+                "setup-result-report",
                 "setup-permissions-allow-plan",
                 "setup-codex-rules-plan",
                 "setup-bridge-cleanup-plan",
@@ -50,6 +92,42 @@ class SetupHooksPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_report_projects_only_display_columns_and_accepts_exact_lines(self):
+        statuses = ["ok unchanged", "installed", "removed", "would_remove", "would_update", "conflict"]
+        markers = ["OK", "INSTALLED", "REMOVED", "WOULD REMOVE", "WOULD UPDATE", "MISSING"]
+        rows = [dict(tool="a", hook="x", status=status, path="한") for status in statuses]
+        results = [dict(row, path=Path("한"), private="excluded") for row in rows]
+        lines = [f"[dry-run] {marker} a / x: {status} (한)" for marker, status in zip(markers, statuses)]
+        with mock.patch.object(native_probe_transport.NativeProbe, "request", return_value={"lines": lines}) as probe:
+            self.assertIs(setup_config_files._setup_report_lines(results, True), lines)
+            probe.assert_called_once_with("--completion-probe", "setup-result-report", {
+                "dry_run": True, "rows": rows,
+            })
+
+    def test_report_rejects_forged_or_partial_batches_before_printing(self):
+        rows = [dict(tool="b", hook="y", status=s, path="p") for s in ("installed", "missing")]
+        lines = ["INSTALLED b / y: installed (p)", "MISSING b / y: missing (p)"]
+        for reply in (None, [], {}, {"lines": lines, "extra": True}, {"lines": lines[::-1]},
+                      {"lines": lines[:1]}, {"lines": [lines[0], False]}, {"lines": [*lines, "OK"]},
+                      {"lines": [lines[0], lines[1].replace("MISSING", "OK")]}):
+            with self.subTest(reply=reply), mock.patch.object(
+                native_probe_transport.NativeProbe, "request", return_value=reply
+            ), mock.patch("builtins.print") as output:
+                setup_impl.print_results(rows, False)
+                self.assertEqual(output.call_args_list, [mock.call(line) for line in lines])
+
+    def test_report_without_binary_and_outside_batch_limits(self):
+        row = dict(tool="a", hook="x", status="ok", path="p")
+        with mock.patch.object(native_probe_transport.NativeProbe, "available", return_value=False), \
+                mock.patch.object(native_probe_transport.subprocess, "run") as run:
+            self.assertEqual(setup_config_files._setup_report_lines([row], False), ["OK a / x: ok (p)"])
+            run.assert_not_called()
+        with mock.patch.object(native_probe_transport.NativeProbe, "request") as probe:
+            for count in (0, 2049):
+                self.assertEqual(setup_config_files._setup_report_lines([row] * count, False),
+                                 ["OK a / x: ok (p)"] * count)
+            probe.assert_not_called()
 
     def test_cli_plan_dispatches_native_and_blocks_forged_allow(self) -> None:
         parser = _FakeParser()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -15,18 +16,92 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import agent_behavior_eval as eval_mod  # noqa: E402
+from support import native_probe_transport  # noqa: E402
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
 
 
 class AgentBehaviorEvalPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_behavior_eval_policy_ops(self) -> None:
         expected = {
+            "behavior-eval-matrix",
+            "behavior-eval-output",
             "behavior-eval-cli-parse",
             "behavior-eval-validate-rubric",
             "behavior-eval-grade-trace",
             "behavior-eval-project-report",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_output_exact_text_and_exit_code(self):
+        op = "behavior-eval-output"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OTHER": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        row = dict(provider="codex", case_id="a", passed=True, failures=[])
+        failed = dict(row, case_id="b", passed=False, failures=["missing_run"])
+        with (mock.patch.object(NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(NativeProbe, "request") as probe):
+            for rows, count, code in (([], 0, 1), ([row], 1, 0), ([row, failed], 1, 1)):
+                report = dict(total=len(rows), passed=count, failed=len(rows)-count, results=rows)
+                text = json.dumps(report, indent=2) + "\n"
+                expected = {"text": text, "exit_code": code}
+                probe.return_value = expected
+                self.assertIs(eval_mod._cli_output(report, True), expected)
+                probe.assert_called_with("--completion-probe", op, {"results": rows})
+                for bad in (None, {}, dict(expected, extra=1), dict(expected, text=text.rstrip()),
+                            dict(expected, exit_code=1-code), dict(expected, exit_code=bool(code))):
+                    probe.return_value = bad
+                    result = eval_mod._cli_output(report, True)
+                    self.assertEqual(result, expected)
+                    self.assertIs(type(result["exit_code"]), int)
+            probe.reset_mock()
+            self.assertEqual(eval_mod._cli_output(report, False), expected)
+            available.return_value = False
+            self.assertEqual(eval_mod._cli_output(report, True), expected)
+            probe.assert_not_called()
+
+    def test_matrix_isolation_and_offline_fallback(self):
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "OPENROUTER_API_KEY": "drop", "OTHER": "drop"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "behavior-eval-matrix")
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(NativeProbe, "request") as probe, \
+                mock.patch.object(NativeProbe, "available", return_value=False):
+            expected = self._matrix(tmp, allow=False)
+            self.assertEqual(self._matrix(tmp), expected)
+            probe.assert_not_called()
+
+    def _matrix(self, root, allow=True):
+        case = {"id": "c1", "expected_status": "ok", "max_prompts": 1,
+                "artifacts": {"result.txt": "private contents"}}
+        run = {"provider": "codex", "case_id": "c1", "events": [{"kind": "final", "status": "blocked"}]}
+        return eval_mod.evaluate({"schema_version": 1, "cases": [case]},
+                                 {"schema_version": 1, "runs": [run]}, root,
+                                 ("codex", "claude"), _allow_probe=allow)
+
+    def test_matrix_requires_exact_order_types_and_totals(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(NativeProbe, "available", return_value=True), \
+                mock.patch.object(NativeProbe, "request") as probe:
+            expected = self._matrix(tmp, allow=False)
+            rows = expected["results"]
+            self.assertEqual(rows[0]["failures"], ["final_status:blocked!=expected:ok", "artifact_missing:result.txt"])
+            self.assertEqual(rows[1]["failures"], ["missing_run"])
+            rollup = eval_mod._project_report_policy_python(rows)
+            reply = json.loads(json.dumps({"results": rows, "rollup": rollup}, sort_keys=True))
+            probe.return_value = reply
+            actual = self._matrix(tmp)
+            self.assertEqual(json.dumps(actual), json.dumps(expected))
+            self.assertIs(actual["results"][0]["failures"], reply["results"][0]["failures"])
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(probe.call_args.args[:2], ("--completion-probe", "behavior-eval-matrix"))
+            payload = probe.call_args.args[2]
+            self.assertNotIn("private contents", repr(payload))
+            self.assertEqual(payload["rows"][0]["artifact_failures"], ["artifact_missing:result.txt"])
+            self.assertIsNone(payload["rows"][1]["events"])
+            for bad in (None, {}, dict(reply, extra=True), dict(reply, results=rows[::-1]),
+                        dict(reply, results=[dict(rows[0], passed=0), rows[1]]),
+                        dict(reply, rollup=dict(rollup, failed=0)), dict(reply, results=rows[:1])):
+                probe.return_value = bad
+                self.assertEqual(json.dumps(self._matrix(tmp)), json.dumps(expected))
 
     def test_cli_parse_covers_abbreviations_providers_help_forgeries_and_declines(self) -> None:
         cases = [
@@ -151,7 +226,8 @@ class AgentBehaviorEvalPolicyNativeTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out.getvalue())["passed"], 1)
-            self.assertEqual(seen_ops, ["behavior-eval-cli-parse", "behavior-eval-project-report"])
+            self.assertEqual(seen_ops, ["behavior-eval-cli-parse", "behavior-eval-project-report",
+                                        "behavior-eval-output"])
 
 
 if __name__ == "__main__":

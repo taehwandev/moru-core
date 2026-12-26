@@ -63,6 +63,27 @@ def validate_config(config: dict) -> None:
             raise ValueError("invalid measurement contract")
 
 
+def _attempt_totals(rows: list[dict]) -> dict[str, int]:
+    expected = {
+        "iterations": len(rows),
+        "calls": sum(row["calls"] for row in rows),
+        "distinct": len({row["id"] for row in rows}),
+    }
+    if not rows or len(rows) > 1000 or expected["calls"] > 10000:
+        return expected
+    try:
+        if not NativeProbe.available():
+            return expected
+        reply = NativeProbe.request("--completion-probe", "loop-attempt-totals", {
+            "attempts": [[row["id"], row["calls"]] for row in rows],
+        })
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    if type(reply) is dict and reply == expected and all(type(n) is int for n in reply.values()):
+        return reply
+    return expected
+
+
 def validate_state(state: dict, run_id: str) -> None:
     if (not isinstance(state, dict) or set(state) != STATE_FIELDS
             or type(state["schema_version"]) is not int or state["schema_version"] != 1
@@ -89,9 +110,10 @@ def validate_state(state: dict, run_id: str) -> None:
         if item["verdict"] == "pending":
             raise ValueError("history cannot contain an unresolved verdict")
     rows = [*state["history"], *([state["attempt"]] if state["attempt"] else [])]
-    if (len(rows) != state["iterations"]
-            or sum(row["calls"] for row in rows) != state["model_calls"]
-            or len({row["id"] for row in rows}) != len(rows)):
+    totals = _attempt_totals(rows)
+    if (totals["iterations"] != state["iterations"]
+            or totals["calls"] != state["model_calls"]
+            or totals["distinct"] != totals["iterations"]):
         raise ValueError("attempt history differs from consumed budgets")
     if state["inflight"] is not None:
         inflight = state["inflight"]

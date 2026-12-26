@@ -9,7 +9,7 @@ import sys
 from figma_cli_arguments import _exact_figma_policy
 from figma_coverage import coverage_report
 from figma_summary_validate import _probe, _validate_summary_reference, validate_summary
-from figma_validation_report import _classify_problems_policy, format_report
+from figma_validation_report import format_report as format_report, validation_output
 
 
 def _validate_cli_policy_python(mode: str, payload: dict) -> dict:
@@ -114,8 +114,9 @@ def main(argv: list[str]) -> int:
         print(report)
         return code
     problems = _validate_summary_reference(summary)
-    print(format_report(problems, coverage_report(summary)))
-    return _classify_problems_policy(problems, native=False)["exit_code"]
+    report, code = validation_output(problems, coverage_report(summary))
+    print(report)
+    return code
 
 
 if __name__ == "__main__":

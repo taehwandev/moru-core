@@ -298,11 +298,30 @@ def _record_acked_dedupe(store, runtime: str, packet: dict[str, object], now: da
         pass
 
 
+def _pending_result_keys(rows: list[tuple[str, bool, bool]]) -> list[str]:
+    expected = sorted({key for key, delivered, acked in rows if not delivered and not acked})
+    if not 2 <= len(rows) <= 4096:
+        return expected
+    # Dense ranks preserve Python ordering without disclosing keys to the probe.
+    keys = sorted({row[0] for row in rows})
+    ranks = {key: index for index, key in enumerate(keys)}
+    payload = {"rows": [[ranks[key], delivered, acked] for key, delivered, acked in rows]}
+    try:
+        reply = NativeProbe.request("--completion-probe", "mailbox-pending-results", payload)
+    except (OSError, ValueError, RuntimeError):
+        return expected
+    if (type(reply) is dict and reply == {"pending": [ranks[key] for key in expected]}
+            and all(type(index) is int for index in reply["pending"])):
+        return [keys[index] for index in reply["pending"]]
+    return expected
+
+
 def pending_hq_results(project: Path, runtime: str, moru_session_id: str) -> list[str]:
     """Return result keys still awaiting delivery to this terminal."""
     runtime = _runtime(runtime)
     now = datetime.now(timezone.utc)
-    keys = set()
+    rows = []
+    first_packet = None
     for store in _stores(project, lambda: now):
         if not store.root.exists():
             continue
@@ -315,17 +334,23 @@ def pending_hq_results(project: Path, runtime: str, moru_session_id: str) -> lis
                     and bool(packet_moru_session_id(packet))
                     and matches_moru_session(packet, moru_session_id)
                 )
-                lease = _read_lease(store.lease_dir(runtime) / f"{packet['message_id']}.json") if candidate else {}
-                live_delivered = bool(candidate and _live(lease, now) and lease.get("state") == DELIVERED)
+                if not candidate:
+                    continue
+                if not rows:
+                    first_packet = packet
+                lease = _read_lease(store.lease_dir(runtime) / f"{packet['message_id']}.json")
+                live_delivered = bool(_live(lease, now) and lease.get("state") == DELIVERED)
                 record = (
                     check_dedupe_record(store.dedupe_dir(runtime), "hq", runtime, moru_session_id, key, now)
-                    if candidate and not live_delivered
+                    if not live_delivered
                     else None
                 )
                 dedupe_acked = bool(record and record.get("state") == "acked")
-                if _hq_result_include(packet, key, moru_session_id, live_delivered, dedupe_acked):
-                    keys.add(key)
-    return sorted(keys)
+                rows.append((key, live_delivered, dedupe_acked))
+    if len(rows) == 1 and first_packet is not None:
+        key, delivered, acked = rows[0]
+        return [key] if _hq_result_include(first_packet, key, moru_session_id, delivered, acked) else []
+    return _pending_result_keys(rows)
 
 
 class SessionDelivery:

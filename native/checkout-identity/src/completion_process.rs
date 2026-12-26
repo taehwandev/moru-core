@@ -14,8 +14,50 @@ mod agent_entry_source_plan;
 mod agent_entry_scope_policy;
 #[path = "agent_entry_discovery_policy.rs"]
 mod agent_entry_discovery_policy;
+#[path = "behavior_eval_matrix.rs"]
+mod behavior_eval_matrix;
+#[path = "behavior_eval_output.rs"]
+mod behavior_eval_output;
+#[path = "behavior_trace_outcome.rs"]
+mod behavior_trace_outcome;
+#[path = "behavior_trace_render.rs"]
+mod behavior_trace_render;
+#[path = "build_probe_sequence.rs"]
+mod build_probe_sequence;
+#[path = "build_publication_plan.rs"]
+mod build_publication_plan;
+#[path = "capsule_identity_drift.rs"]
+mod capsule_identity_drift;
+#[path = "claude_compile_paths.rs"]
+mod claude_compile_paths;
+#[path = "claude_scope_denial.rs"]
+mod claude_scope_denial;
+#[path = "claude_scope_prefix.rs"]
+mod claude_scope_prefix;
+#[path = "claude_start_read_only.rs"]
+mod claude_start_read_only;
+#[path = "claude_stop_projects.rs"]
+mod claude_stop_projects;
+#[path = "codex_lookup_recovery.rs"]
+mod codex_lookup_recovery;
+#[path = "codex_operator_input.rs"]
+mod codex_operator_input;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
+#[path = "codex_statusline_append.rs"]
+mod codex_statusline_append;
+#[path = "codex_statusline_insert.rs"]
+mod codex_statusline_insert;
+#[path = "codex_stop_retry.rs"]
+mod codex_stop_retry;
+#[path = "codex_workdir_selection.rs"]
+mod codex_workdir_selection;
+#[path = "continuation_resume_outcome.rs"]
+mod continuation_resume_outcome;
+#[path = "dispatch_launch_evidence.rs"]
+mod dispatch_launch_evidence;
+#[path = "dispatch_packet_decision.rs"]
+mod dispatch_packet_decision;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
 #[path = "doctor_fact_recovery.rs"]
@@ -26,16 +68,90 @@ mod doctor_state_policy;
 mod doctor_remediation_policy;
 #[path = "doctor_validation_policy.rs"]
 mod doctor_validation_policy;
-#[path = "native_bundle_cli.rs"]
-mod native_bundle_cli;
+#[path = "exhaustive_branch_candidates.rs"]
+mod exhaustive_branch_candidates;
+#[path = "exhaustive_remaining_plan.rs"]
+mod exhaustive_remaining_plan;
+#[path = "figma_recovery_report.rs"]
+mod figma_recovery_report;
+#[path = "figma_validation_output.rs"]
+mod figma_validation_output;
+#[path = "finish_required_signals.rs"]
+mod finish_required_signals;
+#[path = "grok_pretool_response.rs"]
+mod grok_pretool_response;
+#[path = "grok_refresh_line.rs"]
+mod grok_refresh_line;
+#[path = "grok_refresh_session.rs"]
+mod grok_refresh_session;
+#[path = "live_device_active.rs"]
+mod live_device_active;
+#[path = "live_device_ready_selection.rs"]
+mod live_device_ready_selection;
+#[path = "loop_attempt_totals.rs"]
+mod loop_attempt_totals;
+#[path = "mailbox_hook_json.rs"]
+mod mailbox_hook_json;
+#[path = "mailbox_pending_results.rs"]
+mod mailbox_pending_results;
+#[path = "mailbox_status_totals.rs"]
+mod mailbox_status_totals;
+#[path = "maintenance_scan_children.rs"]
+mod maintenance_scan_children;
+#[path = "marketing_stage_advice.rs"]
+mod marketing_stage_advice;
+#[path = "muse_gate_failure.rs"]
+mod muse_gate_failure;
+#[path = "mutation_spec_fields.rs"]
+mod mutation_spec_fields;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "page_verify_large_round.rs"]
+mod page_verify_large_round;
+#[path = "page_verify_round_outcomes.rs"]
+mod page_verify_round_outcomes;
+#[path = "path_claim_blockers.rs"]
+mod path_claim_blockers;
+#[path = "path_claim_edit_target.rs"]
+mod path_claim_edit_target;
+#[path = "pending_publication_notice.rs"]
+mod pending_publication_notice;
+#[path = "pending_publication_owed.rs"]
+mod pending_publication_owed;
+#[path = "native_bundle_cli.rs"]
+mod native_bundle_cli;
 #[path = "native_bundle_member.rs"]
 mod native_bundle_member;
 #[path = "preflight_gate_outcome.rs"]
 mod preflight_gate_outcome;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
+#[path = "react_rn_entry_checks.rs"]
+mod react_rn_entry_checks;
+#[path = "react_rn_manifest_inventory.rs"]
+mod react_rn_manifest_inventory;
+#[path = "retire_archive_batches.rs"]
+mod retire_archive_batches;
+#[path = "retire_archive_discard.rs"]
+mod retire_archive_discard;
+#[path = "runs_prune_finished_order.rs"]
+mod runs_prune_finished_order;
+#[path = "runs_prune_report_reads.rs"]
+mod runs_prune_report_reads;
+#[path = "setup_hook_retention.rs"]
+mod setup_hook_retention;
+#[path = "shell_wait_outcome.rs"]
+mod shell_wait_outcome;
+#[path = "triage_source_ranking.rs"]
+mod triage_source_ranking;
+#[path = "triage_source_validation.rs"]
+mod triage_source_validation;
+#[path = "unittest_empty_receipt.rs"]
+mod unittest_empty_receipt;
+#[path = "unittest_run_outcome.rs"]
+mod unittest_run_outcome;
+#[path = "workflow_review_gates.rs"]
+mod workflow_review_gates;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
 use self::capsule_doc_drift::CapsuleDocDrift;
@@ -611,6 +727,8 @@ mod loop_candidate_acceptance;
 mod loop_frozen_selection;
 #[path = "loop_lifecycle_policy.rs"]
 mod loop_lifecycle_policy;
+#[path = "discovery_cli_options.rs"]
+mod discovery_cli_options;
 #[path = "discovery_cli_roots.rs"]
 mod discovery_cli_roots;
 #[path = "discovery_policy_probe.rs"]
@@ -703,8 +821,6 @@ mod claude_prompt_policy;
 mod claude_prompt_siblings;
 #[path = "claude_prompt_delivery.rs"]
 mod claude_prompt_delivery;
-#[path = "muse_gate_failure.rs"]
-mod muse_gate_failure;
 #[path = "muse_hook_policy.rs"]
 mod muse_hook_policy;
 #[path = "lab_worker_eligibility.rs"]
@@ -779,6 +895,8 @@ mod mailbox_delivery_claim_policy;
 mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
 mod setup_hooks_policy;
+#[path = "setup_result_report.rs"]
+mod setup_result_report;
 #[path = "stable_launcher_preview.rs"]
 mod stable_launcher_preview;
 #[path = "stable_launcher_status.rs"]
@@ -1096,8 +1214,10 @@ impl CompletionProcess {
                 | "marketing-profile-ledger"
                 | "marketing-keyword-templates"),
             ) => marketing_decisions::probe(operation, &payload),
+            Some("marketing-stage-advice") => marketing_stage_advice::plan(&payload),
             Some(
                 operation @ ("marketing-cli-parse"
+                | "marketing-keyword-table"
                 | "marketing-diagnosis-policy"
                 | "marketing-allocation-policy"
                 | "marketing-report-policy"),
@@ -1113,6 +1233,8 @@ impl CompletionProcess {
                 | "exhaustive-completion-report"
                 | "exhaustive-record-policy"),
             ) => exhaustive_record_policy::ExhaustiveRecordPolicy::probe(operation, &payload),
+            Some("exhaustive-branch-candidates") => exhaustive_branch_candidates::select(&payload),
+            Some("exhaustive-remaining-plan") => exhaustive_remaining_plan::plan(&payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("app-worker-start-result") => app_worker_start_result::project(&payload),
             Some("app-worker-cli-response") => app_worker_response::project(&payload),
@@ -1137,12 +1259,14 @@ impl CompletionProcess {
                 | "dispatch-guardian-outcome-classify"
                 | "dispatch-guardian-replay-check"),
             ) => dispatch_guardian_policy::DispatchGuardianPolicy::probe(operation, &payload),
+            Some("dispatch-launch-evidence") => dispatch_launch_evidence::plan(&payload),
             Some(
                 operation @ ("dispatch-launch-admit"
                 | "dispatch-worker-env"
                 | "dispatch-retry-decision"
                 | "dispatch-cli-isolation"),
             ) => dispatch_launch_policy::DispatchLaunchPolicy::probe(operation, &payload),
+            Some("dispatch-packet-decision") => dispatch_packet_decision::decide(&payload),
             Some("dispatch-launch-outputs") => dispatch_launch_outputs::project(&payload),
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some(
@@ -1259,6 +1383,8 @@ impl CompletionProcess {
             ) => skill_history::read(operation, &payload),
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
+            Some("retire-archives-preview-batches") => retire_archive_batches::plan(&payload),
+            Some("retire-archives-discard") => retire_archive_discard::classify(&payload),
             Some("checkout-retirement") => checkout_retirement::inspect(&payload),
             Some(
                 operation @ ("retire-archives-cli-validate"
@@ -1319,7 +1445,9 @@ impl CompletionProcess {
                 | "claude-prompt-quota-decision"
                 | "claude-prompt-continuity-policy"),
             ) => claude_prompt_policy::ClaudePromptPolicy::probe(operation, &payload),
-            Some("muse-gate-failure") => muse_gate_failure::MuseGateFailure::envelope(&payload),
+            Some("muse-gate-failure" | "muse-hook-gate-failure") => {
+                muse_gate_failure::MuseGateFailure::envelope(&payload)
+            }
             Some(
                 operation @ ("muse-hook-pretool-plan"
                 | "muse-hook-pretool-verdict"
@@ -1343,6 +1471,8 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("mailbox-pending-results") => mailbox_pending_results::select(&payload),
+            Some("mailbox-status-totals") => mailbox_status_totals::combine(&payload),
             Some("mailbox-delivery-claim-policy") => {
                 mailbox_delivery_claim_policy::MailboxDeliveryClaimPolicy::probe(
                     "mailbox-delivery-claim-policy",
@@ -1354,6 +1484,7 @@ impl CompletionProcess {
                 | "mailbox-hook-output-policy"
                 | "mailbox-hook-task-policy"),
             ) => mailbox_hook_policy::MailboxHookPolicy::probe(operation, &payload),
+            Some("mailbox-hook-json") => mailbox_hook_json::render(&payload),
             Some("stable-launcher-preview") => stable_launcher_preview::preview(&payload),
             Some("stable-launcher-status") => stable_launcher_status::evaluate(&payload),
             Some(
@@ -1389,6 +1520,9 @@ impl CompletionProcess {
                 | "grok-hook-event-classify"
                 | "grok-hook-verdict-policy"),
             ) => grok_hook_policy::GrokHookPolicy::probe(operation, &payload),
+            Some("grok-pretool-response") => grok_pretool_response::compose(&payload),
+            Some("grok-refresh-line") => grok_refresh_line::compose(&payload),
+            Some("grok-refresh-session") => grok_refresh_session::compose(&payload),
             Some(
                 operation @ ("grok-statusline-render-policy"
                 | "grok-statusline-segment-policy"),
@@ -1405,6 +1539,8 @@ impl CompletionProcess {
                 | "continuation-unresumed-context"
                 | "continuation-resume-brief"),
             ) => continuation_hook_policy::ContinuationHookPolicy::probe(operation, &payload),
+            Some("continuation-resume-outcome") => continuation_resume_outcome::plan(&payload),
+            Some("codex-workdir-selection") => codex_workdir_selection::select(&payload),
             Some("codex-pretool-auto-start") => codex_pretool_auto_start::decide(&payload),
             Some(
                 operation @ ("codex-pretool-verdict-shape"
@@ -1427,6 +1563,8 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("pretool-start-read-only") => claude_start_read_only::classify(&payload),
+            Some("pretool-compile-paths") => claude_compile_paths::probe(&payload),
             Some("pretool-bash-git-policy") => {
                 pretool_bash_git_policy::PretoolBashGitPolicy::probe(
                     "pretool-bash-git-policy",
@@ -1461,6 +1599,8 @@ impl CompletionProcess {
             Some(operation @ "os-status-trend-helpers") => {
                 os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
             }
+            Some("triage-source-ranking") => triage_source_ranking::rank(&payload),
+            Some("triage-source-validation") => triage_source_validation::validate(&payload),
             Some(
                 operation @ ("triage-cli-policy"
                 | "triage-item-gate"
@@ -1515,6 +1655,8 @@ impl CompletionProcess {
             Some(
                 operation @ ("codex-operator-review-evaluate" | "codex-operator-review-resolve"),
             ) => codex_operator_review::CodexOperatorReview::probe(operation, &payload),
+            Some("codex-operator-input") => codex_operator_input::validate(&payload),
+            Some("codex-lookup-recovery") => codex_lookup_recovery::advisory(&payload),
             Some("native-bundle-cli-plan") => native_bundle_cli::plan(&payload),
             Some("native-bundle-member") => native_bundle_member::plan(&payload),
             Some(
@@ -1555,6 +1697,7 @@ impl CompletionProcess {
                 | "bg-worker-child-env"
                 | "bg-worker-turn-summary"),
             ) => bg_worker_policy::BgWorkerPolicy::probe(operation, &payload),
+            Some("shell-wait-outcome") => shell_wait_outcome::classify(&payload),
             Some("shell-run-stop-admission") => shell_run_stop::decide(&payload),
             Some(
                 operation @ ("shell-run-label-validate"
@@ -1621,6 +1764,7 @@ impl CompletionProcess {
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
+            Some("finish-required-signals") => finish_required_signals::project(&payload),
             Some(
                 operation @ ("finish-worker-boundary"
                 | "finish-retrospective-decision"
@@ -1657,6 +1801,7 @@ impl CompletionProcess {
                 | "hq-report-overwrite-guard"
                 | "hq-report-validate-envelope"),
             ) => hq_report_policy::HqReportPolicy::probe(operation, &payload),
+            Some("loop-attempt-totals") => loop_attempt_totals::project(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
             Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
@@ -1676,9 +1821,14 @@ impl CompletionProcess {
                 | "project-discover-rank-candidates"
                 | "project-discover-format-output"),
             ) => discovery_policy_probe::DiscoveryPolicyProbe::probe(operation, &payload),
+            Some("project-discover-cli-options") => {
+                discovery_cli_options::project_options(&payload)
+            }
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
+            Some("unittest-empty-receipt") => unittest_empty_receipt::project(&payload),
+            Some("unittest-run-outcome") => unittest_run_outcome::project(&payload),
             Some(
                 operation @ ("unittest-result-cli-validate"
                 | "unittest-result-sys-path-filter"
@@ -1709,12 +1859,15 @@ impl CompletionProcess {
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),
             Some("maintenance-protected-runs") => maintenance_retention::MaintenanceRetention::protected_runs(&payload),
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),
+            Some("runs-prune-finished-order") => runs_prune_finished_order::rank(&payload),
+            Some("runs-prune-report-reads") => runs_prune_report_reads::plan(&payload),
             Some(
                 operation @ ("runs-prune-cli-parse"
                 | "runs-prune-report-format"
                 | "runs-prune-classify"
                 | "runs-prune-apply-guard"),
             ) => runs_prune_policy::RunsPrunePolicy::probe(operation, &payload),
+            Some("maintenance-scan-children") => maintenance_scan_children::select(&payload),
             Some(
                 operation @ ("maintenance-cli-validate"
                 | "maintenance-retention-options"
@@ -1737,12 +1890,14 @@ impl CompletionProcess {
             }
             Some("scheduler-stale-tasks") => scheduler_recovery::SchedulerRecovery::stale(&payload),
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
+            Some("setup-hook-retention") => setup_hook_retention::plan(&payload),
             Some(
                 operation @ ("setup-cli-plan"
                 | "setup-permissions-allow-plan"
                 | "setup-codex-rules-plan"
                 | "setup-bridge-cleanup-plan"),
             ) => setup_hooks_policy::SetupHooksPolicy::probe(operation, &payload),
+            Some("setup-result-report") => setup_result_report::render(&payload),
             Some("status-trend-groups") => status_trends::StatusTrends::summarize(&payload),
             Some("status-trend-windows") => status_trend_windows::TrendWindows::bind(&payload),
             Some("status-trend-db" | "status-trend-db-utc") => status_trend_sqlite::TrendSqlite::read(&payload),
@@ -1773,6 +1928,8 @@ impl CompletionProcess {
             Some("live-device-check-selection") => {
                 live_device_report::LiveDeviceReport::check(&payload)
             }
+            Some("live-device-active") => live_device_active::select(&payload),
+            Some("live-device-ready-selection") => live_device_ready_selection::select(&payload),
             Some(
                 operation @ ("live-device-cli-parse"
                 | "live-device-outcome-policy"
@@ -1781,6 +1938,7 @@ impl CompletionProcess {
             ) => live_device_policy::LiveDevicePolicy::probe(operation, &payload),
             Some(
                 operation @ ("mutation-check-cli-parse"
+                | "mutation-check-summary"
                 | "mutation-check-validate-spec"
                 | "mutation-check-plan-apply"
                 | "mutation-check-classify-report"),
@@ -1791,12 +1949,17 @@ impl CompletionProcess {
                 | "behavior-eval-grade-trace"
                 | "behavior-eval-project-report"),
             ) => behavior_eval_policy::BehaviorEvalPolicy::probe(operation, &payload),
+            Some("mutation-check-spec-fields") => mutation_spec_fields::validate(&payload),
+            Some("behavior-eval-matrix") => behavior_eval_matrix::grade(&payload),
+            Some("behavior-eval-output") => behavior_eval_output::render(&payload),
             Some(
                 operation @ ("behavior-trace-cli-parse"
                 | "behavior-trace-validate-journal"
                 | "behavior-trace-normalize-export"
                 | "behavior-trace-privacy-guard"),
             ) => behavior_trace_policy::BehaviorTracePolicy::probe(operation, &payload),
+            Some("behavior-trace-outcome") => behavior_trace_outcome::classify(&payload),
+            Some("behavior-trace-render") => behavior_trace_render::render(&payload),
             Some("smoke-hook-command") => smoke_hook_command::plan(&payload),
             Some("smoke-checks-suite-outcome") => {
                 smoke_suite_outcome::SmokeSuiteOutcome::project(&payload)
@@ -1827,6 +1990,8 @@ impl CompletionProcess {
                 | "overhead-report-budget-classify"
                 | "overhead-report-project-summary"),
             ) => overhead_report_policy::OverheadReportPolicy::probe(operation, &payload),
+            Some("page-verify-large-round") => page_verify_large_round::plan(&payload),
+            Some("page-verify-round-outcomes") => page_verify_round_outcomes::summarize(&payload),
             Some(
                 operation @ ("page-verify-cli-parse"
                 | "page-verify-remote-url-guard"
@@ -1856,6 +2021,8 @@ impl CompletionProcess {
                 | "figma-smoke-coverage-policy"
                 | "figma-smoke-report-policy"),
             ) => figma_live_smoke_policy::FigmaLiveSmokePolicy::probe(operation, &payload),
+            Some("figma-recovery-report") => figma_recovery_report::render(&payload),
+            Some("figma-validation-output") => figma_validation_output::render(&payload),
             Some(
                 operation @ ("figma-validate-cli-policy"
                 | "figma-validate-classify-problems"
@@ -1868,16 +2035,22 @@ impl CompletionProcess {
                 | "android-manifest-filter-policy"
                 | "android-manifest-drift-report"),
             ) => android_manifest_policy::AndroidManifestPolicy::probe(operation, &payload),
+            Some("react-rn-entry-checks") => react_rn_entry_checks::validate(&payload),
+            Some("react-rn-manifest-inventory") => react_rn_manifest_inventory::validate(&payload),
             Some(
                 operation @ ("react-rn-manifest-delegation-policy"
                 | "react-rn-manifest-provenance-policy"
                 | "react-rn-manifest-report-policy"),
             ) => react_rn_manifest_policy::ReactRnManifestPolicy::probe(operation, &payload),
+            Some("codex-statusline-append") => codex_statusline_append::plan(&payload),
+            Some("codex-statusline-insert") => codex_statusline_insert::plan(&payload),
             Some(
                 operation @ ("codex-statusline-setup-plan"
                 | "codex-statusline-merge-policy"
                 | "codex-statusline-cli-report"),
             ) => codex_statusline_policy::CodexStatuslinePolicy::probe(operation, &payload),
+            Some("build-runtime-probe-sequence") => build_probe_sequence::plan(&payload),
+            Some("build-runtime-publication-plan") => build_publication_plan::plan(&payload),
             Some(
                 operation @ ("build-runtime-preflight-plan"
                 | "build-runtime-source-inputs"
@@ -1915,6 +2088,8 @@ impl CompletionProcess {
             ) => lesson_compaction_policy::LessonCompactionPolicy::probe(operation, &payload),
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
+            Some("claude-scope-denial") => claude_scope_denial::render(&payload),
+            Some("claude-scope-prefix") => claude_scope_prefix::verdict(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
             Some("agy-pretool-response") => agy_pretool_response::select(&payload),
             Some("agy-inflight") => agy_inflight::probe(&payload),
@@ -1924,7 +2099,9 @@ impl CompletionProcess {
                 agy_invocation_context::AgyInvocationContext::delivery_runs(&payload)
             }
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
+            Some("claude-stop-projects") => claude_stop_projects::select(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
+            Some("codex-stop-retry") => codex_stop_retry::decide(&payload),
             Some("claude-stop-continuation" | "codex-stop-continuation") => {
                 claude_stop_continuation::probe(&payload)
             }
@@ -1934,6 +2111,8 @@ impl CompletionProcess {
             Some("sub-run-worker-guidance") => sub_run_worker_guidance::select(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
+            Some("path-claim-blockers") => path_claim_blockers::select(&payload),
+            Some("path-claim-edit-target") => path_claim_edit_target::select(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some(
@@ -2096,6 +2275,7 @@ impl CompletionProcess {
             Some("doctor-validation-policy") => {
                 doctor_validation_policy::DoctorValidationPolicy::probe(&payload)
             }
+            Some("workflow-review-gates") => workflow_review_gates::place(&payload),
             Some(
                 operation @ ("workflow-request-decision"
                 | "workflow-auto-route"
@@ -2157,6 +2337,7 @@ impl CompletionProcess {
             Some("capsule-worktree-policy") => {
                 capsule_worktree_policy::CapsuleWorktreePolicy::probe(&payload)
             }
+            Some("capsule-identity-drift") => capsule_identity_drift::project(&payload),
             Some("capsule-workspace-doc-policy") => {
                 capsule_workspace_doc_policy::CapsuleWorkspaceDocPolicy::probe(&payload)
             }
@@ -2195,6 +2376,8 @@ impl CompletionProcess {
                 | "pending-publication-external-block"
                 | "pending-publication-closeout-policy"),
             ) => pending_publication_policy::PendingPublicationPolicy::probe(operation, &payload),
+            Some("pending-publication-notice") => pending_publication_notice::classify(&payload),
+            Some("pending-publication-owed") => pending_publication_owed::project(&payload),
             _ => None,
         };
         Self::respond(result)

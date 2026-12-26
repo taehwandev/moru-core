@@ -28,10 +28,51 @@ class ExhaustiveRecordPolicyNativeTests(unittest.TestCase):
                 "exhaustive-reconcile-manifest",
                 "exhaustive-completion-report",
                 "exhaustive-record-policy",
+                "exhaustive-branch-candidates",
+                "exhaustive-remaining-plan",
             ):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_large_remaining_selects_and_plans_once_before_writes(self):
+        ids = ["z", "한 글", "x", "a"] + [str(i) for i in range(13)]
+        manifest = {key: {"status": "blocked", "reason": "private"} for key in ids}
+        for key in ("z", "한 글", "a"):
+            manifest[key]["status"] = "unexamined"
+        data = {"items": manifest}
+        updates = [["한 글", "verified_done"]] * 2 + [["z", "preserved"], ["a", "preserved"]]
+        expected = {"valid": True, "error": None, "updates": updates}
+        for reply in (expected, None, {}, dict(expected, valid=1), dict(expected, extra=True),
+                      dict(expected, updates=updates[::-1]), dict(expected, updates=updates[:-1]),
+                      dict(expected, updates=[["x", "verified_done"]])):
+            with self.subTest(reply=reply), \
+                    mock.patch.object(recorder, "load_manifest", return_value=data), \
+                    mock.patch.object(recorder, "record_item_status", return_value=data) as write, \
+                    mock.patch.object(scope.NativeProbe, "request", side_effect=[reply, None]) as probe:
+                result = recorder.record(ROOT, items=["한 글", "한 글"], status="verified_done",
+                                         remaining="preserved", reason="private")
+                self.assertEqual(result["recorded"], 4)
+                self.assertEqual(write.call_args_list, [mock.call(ROOT, k, s, "private") for k, s in updates])
+                self.assertEqual(probe.call_count, 2)  # combined plan, then final count
+                self.assertEqual(probe.call_args_list[0], mock.call("--completion-probe", "exhaustive-remaining-plan", {
+                    "entries": [[k, manifest[k]["status"]] for k in ids],
+                    "explicit_items": ["한 글", "한 글"], "remaining": "preserved", "status": "verified_done",
+                }))
+                self.assertEqual(probe.call_args_list[1].args[2]["kind"], "count_statuses")
+
+    def test_remaining_plan_absence_and_no_pending_items(self):
+        manifest = {"done": {"status": "verified_done"}, "invalid": None, "missing": {}}
+        with mock.patch.object(scope.NativeProbe, "available", return_value=False), \
+                mock.patch.object(native_probe_transport.subprocess, "run") as run:
+            plan = recorder._remaining_plan(manifest, [], "blocked", None)
+            self.assertEqual(plan, recorder._plan_record_updates([], "blocked", None, [], use_probe=False))
+            self.assertFalse(plan["valid"])
+            run.assert_not_called()
+        with mock.patch.object(scope.NativeProbe, "request", side_effect=OSError):
+            manifest["todo"] = {"status": "unexamined"}
+            self.assertEqual(recorder._remaining_plan(manifest, [], "blocked", None)["updates"],
+                             [["todo", "blocked"]])
 
     def test_classify_reconcile_and_completion_reject_forged_passes(self) -> None:
         seen: list[str] = []

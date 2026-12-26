@@ -78,26 +78,53 @@ def _stop_context(root: Path, identity: dict):
         return None
 
 
+def _retry_policy(active: bool, publication: bool) -> dict[str, str]:
+    prefix = ""
+    if active:
+        if not publication:
+            prefix = "Moru Core closeout is still incomplete after one continuation. "
+        prefix += "The turn was stopped without reporting completion. "
+    expected = {"action": "incomplete" if active else "block", "prefix": prefix}
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if not NativeProbe.available():
+            return expected
+        reply = NativeProbe.request("--completion-probe", "codex-stop-retry", {
+            "active": active, "publication": publication,
+        })
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return expected
+    return reply if type(reply) is dict and reply == expected else expected
+
+
+def _report_pending(payload: dict, reason: str, *, publication: bool) -> int:
+    policy = _retry_policy(bool(payload.get("stop_hook_active")), publication)
+    if policy["action"] == "incomplete":
+        return stop_incomplete(policy["prefix"] + reason)
+    return continue_closeout(reason)
+
+
 def _unresolved_stop(source: str, active: bool, reason: str) -> int:
     """A repeated Stop must not issue another block. Verify the wire before printing once."""
+    if type(reason) is not str or not 0 < len(reason) <= 32768:
+        return _report_pending({"stop_hook_active": active}, reason, publication=source == "publication")
     message = reason
     if active:
         prefix = "Moru Core closeout is still incomplete after one continuation. " if source == "legacy" else ""
         message = prefix + "The turn was stopped without reporting completion. " + reason
-    if type(reason) is str and 0 < len(reason) <= 32768:
-        try:
-            from support.native_probe_transport import NativeProbe
-
-            reply = NativeProbe.request("--completion-probe", "codex-stop-verdict", {
-                "source": source, "active": active, "reason": reason})
-        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-            reply = None
-        if type(reply) is dict and set(reply) == {"output"}:
-            expected = ({"continue": False, "stopReason": message} if active
-                        else {"decision": "block", "reason": reason})
-            if reply["output"] == json.dumps(expected):
-                print(reply["output"])
-                return 0
+    try:
+        from support.native_probe_transport import NativeProbe
+        reply = NativeProbe.request("--completion-probe", "codex-stop-verdict", {
+            "source": source, "active": active, "reason": reason})
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        reply = None
+    if type(reply) is dict and set(reply) == {"output"}:
+        expected = ({"continue": False, "stopReason": message} if active
+                    else {"decision": "block", "reason": reason})
+        if reply["output"] == json.dumps(expected):
+            print(reply["output"])
+            return 0
     return stop_incomplete(message) if active else continue_closeout(reason)
 
 
