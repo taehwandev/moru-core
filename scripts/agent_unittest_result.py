@@ -37,7 +37,7 @@ def _completion_probe(operation: str, payload: dict[str, Any]) -> dict[str, Any]
         if any(k.startswith(("PYTHON", "_PYTHON")) and k not in python_env for k in os.environ):
             return None
         allowed = python_env | {"HOME", "MORU_HOME", "MORU_STATE_HOME", "CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR"}
-        if operation == "unittest-empty-receipt":
+        if operation in {"unittest-empty-receipt", "unittest-run-outcome"}:
             allowed = {"HOME"}
         env = {k: v for k, v in os.environ.items() if k in allowed}
         env["MORU_HOME"] = str(Path(__file__).resolve().parents[1])
@@ -441,6 +441,23 @@ def _receipt_evidence(result):
     }, receipt)
 
 
+def _run_outcome(result):
+    """Separate unittest's process status from evidence of completed methods."""
+    ok = result.wasSuccessful()
+    skipped = result.skipped_methods
+    expected_failures = len(result.expectedFailures)
+    executed = result.testsRun - skipped - expected_failures
+    fallback = {"executed": executed, "successful": ok and executed > 0,
+                "exit_code": 0 if ok else 1}
+    # Avoid an extra process for ordinary passing suites.
+    if ok and executed > 0 and not skipped and not expected_failures:
+        return fallback
+    return _exact_unittest_policy("unittest-run-outcome", {
+        "runner_ok": ok, "tests_run": result.testsRun,
+        "skipped_methods": skipped, "expected_failures": expected_failures,
+    }, fallback)
+
+
 def main() -> int:
     # A loop parent records this process group before releasing project code.
     # Parent death before admission closes the pipe and cannot start tests.
@@ -461,11 +478,13 @@ def main() -> int:
     result = unittest.TextTestRunner(resultclass=lambda *a, **kw:
         _ProofResult(*a, selected_names=selected, **kw)).run(suite)
     report = _receipt_evidence(result)
+    outcome = _run_outcome(result)
+    report["successful"] = outcome["successful"]
     Path(receipt).write_text(
         json.dumps({"tests_run": result.testsRun, **report}),
         encoding="utf-8",
     )
-    return 0 if result.wasSuccessful() else 1
+    return outcome["exit_code"]
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ class UnittestResultPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "unittest-empty-receipt",
+            "unittest-run-outcome",
             "unittest-result-cli-validate",
             "unittest-result-sys-path-filter",
             "unittest-result-verdict",
@@ -62,8 +63,44 @@ class UnittestResultPolicyNativeTests(unittest.TestCase):
                 self.assertEqual(runner._receipt_evidence(result), receipt)
                 probe.assert_not_called()
 
+    def test_run_outcome_separates_exit_and_execution_evidence(self):
+        with patch.object(runner, "_completion_probe") as probe:
+            for total, skipped, xfail, ok, executed, success in (
+                (0, 0, 0, True, 0, False), (3, 2, 1, True, 0, False),
+                (4, 2, 1, True, 1, True), (2, 0, 0, False, 2, False),
+            ):
+                result = unittest.TestResult()
+                result.testsRun = total
+                result.skipped_methods = skipped
+                result.skipped = [(None, "private")] * (skipped + 2)
+                result.expectedFailures = [(None, "private")] * xfail
+                if not ok:
+                    result.errors.append((None, "private"))
+                expected = dict(executed=executed, successful=success, exit_code=int(not ok))
+                probe.return_value = expected
+                self.assertIs(runner._run_outcome(result), expected)
+                probe.assert_called_with("unittest-run-outcome", {
+                    "runner_ok": ok, "tests_run": total, "skipped_methods": skipped,
+                    "expected_failures": xfail,
+                })
+                for bad in (None, {}, dict(expected, extra=True), dict(expected, successful=not success),
+                            dict(expected, executed=executed+1), dict(expected, exit_code=not ok)):
+                    probe.return_value = bad
+                    actual = runner._run_outcome(result)
+                    self.assertEqual(actual, expected)
+                    self.assertIsNot(actual, bad)
+            probe.reset_mock()
+            result.errors.clear()
+            self.assertTrue(runner._run_outcome(result)["successful"])
+            probe.assert_not_called()
+
+    def test_run_outcome_transport_isolated_and_absent(self):
+        self._assert_isolated_transport("unittest-run-outcome")
+
     def test_empty_receipt_transport_isolated_and_absent(self):
-        op = "unittest-empty-receipt"
+        self._assert_isolated_transport("unittest-empty-receipt")
+
+    def _assert_isolated_transport(self, op):
         env = {"HOME": "/fixture", "PRIVATE": "omit", "CODEX_PROJECT_DIR": "/project"}
         with patch.dict(os.environ, env, clear=True), patch.object(Path, "is_file", return_value=False) as binary, \
                 patch.object(runner.subprocess, "run") as invoke:

@@ -110,6 +110,8 @@ mod shell_wait_outcome;
 mod triage_source_ranking;
 #[path = "unittest_empty_receipt.rs"]
 mod unittest_empty_receipt;
+#[path = "unittest_run_outcome.rs"]
+mod unittest_run_outcome;
 #[path = "workflow_review_gates.rs"]
 mod workflow_review_gates;
 #[path = "workflow_routing_policy.rs"]
@@ -1541,6 +1543,7 @@ impl CompletionProcess {
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
             Some("unittest-empty-receipt") => unittest_empty_receipt::project(&payload),
+            Some("unittest-run-outcome") => unittest_run_outcome::project(&payload),
             Some(
                 operation @ ("unittest-result-cli-validate"
                 | "unittest-result-sys-path-filter"
