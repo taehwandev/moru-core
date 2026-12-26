@@ -41,13 +41,10 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
         }
         _ => return None,
     }
-    // Edits always need the Python checkpoint writer. Validate source bytes
-    // only for native candidates, before any silent success or state access.
-    if !matches!(tool, "Read" | "Grep" | "Glob" | "Bash") || !sources_current() {
-        return None;
-    }
+    // Edits and possible test commands always need the Python observer.
+    // Reject them before hashing. Keep all state access behind the guard.
     if tool != "Bash" {
-        return Some(true);
+        return (matches!(tool, "Read" | "Grep" | "Glob") && sources_current()).then_some(true);
     }
     let input = payload.get("tool_input")?.as_object()?;
     let session = payload.get("session_id")?.as_str()?;
@@ -60,7 +57,9 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
         return None;
     }
     let command = input.get("command")?.as_str()?;
-    if !non_test(command) && !crate::observed_test_runners::excludes_tests(command) {
+    if (!non_test(command) && !crate::observed_test_runners::excludes_tests(command))
+        || !sources_current()
+    {
         return None;
     }
     let project = project_root(Path::new(payload.get("cwd")?.as_str()?))?;
@@ -236,8 +235,26 @@ mod tests {
             let input = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"{tool}"}}"#);
             assert_eq!(observe(input.as_bytes(), || panic!("hashed sources")), None);
         }
+        for command in [
+            "python3 -B -m unittest test_fixture",
+            "cargo test",
+            "pytest",
+        ] {
+            let input = serde_json::json!({
+                "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "session_id": "example", "tool_input": {"command": command},
+            });
+            assert_eq!(
+                observe(input.to_string().as_bytes(), || panic!("hashed sources")),
+                None
+            );
+        }
         for tool in ["Read", "Grep", "Glob", "Bash"] {
-            let input = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"{tool}"}}"#);
+            let input = serde_json::json!({
+                "hook_event_name": "PostToolUse", "tool_name": tool,
+                "session_id": "example", "tool_input": {"command": "ls"},
+            })
+            .to_string();
             let mut checked = false;
             let outcome = observe(input.as_bytes(), || {
                 checked = true;

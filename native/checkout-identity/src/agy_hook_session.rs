@@ -15,9 +15,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub(super) fn complete(payload: &Value, invocation: bool) -> Option<()> {
+pub(super) fn complete(
+    payload: &Value,
+    invocation: bool,
+    admit: impl FnOnce() -> bool,
+) -> Option<()> {
     let sid = match payload.get("conversationId") {
-        None if !invocation => return Some(()),
+        None if !invocation => return admit().then_some(()),
         value => value?.as_str()?,
     };
     if sid.is_empty()
@@ -34,6 +38,11 @@ pub(super) fn complete(payload: &Value, invocation: bool) -> Option<()> {
     let home = PathBuf::from(env::var_os("HOME")?);
     let state = home.join(".moru/agy-hook");
     LocalState::safe_path(&home, &state)?;
+    // Absence forces delivery. Presence still requires source validation,
+    // the exact input epoch and the locked registry check before any mark.
+    if (invocation && !state.join(format!("{sid}.input.digest")).is_file()) || !admit() {
+        return None;
+    }
     if invocation {
         repeated_input(payload, sid, transcript, &state)?;
     }

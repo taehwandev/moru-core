@@ -117,6 +117,19 @@ impl MailboxProcess {
         while !project.join(".git").try_exists().ok()? {
             project = project.parent()?;
         }
+        let submission = if submit {
+            Some(prompt::Submission::candidate(
+                project, runtime, session, &payload,
+            )?)
+        } else {
+            None
+        };
+        // Every silent delivery needs an existing guidance receipt in
+        // this store. A first delivery must go to Python. Never use presence
+        // as proof: the actual receipt is checked under lock below.
+        if action != "ack" && !prompt::Submission::guidance_store_exists()? {
+            return None;
+        }
         let root = if submit {
             crate::pretool_guard::CallbackGuard::prompt_root(launcher, runtime)?
         } else {
@@ -136,8 +149,8 @@ impl MailboxProcess {
         if action != "ack" {
             mailboxes.prompt_ready(&root, runtime, session)?;
         }
-        if submit {
-            return prompt::finish(&root, project, runtime, session, &payload);
+        if let Some(submission) = submission {
+            return submission.finish(&root);
         }
         Some(0)
     }
@@ -146,6 +159,25 @@ impl MailboxProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_replay_for_leader_and_confirmation_prompts() {
+        for runtime in ["claude", "codex"] {
+            for text in ["[moru:lead sample] follow up", "응", "y"] {
+                let data = serde_json::json!({
+                    "hook_event_name": "UserPromptSubmit", "cwd": "/project",
+                    "session_id": "session", "prompt": text,
+                });
+                assert!(prompt::Submission::candidate(
+                    Path::new("/project"),
+                    runtime,
+                    "session",
+                    &data
+                )
+                .is_none());
+            }
+        }
+    }
 
     #[test]
     fn callbacks_accept_only_an_exact_runtime_and_one_action() {
