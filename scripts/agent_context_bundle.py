@@ -10,6 +10,7 @@ verification: python3 -m unittest tests/test_agent_context_bundle.py.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from datetime import date
 import heapq
 import json
@@ -222,6 +223,20 @@ def _native_bundle(root, route, required_docs, query, worker_id):
     return None
 
 
+def _term_weights(query_terms: list[str]) -> dict[str, int]:
+    terms = [term.lower() for term in query_terms if term.strip()]
+    counts = Counter(terms)
+    if len(counts) == len(terms) or len(terms) > 4096:
+        return counts
+    ids = {term: index for index, term in enumerate(counts)}
+    reply = _exact_bundle_policy(
+        "context-bundle-term-weights",
+        {"ids": [ids[term] for term in terms]},
+        {"weights": list(counts.values())},
+    )
+    return dict(zip(counts, reply["weights"]))
+
+
 def _bounded_memories(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
     # Only the first MAX_MEMORY_ITEMS can survive the character budget.
     indices = heapq.nlargest(MAX_MEMORY_ITEMS, range(len(scored)), key=lambda i: scored[i][0])
@@ -372,7 +387,7 @@ class ContextBundleCompiler:
         if not isinstance(records, list):
             return []
         scored: list[tuple[int, dict[str, Any]]] = []
-        lowered_terms = [t.lower() for t in query_terms if t.strip()]
+        weights = _term_weights(query_terms)
         for rec in records:
             if not isinstance(rec, dict) or rec.get("status") == "archived":
                 continue
@@ -383,8 +398,8 @@ class ContextBundleCompiler:
             if not body:
                 continue
             haystack = f"{body} {rec.get('applies_when', '')} {rec.get('source_path', '')}".lower()
-            score = sum(1 for term in lowered_terms if term in haystack) if lowered_terms else 1
-            if lowered_terms and score == 0:
+            score = sum(weight for term, weight in weights.items() if term in haystack) if weights else 1
+            if score == 0:
                 continue
             scored.append((score, {
                 "id": rec.get("id"),

@@ -210,6 +210,8 @@ pub(crate) mod context_budget_summary;
 mod context_budget_policy;
 #[path = "context_bundle_policy.rs"]
 mod context_bundle_policy;
+#[path = "context_bundle_term_weights.rs"]
+mod context_bundle_term_weights;
 #[path = "context_bundle_selection.rs"]
 mod context_bundle_selection;
 #[path = "hq_decision_ingress.rs"]
@@ -1231,6 +1233,7 @@ impl CompletionProcess {
                 | "context-budget-measure"
                 | "context-budget-truncate-plan"),
             ) => context_budget_policy::ContextBudgetPolicy::probe(operation, &payload),
+            Some("context-bundle-term-weights") => context_bundle_term_weights::plan(&payload),
             Some("context-bundle-selection") => {
                 context_bundle_selection::ContextBundleSelection::plan(&payload)
             }

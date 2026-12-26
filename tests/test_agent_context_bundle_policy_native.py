@@ -23,6 +23,36 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class ContextBundlePolicyNativeTests(unittest.TestCase):
+    def test_term_weights_preserve_unicode_multiplicity_and_isolate_query(self):
+        from support.native_probe_transport import _process_environment
+
+        op = "context-bundle-term-weights"
+        terms = ["İ", "  ", "Private", "i\u0307", " private ", "PRIVATE"]
+        expected = {"i\u0307": 2, "private": 2, " private ": 1}
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+        for reply in ({"weights": [2, 2, 1]}, None, FileNotFoundError(), {"weights": [2, 2, True]},
+                      {"weights": [1, 2, 2]}, {"weights": [2]}, {"weights": [2, 2, 1], "extra": 0}):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                weights = acb._term_weights(terms)
+            probe.assert_called_once_with("--completion-probe", op, {"ids": [0, 1, 0, 2, 1]})
+            self.assertEqual(expected, weights)
+            self.assertIs(type(weights[" private "]), int)
+            for text in ("i\u0307", "private", " private ", "other"):
+                score = sum(term.lower() in text for term in terms if term.strip())
+                self.assertEqual(score, sum(n for term, n in weights.items() if term in text))
+
+    def test_term_weight_probe_bounds_and_absence(self):
+        with patch.object(NativeProbe, "request") as probe:
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual({"a": 2}, acb._term_weights(["a", "A"]))
+            with patch.object(NativeProbe, "available", return_value=True):
+                self.assertEqual({}, acb._term_weights([" "]))
+                self.assertEqual({"a": 1, "b": 1}, acb._term_weights(["a", "b"]))
+                self.assertEqual({"a": 4097}, acb._term_weights(["a"] * 4097))
+            probe.assert_not_called()
+
     def test_local_selection_is_stable_and_score_only(self):
         from support.native_probe_transport import _process_environment
 
@@ -61,6 +91,7 @@ class ContextBundlePolicyNativeTests(unittest.TestCase):
 
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "context-bundle-term-weights",
             "context-bundle-selection",
             "context-bundle-cli-parse",
             "context-bundle-terms-policy",
