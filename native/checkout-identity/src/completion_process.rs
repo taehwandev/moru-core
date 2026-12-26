@@ -541,6 +541,8 @@ mod project_memory_policy;
 mod work_cards_policy;
 #[path = "next_action_policy.rs"]
 mod next_action_policy;
+#[path = "review_packet_nested.rs"]
+mod review_packet_nested;
 #[path = "review_packet_policy.rs"]
 mod review_packet_policy;
 #[path = "mailbox_policy_probe.rs"]
@@ -1118,6 +1120,7 @@ impl CompletionProcess {
                 | "next-action-step-decision"
                 | "next-action-render-markdown"),
             ) => next_action_policy::NextActionPolicy::probe(operation, &payload),
+            Some("review-packet-nested-lines") => review_packet_nested::select(&payload),
             Some(
                 operation @ ("review-packet-validate-inputs"
                 | "review-packet-validate-checks"

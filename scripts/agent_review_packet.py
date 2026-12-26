@@ -645,20 +645,41 @@ def _explicit_context(entry, symbol, node, rows, sources, deferred_rows):
     return section
 
 
+def _nested_line_plan(ordered):
+    owner = None
+    expected = []
+    for section in ordered:
+        start, end = section["start_line"], section["end_line"]
+        share = (owner is not None and owner["start_line"] < start <= end <= owner["end_line"]
+                 and section["symbol"].startswith(owner["symbol"] + "."))
+        expected.append(share)
+        if not share:
+            owner = section
+    if not 1 < len(ordered) <= 512:
+        return expected
+    # Preserve qualified-name prefixes without disclosing source or names.
+    ids = {}
+    spans = [[s["start_line"], s["end_line"],
+              [ids.setdefault(part, len(ids)) for part in s["symbol"].split(".")]] for s in ordered]
+    try:
+        reply = NativeProbe.request("--completion-probe", "review-packet-nested-lines", {"rows": spans})
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        return expected
+    if (type(reply) is dict and reply == {"borrowed": expected}
+            and all(type(flag) is bool for flag in reply["borrowed"])):
+        return reply["borrowed"]
+    return expected
+
+
 def _share_nested_rows(sections, rows):
     # Preserve selection order. Only selected, enclosing definitions may
     # supply lines, never an entire modified file or a gap between siblings.
-    owner = None
-    shared = False
-    for section in sorted(sections, key=lambda item: (item["start_line"], -item["end_line"])):
-        start, end = section["start_line"], section["end_line"]
-        if (owner and owner["start_line"] < start <= end <= owner["end_line"]
-                and section["symbol"].startswith(owner["symbol"] + ".")):
-            shared = True
-        else:
-            section["lines"] = rows[start - 1:end]
-            owner = section
-    return shared
+    ordered = sorted(sections, key=lambda item: (item["start_line"], -item["end_line"]))
+    borrowed = _nested_line_plan(ordered)
+    for section, share in zip(ordered, borrowed):
+        if not share:
+            section["lines"] = rows[section["start_line"] - 1:section["end_line"]]
+    return any(borrowed)
 
 
 def _prepare_build_targets(project, paths, contexts, checks, findings, max_bytes):

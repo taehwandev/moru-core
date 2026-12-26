@@ -22,6 +22,37 @@ from support import native_probe_transport  # noqa: E402
 
 
 class ReviewPacketPolicyNativeTests(unittest.TestCase):
+    def test_nested_plan_uses_only_anonymous_spans_and_exact_booleans(self):
+        sections = [
+            {"symbol": "Outer", "start_line": 1, "end_line": 8},
+            {"symbol": "Outer.child", "start_line": 2, "end_line": 5},
+            {"symbol": "Outer.child.inner", "start_line": 3, "end_line": 4},
+            {"symbol": "OuterSibling.child", "start_line": 6, "end_line": 7},
+            {"symbol": "OuterSibling.child.inner", "start_line": 9, "end_line": 10},
+        ]
+        flags = [False, True, True, False, False]
+        for reply in ({"borrowed": flags}, None, FileNotFoundError(), {"borrowed": [True] * 5},
+                      {"borrowed": [0, 1, 1, 0, 0]}, {"borrowed": flags, "extra": True}):
+            with mock.patch.object(packet_mod.NativeProbe, "request", side_effect=[reply]) as probe:
+                result = packet_mod._nested_line_plan(sections)
+            probe.assert_called_once_with("--completion-probe", "review-packet-nested-lines", {"rows": [
+                [1, 8, [0]], [2, 5, [0, 1]], [3, 4, [0, 1, 2]], [6, 7, [3, 1]], [9, 10, [3, 1, 2]],
+            ]})
+            self.assertEqual(flags, result)
+            self.assertTrue(all(type(flag) is bool for flag in result))
+
+    def test_forged_borrowing_preserves_selection_order_and_excludes_gap(self):
+        child = {"symbol": "A.f", "start_line": 2, "end_line": 3}
+        owner = {"symbol": "A", "start_line": 1, "end_line": 3}
+        peer = {"symbol": "B", "start_line": 5, "end_line": 5}
+        sections = [child, peer, owner]
+        with mock.patch.object(packet_mod.NativeProbe, "request", return_value={"borrowed": [True] * 3}):
+            self.assertTrue(packet_mod._share_nested_rows(sections, ["a", "b", "c", "private", "d"]))
+        self.assertEqual([child, peer, owner], sections)
+        self.assertNotIn("lines", child)
+        self.assertEqual(["a", "b", "c"], owner["lines"])
+        self.assertEqual(["d"], peer["lines"])
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -39,6 +70,7 @@ class ReviewPacketPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "review-packet-nested-lines",
                 "review-packet-validate-inputs",
                 "review-packet-validate-checks",
                 "review-packet-path-guard",
