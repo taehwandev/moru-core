@@ -12,6 +12,8 @@ mod agent_entry_cli_policy;
 mod agent_entry_scope_policy;
 #[path = "agent_entry_discovery_policy.rs"]
 mod agent_entry_discovery_policy;
+#[path = "behavior_eval_matrix.rs"]
+mod behavior_eval_matrix;
 #[path = "codex_lookup_recovery.rs"]
 mod codex_lookup_recovery;
 #[path = "codex_operator_review.rs"]
@@ -1554,6 +1556,7 @@ impl CompletionProcess {
                 | "behavior-eval-grade-trace"
                 | "behavior-eval-project-report"),
             ) => behavior_eval_policy::BehaviorEvalPolicy::probe(operation, &payload),
+            Some("behavior-eval-matrix") => behavior_eval_matrix::grade(&payload),
             Some(
                 operation @ ("behavior-trace-cli-parse"
                 | "behavior-trace-validate-journal"

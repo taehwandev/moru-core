@@ -96,6 +96,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "app-worker-validate-start", "aux-worktree-cli-policy", "aux-worktree-cwd-policy",
     "aux-worktree-guard-policy", "aux-worktree-owner-policy",
     "behavior-eval-cli-parse", "behavior-eval-grade-trace",
+    "behavior-eval-matrix",
     "behavior-eval-project-report", "behavior-eval-validate-rubric",
     "behavior-trace-cli-parse", "behavior-trace-normalize-export",
     "behavior-trace-privacy-guard", "behavior-trace-validate-journal",

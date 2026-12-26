@@ -361,6 +361,24 @@ def _grade_run(case: dict[str, Any], events: list[dict[str, str]] | None, base: 
     return {"provider": provider, "case_id": cid, "passed": not failures, "failures": failures}
 
 
+def _grade_matrix(cases, runs, results):
+    # The local grades are the exact oracle. Never send artifact contents or reread files.
+    rubrics = {case["id"]: {k: v for k, v in case.items() if k != "artifacts"} for case in cases}
+    rows = [{
+        "provider": result["provider"],
+        "case": rubrics[result["case_id"]],
+        "events": runs.get((result["provider"], result["case_id"])),
+        "artifact_failures": [f for f in result["failures"] if f.startswith("artifact_")],
+    } for result in results]
+    expected = {"results": results, "rollup": _project_report_policy_python(results)}
+    batch = _exact_behavior_eval_policy("behavior-eval-matrix", {"rows": rows}, expected)
+    if batch is not expected:
+        # Preserve Python CLI key order even when serde maps arrive sorted.
+        results = [{key: row[key] for key in original}
+                   for original, row in zip(results, batch["results"])]
+    return results, batch["rollup"]
+
+
 def evaluate(
     cases_doc: Any, traces_doc: Any, artifact_root: str | os.PathLike[str], providers: Iterable[str] = SUPPORTED_PROVIDERS,
     *, _allow_probe: bool = True,
@@ -380,7 +398,10 @@ def evaluate(
         raise ValueError("artifact_root must be a non-symlink directory")
     resolved = base.resolve()
     results = [_grade_run(c, runs.get((p, c["id"])), base, resolved, p) for p in active for c in cases]
-    rollup = _project_report_policy(results, allow_probe=_allow_probe)
+    if _allow_probe and 2 <= len(results) <= 512:
+        results, rollup = _grade_matrix(cases, runs, results)
+    else:
+        rollup = _project_report_policy(results, allow_probe=_allow_probe)
     return {"total": rollup["total"], "passed": rollup["passed"], "failed": rollup["failed"], "results": results}
 
 
