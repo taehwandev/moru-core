@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -13,12 +14,46 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_hq_report as hq
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 
 class HqReportPolicyNativeTests(unittest.TestCase):
+    def test_fallback_gates_preserve_first_success_and_exact_types(self):
+        op = "hq-report-successful-gates"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        rows = [{"gate": gate, "signal": signal} for gate, signal in (
+            (1, "FAIL"), ("1", "SUCCESS"), ("QA", "SUCCESS"), (1, "SUCCESS"),
+            ("QA", "SUCCESS"), ("", "SUCCESS"), (0, "SUCCESS"), ("blocked", "FAIL"),
+        )]
+        signals = [dict(row, detail="private") for row in rows]
+        expected = ["1", "QA", 1]
+        valid = {"gates": expected.copy()}
+        for reply in (valid, None, FileNotFoundError(), {"gates": ["1", "QA", True]},
+                      {"gates": [1, "QA", "1"]}, {"gates": ["blocked"]}, dict(valid, extra=True)):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                actual = hq._fallback_gates(signals)
+            probe.assert_called_once_with("--completion-probe", op, {"signals": rows})
+            self.assertEqual(expected, actual)
+            self.assertIs(type(actual[-1]), int)
+            if reply is valid:
+                self.assertIs(actual, valid["gates"])
+
+    def test_unsupported_gates_and_missing_binary_keep_python_behavior(self):
+        with patch.object(NativeProbe, "request") as probe:
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual(["QA"], hq._fallback_gates([{"gate": "QA", "signal": "SUCCESS"}]))
+            with patch.object(NativeProbe, "available", return_value=True):
+                for gate in (True, 2**80):
+                    self.assertEqual([gate], hq._fallback_gates([{"gate": gate, "signal": "SUCCESS"}]))
+            probe.assert_not_called()
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "hq-report-successful-gates",
             "hq-report-cli-validate",
             "hq-report-normalize-fields",
             "hq-report-overwrite-guard",

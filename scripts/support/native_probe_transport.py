@@ -178,6 +178,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "handoff-timing-count", "hq-archive-classify-eligibility", "hq-archive-cli-validate",
     "hq-archive-closure", "hq-archive-index-plan", "hq-archive-project-report",
     "hq-decision-cli", "hq-delegation-status", "hq-finish-from-signals",
+    "hq-report-successful-gates",
     "hq-report-cli-validate", "hq-report-normalize-fields", "hq-report-overwrite-guard",
     "hq-report-validate-envelope", "hq-sub-run-keep-exclusions",
     "incremental-scope-hashes", "incremental-scope-verify", "input-normalizer-decision-source-alias",

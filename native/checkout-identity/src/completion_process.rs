@@ -162,6 +162,8 @@ pub(crate) mod hq_decision_ingress;
 mod hq_decision_cli;
 #[path = "hq_report_replace.rs"]
 mod hq_report_replace;
+#[path = "hq_report_gates.rs"]
+mod hq_report_gates;
 #[path = "hq_report_policy.rs"]
 mod hq_report_policy;
 #[path = "hq_lead_wait_observe.rs"]
@@ -1251,6 +1253,7 @@ impl CompletionProcess {
                 | "skill-bundle-report-policy"),
             ) => skill_bundle_policy::SkillBundlePolicy::probe(operation, &payload),
             Some("hq-report-encode") => hq_report_encoding::encode(&payload),
+            Some("hq-report-successful-gates") => hq_report_gates::ReportGates::probe(&payload),
             Some(
                 operation @ ("hq-report-cli-validate"
                 | "hq-report-normalize-fields"

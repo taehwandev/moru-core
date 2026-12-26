@@ -528,6 +528,22 @@ def _successful_gates(signals):
                               if row.get("signal") == "SUCCESS" and row.get("gate")))
 
 
+def _fallback_gates(signals):
+    # Full assembly validates against _successful_gates without a second probe.
+    expected = _successful_gates(signals)
+    if type(signals) is not list or not 0 < len(signals) <= 4096:
+        return expected
+    rows = []
+    for row in signals:
+        if type(row) is not dict or not _native_gate(row.get("gate")) or type(row.get("signal")) is not str:
+            return expected
+        rows.append({"gate": row["gate"], "signal": row["signal"]})
+    try:
+        return _exact_hq_policy("hq-report-successful-gates", {"signals": rows}, {"gates": expected})["gates"]
+    except (OSError, ValueError, TypeError):
+        return expected
+
+
 def _native_gate(gate):
     return type(gate) is str or (type(gate) is int and -(2**63) <= gate < 2**63)
 
@@ -597,7 +613,7 @@ def emit_hq_finish_report(
             encoded = _native_assembly(operation, request)
     if encoded is None:
         if gate_signals is not None:
-            passed_gates = _successful_gates(gate_signals)
+            passed_gates = _fallback_gates(gate_signals)
         encoded = _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure)
     if len(encoded) > MAX_REPORT_BYTES:
         # Immutable identifiers alone can exceed the budget. Never truncate them.
