@@ -379,6 +379,8 @@ def _capture(project: Path, *, body: str, source: str, scope: str, review_on: st
              replaces: str = "", source_paths: tuple[str, ...] = (),
              applies_when: str = "", not_when: str = "",
              analysis_question: str = "", analysis_context: str = "") -> dict[str, Any]:
+    if re.search(r"\bauto[ _-]*memory\b|[.]claude[/\\]projects[/\\]", source, re.I):
+        raise ValueError("cite independent project evidence instead of provider auto-memory")
     plain = (type(source_paths) is tuple
         and type(analysis_question) is str and not analysis_question
         and type(analysis_context) is str and not analysis_context and _capture_digest_profile())
@@ -437,6 +439,10 @@ def _capture(project: Path, *, body: str, source: str, scope: str, review_on: st
         record["analysis"] = analysis
     record["digest"] = (native_digest if native_digest is not None
         and analysis is None and _capture_digest_profile() else _digest(record))
+    if not replaces and scope.startswith("rd_") and source.startswith("project: "):
+        for existing in _recall(project, scope):
+            if existing["status"] in {"active", "approved"} and existing["digest"] == record["digest"]:
+                return existing
     # The new record is the commit point: recall already hides the record it
     # replaces, so an interrupted retire below never shows both.
     atomic_write_json(_record_path(project, record_id), record)
@@ -1130,13 +1136,47 @@ def _cli_recall(project, args):
             for record in ranked]
 
 
-def _main(argv: list[str] | None = None) -> int:
+def _scoped_memory(project, args):
+    if args.scope is not None or args.analysis_question or args.analysis_context:
+        raise ValueError("role/domain cannot be combined with --scope or analysis")
+    if not all(re.fullmatch(r"[a-z][a-z0-9-]{0,17}", name or "") for name in (args.role, args.domain)):
+        raise ValueError("provide both --role and --domain as lowercase slugs of up to 18 characters")
+    scope = f"rd_{args.role}_{args.domain}"
+    if args.command == "capture":
+        if not args.source_path or not args.source.strip():
+            raise ValueError("scoped memory requires a project source and tracked --source-path")
+        if args.replaces and _existing(project, args.replaces)[1]["scope"] != scope:
+            raise ValueError("replacement must stay in the same role/domain")
+        args.scope = scope
+        args.source = "project: " + args.source.strip()
+        return
+
+    ranked = _recall(project, scope, request=args.request, target_summary=args.target_summary,
+                     target_paths=tuple(args.target_path))
+    items, blobs = [], {}
+    for row in ranked:
+        if (row["scope"] != scope or row["status"] == "pending" or "analysis" in row
+                or not row["source"].startswith("project: ") or not row.get("source_files")):
+            continue
+        item = {key: row[key] for key in ("id", "body", "source", *APPLICABILITY_FIELDS) if key in row}
+        if len(json.dumps([*items, item], ensure_ascii=False)) > MAX_RECALL_CHARS:
+            continue
+        if _source_status(project, row, blobs).get("source_status") == "unchanged":
+            items.append(item)
+            if len(items) == MAX_RECALL_ITEMS:
+                break
+    return items
+
+
+def _memory_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     capture_parser = commands.add_parser("capture")
     capture_parser.add_argument("--source", required=True)
-    capture_parser.add_argument("--scope", default="all")
+    capture_parser.add_argument("--scope")
+    capture_parser.add_argument("--role")
+    capture_parser.add_argument("--domain")
     capture_parser.add_argument("--review-on", required=True)
     capture_parser.add_argument("--replaces", default="")
     capture_parser.add_argument("--applies-when", default="", help="verified applicability condition, at most 160 characters")
@@ -1152,7 +1192,9 @@ def _main(argv: list[str] | None = None) -> int:
     retire_parser = commands.add_parser("retire")
     retire_parser.add_argument("id")
     recall_parser = commands.add_parser("recall")
-    recall_parser.add_argument("--scope", default="all")
+    recall_parser.add_argument("--scope")
+    recall_parser.add_argument("--role")
+    recall_parser.add_argument("--domain")
     recall_parser.add_argument("--request", default="")
     recall_parser.add_argument("--target-summary", default="")
     recall_parser.add_argument("--target-path", action="append", default=[])
@@ -1164,9 +1206,22 @@ def _main(argv: list[str] | None = None) -> int:
     # Read-only review of the whole store; decisions go through capture and retire.
     consolidate_parser = commands.add_parser("consolidate")
     consolidate_parser.add_argument("--within-days", type=int, default=14)
+    return parser
+
+
+def _main(argv: list[str] | None = None) -> int:
+    parser = _memory_parser()
     args = parser.parse_args(argv)
     project = args.project.resolve()
     try:
+        if args.command in {"capture", "recall"}:
+            if args.role is not None or args.domain is not None:
+                scoped = _scoped_memory(project, args)
+                if args.command == "recall":
+                    print(json.dumps(scoped, ensure_ascii=False, sort_keys=True))
+                    return 0
+            elif args.scope is None:
+                args.scope = "all"
         if args.command == "capture":
             result = _capture(project, body=sys.stdin.read(), source=args.source,
                               scope=args.scope, review_on=args.review_on,

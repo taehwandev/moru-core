@@ -89,15 +89,24 @@ def local_checkout_notice(project, evidence):
                     "refs/heads/main", "refs/heads/master", "refs/heads/trunk"}
                 or not is_ancestor(root, tip, "HEAD")
                 or inspect_checkout(root, project, branch, _read_git) != "attached"
-                or checkout_removal_hazard(project)
-                or not PublicationAdmission.allows(project, evidence, "git_write")):
+                or checkout_removal_hazard(project)):
+            return ""
+        refusal = PublicationAdmission.refusal(project, evidence, "git_write")
+        # When Core is its own rules checkout, the fast-forward itself changes
+        # the rules digest. Only notify for the exact verified tree at this tip.
+        # This does not authorize publication or remove a checkout.
+        if refusal and not (
+            refusal == "rules_changed" and receipt.get("rules") == str(root)
+            and _read_git(root, "rev-parse", "--verify", "HEAD") == tip
+            and receipt["project_content"] == PublicationAdmission._capture(root)
+        ):
             return ""
         atomic_write_json(marker, {"branch": branch, "tip": tip})
     except (OSError, ValueError, KeyError, TypeError):
         return ""
     return (f"Integrated checkout {project} ({branch}, {tip}) remains. From the primary checkout "
-            "apply Branch Cleanup to this settled local delivery with agent_retire_delivery.py "
-            "--local-only. Verify both entries are gone or report the preservation reason. "
+            "apply Branch Cleanup with python3 <MORU_ROOT>/scripts/agent_retire_delivery.py "
+            f"{branch} {tip} --local-only. Verify both entries are gone or report the preservation reason. "
             "Honor keep requests. Never force removal or push for cleanup.")
 
 

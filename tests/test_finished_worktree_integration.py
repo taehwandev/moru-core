@@ -369,6 +369,9 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
         (self.worktree / "source").write_text("reviewed change")
         payload = json.loads(evidence.read_text())
         payload["route"]["lifecycle_version"] = 2
+        if getattr(self, "primary_rules", False):
+            self.evidence = evidence
+            payload["rules"] = str(self.main)
         payload["route"]["request_classification"] = {"intent_envelope": {
             "authority": "envelope", "schema_valid": True, "failures": [],
             "effective_effect": "git_write",
@@ -558,6 +561,25 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
         self.assertIn("--local-only", notice)
         self.assertFalse(pending_session_reason(self.main, identity))
         self.assertTrue(self.worktree.exists())
+
+    def test_self_integration_still_reports_cleanup_without_reopening_admission(self):
+        from agent_pending_publication import pending_session_reason
+        branch = "tester/fix/self-integration"
+        self.git(self.worktree, "branch", "-m", branch)
+        identity = {"runtime": "claude", "session_id": self.SESSION}
+        self.primary_rules = True
+        sha = self.finish_the_slice()
+        self.git(self.main, "merge", "--ff-only", sha)
+        evidence = self.evidence
+        self.assertEqual("rules_changed", PublicationAdmission.refusal(self.worktree, evidence, "git_write"))
+        self.assertEqual(PublicationAdmission._capture(self.main), PublicationAdmission._capture(self.worktree))
+        (self.main / "source").write_text("unreviewed")
+        self.assertFalse(pending_session_reason(self.main, identity))
+        (self.main / "source").write_text("reviewed change")
+        notice = pending_session_reason(self.main, identity)
+        self.assertIn(f"{branch} {sha} --local-only", notice)
+        self.assertFalse(PublicationAdmission.allows(self.worktree, evidence, "git_write"))
+        self.assertFalse(pending_session_reason(self.main, identity))
 
     def test_finish_names_the_main_checkout_and_the_commit(self) -> None:
         line = agent_hook._fast_forward_line(self.worktree)
