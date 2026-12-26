@@ -6,11 +6,19 @@ pub(crate) struct LiteralArgs;
 
 impl LiteralArgs {
     pub(crate) fn parse(command: &str) -> Option<Vec<String>> {
+        let (words, patterns) = Self::with_patterns(command)?;
+        patterns.is_empty().then_some(words)
+    }
+
+    // Only file readers can prove that expansion at a particular argv index
+    // still leaves read operands. Preserve quoted stars as ordinary data.
+    pub(crate) fn with_patterns(command: &str) -> Option<(Vec<String>, Vec<usize>)> {
         if command.len() > 16 * 1024 || command.chars().any(|c| c.is_control() && c != '\t') {
             return None;
         }
         let mut rest = command.trim_matches([' ', '\t']);
         let mut words: Vec<String> = Vec::new();
+        let mut patterns = Vec::new();
         while !rest.is_empty() {
             let prefix = ["--format=", "--pretty=", "--glob=", "--include="]
                 .into_iter()
@@ -46,9 +54,12 @@ impl LiteralArgs {
                 if value.starts_with('~')
                     || !value
                         .chars()
-                        .all(|c| c.is_alphanumeric() || "_./-:=%,+@~^".contains(c))
+                        .all(|c| c.is_alphanumeric() || "_./-:=%,+@~^*".contains(c))
                 {
                     return None;
+                }
+                if value.contains('*') {
+                    patterns.push(words.len());
                 }
                 (value.to_owned(), &rest[end..])
             };
@@ -61,6 +72,6 @@ impl LiteralArgs {
             }
             rest = tail.trim_start_matches([' ', '\t']);
         }
-        Some(words)
+        Some((words, patterns))
     }
 }

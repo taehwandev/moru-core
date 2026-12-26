@@ -2,9 +2,7 @@
 
 LAUNCHER_SCRIPT = r'''#!/usr/bin/env python3
 import os
-import runpy
 import sys
-import traceback
 from pathlib import Path
 
 STATE_DIR_NAME = ".moru"
@@ -148,6 +146,60 @@ def main():
                            explicit_main=script_alias in ("behavior-eval", "checkout-identity", "mutation-check", "smoke-checks"),
                            main_options=main_options)
 
+def _checked_gate_imports(directory):
+    # A native decline can be caused by a same-size source edit within one
+    # second. Never let an old timestamp cache undo that decision in Python.
+    import _imp
+    from importlib import machinery
+    from importlib.util import source_hash, spec_from_file_location
+
+    checked = (3).to_bytes(4, "little")  # PEP 552 hash-based + check_source
+
+    class GateSource(machinery.SourceFileLoader):
+        def get_data(self, path):
+            data = super().get_data(path)
+            if path != self.path and path.endswith(".pyc"):
+                if data[4:8] != checked or _imp.check_hash_based_pycs == "never":
+                    raise OSError("unchecked bytecode")
+            return data
+
+        def source_to_code(self, data, path, **kwargs):
+            self.digest = source_hash(data)
+            return super().source_to_code(data, path, **kwargs)
+
+        def set_data(self, path, data, **kwargs):
+            # On a miss CPython normally emits a timestamp header. Use the
+            # exact bytes compiled above. Keep its cache path, mode, atomic
+            # write and -B handling, and let CPython validate every hit.
+            super().set_data(path, data[:4] + checked + self.digest + data[16:], **kwargs)
+
+    finder = machinery.FileFinder.path_hook(
+        (machinery.ExtensionFileLoader, machinery.EXTENSION_SUFFIXES),
+        (GateSource, machinery.SOURCE_SUFFIXES))
+
+    # The Codex wrapper uses runpy.run_path on this literal source. Give
+    # runpy a path-entry finder for its __main__ so it uses the same checked
+    # loader instead of recompiling the whole gate on every invocation.
+    codex = os.path.basename(sys.argv[0]) == "codex_pretool_gate.py"
+    handoff = os.path.join(directory, "claude_pretool_gate.py")
+
+    class GateMain:
+        def find_spec(self, fullname, target=None):
+            if fullname == "__main__":
+                return spec_from_file_location(fullname, handoff, loader=GateSource(fullname, handoff))
+
+    def gate_path(path):
+        if path != directory and not path.startswith(directory + os.sep):
+            raise ImportError
+        if codex and path == handoff and os.path.isfile(path):
+            return GateMain()
+        return finder(path)
+
+    sys.path_hooks.insert(0, gate_path)
+    for path in list(sys.path_importer_cache):
+        if path == directory or path.startswith(directory + os.sep):
+            del sys.path_importer_cache[path]
+
 def _run_in_process(script, passthrough_args, explicit_main=False, main_options=None):
     # Every gated tool call, every prompt and every Stop pays for this launcher,
     # and spawning a second interpreter to reach the script cost 24 ms of the
@@ -171,24 +223,29 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
     # operator, not to the hook.
     try:
         import importlib
-        import inspect
+        if script.name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
+            _checked_gate_imports(scripts_directory)
 
         if script.stem.isidentifier():
             module = importlib.import_module(script.stem)
             main_fn = getattr(module, "main", None)
+            import inspect
             params = list(inspect.signature(main_fn).parameters.values()) if callable(main_fn) else None
             if callable(main_fn) and explicit_main:
                 code = int(main_fn(passthrough_args, **(main_options or {})) or 0)
             elif callable(main_fn) and params is not None and len(params) == 0:
                 code = int(main_fn() or 0)
             else:
+                import runpy
                 runpy.run_path(str(script), run_name="__main__")
                 code = 0
         elif explicit_main:
+            import runpy
             # The native alias already tried dispatch. A direct library call
             # also keeps the declared Python backend from initiating a retry.
             code = runpy.run_path(str(script))["main"](passthrough_args, **(main_options or {}))
         else:
+            import runpy
             runpy.run_path(str(script), run_name="__main__")
             code = 0
     except SystemExit as requested:
@@ -199,6 +256,7 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
             print(code, file=sys.stderr)
             code = 1
     except Exception:
+        import traceback
         traceback.print_exc()
         code = 1
 

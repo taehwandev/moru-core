@@ -1,10 +1,12 @@
 //! Same-root, exact source and ordinary environment checks for native deferral.
+#[cfg(any(test, not(target_os = "macos")))]
 use sha2::{Digest, Sha256};
 use std::{
     env,
     ffi::OsStr,
     fs,
     io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -54,7 +56,7 @@ impl CallbackGuard {
             Some("grok-statusline") => contract::GROK_STATUSLINE,
             _ => return false,
         };
-        sources.iter().all(|(path, _, _)| root.join(path).is_file()) && sources_match(root, sources)
+        sources_match(root, sources)
     }
 
     pub(crate) fn pretool_ready(launcher: &OsStr, alias: &OsStr, executable: &str) -> bool {
@@ -129,8 +131,14 @@ fn validate(
 }
 
 fn sources_match(root: &Path, sources: &[Source]) -> bool {
+    // Sizes come from the binary's receipt, never from an unchecked file.
+    let max = sources.iter().map(|entry| entry.2).max().unwrap_or(0);
+    let Some(capacity) = usize::try_from(max).ok().and_then(|n| n.checked_add(1)) else {
+        return false;
+    };
+    let mut buffer = vec![0; capacity];
     for (relative, expected, size) in sources {
-        if digest_file(&root.join(relative), *size)
+        if digest_file(&root.join(relative), *size, &mut buffer)
             .as_ref()
             .map(|d| d.as_slice())
             != Some(*expected)
@@ -145,7 +153,11 @@ fn sources_match(root: &Path, sources: &[Source]) -> bool {
 }
 
 fn source_directory_matches(root: &Path, relative: &str) -> bool {
-    let entries = match fs::read_dir(root.join(relative)) {
+    let dir = root.join(relative);
+    if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return false,
     };
@@ -165,7 +177,7 @@ fn source_directory_matches(root: &Path, relative: &str) -> bool {
         if kind.is_dir() && contract::DIRECTORIES.binary_search(&path.as_str()).is_err() {
             return false;
         }
-        if kind.is_symlink() && entry.path().is_dir() {
+        if kind.is_symlink() && (name.ends_with(".py") || entry.path().is_dir()) {
             return false;
         }
         if name.ends_with(".py")
@@ -213,20 +225,39 @@ fn environment_ready() -> bool {
     true
 }
 
-fn digest_file(path: &Path, expected: u64) -> Option<[u8; 32]> {
-    let mut file = fs::File::open(path).ok()?.take(expected + 1);
-    let mut buffer = [0; 16 * 1024];
-    let mut size = 0;
-    let mut hash = Sha256::new();
-    loop {
-        let count = file.read(&mut buffer).ok()?;
-        if count == 0 {
-            break;
-        }
-        size += count as u64;
-        hash.update(&buffer[..count]);
+fn digest_file(path: &Path, expected: u64, buffer: &mut [u8]) -> Option<[u8; 32]> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() != expected {
+        return None;
     }
-    (size == expected).then(|| hash.finalize().into())
+    // Reject a short read or growth. Never hash leftover bytes from a prior file.
+    let len = usize::try_from(expected).ok()?;
+    (file.read(&mut buffer[..=len]).ok()? == len).then_some(())?;
+    sha256(&buffer[..len])
+}
+
+#[cfg(target_os = "macos")]
+fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+    // CommonCrypto is part of libSystem. Its one-shot path stays optimized in
+    // developer builds too. CC_LONG is a 32-bit unsigned integer.
+    extern "C" {
+        fn CC_SHA256(input: *const libc::c_void, len: u32, out: *mut u8) -> *mut u8;
+    }
+    let len = u32::try_from(bytes.len()).ok()?;
+    let mut digest = [0u8; 32];
+    // SAFETY: the input spans len bytes and the separate output holds 32 bytes.
+    let result = unsafe { CC_SHA256(bytes.as_ptr().cast(), len, digest.as_mut_ptr()) };
+    (!result.is_null()).then_some(digest)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+    Some(Sha256::digest(bytes).into())
 }
 
 fn resolvable(path: &Path) -> bool {
@@ -280,6 +311,10 @@ mod tests {
             ),
         ] {
             assert_eq!(format!("{:x}", Sha256::digest(input.as_bytes())), expected);
+            assert_eq!(
+                sha256(input.as_bytes()).unwrap()[..],
+                Sha256::digest(input.as_bytes())[..]
+            );
         }
     }
 
@@ -290,6 +325,7 @@ mod tests {
         for chunk in input.chunks(17) {
             hash.update(chunk);
         }
+        assert_eq!(sha256(&input).unwrap()[..], Sha256::digest(&input)[..]);
         assert_eq!(
             format!("{:x}", hash.finalize()),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
