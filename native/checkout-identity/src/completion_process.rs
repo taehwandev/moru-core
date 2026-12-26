@@ -325,8 +325,6 @@ mod loop_input_verification;
 mod loop_candidate_acceptance;
 #[path = "loop_frozen_selection.rs"]
 mod loop_frozen_selection;
-#[path = "unittest_discovery_validation.rs"]
-mod unittest_discovery_validation;
 #[path = "unittest_named_validation.rs"]
 mod unittest_named_validation;
 #[path = "loop_scan_consistency.rs"]
@@ -766,7 +764,6 @@ impl CompletionProcess {
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
             Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
             Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
-            Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
             Some("verification-target-resolve") => verification_target_resolve::resolve(&payload),
