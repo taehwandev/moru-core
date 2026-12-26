@@ -48,6 +48,7 @@ import adapter_gate_policy
 import agy_required_docs_hook
 from moru_project_leader import denial as project_leader_denial
 from moru_visible_workers import AGY_SUBAGENT_TOOLS, denial as hidden_worker_denial
+from support.native_probe_transport import NativeProbe
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = "antigravity"
@@ -69,6 +70,10 @@ TIMEOUT_SECONDS = 25
 
 def run_script(name: str, args: list[str], stdin: dict | str, cwd: str, env: dict | None = None) -> str:
     text = stdin if isinstance(stdin, str) else json.dumps(stdin)
+    if NativeProbe.suppressed():
+        # Stop's checkout threads and the subprocess fallback don't inherit
+        # context variables. The in-process runner restores env under its lock.
+        env = {**(env or {}), "MORU_LAUNCHER_BACKEND": "python"}
     if os.environ.get("MORU_ADAPTER_SUBPROCESS", "").strip() != "1":
         try:
             from agent_inprocess import run_hook_script_inprocess
@@ -350,6 +355,13 @@ def pre_tool(payload: dict) -> dict:
             return {"decision": "deny", "reason": denial}
         note = partial_read_note(args, session_id(payload))
         return {"decision": "allow", "reason": note} if note else {"decision": "allow"}
+    return _tool_verdict(payload, name, args, cwd)
+
+
+# The launcher handed this decision to Python. Keep all checks, including
+# repeated state reads, but don't start a native process for each one.
+@NativeProbe.python_only()
+def _tool_verdict(payload: dict, name: str, args: dict, cwd: str) -> dict:
     if name in AGY_SUBAGENT_TOOLS:
         # A native AGY subagent runs hidden from the Moru app; enforced like a background agent CLI.
         hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
@@ -410,6 +422,11 @@ def _stop_verdict(payload: dict) -> dict:
         return {}
     if has_inflight_background_task(payload):
         return {}
+    return _final_stop(payload)
+
+
+@NativeProbe.python_only()
+def _final_stop(payload: dict) -> dict:
     cwd = workspace(payload)
     try:
         execution = int(payload.get("executionNum") or 0)

@@ -162,6 +162,24 @@ class PreToolTranslationTests(unittest.TestCase):
         self.assertEqual("c1", seen[0][1]["session_id"])
         self.assertEqual("antigravity", seen[0][2]["MORU_PRETOOL_RUNTIME"])
 
+    def test_replay_is_local_to_the_in_process_gate(self):
+        from support.native_probe_transport import NativeProbe
+        import claude_pretool_gate
+
+        seen = []
+
+        def gate():
+            seen.append((NativeProbe.suppressed(), os.environ["MORU_LAUNCHER_BACKEND"]))
+            print(gate_output("deny", "test denial"))
+
+        env = {"MORU_LAUNCHER_BACKEND": "auto", "MORU_ADAPTER_SUBPROCESS": "0"}
+        with patch.dict(os.environ, env, clear=True), patch.object(claude_pretool_gate, "main", gate):
+            verdict = adapter.pre_tool(self.call("run_command", {"CommandLine": "touch notes"}))
+            self.assertEqual({"decision": "deny", "reason": "test denial"}, verdict)
+            self.assertEqual([(True, "python")], seen)
+            self.assertFalse(NativeProbe.suppressed())
+            self.assertEqual(env, dict(os.environ))
+
     def test_a_gate_deny_is_enforced_by_default_and_advisory_only_on_opt_out(self):
         call = self.call("write_file", {"Path": "/w/a.txt"})
         with patch.object(adapter, "run_script", return_value=gate_output("deny", "start first")):
