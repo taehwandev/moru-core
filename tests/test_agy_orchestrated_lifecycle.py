@@ -208,8 +208,8 @@ class AgyStopRuntimeTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as marker_dir,
-            patch.object(adapter, "verify_in_session", return_value=(False, {})),
-            patch.object(adapter, "unverified_reminder", return_value={}),
+            patch("agy_hook_verify.verify_in_session", return_value=(False, {})),
+            patch("agy_hook_verify.unverified_reminder", return_value={}),
             patch("agy_hook_state.MARKER_DIR", Path(marker_dir)),
         ):
             payload = {
