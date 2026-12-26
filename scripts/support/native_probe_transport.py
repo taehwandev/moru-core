@@ -112,7 +112,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "capsule-validate-preflight-snapshot", "capsule-validate-source-docs",
     "capsule-workspace-doc-policy", "capsule-worktree-policy", "device-mcp-cli-parse",
     "device-mcp-install-plan", "device-mcp-registration", "device-mcp-spec-validate",
-    "device-mcp-status-policy",
+    "device-mcp-ensure", "device-mcp-status-policy",
     "claude-prompt-continuity-policy", "claude-prompt-idle", "claude-prompt-quota-decision",
     "claude-prompt-delivery",
     "claude-prompt-request-policy", "claude-statusline-cli-policy", "claude-statusline-merge-policy",

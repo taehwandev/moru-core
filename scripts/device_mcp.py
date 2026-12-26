@@ -40,6 +40,16 @@ def _exact_device_mcp_policy(operation: str, payload: dict[str, Any], fallback: 
     return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
 
 
+def _ensure_plan(state: str, runtime: str) -> dict[str, Any]:
+    if state == 'ready':
+        expected = {'action': 'return', 'result': {'status': 'ready', 'changed': False, 'runtime': runtime}}
+    elif state in {'missing_runtime', 'registration_conflict'}:
+        expected = {'action': 'block', 'error': state}
+    else:
+        expected = {'action': 'setup'}
+    return _exact_device_mcp_policy('device-mcp-ensure', {'state': state, 'runtime': runtime}, expected)
+
+
 def _match_cli_flag(name: str) -> tuple[str, str | None]:
     if len(name) < 3 or not name.startswith('--'):
         return 'none', None
@@ -313,11 +323,12 @@ class DeviceMcpSetup:
         self._run(command)
 
     def ensure(self):
-        state = self.status()
-        if state == 'ready':
-            return {'status': 'ready', 'changed': False, 'runtime': self.runtime}
-        if state in {'missing_runtime', 'registration_conflict'}:
-            raise RuntimeError(state)
+        plan = _ensure_plan(self.status(), self.runtime)
+        if plan['action'] == 'return':
+            # Preserve CLI JSON key order even when the transport sorts keys.
+            return {key: plan['result'][key] for key in ('status', 'changed', 'runtime')}
+        if plan['action'] == 'block':
+            raise RuntimeError(plan['error'])
         lock = self.registry.with_suffix('.lock')
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

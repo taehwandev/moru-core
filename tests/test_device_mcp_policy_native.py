@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,41 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class DeviceMcpPolicyNativeTests(unittest.TestCase):
+    def test_ensure_environment(self):
+        from support.native_probe_transport import _process_environment
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "device-mcp-ensure"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_ensure_dispatch_and_decline(self):
+        for state in ("missing_checkout", "missing_installation", "missing_registration",
+                      "missing_runtime", "registration_conflict", "ready"):
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = device_mcp._ensure_plan(state, "codex")
+            for reply in (expected, None, dict(expected, extra=True)):
+                with (self.subTest(state=state, reply=reply),
+                      patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value=reply) as req):
+                    plan = device_mcp._ensure_plan(state, "codex")
+                    self.assertEqual(plan, expected)
+                    self.assertEqual(plan is reply, reply is expected)
+                    req.assert_called_once_with("--completion-probe", "device-mcp-ensure",
+                                                {"runtime": "codex", "state": state})
+
+    def test_ensure_forged_setup_cannot_start_install(self):
+        setup = object.__new__(device_mcp.DeviceMcpSetup)
+        setup.runtime = "claude"
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"action": "setup"}),
+              patch.object(setup, "status") as status):
+            for state in ("missing_runtime", "registration_conflict"):
+                status.return_value = state
+                with self.assertRaisesRegex(RuntimeError, state):
+                    setup.ensure()
+            status.return_value = "ready"
+            self.assertEqual(json.dumps(setup.ensure()),
+                             '{"status": "ready", "changed": false, "runtime": "claude"}')
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "device-mcp-cli-parse",
