@@ -127,6 +127,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "claude-prompt-delivery",
     "claude-prompt-request-policy", "claude-statusline-cli-policy", "claude-statusline-merge-policy",
     "claude-statusline-output",
+    "claude-statusline-quota",
     "claude-statusline-render-policy", "claude-stop-context", "claude-stop-continuation",
     "codex-operator-review-evaluate",
     "codex-operator-review-prepare", "codex-operator-review-resolve", "codex-pretool-git-hazard",

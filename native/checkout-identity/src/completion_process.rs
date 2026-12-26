@@ -559,6 +559,8 @@ mod agy_statusline_draw;
 mod agy_statusline_policy;
 #[path = "claude_statusline_policy.rs"]
 mod claude_statusline_policy;
+#[path = "claude_statusline_quota.rs"]
+mod claude_statusline_quota;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -1868,6 +1870,7 @@ impl CompletionProcess {
                 | "build-runtime-receipt-project"),
             ) => build_runtime_policy::BuildRuntimePolicy::probe(operation, &payload),
             Some("agy-statusline-draw") => agy_statusline_draw::plan(&payload),
+            Some("claude-statusline-quota") => claude_statusline_quota::plan(&payload),
             Some("agy-statusline-output" | "claude-statusline-output") => {
                 statusline_output::StatuslineOutput::plan(&payload)
             }

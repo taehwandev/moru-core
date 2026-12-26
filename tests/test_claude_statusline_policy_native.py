@@ -18,12 +18,47 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 class ClaudeStatuslinePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_claude_statusline_policy_ops(self) -> None:
         for op in (
+            "claude-statusline-quota",
             "claude-statusline-output",
             "claude-statusline-render-policy",
             "claude-statusline-merge-policy",
             "claude-statusline-cli-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_quota_draw_projects_only_visible_fields_and_normalized_windows(self):
+        raw = ('{"model":{"id":" M "},"workspace":{"project_dir":"/here"},"secret":"private",'
+               '"rate_limits":[{"kind":"week","percent":90},{"kind":"primary","percent":10},'
+               '{"window_minutes":300,"used_percentage":"65","other":"private"}]}')
+        op = "claude-statusline-quota"
+        with patch.dict(os.environ, {"HOME": "/fixture", "NO_COLOR": "1", "PRIVATE": "hidden"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+            line = statusline.render(raw)
+            expected = dict(line=line, write_stdout=True, exit_code=0)
+            for reply in (expected, None, OSError(), dict(expected, line="fake"), dict(expected, write_stdout=False)):
+                with patch.object(NativeProbe, "available", return_value=True), \
+                        patch.object(NativeProbe, "request", side_effect=[reply]) as probe, \
+                        patch.object(sys, "stdin", io.StringIO(raw)), patch.object(sys, "stdout", io.StringIO()) as out:
+                    self.assertEqual(claude_statusline.main([]), 0)
+                    self.assertEqual(out.getvalue(), line)
+                    probe.assert_called_once_with("--completion-probe", op, {
+                        "model": "M", "directory": "/here", "home": "/fixture", "color": False,
+                        "windows": [[300, 65.0], [10080, 90.0]],
+                    })
+
+    def test_quota_exact_types_and_no_binary_or_unknown_window(self):
+        raw = '{"rate_limits":{"primary":{"percent":0}}}'
+        expected = dict(line=statusline.render(raw, color=True), write_stdout=True, exit_code=0)
+        with patch.object(NativeProbe, "available", return_value=True):
+            for reply in (expected.copy(), dict(expected, exit_code=False), dict(expected, extra=True)):
+                with patch.object(NativeProbe, "request", return_value=reply):
+                    actual = claude_statusline._quota_plan(raw, True, expected)
+                    self.assertIs(actual, reply if type(reply["exit_code"]) is int and "extra" not in reply else expected)
+        for available, text in ((False, raw), (True, raw.replace("primary", "unknown"))):
+            with patch.object(NativeProbe, "available", return_value=available), patch.object(NativeProbe, "request") as probe:
+                self.assertIs(claude_statusline._quota_plan(text, True, expected), expected)
+                probe.assert_not_called()
 
     def test_chained_cli_dispatches_only_rendered_parts_and_runs_chain_once(self):
         op = "claude-statusline-output"
