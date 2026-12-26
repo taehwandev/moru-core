@@ -186,7 +186,7 @@ def _removal_guard(project, work, block, identity, owner):
     return ''
 
 
-def reclaim(project, minimum_age=7200, *, dry_run=False, only=None):
+def reclaim(project, minimum_age=7200, *, dry_run=False, only=None, require_local_owner=False):
     project = Path(project).resolve()
     root = project / '.moru' / 'worktrees'
     rows = []
@@ -212,9 +212,13 @@ def reclaim(project, minimum_age=7200, *, dry_run=False, only=None):
             else:
                 identity = None if dry_run else _checkout_identity(work)
                 reason, owner = _inspect(work, fields[1][5:], minimum_age, dry_run=dry_run)
+                if not reason and require_local_owner and (not owner or owner[0] != str(project)):
+                    reason = 'missing or foreign auxiliary owner'
             if not reason and not dry_run:
                 record_removal_attempt(project, work, "unused integrated detached checkout", _git)
                 reason = _removal_guard(project, work, block, identity, owner)
+                if not reason and require_local_owner and checkout_removal_hazard(project, count_changes=False):
+                    reason = 'owning checkout became active'
             if not reason and not dry_run:
                 _git(project, 'worktree', 'remove', str(work))
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
@@ -222,6 +226,25 @@ def reclaim(project, minimum_age=7200, *, dry_run=False, only=None):
         rows.append({'path': str(work), 'removed': not reason and not dry_run,
                      'kept': reason or ('eligible' if dry_run else '')})
     return rows
+
+
+def nested_retention_reason(work):
+    """Called only after a terminal HQ checkout passes identity, activity and integration checks."""
+    directory = work / '.moru' / 'worktrees'
+    if not os.path.lexists(directory):
+        return ''
+    if directory.resolve() != directory or not directory.is_dir():
+        return 'unsafe nested worktree directory'
+    for row in reclaim(work, require_local_owner=True):
+        if not row['removed']:
+            return 'nested worktree retained: ' + row['kept']
+    # Never archive a live Git checkout, an unregistered directory or other private data.
+    # rmdir also fails closed if another child appears after the scan.
+    try:
+        directory.rmdir()
+    except OSError:
+        return 'nested worktree directory still in use'
+    return ''
 
 
 if __name__ == '__main__':
