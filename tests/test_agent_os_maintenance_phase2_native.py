@@ -29,6 +29,7 @@ from support.native_probe_transport import (  # noqa: E402
 )
 
 PHASE2_OPS = (
+    "maintenance-claim-expiry",
     "maintenance-registry-policy",
     "maintenance-skill-retention-policy",
     "maintenance-delivery-retention-policy",
@@ -37,6 +38,34 @@ PHASE2_OPS = (
 
 
 class MaintenancePhase2NativeTests(unittest.TestCase):
+    def test_ownerless_claim_strict_window_and_exact_replay(self):
+        now = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+        with patch.object(run_reg, "datetime", wraps=datetime) as clock, patch.object(
+                NativeProbe, "available", return_value=True) as available, patch.object(
+                NativeProbe, "request") as request:
+            clock.now.return_value = now
+            for raw, expired in (("2026-01-01T09:00:00+09:00", False),
+                                 ("2025-12-31T23:59:59.999999", True),
+                                 ("2026-01-01T00:00:00.000001", False)):
+                run = {"updated_at": raw, "run_id": "private"}
+                for reply in ({"expired": expired}, None, [], {}, {"expired": int(expired)},
+                              {"expired": not expired}, {"expired": not expired, "extra": 1}):
+                    with self.subTest(raw=raw, reply=reply):
+                        request.reset_mock()
+                        request.return_value = reply
+                        self.assertIs(run_reg._claim_recency_expired(run, stale_after_seconds=60), expired)
+                        request.assert_called_once_with("--completion-probe", "maintenance-claim-expiry", {
+                            "updated": raw if "+" in raw else raw + "+00:00",
+                            "now": now.isoformat(), "seconds": 60,
+                        })
+            request.side_effect = FileNotFoundError
+            self.assertFalse(run_reg._claim_recency_expired(run, stale_after_seconds=60))
+            request.reset_mock()
+            self.assertTrue(run_reg._claim_recency_expired({}, stale_after_seconds=60))
+            available.return_value = False
+            self.assertFalse(run_reg._claim_recency_expired(run, stale_after_seconds=60))
+            request.assert_not_called()
+
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {
             "HOME": "/tmp/home",

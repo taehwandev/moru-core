@@ -773,9 +773,22 @@ def _claim_recency_expired(
         return True
     if updated.tzinfo is None:
         updated = updated.replace(tzinfo=timezone.utc)
-    return updated < datetime.now(timezone.utc) - timedelta(
-        seconds=stale_after_seconds
-    )
+    now = datetime.now(timezone.utc)
+    expired = updated < now - timedelta(seconds=stale_after_seconds)
+    if type(stale_after_seconds) is not int or stale_after_seconds < 0:
+        return expired
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        if NativeProbe.available():
+            reply = NativeProbe.request("--completion-probe", "maintenance-claim-expiry", {
+                "updated": updated.isoformat(), "now": now.isoformat(), "seconds": stale_after_seconds,
+            })
+            if type(reply) is dict and set(reply) == {"expired"} and reply["expired"] is expired:
+                return reply["expired"]
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return expired
 
 
 def evidence_claim_snapshot(project: Path, evidence_path: Path) -> bool:

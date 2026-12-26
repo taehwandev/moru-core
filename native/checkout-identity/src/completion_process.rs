@@ -98,6 +98,8 @@ mod mailbox_hook_json;
 mod mailbox_pending_results;
 #[path = "mailbox_status_totals.rs"]
 mod mailbox_status_totals;
+#[path = "maintenance_claim_expiry.rs"]
+mod maintenance_claim_expiry;
 #[path = "maintenance_scan_children.rs"]
 mod maintenance_scan_children;
 #[path = "marketing_stage_advice.rs"]
@@ -1862,6 +1864,7 @@ impl CompletionProcess {
                 | "runs-prune-classify"
                 | "runs-prune-apply-guard"),
             ) => runs_prune_policy::RunsPrunePolicy::probe(operation, &payload),
+            Some("maintenance-claim-expiry") => maintenance_claim_expiry::project(&payload),
             Some("maintenance-scan-children") => maintenance_scan_children::select(&payload),
             Some(
                 operation @ ("maintenance-cli-validate"
