@@ -30,6 +30,8 @@ mod mailbox_hook_json;
 mod native_bundle;
 #[path = "path_claim_blockers.rs"]
 mod path_claim_blockers;
+#[path = "pending_publication_notice.rs"]
+mod pending_publication_notice;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
 #[path = "workflow_routing_policy.rs"]
@@ -1907,6 +1909,7 @@ impl CompletionProcess {
                 | "pending-publication-external-block"
                 | "pending-publication-closeout-policy"),
             ) => pending_publication_policy::PendingPublicationPolicy::probe(operation, &payload),
+            Some("pending-publication-notice") => pending_publication_notice::classify(&payload),
             _ => None,
         };
         Self::respond(result)

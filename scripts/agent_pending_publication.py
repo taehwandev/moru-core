@@ -537,6 +537,19 @@ def _external_block_recorded(evidence: Path, owed: list[str]) -> bool:
         return False
 
 
+def _checkout_notice(owed: list[str], *, codex: bool, v2: bool) -> dict:
+    kinds = [kind(name) for name in owed]
+    expected = {
+        "local": v2 and bool(kinds) and all(k in ("publication.commit", LocalDeliveryProof.INTEGRATION) for k in kinds),
+        "external_hint": codex and bool(kinds) and all(k in (PUSH, PULL_REQUEST) for k in kinds),
+    }
+    if not kinds or len(kinds) > 256:
+        return expected
+    return _exact_pub_policy("pending-publication-notice", {
+        "kinds": kinds, "codex": codex, "v2": v2,
+    }, expected)
+
+
 def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
     """Observe local Git facts only; preserve debt across completed session runs."""
     from agent_runtime_session import completed_session_evidence
@@ -555,16 +568,16 @@ def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
             owed = outstanding(project, evidence)
             if record and identity.get("runtime") == "codex" and _external_block_recorded(evidence, owed):
                 continue
-            if identity.get("runtime") == "codex" and owed and all(kind(name) in (PUSH, PULL_REQUEST) for name in owed):
+            notice = _checkout_notice(owed, codex=identity.get("runtime") == "codex",
+                                      v2=bool(record and record.get("schema_version") == 2))
+            if notice["external_hint"]:
                 reason += (
                     " If every outstanding external publication is blocked by a failure that cannot be retried, "
                     "record a concrete reason without credentials or raw provider output with python3 <MORU_ROOT>/scripts/codex_stop_gate.py "
                     "--block-publication RUN_ID REASON from the original checkout, then report NOT PUBLISHED."
                 )
-            local_owed = [name for name in owed if kind(name) in (
-                'publication.commit', LocalDeliveryProof.INTEGRATION)]
-            if record and record.get("schema_version") == 2 and local_owed and len(local_owed) == len(owed):
-                reason = (f"Local delivery is still pending ({', '.join(local_owed)}); verification did not publish it. "
+            if notice["local"]:
+                reason = (f"Local delivery is still pending ({', '.join(owed)}); verification did not publish it. "
                           "Perform only the already authorized commit/integration. Closeout observes Git automatically. "
                           + observation_error)
             reasons.append(f"{reason} Run {evidence.parent.name} in {project}.")
