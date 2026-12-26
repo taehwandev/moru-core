@@ -5,7 +5,7 @@
 use crate::{
     atomic_sibling::AtomicSibling, callback_state::LocalState, discovery_fs::DiscoveryFs,
     pending_publication_receipt::PendingPublicationReceipt as Artifact, python_json::PythonJson,
-    registry_read::RegistryRead,
+    python_text::PythonText, registry_read::RegistryRead,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,36 +17,50 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn observe(raw: &[u8]) -> Option<bool> {
+pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Option<bool> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
+    let tool = payload.get("tool_name")?.as_str()?;
     match payload.get("hook_event_name")?.as_str()? {
         "PostToolUse" => {}
         "PostToolUseFailure" => {
-            // The reference parses a decimal exit code before recording. Defer
-            // errors that could exceed Python's integer conversion limit.
+            // Only the decimal run following "exit code" can overflow Python's
+            // integer conversion. Bound every possible run, including Unicode
+            // digits, without interpreting the diagnostic as a test result.
             if let Some(error) = payload.get("error") {
-                if error.as_str()?.len() > 640 {
+                let error = error.as_str()?;
+                if error.len() > 640
+                    && (tool != "Bash"
+                        || error
+                            .split(|c| !PythonText::decimal(c))
+                            .any(|digits| digits.chars().count() > 640))
+                {
                     return None;
                 }
             }
         }
         _ => return None,
     }
-    match payload.get("tool_name")?.as_str()? {
-        "Read" | "Grep" | "Glob" => return Some(true),
-        "Bash" => {}
-        _ => return None,
+    // Edits always need the Python checkpoint writer. Validate source bytes
+    // only for native candidates, before any silent success or state access.
+    if !matches!(tool, "Read" | "Grep" | "Glob" | "Bash") || !sources_current() {
+        return None;
+    }
+    if tool != "Bash" {
+        return Some(true);
     }
     let input = payload.get("tool_input")?.as_object()?;
     let session = payload.get("session_id")?.as_str()?;
     if session.is_empty()
         || input.contains_key("file_path")
         || input.contains_key("notebook_path")
-        || !non_test(input.get("command")?.as_str()?)
         || env::var_os("MORU_WORKER_EVIDENCE").is_some()
         || env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
     {
+        return None;
+    }
+    let command = input.get("command")?.as_str()?;
+    if !non_test(command) && !crate::observed_test_runners::excludes_tests(command) {
         return None;
     }
     let project = project_root(Path::new(payload.get("cwd")?.as_str()?))?;
@@ -210,7 +224,25 @@ fn record(run: &Path) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::non_test;
+    use super::{non_test, observe};
+
+    #[test]
+    fn edits_decline_without_source_io_and_observations_require_it() {
+        for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+            let input = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"{tool}"}}"#);
+            assert_eq!(observe(input.as_bytes(), || panic!("hashed sources")), None);
+        }
+        for tool in ["Read", "Grep", "Glob", "Bash"] {
+            let input = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"{tool}"}}"#);
+            let mut checked = false;
+            let outcome = observe(input.as_bytes(), || {
+                checked = true;
+                false
+            });
+            assert!(checked);
+            assert_eq!(outcome, None);
+        }
+    }
 
     #[test]
     fn accepts_single_non_runners() {

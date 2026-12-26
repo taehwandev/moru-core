@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from native_mailbox_support import invoke, prepare, reference, restore, snapshot, stable, warm
-from native_pretool_support import environment, result
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_mailbox_support import invoke, reference, restore, snapshot, stable, warm
+from native_pretool_support import environment, prepare_bash, result
 
 
 class NativeMailboxTests(unittest.TestCase):
@@ -19,7 +21,7 @@ class NativeMailboxTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="native-mailbox-")
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
-        self.launcher, self.project = prepare(self.base)
+        self.launcher, self.project = prepare_bash(self.base)
         scoped = patch.dict(os.environ, environment(self.base), clear=True)
         scoped.start()
         self.addCleanup(scoped.stop)
@@ -450,15 +452,23 @@ class NativeMailboxTests(unittest.TestCase):
         (tasks / "unknown").write_text("unknown state")
         self.fallback()
 
+    def prime_local_mailbox(self):
+        # Warm delivery can leave the local store absent. Once it appears,
+        # Python must create its lock before any task can be proved idle.
+        local = self.project / ".moru/agent-mailbox"
+        local.mkdir(parents=True, exist_ok=True)
+        self.assertFalse((local / ".mailbox.lock").exists())
+        self.fallback()
+        self.assertTrue((local / ".mailbox.lock").is_file())
+
     def test_blank_prompt_skips_only_locked_inactive_history_without_budgets(self):
         from agent_mailbox_task import TaskContinuation
 
+        self.prime_local_mailbox()
         for runtime in ("claude", "codex"):
             identity = {"runtime": runtime, "session_id": "synthetic-mailbox"}
             tasks = TaskContinuation(self.project, identity)
             tasks.root.mkdir(parents=True, exist_ok=True)
-            # Creating local history also makes the local mailbox subject to locking.
-            (tasks.root.parent / ".mailbox.lock").touch()
             lock = tasks.root / ".tasks.lock"
             lock.touch()
             for i, status in enumerate(("paused", "continued", "completed")):
@@ -486,9 +496,9 @@ class NativeMailboxTests(unittest.TestCase):
             self.assertEqual("paused", json.loads(tasks.path(key).read_text())["status"])
 
     def test_blank_prompt_defers_malformed_linked_and_excessive_history(self):
+        self.prime_local_mailbox()
         root = self.project / ".moru/agent-mailbox/task-continuation"
         root.mkdir(parents=True, exist_ok=True)
-        (root.parent / ".mailbox.lock").touch()
         (root / ".tasks.lock").touch()
         key = "0" * 32
         path = root / (key + ".json")

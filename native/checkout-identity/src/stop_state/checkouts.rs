@@ -1,6 +1,6 @@
-//! owner: registered checkout discovery for Stop; allowed imports: std, libc and callback state;
+//! owner: registered checkout discovery and bounded history reads; allowed imports: std, libc and callback state;
 //! forbidden imports: subprocesses, writes and policy transitions;
-//! callers/tests: StopState and test_native_stop; verification: linked checkout parity and malformed backlinks.
+//! callers/tests: StopState, test_native_stop_active and test_native_prompt_history; verification: history limits and path refusals.
 use super::{missing, State};
 use std::{
     fs,
@@ -10,9 +10,15 @@ use std::{
 pub(super) struct Checkouts;
 
 impl Checkouts {
+    pub(super) fn read_claim(root: &Path, path: &Path, remaining: &mut u64) -> Option<String> {
+        let raw = Self::read_regular(root, path, (*remaining).min(1024 * 1024))?;
+        *remaining -= raw.len() as u64;
+        Some(raw)
+    }
+
     // The caller has already validated the evidence key and every path component.
     // Keep the regular-file check before opening (including for FIFOs and devices).
-    pub(super) fn read_claim(root: &Path, path: &Path, limit: u64) -> Option<String> {
+    fn read_regular(root: &Path, path: &Path, limit: u64) -> Option<String> {
         #[cfg(target_os = "macos")]
         if let Some(regular) = regular_without_links(path) {
             use std::{io::Read, os::unix::fs::OpenOptionsExt};

@@ -7,27 +7,10 @@ use serde_json::{json, Value};
 
 pub(super) fn classify(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
-        "review-doc-path-roles" => path_roles(payload),
         "review-doc-frontmatter" => frontmatter(payload),
         "review-doc-frontmatter-batch" => frontmatter_batch(payload),
         _ => None,
     }
-}
-
-fn path_roles(payload: &Value) -> Option<Value> {
-    let mut roles = Vec::new();
-    for row in payload.get("rows")?.as_array()? {
-        let [markdown, deleted, renamed] = row.as_array()?.as_slice() else {
-            return None;
-        };
-        let current = match (markdown.as_bool()?, deleted.as_bool()?) {
-            (false, _) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-        };
-        roles.push(current | if renamed.as_bool()? { 4 } else { 0 });
-    }
-    Some(json!({"roles": roles}))
 }
 
 fn frontmatter(payload: &Value) -> Option<Value> {

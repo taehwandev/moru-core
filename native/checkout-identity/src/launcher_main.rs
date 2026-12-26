@@ -112,6 +112,7 @@ mod memory_review;
 mod manifest_process;
 mod next_process;
 mod next_verification;
+mod observed_test_runners;
 mod overhead_aggregate;
 mod overhead_cli;
 mod overhead_clock;
@@ -303,7 +304,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
             local_usage_probe(launcher, args).unwrap_or(125)
         }
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
-        "workflow" => finish(workflow_query_process::advisory::run(launcher, args)?),
+        "workflow" => finish(workflow_query_process::advisory::Advisory::run(launcher, args)?),
         "context-budget" => finish(context_budget::run(launcher, &args[1..])?),
         "context-bundle" => {
             finish(memory_process::context_bundle_cli::run_cli(launcher, &args[1..])?)
@@ -346,7 +347,9 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
 fn dispatch_callback(launcher: &OsString, args: &[OsString]) {
     let code = match args.first().and_then(|arg| arg.to_str()) {
         Some("claude-stop-gate" | "codex-stop-gate") => stop_process::StopProcess::run(launcher, args),
-        Some("mailbox-hook") => mailbox_process::MailboxProcess::run(launcher, args),
+        Some("mailbox-hook" | "claude-prompt-hook") => {
+            mailbox_process::MailboxProcess::run(launcher, args)
+        }
         Some("agy-hook") => agy_hook_process::AgyHookProcess::run(launcher, args),
         Some("muse-hook" | "grok-hook" | "claude-continuation-hook") => {
             quiet_hook_process::run(launcher, args)

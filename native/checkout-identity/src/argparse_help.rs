@@ -1,6 +1,6 @@
 //! owner: ArgparseHelp; allowed imports: std string and collection handling;
 //! forbidden imports: I/O, environment and interpreter startup;
-//! callers/tests: offline evaluator and overhead CLI; verification: argparse parity.
+//! callers/tests: native CLI help and errors; verification: argparse parity.
 
 use std::collections::VecDeque;
 
@@ -8,34 +8,48 @@ pub(crate) struct ArgparseHelp;
 
 impl ArgparseHelp {
     pub(crate) fn usage(prog: &str, parts: &[&str], width: usize) -> String {
-        let single = format!("usage: {} {}", prog, parts.join(" "));
-        if single.len() <= width {
-            return single + "\n";
-        }
-        let mut out = format!("usage: {}", prog);
-        let short = (7 + prog.len()) as f64 <= 0.75 * width as f64;
-        let indent = if short { 8 + prog.len() } else { 7 };
-        let mut length = out.len();
-        let mut has_part = short;
-        if !short {
-            out.push('\n');
-            out.push_str(&" ".repeat(indent));
-            length = indent;
-        }
-        for part in parts {
-            if has_part && length + 1 + part.len() > width {
+        Self::usage_with_positionals(prog, parts, &[], width)
+    }
+
+    // Keep the action boundary explicit: a required option's metavar can
+    // look exactly like a positional in argparse's preformatted parts.
+    pub(crate) fn usage_with_positionals(
+        prog: &str,
+        optionals: &[&str],
+        positionals: &[&str],
+        width: usize,
+    ) -> String {
+        const PREFIX: &str = "usage: ";
+        let mut out = format!("{PREFIX}{prog}");
+        let mut length = out.chars().count();
+        let parts = optionals.iter().chain(positionals);
+        let args_width = parts
+            .clone()
+            .map(|p| 1 + p.chars().count())
+            .sum::<usize>()
+            .saturating_sub(1);
+        let wrap = length + 1 + args_width > width;
+        let own_line = wrap && length * 4 > width * 3;
+        let indent = if own_line { PREFIX.len() } else { length + 1 };
+
+        // Python 3.9 HelpFormatter wraps the groups independently unless a
+        // long program name leaves room for all arguments on the next line.
+        let separate = wrap && !optionals.is_empty() && (!own_line || indent + args_width > width);
+        for (index, part) in parts.enumerate() {
+            let size = part.chars().count();
+            if (own_line && index == 0)
+                || (separate && index == optionals.len())
+                || length + 1 + size > width
+            {
                 out.push('\n');
                 out.push_str(&" ".repeat(indent));
                 length = indent;
-                has_part = false;
-            }
-            if has_part {
+            } else {
                 out.push(' ');
                 length += 1;
             }
             out.push_str(part);
-            length += part.len();
-            has_part = true;
+            length += size;
         }
         out.push('\n');
         out
@@ -125,5 +139,77 @@ impl ArgparseHelp {
             }
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ArgparseHelp;
+
+    // ArgumentParser.format_usage() on Python 3.9 reserves two terminal columns.
+    #[test]
+    fn wrapped_positionals_start_after_the_last_option_line() {
+        let options = [
+            "[-h]",
+            "[--output OUTPUT]",
+            "[--format FORMAT]",
+            "[--target TARGET]",
+            "[--count COUNT]",
+            "[--level LEVEL]",
+            "[--run RUN]",
+        ];
+        let first = "usage: tool [-h] [--output OUTPUT] [--format FORMAT]";
+        let target = "[--target TARGET]";
+        let rest = "[--count COUNT] [--level LEVEL]";
+        let next = "\n            ";
+        for (columns, expected) in [
+            (60, format!("{first}{next}{target} [--count COUNT]{next}[--level LEVEL] [--run RUN]{next}input mode\n")),
+            (80, format!("{first} {target}{next}{rest} [--run RUN]{next}input mode\n")),
+            (110, format!("{first} {target} {rest}{next}[--run RUN]{next}input mode\n")),
+            (200, format!("{first} {target} {rest} [--run RUN] input mode\n")),
+        ] {
+            assert_eq!(
+                ArgparseHelp::usage_with_positionals("tool", &options, &["input", "mode"], columns - 2),
+                expected,
+                "COLUMNS={columns}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_program_rejoins_groups_only_when_the_arguments_fit() {
+        let usage = |columns: usize| {
+            ArgparseHelp::usage_with_positionals(
+                "tool-with-a-long-name",
+                &["[-h]", "[--out OUT]"],
+                &["input", "[mode]"],
+                columns - 2,
+            )
+        };
+        assert_eq!(
+            usage(37),
+            "usage: tool-with-a-long-name\n       [-h] [--out OUT]\n       input [mode]\n"
+        );
+        assert_eq!(
+            usage(38),
+            "usage: tool-with-a-long-name\n       [-h] [--out OUT] input [mode]\n"
+        );
+        // At 40 columns the program fits the 75% rule again.
+        let indent = "\n                             ";
+        assert_eq!(
+            usage(40),
+            format!(
+                "usage: tool-with-a-long-name [-h]{indent}[--out OUT]{indent}input{indent}[mode]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn positionals_alone_can_follow_the_program() {
+        assert_eq!(
+            ArgparseHelp::usage_with_positionals("tool", &[], &["first", "second", "third"], 24),
+            "usage: tool first second\n            third\n"
+        );
+        assert_eq!(ArgparseHelp::usage("tool", &[], 24), "usage: tool\n");
     }
 }

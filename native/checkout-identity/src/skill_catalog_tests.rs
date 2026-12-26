@@ -4,6 +4,7 @@
 //! callers/tests: skill_catalog.rs cfg(test) module.
 //! verification: rules/project roots, PRUNED_RUN_STATE parity, symlink escapes, doc paths.
 use super::*;
+use std::path::PathBuf;
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -84,20 +85,18 @@ fn symlink_escapes_are_rejected() {
 
 #[test]
 fn doc_paths_normalize_containers_aliases_and_windows_separators() {
-    let result = SkillCatalog::doc_paths(&json!({
-        "paths": [
-            "workflows/skills/agent-task-lifecycle/SKILL.md",
-            "workflows/skills/agent-task-lifecycle/references/current-guidance.md",
-            ".agents/shared/llm-skills/house-style/references/deep/note.md",
-            "common/skills/outer/references/skills/inner.md",
-            "workflows\\skills\\small-change\\SKILL.md",
-            "AGENTS.md",
-            "skills/SKILL.md"
-        ]
-    }))
+    let result = route_catalog(json!([
+        "workflows/skills/agent-task-lifecycle/SKILL.md",
+        "workflows/skills/agent-task-lifecycle/references/current-guidance.md",
+        ".agents/shared/llm-skills/house-style/references/deep/note.md",
+        "common/skills/outer/references/skills/inner.md",
+        "workflows\\skills\\small-change\\SKILL.md",
+        "AGENTS.md",
+        "skills/SKILL.md"
+    ]))
     .unwrap();
     assert_eq!(
-        result["ids"],
+        result["loaded"],
         json!([
             "agent_operating_skill",
             "agent_task_lifecycle",

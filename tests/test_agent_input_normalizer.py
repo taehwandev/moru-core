@@ -54,90 +54,24 @@ class AgentInputNormalizerTests(unittest.TestCase):
         self.assertEqual(bad, "assumed: user probably wants dark mode")
         self.assertIsNone(bad_note)
 
-    def test_intent_slug_uses_bounded_ascii_dto_and_recovers_on_decline_or_malformed(self) -> None:
-        cases = [
-            (
-                "accepted",
-                {"slug": "fix_auth_token", "normalized": True},
-                ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"),
-            ),
-            (
-                "observed",
-                {"slug": "observed_auth_slug", "normalized": True},
-                ("observed_auth_slug", "intent slug normalized from `Fix/Auth.Token` to `observed_auth_slug`"),
-            ),
-            (
-                "declined",
-                None,
-                ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"),
-            ),
-            (
-                "malformed_extra_key",
-                {"slug": "fix_auth_token", "normalized": True, "extra": 1},
-                ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"),
-            ),
-            (
-                "malformed_bad_slug",
-                {"slug": "INVALID SLUG", "normalized": True},
-                ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"),
-            ),
-            (
-                "malformed_overlong_slug",
-                {"slug": "a" * 41, "normalized": True},
-                ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"),
-            ),
-            (
-                "malformed_unnormalized_mutation",
-                {"slug": "mutated_slug", "normalized": False},
-                ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"),
-            ),
-        ]
-        for mode, reply, expected in cases:
-            with (
-                self.subTest(mode=mode),
-                patch.object(NativeProbe, "request", return_value=reply) as probe,
-            ):
-                self.assertEqual(coerce_safe_intent_slug("  Fix/Auth.Token  "), expected)
-                probe.assert_called_once_with(
-                    "--completion-probe",
-                    "input-normalizer-intent-slug",
-                    {"text": "Fix/Auth.Token"},
-                )
+    def test_intent_slug_normalizes_ascii_locally(self) -> None:
+        with patch.object(NativeProbe, "request", side_effect=AssertionError):
+            self.assertEqual(coerce_safe_intent_slug("  Fix/Auth.Token  "),
+                             ("fix_auth_token", "intent slug normalized from `Fix/Auth.Token` to `fix_auth_token`"))
 
     def test_intent_slug_preserves_already_safe_folding_and_edge_cases(self) -> None:
         safe_41 = "a" * 41
         upper_41 = "A" * 41
         cases = [
-            ("fix-auth", {"slug": "fix_auth", "normalized": False}, ("fix_auth", None)),
-            (safe_41, {"slug": safe_41, "normalized": False}, (safe_41, None)),
-            (
-                upper_41,
-                {"slug": "a" * 40, "normalized": True},
-                ("a" * 40, f"intent slug normalized from `{upper_41}` to `{'a' * 40}`"),
-            ),
-            (
-                "123-fix",
-                {"slug": "task_123_fix", "normalized": True},
-                ("task_123_fix", "intent slug normalized from `123-fix` to `task_123_fix`"),
-            ),
-            ("---", {"slug": "---", "normalized": False}, ("---", None)),
-            ("A", {"slug": "A", "normalized": False}, ("A", None)),
+            ("fix-auth", ("fix_auth", None)),
+            (safe_41, (safe_41, None)),
+            (upper_41, ("a" * 40, f"intent slug normalized from `{upper_41}` to `{'a' * 40}`")),
+            ("123-fix", ("task_123_fix", "intent slug normalized from `123-fix` to `task_123_fix`")),
+            ("---", ("---", None)),
+            ("A", ("A", None)),
         ]
-        for raw, reply, expected in cases:
-            with (
-                self.subTest(raw=raw, mode="accepted"),
-                patch.object(NativeProbe, "request", return_value=reply) as probe,
-            ):
-                self.assertEqual(coerce_safe_intent_slug(raw), expected)
-                probe.assert_called_once_with(
-                    "--completion-probe",
-                    "input-normalizer-intent-slug",
-                    {"text": raw},
-                )
-            with (
-                self.subTest(raw=raw, mode="fallback"),
-                patch.object(NativeProbe, "request", return_value=None),
-            ):
+        for raw, expected in cases:
+            with self.subTest(raw=raw), patch.object(NativeProbe, "request", side_effect=AssertionError):
                 self.assertEqual(coerce_safe_intent_slug(raw), expected)
 
     def test_intent_slug_declines_prose_unicode_empty_and_overlong_before_native(self) -> None:

@@ -1,4 +1,4 @@
-//! Quiet callbacks only. Delivery, acknowledgements and authority remain Python-owned.
+//! Quiet callbacks and warm prompt recording. Delivery and authority remain Python-owned.
 use crate::{callback_replay::CallbackReplay, discovery_fs::DiscoveryFs, mailbox_state::Mailboxes};
 use serde_json::Value;
 use std::{
@@ -8,20 +8,26 @@ use std::{
 };
 
 pub(crate) struct MailboxProcess;
+#[path = "prompt_submit.rs"]
+mod prompt;
 
 impl MailboxProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        let Some((action, runtime)) = Self::callback(&args[1..]) else {
-            crate::exec_python(launcher, args);
+        let (action, runtime) = match args[0].to_str() {
+            Some("claude-prompt-hook") if args.len() == 1 => ("submit", "claude"),
+            Some("mailbox-hook") => {
+                Self::callback(&args[1..]).unwrap_or_else(|| crate::exec_python(launcher, args))
+            }
+            _ => crate::exec_python(launcher, args),
         };
+        let mut input = io::stdin().lock();
         let mut raw = Vec::new();
-        if io::stdin().read_to_end(&mut raw).is_ok()
-            && Self::quiet(launcher, action, runtime, &raw).is_some()
-        {
-            0
-        } else {
-            CallbackReplay::python(launcher, args, &raw)
+        if input.by_ref().take(65537).read_to_end(&mut raw).is_ok() && raw.len() <= 65536 {
+            if let Some(status) = Self::quiet(launcher, action, runtime, &raw) {
+                return status;
+            }
         }
+        CallbackReplay::python_reader(launcher, args, raw.as_slice().chain(input))
     }
 
     fn callback(args: &[OsString]) -> Option<(&str, &str)> {
@@ -44,12 +50,13 @@ impl MailboxProcess {
         }
     }
 
-    fn quiet(launcher: &OsString, action: &str, runtime: &str, raw: &[u8]) -> Option<()> {
-        if raw.len() > 65536 {
-            return None;
-        }
+    fn quiet(launcher: &OsString, action: &str, runtime: &str, raw: &[u8]) -> Option<i32> {
         let payload: Value = serde_json::from_slice(raw).ok()?;
-        if action == "deliver" {
+        let submit = action == "submit"
+            || (action == "deliver"
+                && runtime == "codex"
+                && payload.get("hook_event_name").is_some());
+        if action == "deliver" && !submit {
             // New requests can update the session record or emit leader guidance
             // even when the queues and continuity receipt look unchanged.
             let blank = |key: &str| match payload.get(key) {
@@ -57,7 +64,10 @@ impl MailboxProcess {
                 Some(Value::String(text)) => crate::statusline::Renderer::strip(text).is_empty(),
                 _ => false,
             };
-            if !blank("prompt")
+            let fields = ["cwd", "session_id", "prompt", "user_prompt", "userPrompt"];
+            let mut keys = payload.as_object()?.keys();
+            if keys.any(|k| !fields.contains(&k.as_str()))
+                || !blank("prompt")
                 || (runtime == "codex" && (!blank("user_prompt") || !blank("userPrompt")))
             {
                 return None;
@@ -85,16 +95,29 @@ impl MailboxProcess {
         while !project.join(".git").try_exists().ok()? {
             project = project.parent()?;
         }
-        let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
-        Mailboxes::no_leader_quota_change(&cwd, runtime)?;
-        if action == "deliver" {
-            Mailboxes::outside_workspace_groups(project)?;
-        }
-        let mailboxes = Mailboxes::quiet(project, runtime)?;
-        if action == "deliver" {
+        let root = if submit {
+            crate::pretool_guard::CallbackGuard::prompt_root(launcher, runtime)?
+        } else {
+            crate::pretool_guard::CallbackGuard::root(launcher, "git")?
+        };
+        // The same HQ owner can also trigger leader guidance on Codex.
+        Mailboxes::no_leader_quota_change(&cwd, if submit { "claude" } else { runtime })?;
+        let _peers = if submit {
+            Mailboxes::prompt_peers(project, runtime)?
+        } else {
+            if action == "deliver" {
+                Mailboxes::outside_workspace_groups(project)?;
+            }
+            Vec::new()
+        };
+        let mut mailboxes = Mailboxes::quiet(project, runtime)?;
+        if action != "ack" {
             mailboxes.prompt_ready(&root, runtime, session)?;
         }
-        Some(())
+        if submit {
+            return prompt::finish(&root, project, runtime, session, &payload);
+        }
+        Some(0)
     }
 }
 

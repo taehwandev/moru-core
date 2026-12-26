@@ -7,8 +7,6 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from org_layer import route_fingerprint_part
-
 
 def route_fingerprint(route: dict[str, Any]) -> str:
     """Return a stable hash for the route fields that affect execution."""
@@ -29,6 +27,8 @@ def route_fingerprint(route: dict[str, Any]) -> str:
     if "local_delivery_contract" in route:
         stable["local_delivery_contract"] = route["local_delivery_contract"]
     if route.get("organization"):
+        from org_layer import route_fingerprint_part
+
         # Absent for unbound projects, so their fingerprint is unchanged.
         stable["organization"] = route_fingerprint_part(route["organization"])
     payload = json.dumps(stable, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

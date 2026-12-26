@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -23,6 +23,17 @@ impl CallbackGuard {
         selected
     }
 
+    pub(crate) fn prompt_root(launcher: &OsStr, runtime: &str) -> Option<PathBuf> {
+        let sources = match runtime {
+            "claude" => contract::CLAUDE_PROMPT,
+            "codex" => contract::CODEX_PROMPT,
+            _ => return None,
+        };
+        let mut selected = None;
+        validate(launcher, "git", &mut selected, sources);
+        selected
+    }
+
     // Only the standalone alias has this import graph. The shared setup
     // protocol still validates all sources for its other operations.
     pub(crate) fn codex_statusline_ready(launcher: &OsStr) -> bool {
@@ -34,20 +45,16 @@ impl CallbackGuard {
         )
     }
 
-    pub(crate) fn statusline_sources_current(root: &Path, args: &[OsString]) -> bool {
-        let sources = match args.first().and_then(|alias| alias.to_str()) {
+    // Rendering has its own root and stream checks. Validate its Python
+    // owners before running a chain or deciding a timer needs no fetch.
+    pub(crate) fn statusline_sources_current(root: &Path, alias: &OsStr) -> bool {
+        let sources = match alias.to_str() {
             Some("claude-statusline") => contract::CLAUDE_STATUSLINE,
             Some("agy-statusline") => contract::AGY_STATUSLINE,
             Some("grok-statusline") => contract::GROK_STATUSLINE,
             _ => return false,
         };
-        // Options can start a chain. Keep exact checks for those and for
-        // unbounded import graphs, just as for the settings writer.
-        if args.len() != 1 || sources.len() == contract::SOURCES.len() {
-            return sources.iter().all(|(path, _, _)| root.join(path).is_file())
-                && sources_match(root, sources);
-        }
-        display_matches(root, sources)
+        sources.iter().all(|(path, _, _)| root.join(path).is_file()) && sources_match(root, sources)
     }
 
     pub(crate) fn pretool_ready(launcher: &OsStr, alias: &OsStr, executable: &str) -> bool {
@@ -59,43 +66,6 @@ impl CallbackGuard {
         };
         validate(launcher, executable, &mut None, sources)
     }
-}
-
-// Display only. ctime also catches edits that restore the old mtime. A copied
-// checkout or a touched file must still match the embedded content digest.
-fn display_unchanged(relative: &str, meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    contract::display_stamp(relative)
-        == Some((
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-        ))
-}
-
-fn display_matches(root: &Path, sources: &[Source]) -> bool {
-    for &(relative, expected, size) in sources {
-        let path = root.join(relative);
-        let Ok(meta) = path.metadata() else {
-            return false;
-        };
-        if !meta.is_file() || meta.len() != size {
-            return false;
-        }
-        if !display_unchanged(relative, &meta)
-            && digest_file(&path, size).is_none_or(|hash| hash.as_slice() != expected)
-        {
-            return false;
-        }
-    }
-    // A changed directory may introduce a module that shadows an import.
-    contract::DIRECTORIES.iter().all(|relative| {
-        root.join(relative).metadata().is_ok_and(|meta| {
-            meta.is_dir()
-                && (display_unchanged(relative, &meta) || source_directory_matches(root, relative))
-        })
-    })
 }
 
 fn validate(
@@ -269,51 +239,6 @@ fn resolvable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn statusline_display_receipts_match_exact_checks() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for (alias, sources) in [
-            ("claude", contract::CLAUDE_STATUSLINE),
-            ("agy", contract::AGY_STATUSLINE),
-            ("grok", contract::GROK_STATUSLINE),
-        ] {
-            let mut samples = [Vec::new(), Vec::new(), Vec::new()];
-            for round in 0..21 {
-                for offset in 0..3 {
-                    let i = (round + offset) % 3;
-                    let start = std::time::Instant::now();
-                    match i {
-                        0 => assert!(sources_match(&root, sources)),
-                        1 => {
-                            for &(path, expected, size) in sources {
-                                assert_eq!(
-                                    digest_file(&root.join(path), size).unwrap().as_slice(),
-                                    expected
-                                );
-                            }
-                        }
-                        _ => assert!(display_matches(&root, sources)),
-                    }
-                    samples[i].push(start.elapsed());
-                }
-            }
-            let medians = samples.map(|mut times| {
-                times.sort_unstable();
-                times[10]
-            });
-            let hashed = sources
-                .iter()
-                .filter(|(path, _, _)| {
-                    !display_unchanged(path, &root.join(path).metadata().unwrap())
-                })
-                .count();
-            eprintln!(
-                "{alias}: full, hash only, display {medians:?}, {hashed}/{} hashed",
-                sources.len()
-            );
-        }
-    }
 
     #[test]
     fn pretool_source_receipts_match_checkout() {

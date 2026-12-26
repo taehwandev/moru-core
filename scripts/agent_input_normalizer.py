@@ -14,12 +14,10 @@ import re
 from support.native_probe_transport import NativeProbe
 
 MAX_INTENT_SLUG_LEN = 40
-MAX_NATIVE_SLUG_INPUT_LEN = 128
 MAX_NATIVE_ALIAS_LEN = 32
 _SAFE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _NON_SLUG_CHARS = re.compile(r"[^a-z0-9_-]+")
 _MULTI_UNDERSCORE = re.compile(r"_+")
-_NATIVE_SLUG_INPUT_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 _NATIVE_ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 _DECISION_SOURCE_ALIASES = {
@@ -31,39 +29,6 @@ _DECISION_SOURCE_ALIASES = {
     "git": "repo",
 }
 _CANONICAL_DECISION_SOURCES = frozenset(_DECISION_SOURCE_ALIASES.values())
-
-
-def _native_coerce_intent_slug(raw: object, text: str) -> tuple[str, str | None] | None:
-    if (
-        not isinstance(raw, str)
-        or not text
-        or len(text) > MAX_NATIVE_SLUG_INPUT_LEN
-        or not _NATIVE_SLUG_INPUT_RE.fullmatch(text)
-    ):
-        return None
-    try:
-        result = NativeProbe.request(
-            "--completion-probe",
-            "input-normalizer-intent-slug",
-            {"text": text},
-        )
-    except (OSError, RuntimeError):
-        return None
-    if (
-        result is None
-        or set(result) != {"slug", "normalized"}
-        or type(result["slug"]) is not str
-        or type(result["normalized"]) is not bool
-    ):
-        return None
-    slug = result["slug"]
-    if result["normalized"]:
-        if 2 <= len(slug) <= MAX_INTENT_SLUG_LEN and _SAFE_SLUG_RE.fullmatch(slug):
-            return slug, f"intent slug normalized from `{text}` to `{slug}`"
-        return None
-    if slug == text or (slug == text.replace("-", "_") and _SAFE_SLUG_RE.fullmatch(slug)):
-        return slug, None
-    return None
 
 
 def _native_decision_source_alias(
@@ -110,9 +75,6 @@ def coerce_safe_intent_slug(raw: str) -> tuple[str, str | None]:
     text = str(raw or "").strip()
     if not text:
         return "", None
-    native = _native_coerce_intent_slug(raw, text)
-    if native is not None:
-        return native
     folded = text.replace("-", "_")
     if _SAFE_SLUG_RE.fullmatch(folded):
         return folded, None

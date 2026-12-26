@@ -35,6 +35,14 @@ ALLOWED_KEYS = {"lesson_id", "failure_type", "occurrence_count", "promotion_stat
 
 
 class LessonSummaryRecords(unittest.TestCase):
+    def test_no_lesson_or_learning_tree_needs_no_records_probe(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(agent_global_lessons, "state_home", return_value=Path(directory)), \
+                patch.object(agent_global_lessons.NativeProbe, "available", return_value=True), \
+                patch.object(agent_global_lessons.NativeProbe, "request", side_effect=AssertionError):
+            result = agent_global_lessons.lesson_summary()
+        self.assertEqual(([], []), (result["accepted"], result["promoted"]))
+
     def test_native_summary_reads_accepted_and_promoted_in_one_request(self):
         fields = agent_global_lessons.LESSON_SUMMARY_FIELDS
         accepted = dict.fromkeys(fields, "")
@@ -42,6 +50,7 @@ class LessonSummaryRecords(unittest.TestCase):
         native = {"accepted": [accepted], "promoted": []}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "lessons").mkdir()
             with patch.object(agent_global_lessons, "state_home", return_value=root), patch.object(
                 agent_global_lessons, "skill_learning_summary", return_value={},
             ), patch.object(agent_global_lessons.NativeProbe, "available", return_value=True), patch.object(
