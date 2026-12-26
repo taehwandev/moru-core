@@ -881,10 +881,20 @@ def _review_prerequisite_lines(gates: list[str]) -> list[str]:
     ]
     if not prerequisites:
         return []
+    example = next((g for g in prerequisites if g != "commit readiness"), None)
+    if any(FIELD_REQUIREMENTS.get(g) for g in prerequisites):
+        example = None
+    if len(gates) <= 4096 and all(type(g) is str for g in gates) and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-review-prerequisites", {
+            "gates": gates,
+            "fielded": [bool(FIELD_REQUIREMENTS.get(g)) for g in gates],
+        })
+        if type(reply) is dict and reply == {"prerequisites": prerequisites, "example": example}:
+            prerequisites, example = reply["prerequisites"], reply["example"]
     return [
         f"Before review, record successful evidence for: {prerequisites}. A passing "
         "command alone records nothing; review is not for discovering missing records.",
-        *_plain_gate_record_lines(prerequisites),
+        *_plain_gate_record_lines(example),
     ]
 
 
@@ -975,20 +985,13 @@ def _gate_batch_guidance_lines(gates: list[str], reused: bool = False) -> list[s
     ]
 
 
-def _plain_gate_record_lines(gates: list[str]) -> list[str]:
-    """Show the record shape when no gate needs named fields.
-
-    A commit route asks for `request intake` evidence but has no fielded gate,
-    so no shape was printed and agents searched the docs for the syntax.
-    """
-
-    recordable = [gate for gate in gates if gate not in {"review hook", "commit readiness"}]
-    if not recordable or any(FIELD_REQUIREMENTS.get(gate) for gate in gates):
-        # A fielded gate already prints the shape with its field list.
+def _plain_gate_record_lines(example: str | None) -> list[str]:
+    """Show the selected example only when no gate needs named fields."""
+    if example is None:
         return []
     return [
         "gate-batch --gate-record shape: "
-        f'[{{"gate":"{recordable[0]}","status":"SUCCESS","fields":{{"evidence":"<observed evidence>"}}}}]; '
+        f'[{{"gate":"{example}","status":"SUCCESS","fields":{{"evidence":"<observed evidence>"}}}}]; '
         "record the listed gates this way before review."
     ]
 

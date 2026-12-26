@@ -34,6 +34,55 @@ def _load_agent_hook():
 agent_hook = _load_agent_hook()
 
 
+class ReviewPrerequisiteProbeTests(unittest.TestCase):
+    def test_plain_example_order_and_isolation(self):
+        from support.native_probe_transport import _process_environment
+
+        gates = ["request intake", "act", "act", "review hook", "tests", "review hook"]
+        reply = {"prerequisites": ["act", "act"], "example": "act"}
+        with patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+            agent_hook.NativeProbe, "request", return_value=reply
+        ) as probe:
+            lines = agent_hook._review_prerequisite_lines(gates)
+        self.assertIn("['act', 'act']", lines[0])
+        self.assertIn('"gate":"act"', lines[1])
+        protocol, op, payload = probe.call_args.args
+        self.assertEqual(("--completion-probe", "hook-review-prerequisites"), (protocol, op))
+        self.assertEqual(gates, payload["gates"])
+        self.assertEqual([False, False], payload["fielded"][1:3])
+        self.assertTrue(payload["fielded"][4])
+        with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "fixture"}, clear=True):
+            env = _process_environment(protocol, op)
+            self.assertEqual("/tmp", env["HOME"])
+            self.assertNotIn("OPENROUTER_API_KEY", env)
+
+    def test_fielded_gate_rejects_forged_example_and_missing_evidence(self):
+        gates = ["act", "tests", "review hook", "handoff"]
+        with patch.object(agent_hook.NativeProbe, "available", return_value=False), patch.object(
+            agent_hook.NativeProbe, "request"
+        ) as probe:
+            expected = agent_hook._review_prerequisite_lines(gates)
+            probe.assert_not_called()
+        self.assertEqual(1, len(expected))
+        self.assertIn("['act', 'tests']", expected[0])
+        valid = {"prerequisites": ["act", "tests"], "example": None}
+        for reply in (valid, None, [], {}, dict(valid, example="act"), dict(valid, extra=True),
+                      dict(valid, prerequisites=["act"]), dict(valid, prerequisites=["tests", "act"])):
+            with self.subTest(reply=reply), patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+                agent_hook.NativeProbe, "request", return_value=reply
+            ):
+                self.assertEqual(expected, agent_hook._review_prerequisite_lines(gates))
+
+    def test_empty_or_oversize_route_skips_probe(self):
+        with patch.object(agent_hook.NativeProbe, "available", return_value=True), patch.object(
+            agent_hook.NativeProbe, "request"
+        ) as probe:
+            for gates in (["tests"], ["request intake", "review hook"], ["review hook", "act"]):
+                self.assertEqual([], agent_hook._review_prerequisite_lines(gates))
+            self.assertEqual(2, len(agent_hook._review_prerequisite_lines(["act"] * 4096 + ["review hook"])))
+            probe.assert_not_called()
+
+
 class CloseoutGateProbeTests(unittest.TestCase):
     def test_exact_selection_and_isolation(self):
         from support.native_probe_transport import _process_environment

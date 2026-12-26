@@ -291,6 +291,8 @@ mod hook_resume_policy;
 mod hook_checkpoint_policy;
 #[path = "hook_closeout_gates.rs"]
 mod hook_closeout_gates;
+#[path = "hook_review_prerequisites.rs"]
+mod hook_review_prerequisites;
 #[path = "hook_review_scope_rules.rs"]
 mod hook_review_scope_rules;
 #[path = "hook_review_attestation_projection.rs"]
@@ -1328,6 +1330,7 @@ impl CompletionProcess {
             Some("gate-record-template") => {
                 gate_record_template::GateRecordTemplate::probe(&payload)
             }
+            Some("hook-review-prerequisites") => hook_review_prerequisites::select(&payload),
             Some("hook-closeout-gates") => hook_closeout_gates::select(&payload),
             Some("hook-gate-validation") => hook_gate_validation::routes(&payload),
             Some("hook-preflight-options") => {
