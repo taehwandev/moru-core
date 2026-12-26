@@ -201,6 +201,87 @@ class AdapterCallbacks(unittest.TestCase):
         self.replay("grok-hook", "pre-tool", self.read)
         self.replay("grok-hook", "pre-tool", {"tool_name": "grep"}, GROK_SESSION_ID="sid")
 
+    def command(self, text="git status --short", **args):
+        return {**self.step, "hookEventName": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": text, **args}}}
+
+    def test_agy_command_uses_first_workspace_and_leaves_delivery_to_its_event(self):
+        (self.project / "notes").write_text("synthetic\n")
+        state = self.project / ".moru"
+        inbox = state / "agent-mailbox/inbox/antigravity"
+        inbox.mkdir(parents=True)
+        (inbox / "pending.json").write_text('{"message":"pending"}')
+        (state / "run-registry.json").write_text(json.dumps({
+            "schema_version": 1, "runs": [{"state": "running", "evidence_name": "preflight.json"}],
+        }))
+        (state / "preflight.json").write_text(json.dumps({
+            "project": str(self.project), "rules": str(self.project),
+            "runtime_session": {"runtime": "antigravity", "session_id": "sid"},
+            "route": {"required_docs": ["guide.md"]},
+        }))
+        (self.project / "guide.md").write_text("unread\n")
+        other = self.base / "other"
+        other.mkdir()
+        before = self.snapshot()
+        for text in ("pwd", "git status --short", "cat notes | head -2", "ls && echo 한글"):
+            with self.subTest(text=text):
+                payload = self.command(text, IsDaemon=False, WaitMsBeforeAsync=100)
+                payload["workspacePaths"] = [str(self.project), str(other)]
+                case = ("agy-hook", "pre-tool", payload)
+                expected = self.invoke(*case, backend="python")
+                self.assertEqual((0, b'{"decision": "allow"}\n', b""), expected)
+                self.assertEqual(before, self.snapshot())
+                self.assertEqual(expected, self.invoke(*case, PATH=str(self.trap)))
+                self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.base / "home/calls").exists())
+        self.replay("agy-hook", "pre-invocation", self.step)
+        self.replay("agy-hook", "pre-tool", self.command("moru-hook finish"))
+
+    def test_agy_command_replays_uncertain_or_effectful_requests_once(self):
+        other = self.base / "other"
+        other.mkdir()
+        (self.project / "notes").write_text("here only")
+        for payload in (
+            self.command("touch notes"), self.command("git diff --output=notes"),
+            self.command("pwd && touch notes"), self.command("pwd", IsDaemon=True),
+            self.command("pwd", IsDaemon="false"), self.command("pwd", Cwd=str(other)),
+            self.command(["pwd"]), {**self.command(), "hookEventName": "Stop"},
+            {**self.command("cat notes"), "workspacePaths": [str(other), str(self.project)]},
+            {**self.command(), "workspacePaths": ["relative"]},
+            {**self.command(), "conversationId": ""},
+            encode(self.command()).ljust(128 * 1024 + 1),
+        ):
+            self.replay("agy-hook", "pre-tool", payload)
+        self.replay("agy-hook", "pre-tool", self.command("echo sh start"),
+                    MORU_HARNESS_MODE="injected")
+        (self.project / "git").symlink_to(self.entry)
+        self.replay("agy-hook", "pre-tool", self.command())
+
+    def test_agy_command_denial_and_advisory_match_python(self):
+        (self.project / ".env").touch()
+        (self.project / "job.sh").write_text("codex exec job\n")
+        other = self.base / "other"
+        other.mkdir()
+        owner = self.project / ".moru/hq/owner.json"
+        owner.parent.mkdir(parents=True)
+        owner.write_text('{"schema":1,"kind":"leader","state":"running","sessionId":"leader"}')
+        for payload, decision, env in (
+            (self.command("touch notes"), "deny", {"MORU_SESSION_ID": "leader"}),
+            (self.command(f"git -C {other} reset --hard"), "deny", {"MORU_SESSION_ID": "leader"}),
+            (self.command("echo sh job.sh"), "deny", {"MORU_HARNESS_MODE": "injected"}),
+            (self.command("cat .env"), "deny", {"MORU_SCOPE_FIREWALL": "1"}),
+            (self.command("cat .env"), "allow", {"MORU_SCOPE_FIREWALL": "1", "MORU_AGY_GATE": "advisory"}),
+            (self.command("codex exec job", IsDaemon=True), "deny",
+             {"MORU_SESSION_ID": "worker", "MORU_ADE_BIN": "fixture", "MORU_AGY_GATE": "advisory"}),
+        ):
+            case = ("agy-hook", "pre-tool", payload)
+            self.replay(*case, **env)
+            expected = self.invoke(*case, backend="python", **env)
+            verdict = json.loads(expected[1])
+            self.assertEqual(decision, verdict["decision"])
+            self.assertTrue(verdict["reason"])
+            self.assertEqual(expected, self.invoke(*case, **env))
+
     def test_process_record_created_by_python_then_reused_by_same_parent(self):
         # A replay keeps the local binary alive as a named parent across both
         # callbacks. Relocated system executables cannot run on macOS.
@@ -209,8 +290,10 @@ class AdapterCallbacks(unittest.TestCase):
         transcript = sid_dir / "steps.jsonl"
         transcript.write_text("{}\n")
         agy = {**self.step, "transcriptPath": str(transcript)}
-        for runtime, event, payload in [("agy", "pre-invocation", agy), ("grok", "pre-tool", self.read)]:
-            with self.subTest(runtime=runtime):
+        command = {**self.command("pwd"), "transcriptPath": str(transcript)}
+        for runtime, event, payload in [("agy", "pre-invocation", agy), ("grok", "pre-tool", self.read),
+                                        ("agy", "pre-tool", command)]:
+            with self.subTest(runtime=runtime, event=event):
                 parent = shutil.copyfile(self.entry.with_name("moru-hook-native"), self.base / runtime)
                 parent.chmod(0o755)
                 request = self.base / "request"
@@ -223,6 +306,17 @@ class AdapterCallbacks(unittest.TestCase):
                     MORU_LAUNCHER_BACKEND=python "$@" < "$REQUEST" || exit 12
                     /usr/bin/touch "$STAMP"
                     PATH="$TRAP" "$@" < "$REQUEST" || exit 13
+                    if [ "$2 $3" = "agy-hook pre-tool" ]; then
+                        for mark in "$RECORDS"/*/sid; do
+                            [ ! "$STAMP" -nt "$mark" ] || exit 17
+                            /usr/bin/touch -r "$mark" "$STAMP"
+                            /usr/bin/touch -t 200001010000 "$mark.expired"
+                        done
+                        PATH="$TRAP" "$@" < "$REQUEST"
+                        [ "$?" = 91 ] && [ -f "$mark.expired" ] && [ ! "$mark" -nt "$STAMP" ] || exit 14
+                        "$@" < "$REQUEST" || exit 15
+                        [ ! -e "$mark.expired" ] || exit 16
+                    fi
                 """)
                 driver.chmod(0o755)
                 records = self.state / f"{runtime}-hook/process"
@@ -234,8 +328,13 @@ class AdapterCallbacks(unittest.TestCase):
                                            "TRAP": str(self.trap), "STAMP": str(stamp)},
                     capture_output=True, timeout=20,
                 )
-                self.assertEqual((0, encode(payload) + b"{}\n{}\n", b""), result(done))
+                allow = b'{"decision": "allow"}\n'
+                output = encode(payload) + b"{}\n{}\n"
+                if payload is command:
+                    output = encode(payload) + allow * 2 + encode(payload) + allow
+                self.assertEqual((0, output, b""), result(done))
                 mark, = [p for p in records.rglob("*") if p.is_file()]
                 self.assertEqual("" if runtime == "agy" else "sid", mark.read_text())
                 if runtime == "agy":
                     self.assertGreaterEqual(mark.stat().st_mtime_ns, stamp.stat().st_mtime_ns)
+                    records.rename(self.base / f"records-{event}")

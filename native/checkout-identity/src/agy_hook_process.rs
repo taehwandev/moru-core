@@ -1,5 +1,5 @@
 //! owner: durable AGY callback input and terminal advisory verdicts;
-//! allowed imports: source guard, Python JSON semantics, AGY session, exact replay and std;
+//! allowed imports: source guard, Python JSON semantics, AGY session and command, exact replay and std;
 //! forbidden imports: tool execution, guidance writes, permission or workflow policy;
 //! callers/tests: stable launcher agy-hook and generated callback conformance;
 //! verification: bytes, no-Python read decisions and complete compatibility replay.
@@ -11,6 +11,8 @@ use crate::{
     python_text::PythonText,
 };
 
+#[path = "agy_hook_command.rs"]
+mod command;
 #[path = "agy_hook_session.rs"]
 mod session;
 use std::{
@@ -69,7 +71,7 @@ fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     let (expected, output) = match event {
-        "pre-tool" if no_tool_policy(&payload)? => ("PreToolUse", ALLOW),
+        "pre-tool" if quiet_tool(&payload)? => ("PreToolUse", ALLOW),
         "pre-invocation" => ("PreInvocation", EMPTY),
         _ => return None,
     };
@@ -85,9 +87,10 @@ fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
     Some(output)
 }
 
-fn no_tool_policy(payload: &Value) -> Option<bool> {
+fn quiet_tool(payload: &Value) -> Option<bool> {
     let call = payload.get("toolCall")?;
     match call.get("name")?.as_str()? {
+        "run_command" => command::quiet(payload, call.get("args")?),
         "list_dir" | "grep_search" | "find_by_name" => Some(true),
         "read_file" | "view_file" => {
             let args = call.get("args")?;
