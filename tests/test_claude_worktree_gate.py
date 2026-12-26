@@ -23,7 +23,9 @@ class ProjectWorktreePolicyTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
-        environment = patch.dict(os.environ, {STATE_HOME_ENV: str(self.base / "state")}, clear=True)
+        environment = patch.dict(os.environ, {
+            "HOME": str(self.base / "home"), STATE_HOME_ENV: str(self.base / "state"),
+        }, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -239,14 +241,19 @@ class ProjectWorktreePolicyTests(unittest.TestCase):
                             "npm run dev", "npm run build", "python3 tools/check.py"):
                 with self.subTest(runtime=runtime, command=command):
                     os.environ["MORU_PRETOOL_RUNTIME"] = runtime
-                    output = io.StringIO()
-                    with redirect_stdout(output):
-                        code = pretool.decide({
-                            "tool_name": "Bash", "cwd": str(root),
-                            "session_id": "local-runner",
-                            "tool_input": {"command": command},
-                        })
+                    payload = {"tool_name": "Bash", "cwd": str(root),
+                               "session_id": "local-runner", "tool_input": {"command": command}}
+                    with redirect_stdout(io.StringIO()) as output:
+                        code = pretool.decide(payload)
                     self.assertEqual(0, code)
+                    if command == "npm run build":
+                        decision = json.loads(output.getvalue())["hookSpecificOutput"]
+                        self.assertEqual("deny", decision["permissionDecision"])
+                        self.assertIn("agent_shell_run.py start", decision["permissionDecisionReason"])
+                        self.assertIn(command, decision["permissionDecisionReason"])
+                        with patch.dict(os.environ, MORU_SHELL_RUN_DIR=str(self.base / "runner")), \
+                                redirect_stdout(io.StringIO()) as output:
+                            self.assertEqual(0, pretool.decide(payload))
                     self.assertEqual("", output.getvalue())
 
     def test_default_runner_deferral_keeps_explicit_source_writes_blocked(self):

@@ -36,6 +36,7 @@ class WorkflowStartDenialTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
         environment = patch.dict(os.environ, {
+            "HOME": str(self.base / "home"),
             "MORU_PRETOOL_RUNTIME": "codex", STATE_HOME_ENV: str(self.base / "state")
         }, clear=True)
         environment.start()
@@ -215,7 +216,10 @@ class WorkflowStartDenialTests(unittest.TestCase):
         self.assertNotIn("use the task worktree", reason)
 
     def test_heredoc_denial_explains_input_recovery_without_new_authority(self) -> None:
-        reason = self._verdict(f"{self.launcher} checkpoint --project {self.worktree} --work-stdin <<'EOF'\n{{}}\nEOF")
+        checkpoint = f"{self.launcher} checkpoint --project {self.worktree} --work-stdin"
+        self.assertEqual("", self._verdict(f"{checkpoint} <<'EOF'\n{{}}\nEOF"))
+        # A literal checkpoint is data. An expansion in an unquoted body runs code.
+        reason = self._verdict(f"{checkpoint} <<EOF\n$(touch {self.main}/note)\nEOF")
         self.assertIn('heredoc input is unsupported', reason)
         self.assertIn('< input-file', reason)
         self.assertIn('clears the syntax only', reason)

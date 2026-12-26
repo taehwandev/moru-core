@@ -1,6 +1,7 @@
 """Exercise existing offline extraction through the real, source-bound Rust probes."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -56,12 +57,22 @@ class NativeFigmaExtractionFallbackTests(unittest.TestCase):
              "fillGeometry": [{"path": "M0 0 L1 1 " * 55_000, "windingRule": "NONZERO"}]}
             for n in (2, 1)
         ]
+        # Repeated geometry fits one request via the shared template encoding.
+        self.assertIsNone(_summary_text(nodes))
+        with patch.dict(os.environ, self.env, clear=True):
+            receipt = request("figma-asset-candidates", nodes, assets.__file__)
+        self.assertEqual(assets._summarize_asset_candidates_reference(nodes), json.loads(receipt["assets_json"]))
+
+        # Two distinct templates exceed the transport limit even after sharing.
+        nodes.insert(1, {"id": "1-3", "type": "VECTOR", "name": "Icon",
+                         "fillGeometry": [{"path": "M0 0 L2 2 " * 55_000, "windingRule": "NONZERO"}]})
         rows = self.assert_native_parity(
             "figma-asset-candidates", nodes, assets, "_summarize_asset_candidates_reference",
             lambda: assets.AssetAnalysis.summarize_asset_candidates(nodes),
         )
-        self.assertEqual(["1:2", "1:1"], [row["id"] for row in rows])
-        self.assertEqual(rows[0]["dedupKey"], rows[1]["dedupKey"])
+        self.assertEqual(["1:2", "1:3", "1:1"], [row["id"] for row in rows])
+        self.assertEqual(rows[0]["dedupKey"], rows[2]["dedupKey"])
+        self.assertNotEqual(rows[0]["dedupKey"], rows[1]["dedupKey"])
 
     def test_ancestry_keeps_variant_component_labels_in_large_documents(self):
         icon = {"id": "1-3", "name": "Vector", "type": "VECTOR"}

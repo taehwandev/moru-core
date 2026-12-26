@@ -177,7 +177,7 @@ class WorkCheckpointAdviceTests(unittest.TestCase):
         self.assertIn("every key of an object must be present", advice)
 
     def test_a_real_start_prints_the_advice_itself(self) -> None:
-        """A constant no hook emits is a comment, not an advertisement."""
+        """The default brief must tell a new session where to get full advice."""
 
         import os
         import subprocess
@@ -207,11 +207,14 @@ class WorkCheckpointAdviceTests(unittest.TestCase):
                     "--read-only", "--evidence", str(evidence),
                 ],
                 cwd=project, capture_output=True, text=True,
-                env={**os.environ, "MORU_STATE_HOME": state},
+                env={"PATH": os.environ["PATH"], "HOME": directory, "MORU_STATE_HOME": state},
             )
 
-        self.assertIn("moru-hook checkpoint", result.stdout)
-        self.assertIn("--checkpoint-kind", result.stdout, result.stdout)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("--verbose for full guidance", result.stdout)
+        self.assertIn("checkpoint --work-template", result.stdout)
+        self.assertIn("--work-shape", result.stdout)
+        self.assertNotIn("--work-file", result.stdout)
 
 
 
@@ -323,9 +326,10 @@ class WorkCheckpointAdviceTests(unittest.TestCase):
             )
             launcher.chmod(0o755)
             environment = {
-                **os.environ,
+                "PATH": os.environ["PATH"],
                 "HOME": home,
                 "MORU_STATE_HOME": state,
+                "CLAUDE_CODE_SESSION_ID": "printed-command-probe",
             }
 
             started = subprocess.run(
@@ -333,10 +337,13 @@ class WorkCheckpointAdviceTests(unittest.TestCase):
                     sys.executable, str(SCRIPTS / "agent-hook.py"), "start",
                     "--project", str(project), "--rules", str(ROOT),
                     "--command", "triage", "--request", "run the printed command",
-                    "--read-only", "--runtime-session-id", "printed-command-probe",
+                    "--read-only", "--verbose",
                 ],
                 cwd=project, capture_output=True, text=True, env=environment,
             )
+            self.assertEqual(0, started.returncode, started.stdout + started.stderr)
+            self.assertIn("moru-hook checkpoint", started.stdout)
+            self.assertIn("--checkpoint-kind", started.stdout)
             printed = next(
                 line for line in started.stdout.splitlines()
                 if line.startswith(f"{launcher} checkpoint ")

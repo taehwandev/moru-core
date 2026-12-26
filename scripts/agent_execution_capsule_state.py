@@ -13,6 +13,7 @@ from typing import Any, BinaryIO, Callable
 from agent_continuation_outbound import assert_no_continuation_outbound
 from agent_directory_fingerprint import directory_state
 from agent_worktree_fingerprint import (
+    capture_head_and_state,
     capture_worktree_state,
     git_output,
     worktree_signature,
@@ -95,6 +96,12 @@ def git_state(
         return dict(recorded)
     if strong is not None:
         return dict(strong)
+    if not _is_reusable_git_state(recorded) and not NativeProbe.available():
+        head, snapshot = capture_head_and_state(path, scoped)
+        state = {"head": head, "worktree_fingerprint": snapshot.fingerprint,
+                 "worktree_signature": snapshot.signature}
+        memo["strong"] = dict(state)
+        return state
     state, reused = _capture_git_state(path, recorded, paths=scoped or None)
     if reused:
         memo["observed"] = (state["head"], state["worktree_signature"])

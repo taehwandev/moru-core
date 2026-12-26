@@ -10,9 +10,11 @@ new repeated read -- fails here instead of surfacing as hook latency.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import test_claude_pretool_execution as fixture_module
 
@@ -53,8 +55,11 @@ raise SystemExit(code)
 class ReviewGitCallBudgetTests(unittest.TestCase):
     def setUp(self):
         self.fixture = fixture_module.PretoolExecutionTests("runTest")
-        self.fixture.setUp()
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull,
+                                     "GIT_CONFIG_NOSYSTEM": "1"}, clear=True):
+            self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+        self.fixture.environment["HOME"] = self.fixture.directory.name
         project = self.fixture.project
         (project / ".gitignore").write_text((fixture_module.ROOT / ".gitignore").read_text())
         (project / "VIBEGUARD.md").write_text((fixture_module.ROOT / "VIBEGUARD.md").read_text())
@@ -76,13 +81,21 @@ class ReviewGitCallBudgetTests(unittest.TestCase):
     def test_review_and_finish_stay_within_git_call_budget(self):
         self.fixture.start()
         (self.fixture.project / "answer.txt").write_text("changed\n")
+        self.assertEqual("changed\n", (self.fixture.project / "answer.txt").read_text())
         recorded = self.fixture.run_command([sys.executable, self.script, "gate-batch", *self.common,
             "--gate-record", json.dumps({"gate": "tests", "evidence": "Fixture output asserted",
                 "fields": {"check": "Fixture output assertion", "result": "1 test; 0 failures"}}),
             "--gate-record", json.dumps({"gate": "retrospective check",
                 "evidence": "Fixture lifecycle follows the existing contract without a guidance gap",
-                "fields": {"skills_checked": "bugfix-debugging", "outcome": "no_reusable_gap",
-                           "observation": "not_needed"}})])
+                "fields": {"skills_checked": "bugfix_debugging", "outcome": "no_reusable_gap",
+                           "observation": "not_needed",
+                           "alignment_evidence": "The fixture reads back the one requested change in answer.txt.",
+                           "causal_assessment": "The changed answer matched the fixture assertion before review.",
+                           "learning_decision": "Keep existing answer.txt readback and Git call budget checks.",
+                           "memory_decision": "not_needed",
+                           "memory_reason": "The temporary answer fixture exercises the existing review policy.",
+                           "efficiency": "unmeasured",
+                           "efficiency_evidence": "Review and finish calls are counted after this gate."}})])
         self.assertEqual(0, recorded.returncode, recorded.stdout + recorded.stderr)
 
         reviewed, review_calls = self.counted_hook(
