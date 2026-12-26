@@ -132,8 +132,15 @@ def validation_output(problems: list[str], coverage: dict[str, Any], *, native: 
         f"- Warnings: {warnings['total']} (asset not renderable {warnings['assetNotRenderable']} / variables {warnings['variables']} / other {warnings['other']})",
     ]
     lines.extend(["", "## Fidelity Coverage", *coverage_lines])
+    recovery = [assets[key] for key in ("imageFillWithPath", "imageFillTotal", "withPath", "total", "withFallbackChain")]
+    operation = "figma-validation-output"
+    payload = {"problems": problems, "coverage_lines": coverage_lines}
+    if all(type(count) is int and 0 <= count < 2**64 for count in recovery):
+        operation = "figma-recovery-report"
+        payload = {"problems": problems, "coverage_lines": coverage_lines[:4] + coverage_lines[6:],
+                   "recovery": recovery}
     output = _exact_figma_policy(
-        "figma-validation-output", {"problems": problems, "coverage_lines": coverage_lines},
+        operation, payload,
         {"report": "\n".join(lines) + "\n", "exit_code": classified["exit_code"]},
         native=native,
     )

@@ -60,6 +60,8 @@ mod doctor_validation_policy;
 mod exhaustive_branch_candidates;
 #[path = "exhaustive_remaining_plan.rs"]
 mod exhaustive_remaining_plan;
+#[path = "figma_recovery_report.rs"]
+mod figma_recovery_report;
 #[path = "figma_validation_output.rs"]
 mod figma_validation_output;
 #[path = "finish_required_signals.rs"]
@@ -1726,6 +1728,7 @@ impl CompletionProcess {
                 | "figma-smoke-coverage-policy"
                 | "figma-smoke-report-policy"),
             ) => figma_live_smoke_policy::FigmaLiveSmokePolicy::probe(operation, &payload),
+            Some("figma-recovery-report") => figma_recovery_report::render(&payload),
             Some("figma-validation-output") => figma_validation_output::render(&payload),
             Some(
                 operation @ ("figma-validate-cli-policy"

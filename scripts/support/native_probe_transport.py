@@ -166,6 +166,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "figma-smoke-file-result", "figma-smoke-frames", "figma-smoke-report-policy",
     "figma-smoke-result", "figma-smoke-verdict", "figma-style-missing", "figma-summary-schema", "figma-target",
     "figma-text-runs", "figma-text-styles",
+    "figma-recovery-report",
     "figma-validation-output",
     "figma-validate-classify-problems", "figma-validate-cli-policy", "figma-validate-coverage-metrics",
     "figma-variables", "figma-visibility-inventory",

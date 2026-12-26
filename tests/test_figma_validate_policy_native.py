@@ -20,6 +20,7 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 class FigmaValidatePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_figma_validate_policy_ops(self) -> None:
         for op in (
+            "figma-recovery-report",
             "figma-validation-output",
             "figma-validate-cli-policy",
             "figma-validate-classify-problems",
@@ -30,11 +31,12 @@ class FigmaValidatePolicyNativeTests(unittest.TestCase):
     def test_validation_output_isolated_exact_and_absent(self):
         from test_figma_validate import _valid_summary
 
-        op = "figma-validation-output"
+        op = "figma-recovery-report"
         with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
             self.assertEqual(_process_environment("--completion-probe", op),
                              {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
         coverage = figma_validate.coverage_report(_valid_summary())
+        coverage["assets"].update(imageFillWithPath=2, imageFillTotal=3, withPath=0, total=0, withFallbackChain=7)
         with (patch.object(figma_validation_report, "bundle_projection", return_value=None),
               patch.object(NativeProbe, "available", return_value=False) as available,
               patch.object(NativeProbe, "request") as probe):
@@ -52,16 +54,25 @@ class FigmaValidatePolicyNativeTests(unittest.TestCase):
                 self.assertEqual(status, code)
                 lines = expected.split("## Fidelity Coverage\n")[1].splitlines()
                 self.assertEqual(len(lines), 9)
+                self.assertEqual(lines[4:6], ["- Image-fill recovery: 2/3 (66%)",
+                                              "- Overall asset recovery: 0/0 (0%), fallback chains 7"])
                 probe.assert_called_once_with("--completion-probe", op, {
-                    "problems": problems, "coverage_lines": lines,
+                    "problems": problems, "coverage_lines": lines[:4] + lines[6:], "recovery": [2, 3, 0, 0, 7],
                 })
                 for bad in (None, {}, dict(reply, exit_code=1-code), dict(reply, exit_code=bool(code)),
+                            dict(reply, report=expected.replace("(66%)", "(67%)")),
                             dict(reply, report=expected.rstrip()), dict(reply, extra=True)):
                     probe.return_value = bad
                     report, status = figma_validate.validation_output(problems, coverage)
                     self.assertEqual((report, status), (expected, code))
                     self.assertIs(type(status), int)
                     self.assertIsNot(report, expected)
+            coverage["assets"]["total"] = 2**64
+            probe.return_value = None
+            report, code = figma_validate.validation_output([], coverage)
+            self.assertEqual(probe.call_args.args[1], "figma-validation-output")
+            self.assertIn(f"0/{2**64} (0%)", report)
+            self.assertEqual(code, 0)
 
     def test_cli_fallback_preserves_failure_and_print_newline(self):
         from test_figma_validate import _valid_summary
