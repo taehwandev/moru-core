@@ -543,6 +543,10 @@ mod research_triage_policy;
 mod project_memory_policy;
 #[path = "work_cards_policy.rs"]
 mod work_cards_policy;
+#[path = "work_cards_lifecycle_policy.rs"]
+mod work_cards_lifecycle_policy;
+#[path = "work_cards_resume_policy.rs"]
+mod work_cards_resume_policy;
 #[path = "next_action_policy.rs"]
 mod next_action_policy;
 #[path = "review_packet_policy.rs"]
@@ -1181,6 +1185,12 @@ impl CompletionProcess {
                 | "work-cards-context-lines"
                 | "work-cards-cli-close"),
             ) => work_cards_policy::WorkCardsPolicy::probe(operation, &payload),
+            Some(operation @ "work-cards-lifecycle-policy") => {
+                work_cards_lifecycle_policy::WorkCardsLifecyclePolicy::probe(operation, &payload)
+            }
+            Some(operation @ "work-cards-resume-policy") => {
+                work_cards_resume_policy::WorkCardsResumePolicy::probe(operation, &payload)
+            }
             Some(
                 operation @ ("next-action-porcelain-paths"
                 | "next-action-no-active"
