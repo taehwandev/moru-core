@@ -88,9 +88,11 @@ def git_state(
     # scoped one. Read their branch OIDs too, without retaining either answer
     # for the next observation. Keep the original Git ambiguity check when a
     # worktree file named HEAD could make 'git diff HEAD' fail.
-    if memo is None and (recorded is not None or os.path.lexists(path / "HEAD")):
-        return _capture_git_state(path, recorded, paths=scoped or None)[0]
+    head_attempts = None
     if memo is None:
+        if recorded is not None or os.path.lexists(path / "HEAD"):
+            return _capture_git_state(path, recorded, paths=scoped or None)[0]
+        head_attempts = MAX_GIT_STATE_ATTEMPTS
         memo = {}
     strong = memo.get("strong")
     observed = (
@@ -103,7 +105,7 @@ def git_state(
     if strong is not None:
         return dict(strong)
     if not _is_reusable_git_state(recorded):
-        head, snapshot = capture_head_and_state(path, scoped)
+        head, snapshot = capture_head_and_state(path, scoped, head_attempts=head_attempts)
         state = {"head": head, "worktree_fingerprint": snapshot.fingerprint,
                  "worktree_signature": snapshot.signature}
         memo["strong"] = dict(state)
