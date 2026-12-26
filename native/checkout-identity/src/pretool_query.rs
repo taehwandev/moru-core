@@ -27,10 +27,11 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         ["branch", args @ ..] if branch_args(args) => Some("git"),
         ["ls-files", args @ ..] if files_args(args) => Some("git"),
         ["rev-parse", "--short" | "--verify" | "--abbrev-ref" | "--symbolic-full-name", rev]
-            if revision(rev) =>
+            if history_tip(rev) =>
         {
             Some("git")
         }
+        ["rev-parse", rev] if history_tip(rev) => Some("git"),
         ["rev-parse", "--git-dir"
         | "--git-common-dir"
         | "--show-prefix"
@@ -45,10 +46,10 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         | ["status", "--short" | "--porcelain" | "--porcelain=v1", "--branch"]
         | ["status", "--branch", "--short" | "--porcelain" | "--porcelain=v1"]
         | ["remote", "-v"]
-        | ["rev-parse", "HEAD" | "--show-toplevel"]
+        | ["rev-parse", "--show-toplevel"]
         | ["tag", "--list"]
         | ["tag", "--list", "--sort=-version:refname"] => Some("git"),
-        ["log" | "show", args @ ..] if log_args(args) => Some("git"),
+        [kind @ ("log" | "show"), args @ ..] if log_args(args, *kind == "log") => Some("git"),
         _ => None,
     }
 }
@@ -101,7 +102,8 @@ fn diff_args(mut args: &[&str]) -> bool {
             s if s
                 .strip_prefix("-U")
                 .is_some_and(|n| n.parse::<u16>().is_ok()) => {}
-            rev if revisions < 2 && revision(rev) => revisions += 1,
+            rev if revisions < 2 && history_tip(rev) => revisions += 1,
+            range if revisions == 0 && history_range(range) => revisions = 2,
             _ => return false,
         }
         args = &args[1..];
@@ -109,7 +111,7 @@ fn diff_args(mut args: &[&str]) -> bool {
     true
 }
 
-fn log_args(mut args: &[&str]) -> bool {
+fn log_args(mut args: &[&str], log: bool) -> bool {
     let mut format = false;
     let mut count = false;
     while let Some((word, tail)) = args.split_first() {
@@ -131,9 +133,10 @@ fn log_args(mut args: &[&str]) -> bool {
         {
             count = true;
         } else if revision(word)
-            || word
-                .strip_prefix("HEAD:")
-                .is_some_and(FileQuery::literal_path)
+            || (log && (history_tip(word) || history_range(word)))
+            || word.split_once(':').is_some_and(|(tip, path)| {
+                history_tip(tip) && !path.starts_with('/') && FileQuery::literal_path(path)
+            })
         {
             continue;
         } else if !format
@@ -149,6 +152,29 @@ fn log_args(mut args: &[&str]) -> bool {
         }
     }
     true
+}
+
+// Only used by history readers. A bare branch argument to e.g. branch or
+// tag can create a ref. Never carry this grammar into those subcommands.
+fn history_tip(word: &str) -> bool {
+    revision(word)
+        || matches!(
+            word,
+            "main"
+                | "master"
+                | "origin/main"
+                | "origin/master"
+                | "refs/heads/main"
+                | "refs/heads/master"
+                | "refs/remotes/origin/main"
+                | "refs/remotes/origin/master"
+        )
+}
+
+fn history_range(word: &str) -> bool {
+    word.split_once("..").is_some_and(|(left, right)| {
+        history_tip(left) && history_tip(right.strip_prefix('.').unwrap_or(right))
+    })
 }
 
 fn revision(word: &str) -> bool {
