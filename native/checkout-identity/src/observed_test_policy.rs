@@ -6,18 +6,13 @@
 #[path = "observed_test_exit.rs"]
 mod exit;
 
+use crate::observed_test_runners::{DIRECT_RUNNERS, PKG_MANAGERS, PYTHON_MODS, SUBCOMMANDS};
 use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-const DIRECT_RUNNERS: &[&str] = &[
-    "pytest", "py.test", "vitest", "jest", "mocha", "ava", "tap", "rspec",
-    "phpunit", "xcodebuild", "mypy", "flake8", "eslint", "tsc", "detekt", "ktlint",
-];
 const WRAPPER_PREFIXES: &[&str] = &["env", "time", "command", "exec"];
-const PYTHON_MODS: &[&str] = &["unittest", "pytest", "mypy", "flake8"];
 const NON_EXEC_FLAGS: &[&str] = &["--version", "-V", "--help", "-h", "--collect-only", "--co", "--list-tests", "--dry-run"];
-const PKG_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
 const SKIP_PHRASES: &[&str] = &["skipped", "not run", "unable", "cannot run"];
 const EXPLAINED_SKIP: &[&str] = &[
     "because", "reason", "not applicable", "docs-only", "no useful test",
@@ -258,16 +253,9 @@ impl ObservedTestPolicy {
         let args = &core[1..];
         if args.iter().any(|a| NON_EXEC_FLAGS.contains(&a.as_str())) { return false; }
         if DIRECT_RUNNERS.contains(&exe.as_str()) { return true; }
-        let sub_ok = match exe.as_str() {
-            "moru-hook" => args.first().is_some_and(|a| a.eq_ignore_ascii_case("verify")),
-            "ruff" => args.first().is_some_and(|a| a.eq_ignore_ascii_case("check")),
-            "swift" => args.first().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "test" | "build")),
-            "cargo" => args.first().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "test" | "check" | "clippy")),
-            "go" => args.first().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "test" | "vet")),
-            "npx" => args.first().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "vitest" | "jest" | "tsc" | "eslint" | "playwright")),
-            "make" => args.first().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "test" | "check" | "lint")),
-            _ => false,
-        };
+        let sub_ok = SUBCOMMANDS.iter().any(|&(name, subs)| {
+            exe == name && args.first().is_some_and(|arg| subs.iter().any(|s| arg.eq_ignore_ascii_case(s)))
+        });
         if sub_ok { return true; }
         if exe.starts_with("python") {
             for i in 0..args.len() {
