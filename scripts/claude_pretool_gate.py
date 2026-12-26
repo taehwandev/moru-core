@@ -3666,7 +3666,10 @@ def main() -> int:
     except Exception as error:  # noqa: BLE001 - an unreadable payload fails open, visibly
         _gate_internal_error(error, "the command was allowed")
         return allow()
-    if payload.get("tool_name") in ("Edit", "Write") and runtime_name() == "claude":
+    tool = payload.get("tool_name")
+    if (tool in ("Edit", "Write") and runtime_name() in ("claude", "codex")) or (
+        tool in ("apply_patch", "ApplyPatch") and runtime_name() == "codex"
+    ):
         # Python owns this replay. Keep the full decision, including session
         # binding, document delivery and checkpoint validation, in process.
         try:

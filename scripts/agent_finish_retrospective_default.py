@@ -124,10 +124,6 @@ def derive_retrospective_default(evidence_path: Path) -> str:
 def friction_summary(evidence: Path) -> str:
     """Read only the prior, instrumented calls in this run; absent telemetry is unknown."""
     path = evidence.with_name("timings.jsonl")
-    result = NativeProbe.request("--completion-probe", "finish-friction-report", {"path": str(path)})
-    if (result is not None and set(result) == {"failures"}
-            and type(result["failures"]) is int and 0 <= result["failures"] <= 1024 * 1024):
-        return f"Run friction before this call: recorded hook failures={result['failures']}"
     try:
         with path.open(encoding="utf-8") as rows:
             failures = sum(json.loads(line)["status"] == "FAIL" for line in rows)

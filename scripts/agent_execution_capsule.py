@@ -171,6 +171,11 @@ def read_execution_capsule(path: Path) -> dict[str, Any]:
     """Read a capsule without raising for a missing or malformed JSON file."""
 
     if type(path) is type(Path()) and path.name == CAPSULE_FILENAME and path.parent.parent.name == "runs":
+        try:
+            if not path.is_file():
+                return read_json_object(path)
+        except OSError:
+            return read_json_object(path)
         native = native_capsule_probe("capsule-read", {"path": str(path)})
         if native is not None and type(native.get("record")) is dict:
             return native["record"]

@@ -9,7 +9,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsStr,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 const PROJECT_SKILL_ROOTS: [&str; 5] = [
@@ -43,10 +43,6 @@ impl SkillCatalog {
             return Some(json!({"ids": Self::canonical_ids(project, rules)?, "loaded": loaded}));
         }
         Some(json!({"ids": Self::canonical_ids(project, rules)?}))
-    }
-
-    pub(super) fn doc_paths(payload: &Value) -> Option<Value> {
-        Some(json!({"ids": Self::ids_from_paths(payload.get("paths")?)?}))
     }
 
     fn ids_from_paths(paths: &Value) -> Option<BTreeSet<String>> {

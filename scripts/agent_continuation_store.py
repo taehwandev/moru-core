@@ -367,11 +367,13 @@ class _IndefiniteIgnore(Exception):
 
 
 def _check_ignore(project: Path, path: Path) -> bool:
+    # -q is silent. Waiting on EOF lets subprocess wake on Git exit instead
+    # of sleeping through the timeout polling backoff while holding a lock.
     completed = run_git(
         ["git", "check-ignore", "-q", str(path)],
         cwd=project,
         check=False,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
     if completed.returncode not in (0, 1):

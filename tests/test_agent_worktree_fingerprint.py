@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import agent_execution_capsule_state as capsule_state
 from agent_execution_capsule_state import git_state, git_states_for_paths
 from agent_finish_final_checks import (
     record_successful_review_workflow_validation,
@@ -22,6 +24,7 @@ from agent_worktree_fingerprint import (
     WorktreeSnapshot,
     WorktreeFingerprintLimitExceeded,
     capture_worktree_state,
+    worktree_fingerprint_excluding_path,
     worktree_signature,
 )
 
@@ -41,6 +44,69 @@ class WorktreeFingerprintTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
+
+    def test_capsule_binding_binds_only_required_fields(self):
+        docs = [{"\U00010000": "😀", "\uffff": "한글\x7f\n\u2028", "a": [True, 0, 2**64 - 1, -2**63]}]
+        snapshot = {"required_docs": docs, "schema_version": True,
+                    "request_fingerprint": "request", "route_fingerprint": "route"}
+        capsule = {**snapshot, "schema_version": 4, "phase": "ready",
+                   "preflight_evidence": {"sha256": "hash", "filename": "preflight.json"},
+                   "reuse_policy": {"gate_effect": "none"}}
+        for kind, record, binding in (
+            ("preflight", snapshot, capsule_state.preflight_snapshot_binding_fingerprint),
+            ("capsule", capsule, capsule_state.execution_capsule_binding_fingerprint),
+        ):
+            with self.subTest(kind=kind):
+                for value in (*docs, 2**64, -2**63 - 1, -0.0, float("nan"), "\ud800", {0: "legacy"}):
+                    sample = {**record, "required_docs": [value]}
+                    encoded = json.dumps(sample, sort_keys=True, separators=(",", ":")).encode()
+                    self.assertEqual(hashlib.sha256(encoded).hexdigest(), binding({**sample, "unbound": object()}))
+        self.assertIsNone(capsule_state.execution_capsule_binding_fingerprint({**capsule, "phase": "preflight"}))
+        self.assertIsNone(capsule_state.preflight_snapshot_binding_fingerprint({**snapshot, "schema_version": 2}))
+
+    def test_partial_staging_and_byte_paths_preserve_index(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.project), *args],
+                           capture_output=True, check=True, timeout=8)
+
+        old = self.project / "old\n이름.txt"
+        changed = self.project / "partial.txt"
+        removed = self.project / "removed"
+        for path in (old, changed, removed):
+            path.write_text("base\n")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "base")
+        renamed = self.project / "new\t이름.txt"
+        git("mv", old.name, renamed.name)
+        changed.write_bytes(b"staged\0")
+        git("add", changed.name)
+        changed.write_bytes(b"unstaged\0\xff")
+        removed.unlink()
+        (self.project / "link").symlink_to("missing")
+        (self.project / "🐈").write_bytes(b"untracked\0")
+
+        index = self.project / ".git/index"
+        index_before = index.read_bytes()
+        snapshot = capture_worktree_state(self.project)
+        self.assertEqual(worktree_signature(self.project), snapshot.signature)
+        self.assertEqual(snapshot, capsule_state.capture_head_and_state(self.project)[1])
+        for excluded in (old.name, renamed.name, changed.name, "🐈", "*.txt", "not-present"):
+            original = worktree_fingerprint_excluding_path(self.project, excluded)
+            self.assertEqual(original == snapshot.fingerprint, excluded == "not-present")
+        self.assertEqual(index_before, index.read_bytes())
+
+    def test_unborn_head_partial_staging_tracks_unstaged_bytes(self):
+        project = self.project / "empty"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+        file = project / "new.bin"
+        file.write_bytes(b"staged\0")
+        subprocess.run(["git", "add", file.name], cwd=project, check=True)
+        first = capture_worktree_state(project)
+        file.write_bytes(b"unstaged\0\xff")
+        second = capture_worktree_state(project)
+        self.assertNotEqual(first.fingerprint, second.fingerprint)
+        self.assertEqual(("unborn", second), capsule_state.capture_head_and_state(project))
 
     def test_unchanged_record_reuses_strong_fingerprint(self) -> None:
         (self.project / "untracked.txt").write_text("local\n", encoding="utf-8")

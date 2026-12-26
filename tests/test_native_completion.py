@@ -30,7 +30,6 @@ import agent_android_action_boundary as android
 import agent_review_removals as removals
 import agent_review_purpose as purpose
 import agent_directory_fingerprint as directory_fingerprint
-import agent_worktree_fingerprint as worktree_fingerprint
 import agent_execution_capsule_state as capsule_state
 import agent_execution_capsule_validation as capsule_validation
 from agent_continuation_checkpoint import write_continuation_checkpoint
@@ -2691,42 +2690,6 @@ class NativeCompletionTests(unittest.TestCase):
             ):
                 self.assertEqual(reference, doctor.inspect_project_health(self.project))
 
-    def test_capsule_binding_matches_python_and_preserves_legacy_fallback(self):
-        docs = [{"\U00010000": "😀", "\uffff": "한글\x7f\n\u2028", "a": [True, 0, 2**64 - 1, -2**63]}]
-        snapshot = {"required_docs": docs, "schema_version": True,
-                    "request_fingerprint": "request", "route_fingerprint": "route"}
-        capsule = {**snapshot, "schema_version": 4, "phase": "ready",
-                   "preflight_evidence": {"sha256": "hash", "filename": "preflight.json"},
-                   "reuse_policy": {"gate_effect": "none"}}
-        for kind, record, binding in (
-            ("preflight", snapshot, capsule_state.preflight_snapshot_binding_fingerprint),
-            ("capsule", capsule, capsule_state.execution_capsule_binding_fingerprint),
-        ):
-            with self.subTest(kind=kind):
-                with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
-                    expected = binding(record)
-                self.assertEqual({"sha256": expected}, self.check("capsule-binding", {
-                    "kind": kind, "record": {**record, "unbound": "ignored"},
-                }))
-                with patch.dict(os.environ, self.env, clear=True), patch.object(capsule_state, "json") as encoder:
-                    encoder.dumps.side_effect = AssertionError("unexpected Python serialization")
-                    self.assertEqual(expected, binding({**record, "unbound": object()}))
-
-                for value in (2**64, -2**63 - 1, -0.0, float("nan"), "\ud800", {0: "legacy"}):
-                    with self.subTest(value=repr(value)):
-                        legacy = {**record, "required_docs": [value]}
-                        with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
-                            original = binding(legacy)
-                        with patch.dict(os.environ, self.env, clear=True), patch.object(
-                            capsule_state, "json", wraps=json
-                        ) as encoder:
-                            self.assertEqual(original, binding(legacy))
-                            encoder.dumps.assert_called_once()
-        for kind, record in (("capsule", {**capsule, "phase": "preflight"}),
-                             ("preflight", {**snapshot, "schema_version": 2})):
-            result = self.raw("capsule-binding", {"kind": kind, "record": record})
-            self.assertEqual((125, b"", b""), (result.returncode, result.stdout, result.stderr))
-
     def test_capsule_shape_preserves_first_failure_and_legacy_inputs(self):
         digest = "a" * 64
         snapshot = {"schema_version": True, "route_fingerprint": digest, "request_fingerprint": digest,
@@ -3055,72 +3018,6 @@ class NativeCompletionTests(unittest.TestCase):
             RuntimeError, "untracked byte size exceeds execution-capsule limit"
         ):
             directory_fingerprint.directory_state(root)
-
-    def test_capsule_worktree_signature_matches_raw_git_status_reference(self):
-        def git(*args):
-            subprocess.run(["git", "-C", str(self.project), *args],
-                           env=self.env, capture_output=True, check=True, timeout=8)
-
-        old = self.project / "old\n이름.txt"
-        changed = self.project / "partial.txt"
-        removed = self.project / "removed"
-        for path in (old, changed, removed):
-            path.write_text("base\n")
-        git("add", ".")
-        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "base")
-        renamed = self.project / "new\t이름.txt"
-        git("mv", old.name, renamed.name)
-        changed.write_bytes(b"staged\0")
-        git("add", changed.name)
-        changed.write_bytes(b"unstaged\0\xff")
-        removed.unlink()
-        (self.project / "link").symlink_to("missing")
-        (self.project / "🐈").write_bytes(b"untracked\0")
-
-        request = {"path": str(self.project), "max_files": 5_000, "max_bytes": 256 * 1024 * 1024}
-        with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
-            expected = worktree_fingerprint.worktree_signature(self.project)
-            reference = worktree_fingerprint.capture_worktree_state(self.project)
-        index = self.project / ".git/index"
-        index_before = index.read_bytes()
-        raw = self.raw("capsule-worktree-signature", request, PATH=self.env["PATH"])
-        self.assertEqual(0, raw.returncode, raw.stderr)
-        self.assertEqual({"signature": expected}, json.loads(raw.stdout)["result"])
-        raw = self.raw("capsule-worktree-signature", {**request, "strong": True}, PATH=self.env["PATH"])
-        self.assertEqual(0, raw.returncode, raw.stderr)
-        self.assertEqual(reference._asdict(), json.loads(raw.stdout)["result"])
-        with patch.dict(os.environ, self.env, clear=True), patch.object(
-            worktree_fingerprint, "_capture_status", side_effect=AssertionError("unexpected Python scan")
-        ):
-            self.assertEqual(expected, worktree_fingerprint.worktree_signature(self.project))
-            self.assertEqual(reference, worktree_fingerprint.capture_worktree_state(self.project))
-        self.assertEqual(index_before, index.read_bytes())
-        declined = self.raw("capsule-worktree-signature", {**request, "max_files": 0}, PATH=self.env["PATH"])
-        self.assertEqual((125, b"", b""), (declined.returncode, declined.stdout, declined.stderr))
-        for excluded in (old.name, renamed.name, changed.name, "🐈", "*.txt", "not-present"):
-            with self.subTest(excluded=excluded):
-                with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
-                    python = worktree_fingerprint.worktree_fingerprint_excluding_path(self.project, excluded)
-                with patch.dict(os.environ, self.env, clear=True), patch.object(
-                    worktree_fingerprint, "_capture_status", side_effect=AssertionError("unexpected Python scan")
-                ):
-                    self.assertEqual(python, worktree_fingerprint.worktree_fingerprint_excluding_path(
-                        self.project, excluded
-                    ))
-        self.assertEqual(index_before, index.read_bytes())
-
-    def test_capsule_native_worktree_fingerprint_handles_unborn_head(self):
-        file = self.project / "new.bin"
-        file.write_bytes(b"staged\0")
-        subprocess.run(["git", "-C", str(self.project), "add", file.name],
-                       env=self.env, capture_output=True, check=True, timeout=8)
-        file.write_bytes(b"unstaged\0\xff")
-        with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
-            expected = worktree_fingerprint.capture_worktree_state(self.project)
-        with patch.dict(os.environ, self.env, clear=True), patch.object(
-            worktree_fingerprint, "_capture_status", side_effect=AssertionError("unexpected Python scan")
-        ):
-            self.assertEqual(expected, worktree_fingerprint.capture_worktree_state(self.project))
 
     def test_capsule_check_cli_runs_matching_git_case_without_python(self):
         def git(*args):

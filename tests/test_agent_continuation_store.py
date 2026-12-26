@@ -213,6 +213,27 @@ class ContainmentTests(unittest.TestCase):
 
 
 class GitLocalBoundaryTests(unittest.TestCase):
+    def test_ignore_rule_changed_after_directory_open_refuses_replacement(self) -> None:
+        import agent_continuation_store as store
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = git_project(directory, ignore_state=True)
+            payload = packet(run_id=RUN_ID)
+            target = write_continuation_packet(project, payload)
+            original = target.read_bytes()
+            open_directory = store._open_private_run_directory
+
+            def unignore(root, run_id):
+                descriptor = open_directory(root, run_id)
+                (project / ".gitignore").write_text("", encoding="utf-8")
+                return descriptor
+
+            with mock.patch.object(store, "_open_private_run_directory", unignore):
+                with self.assertRaises(ContinuationPacketError) as raised:
+                    write_continuation_packet(project, dict(payload, generation=payload["generation"] + 1))
+            self.assertIn("not_git_ignored", rules(raised.exception.failures))
+            self.assertEqual(original, target.read_bytes())
+
     def test_a_packet_git_would_track_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = git_project(directory, ignore_state=False)

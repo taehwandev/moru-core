@@ -275,7 +275,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "mailbox-hook",
-      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Rust also records quiet Codex prompts when the project has no run history. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
+      "remaining": "Rust checks local, per-run and shared queues under existing locks. It can ignore up to 128 ordinary metadata files across queues. JSON, links, uncertain group membership and Claude StopFailure still require Python. Rust also records quiet Codex prompts, including in projects with settled run history and in literal workspace groups whose sibling inboxes are empty. Port changed guidance, delivery, acknowledgement and task continuation effects. Verify quota and lease replay on installed hosts.",
       "verification": {}
     },
     {
@@ -375,7 +375,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Rust completes ordinary successful PostToolUse callbacks and the marked compact SessionStart. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python, which then runs edit callbacks without nested native probes. Verify installed callback parity.",
+      "remaining": "Rust completes PostToolUse and PostToolUseFailure callbacks for Bash commands in which no known test runner can appear, and the marked compact SessionStart. In an isolated 7-day replay, 89 percent of successful and 83 percent of failed Bash callbacks finished natively. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python, which then runs edit callbacks without nested native probes. Verify installed callback parity.",
       "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
     },
     {
@@ -384,7 +384,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-pretool-gate",
-      "remaining": "Rust completes read queries, simple Bash compounds and pipelines with bounded read-only reader options, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. In a replay of 7 days of calls whose working directory still exists, 17 percent of Claude and 24 percent of Codex Bash calls finished natively. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
+      "remaining": "Rust completes read queries, simple Bash compounds and pipelines with bounded read-only reader options, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. In a replay of 7 days of calls whose working directory still exists, 21 percent of Claude and 25 percent of Codex Bash calls finished natively. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
       "verification": {
         "diff_queries": "PASS:34 Python pretool/query cases,4 Rust grammar tests and199 transported macOS ARM64 checks. Plain/cached/literal-path diff classification matches Python without Python/Git on PATH; unsafe syntax, shadows and exceptional contexts retain replay. One bounded follow-up only; see native-pretool-diff.md. Full pretool migration remains open.",
         "staged_diff_queries": "Python pretool/query cases and Rust grammar tests cover --staged and cache/display selector reordering; the original Python policy is matched without Python/Git on PATH. Duplicate/conflicting selectors, unsafe options, shadows and invalid Codex transcript binding retain replay. Unit20 stays partial and no installed/Linux/performance claim is made. See native-pretool-diff.md.",
@@ -1024,7 +1024,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "claude-prompt-hook; direct Python CLI",
-      "remaining": "Rust records quiet non-question prompts after the route guidance was delivered, only in projects without run history. Otherwise, after request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
+      "remaining": "Rust records quiet prompts and answers direct questions with the read-only notice after the route guidance was delivered, including in projects with settled run history. A 7-day estimate admits 8 percent of Claude and 1 percent of Codex prompts; leader ownership, changed guidance and waiting messages stay in Python. Otherwise, after request, task and quota processing, Rust can prove Claude inboxes quiet for a large local store or 4–16 distinct group projects. Python resolves and rechecks siblings and retains advisory routing, nonempty delivery, receipt writes and fallback. Verify native and installed parity.",
       "verification": {}
     },
     {

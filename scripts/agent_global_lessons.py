@@ -64,11 +64,18 @@ def _lesson_summary(limit: int) -> dict[str, Any]:
         "promoted": [],
     }
     records = None
-    if type(limit) is int and 0 <= limit <= 256 and NativeProbe.available():
+    try:
+        learning_present = (root / "skill-learning").is_dir()
+        has_records = learning_present or (root / "lessons").is_dir()
+    except OSError:
+        learning_present = has_records = True
+    if has_records and type(limit) is int and 0 <= limit <= 256 and NativeProbe.available():
         records = {"root": str(root), "limit": limit}
     inbox, native = _summary_parts(root / "lessons" / "inbox", records)
     summary.update(inbox)
-    if native is not None and "skill_learning" in native:
+    if not learning_present and native is None:
+        summary["skill_learning"] = checked_skill_summary(root, None)
+    elif native is not None and "skill_learning" in native:
         summary["skill_learning"] = checked_skill_summary(root, native["skill_learning"])
     else:
         # Older launchers return just the two lesson lists.

@@ -21,7 +21,7 @@ ARGS = {"claude": ["claude-prompt-hook"], "codex": ["mailbox-hook", "deliver", "
 SESSION = "synthetic-submit"
 
 
-class PromptSubmit(unittest.TestCase):
+class PromptFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.binary = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo")) / "debug/moru-native-launcher"
@@ -116,7 +116,7 @@ class PromptSubmit(unittest.TestCase):
                 files[name] = mode, content
         return files
 
-    def compare(self, runtime, raw, *, native):
+    def compare(self, runtime, raw, *, native, stdout=b""):
         before = self.snapshot()
         if not native:
             self.assertEqual((91, b"", b""), self.call(runtime, raw, trap=True))
@@ -140,7 +140,7 @@ class PromptSubmit(unittest.TestCase):
         self.assertFalse((self.case / "calls").exists())
         self.assertEqual(expected, self.snapshot(clocks=True))
         if native:
-            self.assertEqual((0, b"", b""), actual)
+            self.assertEqual((0, stdout, b""), actual)
             prompt = json.loads(raw)["prompt"].strip()
             if prompt:
                 saved = json.loads(self.request.read_bytes())
@@ -151,6 +151,8 @@ class PromptSubmit(unittest.TestCase):
                 self.assertEqual(before, self.snapshot())
         return actual
 
+
+class PromptSubmit(PromptFixture):
     def test_ordinary_and_empty_without_python(self):
         self.env.pop("MORU_STATE_HOME")  # Exercise the default under the disposable HOME.
         transcript = self.home / ".claude/projects/example" / (SESSION + ".jsonl")
@@ -178,7 +180,7 @@ class PromptSubmit(unittest.TestCase):
 
     def test_nonquiet_advisory_and_lead_prompts(self):
         self.warm("claude")
-        self.assertIn(b"answer_first", self.compare("claude", self.raw("What time?"), native=False)[1])
+        self.assertIn(b"answer_first", self.compare("claude", self.raw("Correct me if I'm wrong?"), native=False)[1])
         self.compare("claude", self.raw(error="rate_limit"), native=False)
         (self.local / "cache/advisory-route.json").write_text("{}")
         self.assertTrue(self.compare("claude", self.raw(), native=False)[1])
@@ -212,7 +214,7 @@ class PromptSubmit(unittest.TestCase):
         index.parent.mkdir()
         for runtime in ARGS:
             self.warm(runtime)
-            index.write_text(str(self.project) + "\n")
+            index.write_text(str(self.project) + "\n" + str(self.case / "peer") + "\n")
             self.compare(runtime, self.raw(), native=False)
             index.unlink()
             identity = dict(runtime=runtime, session_id=SESSION)

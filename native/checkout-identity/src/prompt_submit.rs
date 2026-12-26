@@ -1,4 +1,4 @@
-//! owner: warm UserPromptSubmit admission and session request recording;
+//! owner: warm UserPromptSubmit admission, answer-first notice and request recording;
 //! allowed imports: std, libc, sha2, serde_json, LocalState, Renderer, workflow advisory;
 //! forbidden imports: authorization, run mutation, provider and delivery APIs;
 //! callers/tests: MailboxProcess, test_native_prompt_submit;
@@ -69,18 +69,10 @@ fn no_rejection(data: &Value, session: &str) -> Option<()> {
     Some(())
 }
 
-// workflow_request.classify_request can emit answer_first only for a direct
-// question. Defer a superset, including Latin words next to Hangul.
-fn possible_question(text: &str) -> bool {
-    const KO: &str = "? 언제 무엇 뭐 어떻게 왜 어디 어느 누가 인가 맞아 거야 건가 나요 합니까 할까";
-    const EN: &str = "what when where why how which who should do does is are can";
-    KO.split_ascii_whitespace().any(|cue| text.contains(cue))
-        || text
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .any(|word| EN.split_ascii_whitespace().any(|cue| cue == word))
-}
+#[path = "prompt_questions.rs"]
+mod questions;
 
-fn route_seen(core: &Path, project: &Path, session: &str) -> Option<()> {
+fn route_seen(core: &Path, project: &Path, session: &str) -> Option<String> {
     if env::current_dir().ok()? != project || env::var_os("MORU_LEAD_GUIDANCE_BY_ADAPTER").is_some()
     {
         return None;
@@ -94,7 +86,7 @@ fn route_seen(core: &Path, project: &Path, session: &str) -> Option<()> {
             .as_array()?
             .iter()
             .any(|row| row["session_id"] == session && row["digest"] == digest))
-    .then_some(())
+    .then_some(digest)
 }
 
 fn state_root() -> Option<PathBuf> {
@@ -105,30 +97,6 @@ fn state_root() -> Option<PathBuf> {
         path => PathBuf::from(path),
     };
     (state.is_absolute() && state.canonicalize().ok()? == state).then_some(state)
-}
-
-// A first follow-up lookup creates both project locks. Only visit an already
-// initialized Claude project, with no history here or in a session peer.
-fn no_runs(project: &Path, state: &Path, session: &str, claude: bool) -> Option<Vec<fs::File>> {
-    let index = state.join("claude-session-projects").join(session);
-    State::safe_path(state, &index)?;
-    let local = project.join(".moru");
-    State::safe_path(project, &local)?;
-    let mut locks = Vec::new();
-    for name in [".state.lock.lock", ".run-registry.json.lock"] {
-        let path = local.join(name);
-        if claude || !absent(&path) {
-            locks.push(State::lock(&path)?);
-        }
-    }
-    if !absent(&index)
-        || !absent(&local.join("run-registry.json"))
-        || !absent(&local.join("preflight.json"))
-    {
-        return None;
-    }
-    State::empty(&local.join("runs"))?;
-    Some(locks)
 }
 
 fn record(path: &Path, temp: &Path, quoted: &str) -> Option<()> {
@@ -156,7 +124,7 @@ pub(super) fn finish(
     runtime: &str,
     session: &str,
     data: &Value,
-) -> Option<()> {
+) -> Option<i32> {
     let claude = runtime == "claude";
     let fields = [
         "cwd",
@@ -195,21 +163,28 @@ pub(super) fn finish(
     if prompt.chars().count() > 8000
         || prompt.contains("[moru:lead")
         || prompt.starts_with('<')
-        || (claude && possible_question(&lower))
         || "y yes ok okay go continue 1 2 응 네 예 해줘 다해줘 진행 계속 전부"
             .split_ascii_whitespace()
             .any(|s| s == lower)
     {
         return None;
     }
+    let answer = claude && questions::answer_first(prompt)?;
     let state = state_root()?;
-    let _locks = no_runs(project, &state, session, claude)?;
-    if claude {
+    let _locks =
+        crate::stop_state::StopState::prompt_history(project, &state, session, claude && !answer)?;
+    let notice = if claude {
         no_rejection(data, session)?;
-        route_seen(core, project, session)?;
-    }
+        let digest = route_seen(core, project, session)?;
+        answer.then(|| format!(
+            "Moru workflow route `triage`: read-only answer_first (unchanged; digest {}). No lifecycle needed unless editing.\n",
+            &digest[..12]
+        ))
+    } else {
+        None
+    };
     if prompt.is_empty() {
-        return Some(());
+        return Some(0);
     }
     let directory = state.join("session-requests");
     let key = format!("{:x}", Sha256::digest(session.as_bytes()));
@@ -232,5 +207,10 @@ pub(super) fn finish(
     if claude {
         let _ = record(&path, &temp, &quoted);
     }
-    Some(())
+    if let Some(line) = notice {
+        let mut out = io::stdout().lock();
+        let result = out.write_all(line.as_bytes()).and_then(|_| out.flush());
+        return Some(i32::from(result.is_err()));
+    }
+    Some(0)
 }

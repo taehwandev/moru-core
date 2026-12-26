@@ -116,8 +116,39 @@ impl FileQuery {
             && self
                 .paths
                 .iter()
-                .all(|index| cwd.join(&self.tokens[*index]).canonicalize().is_ok())
+                .all(|index| read_operand(&cwd.join(&self.tokens[*index])))
     }
+}
+
+// Python's _owning_project walks absent targets up to a present ancestor.
+// For a literal reader, an absent subtree cannot introduce another project.
+// Keep single missing leaves in live directories on the existing replay path.
+fn read_operand(path: &Path) -> bool {
+    use std::io::ErrorKind::NotFound;
+
+    match path.canonicalize() {
+        Ok(_) => return true,
+        Err(e) if e.kind() == NotFound => {}
+        Err(_) => return false,
+    }
+    if path
+        .components()
+        .any(|c| c == Component::ParentDir || c.as_os_str().len() > 255)
+    {
+        return false;
+    }
+    // lstat distinguishes a missing component from a dangling link. Only
+    // accept ENOENT all the way back to a directory we can actually resolve.
+    for (missing, candidate) in path.ancestors().enumerate() {
+        match fs::symlink_metadata(candidate) {
+            Err(e) if e.kind() == NotFound => continue,
+            Ok(_) => {
+                return missing >= 2 && candidate.canonicalize().is_ok_and(|p| p.is_dir());
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn grep_operands(words: &[&str]) -> Option<usize> {
