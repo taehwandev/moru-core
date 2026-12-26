@@ -121,6 +121,67 @@ class NativeClaudePostTests(unittest.TestCase):
             self.parity(dict(self.payload, tool_name=name))
         self.parity({"hook_event_name": "SessionStart", "source": "compact"}, "session-start")
 
+    def test_compound_non_tests_preserve_history_and_never_record_a_pass(self):
+        history = [{"command": "pytest", "exit_code": 2, "is_test_command": True}]
+        initial = json.dumps({"schema_version": 2, "entries": history}).encode()
+        for command in ("cd src && rg name | sort", "git -C src status --short 2>&1",
+                        "python3 - <<'PY'\nprint('한글')\nPY", "mkdir -p tmp; touch tmp/a"):
+            for event in ("PostToolUse", "PostToolUseFailure"):
+                with self.subTest(command=command, event=event):
+                    payload = request(self.project, command, hook_event_name=event,
+                                      tool_response={"interrupted": True}, error="Exit code 1")
+                    self.parity(payload, initial=initial)
+                    self.assertEqual(history, json.loads(self.observed.read_bytes())["entries"])
+        self.register(dict(self.claim, state="completed"))
+        self.parity(payload)
+        self.assertFalse(self.observed.exists())
+
+    def test_possible_test_in_any_segment_replays_even_on_interrupt(self):
+        import agent_observed_tests as policy
+
+        commands = [*sorted(policy._DIRECT_RUNNERS),
+                    *(f"{name} {sub}" for name, subs in policy._SUBCOMMAND_RUNNERS.items()
+                      for sub in sorted(subs)),
+                    *(f"{name} run test:unit" for name in sorted(policy._PKG_MANAGERS)),
+                    *(f"python3 -m {mod}" for mod in sorted(policy._PYTHON_MOD_RUNNERS)),
+                    "python3 -m ruff check", "python3 scripts/workflow.py validate",
+                    "./gradlew :app:test", "node --test", "git diff '--check'",
+                    r"py'te's\t", "env timeout 3 /bin/PYTEST | cat", "pytest || true"]
+        for cmd in commands:
+            with self.subTest(command=cmd):
+                self.replay(request(self.project, "pwd && " + cmd,
+                                    hook_event_name="PostToolUse", is_interrupt=True))
+
+    def test_long_failure_text_does_not_discard_history_or_create_a_pass(self):
+        history = [{"command": "pytest", "exit_code": 7, "is_test_command": True}]
+        initial = json.dumps({"schema_version": 2, "entries": history}).encode()
+        payload = request(self.project, "cd src && rg name | sort",
+                          hook_event_name="PostToolUseFailure", tool_response={"exit_code": 0})
+        for error in ("Exit code 1\n" + "실패 １２３\n" * 512, "Exit code " + "９" * 640):
+            with self.subTest(length=len(error)):
+                self.parity(dict(payload, error=error), initial=initial)
+                self.assertEqual(history, json.loads(self.observed.read_bytes())["entries"])
+        for error in ("Exit code " + "7" * 641, "EXIT CODE " + "９٣" * 321, 1):
+            self.replay(dict(payload, error=error))
+        self.register(dict(self.claim, state="completed"))
+        self.parity(dict(payload, error="x" * 4096))
+        self.assertFalse(self.observed.exists())
+
+    def test_failed_and_interrupted_tests_replay_once_and_stay_failed(self):
+        payload = request(self.project, "cd src && pytest", hook_event_name="PostToolUseFailure",
+                          error="Exit code 7\n" + "x" * 4096, tool_response={"exit_code": 0})
+        for fields, expected in (({}, 7), ({"is_interrupt": True}, 130),
+                                 ({"error": "Exit code 0"}, 1),
+                                 ({"hook_event_name": "PostToolUse",
+                                   "tool_response": {"interrupted": True}}, 130)):
+            with self.subTest(fields=fields):
+                raw = b" \t" + encode(dict(payload, **fields)) + b"\r\n"
+                self.replay(raw)
+                self.assertEqual((0, b"", b""), self.invoke(raw))
+                entry = json.loads(self.observed.read_bytes())["entries"][-1]
+                self.assertTrue(entry["is_test_command"])
+                self.assertEqual(expected, entry["exit_code"])
+
     def test_denied_artifact_does_not_replace_state(self):
         for text in ("project_local_never_sync", ".moru/runs/" + "b" * 32 + "/continuation.json"):
             initial = json.dumps({"schema_version": 2, "entries": [
