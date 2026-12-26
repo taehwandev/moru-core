@@ -100,9 +100,14 @@ impl MailboxProcess {
         let root = crate::pretool_guard::CallbackGuard::root(launcher, "git")?;
         // The same HQ owner can also trigger leader guidance on Codex.
         Mailboxes::no_leader_quota_change(&cwd, if submit { "claude" } else { runtime })?;
-        if action != "ack" {
-            Mailboxes::outside_workspace_groups(project)?;
-        }
+        let _peers = if submit {
+            Mailboxes::prompt_peers(project, runtime)?
+        } else {
+            if action == "deliver" {
+                Mailboxes::outside_workspace_groups(project)?;
+            }
+            Vec::new()
+        };
         let mut mailboxes = Mailboxes::quiet(project, runtime)?;
         if action != "ack" {
             mailboxes.prompt_ready(&root, runtime, session)?;

@@ -459,8 +459,6 @@ class NativeMailboxTests(unittest.TestCase):
             identity = {"runtime": runtime, "session_id": "synthetic-mailbox"}
             tasks = TaskContinuation(self.project, identity)
             tasks.root.mkdir(parents=True, exist_ok=True)
-            # Creating local history also makes the local mailbox subject to locking.
-            (tasks.root.parent / ".mailbox.lock").touch()
             lock = tasks.root / ".tasks.lock"
             lock.touch()
             if not (tasks.root.parent / ".mailbox.lock").exists():
@@ -492,7 +490,6 @@ class NativeMailboxTests(unittest.TestCase):
     def test_blank_prompt_defers_malformed_linked_and_excessive_history(self):
         root = self.project / ".moru/agent-mailbox/task-continuation"
         root.mkdir(parents=True, exist_ok=True)
-        (root.parent / ".mailbox.lock").touch()
         (root / ".tasks.lock").touch()
         self.fallback()  # Require replay before testing history with both locks present.
         self.assertTrue((root.parent / ".mailbox.lock").is_file())
