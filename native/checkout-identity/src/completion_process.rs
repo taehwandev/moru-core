@@ -16,6 +16,12 @@ mod agent_entry_discovery_policy;
 mod codex_operator_review;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
+#[path = "doctor_state_policy.rs"]
+mod doctor_state_policy;
+#[path = "doctor_remediation_policy.rs"]
+mod doctor_remediation_policy;
+#[path = "doctor_validation_policy.rs"]
+mod doctor_validation_policy;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 #[path = "preflight_policy.rs"]
@@ -1777,6 +1783,15 @@ impl CompletionProcess {
                 | "doctor-cli-args"
                 | "doctor-health-classify"),
             ) => doctor_diagnostics::DoctorDiagnostics::probe(operation, &payload),
+            Some("doctor-state-policy") => {
+                doctor_state_policy::DoctorStatePolicy::probe(&payload)
+            }
+            Some("doctor-remediation-policy") => {
+                doctor_remediation_policy::DoctorRemediationPolicy::probe(&payload)
+            }
+            Some("doctor-validation-policy") => {
+                doctor_validation_policy::DoctorValidationPolicy::probe(&payload)
+            }
             Some(
                 operation @ ("workflow-request-decision"
                 | "workflow-auto-route"
