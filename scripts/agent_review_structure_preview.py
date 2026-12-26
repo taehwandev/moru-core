@@ -24,6 +24,7 @@ from agent_review_structure import (
     REVIEW_SOURCE_FILE_LINE_LIMIT,
     structure_review,
 )
+from support.git_read_scope import git_read_scope
 from support.native_probe_transport import NativeProbe
 
 PREVIEW_ITEM_LIMIT = 3
@@ -34,9 +35,12 @@ def structure_review_preview(project: Path) -> list[str]:
     """Lines naming what review will reject in the current working tree, or none."""
 
     try:
-        structure = structure_review(
-            project, REVIEW_SOURCE_FILE_LINE_LIMIT, REVIEW_FUNCTION_LINE_LIMIT, run_command,
-        )
+        # Use the same absent-ref batch as review. The preview must not
+        # consume a prior observation or populate the next checkpoint.
+        with git_read_scope():
+            structure = structure_review(
+                project, REVIEW_SOURCE_FILE_LINE_LIMIT, REVIEW_FUNCTION_LINE_LIMIT, run_command,
+            )
     except (OSError, RuntimeError, ValueError):
         return []
     changed_count = len((structure.get("discovery") or {}).get("path_metadata") or {})

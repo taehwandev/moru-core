@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
@@ -33,6 +34,26 @@ class StructureReviewPreviewTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def test_absent_refs_are_batched_but_a_later_preview_sees_new_base(self):
+        from support.git_read_scope import git_read_scope
+        from agent_structure_rule_config import resolve_structure_config_base_ref
+
+        def preview_calls():
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                lines = structure_review_preview(self.root)
+            self.assertEqual([], lines)
+            return [args.args[0] for args in run.call_args_list]
+
+        _git(self.root, "branch", "-M", "main")
+        with git_read_scope():
+            first = preview_calls()
+            self.assertEqual(1, sum(cmd[:2] == ["git", "show-ref"] for cmd in first))
+            self.assertNotIn(["git", "rev-parse", "--verify", "--quiet", "origin/main"], first)
+            _git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+            second = preview_calls()
+            self.assertIn(["git", "rev-parse", "--verify", "--quiet", "origin/main"], second)
+            self.assertEqual("origin/main", resolve_structure_config_base_ref(self.root)[1])
 
     def test_clean_tree_previews_nothing(self) -> None:
         self.assertEqual([], structure_review_preview(self.root))
