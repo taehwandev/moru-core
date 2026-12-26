@@ -525,6 +525,8 @@ mod lab_worker_launch;
 mod lab_worker_policy;
 #[path = "bg_worker_policy.rs"]
 mod bg_worker_policy;
+#[path = "bg_worker_start.rs"]
+mod bg_worker_start;
 #[path = "shell_run_policy.rs"]
 mod shell_run_policy;
 #[path = "shell_run_stop.rs"]
@@ -1143,6 +1145,7 @@ impl CompletionProcess {
                 | "lab-worker-turn-policy"
                 | "lab-worker-open-report"),
             ) => lab_worker_policy::LabWorkerPolicy::probe(operation, &payload),
+            Some("bg-worker-start-plan") => bg_worker_start::plan(&payload),
             Some(
                 operation @ ("bg-worker-resume-command"
                 | "bg-worker-parse-stream"

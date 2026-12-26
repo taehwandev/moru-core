@@ -46,7 +46,7 @@ _PARENT_SESSION_ENV = (
 def _exact_bg_policy(operation: str, payload: dict, expected: dict) -> dict:
     try:
         reply = NativeProbe.request("--completion-probe", operation, payload)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         return expected
     if (
         isinstance(reply, dict) and reply == expected
@@ -152,6 +152,24 @@ def _spawn_runner(run_id: str, environ: dict[str, str] | None = None, *, startin
         pass
 
 
+def _start_plan(runtime: str, prompt: str, once: bool) -> dict:
+    supported = runtime in RUNTIMES
+    has_prompt = supported and bool(prompt.strip())
+    if not supported:
+        expected = {"error": "runtime"}
+    elif not has_prompt:
+        expected = {"error": "prompt"}
+    else:
+        expected = {
+            "schema": 1, "runtime": runtime, "mode": "background", "state": "starting",
+            "conversationId": None, "sessionId": None, "once": bool(once), "turn": 1,
+            "pid": None, "lastStep": "Starting", "summary": "", "finishedAt": None,
+        }
+    return _exact_bg_policy("bg-worker-start-plan", {
+        "runtime": runtime if supported else "", "has_prompt": has_prompt, "once": bool(once),
+    }, expected)
+
+
 def start(
     runtime: str,
     prompt: str,
@@ -161,9 +179,10 @@ def start(
     once: bool = False,
     environ: dict[str, str] | None = None,
 ) -> str:
-    if runtime not in RUNTIMES:
+    plan = _start_plan(runtime, prompt, once)
+    if plan.get("error") == "runtime":
         raise ValueError(f"--runtime takes one of {', '.join(RUNTIMES)}")
-    if not prompt.strip():
+    if plan.get("error") == "prompt":
         raise ValueError("The prompt is empty.")
     place = str(Path(folder).resolve()) if folder else str(Path.cwd())
     run_id = f"{BG_PREFIX}{uuid.uuid4().hex[:12]}"
@@ -171,10 +190,11 @@ def start(
     folder_path.mkdir(parents=True, exist_ok=True)
     now = _now_iso()
     starting = {
-        "schema": 1, "runId": run_id, "runtime": runtime, "mode": "background", "state": "starting",
-        "conversationId": None, "sessionId": None, "folder": place, "model": model, "once": bool(once),
-        "turn": 1, "pid": None, "lastStep": "Starting", "summary": "",
-        "startedAt": now, "updatedAt": now, "finishedAt": None,
+        "schema": plan["schema"], "runId": run_id, "runtime": plan["runtime"],
+        "mode": plan["mode"], "state": plan["state"], "conversationId": plan["conversationId"],
+        "sessionId": plan["sessionId"], "folder": place, "model": model, "once": plan["once"],
+        "turn": plan["turn"], "pid": plan["pid"], "lastStep": plan["lastStep"], "summary": plan["summary"],
+        "startedAt": now, "updatedAt": now, "finishedAt": plan["finishedAt"],
     }
     _write_json_atomic(folder_path / "status.json", starting)
     prompt_path = folder_path / "prompt.txt"

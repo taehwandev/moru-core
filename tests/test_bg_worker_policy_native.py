@@ -18,10 +18,46 @@ from support import native_probe_transport
 
 
 class BgWorkerPolicyNativeTests(unittest.TestCase):
+    def test_start_plan_exact_defaults_and_private_prompt(self) -> None:
+        for runtime in bg_worker.RUNTIMES:
+            expected = {
+                "schema": 1, "runtime": runtime, "mode": "background", "state": "starting",
+                "conversationId": None, "sessionId": None, "once": True, "turn": 1,
+                "pid": None, "lastStep": "Starting", "summary": "", "finishedAt": None,
+            }
+            for reply in (expected.copy(), None, FileNotFoundError(), {"error": "prompt"},
+                          dict(expected, once=1), dict(expected, state="done"),
+                          dict(expected, runId="foreign"), dict(expected, pid=123)):
+                with mock.patch.object(bg_worker.NativeProbe, "request", side_effect=[reply]) as probe:
+                    result = bg_worker._start_plan(runtime, "private instruction", True)
+                self.assertEqual(expected, result)
+                self.assertIs(result["once"], True)
+                if type(reply) is dict and type(reply.get("once")) is bool and reply == expected:
+                    self.assertIs(reply, result)
+                probe.assert_called_once_with("--completion-probe", "bg-worker-start-plan", {
+                    "runtime": runtime, "has_prompt": True, "once": True,
+                })
+
+    def test_forged_start_cannot_bypass_validation_or_create_run(self) -> None:
+        for runtime, prompt, message in (
+            ("unknown", "", "--runtime takes one of"),
+            ("codex", " \u3000\n", "The prompt is empty"),
+        ):
+            with (
+                mock.patch.object(bg_worker.NativeProbe, "request", return_value={"state": "starting"}),
+                mock.patch.object(bg_worker, "run_dir") as directory,
+                mock.patch.object(bg_worker, "_spawn_runner") as spawn,
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    bg_worker.start(runtime, prompt)
+                directory.assert_not_called()
+                spawn.assert_not_called()
+
     def test_bg_worker_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "bg-worker-start-plan",
                 "bg-worker-resume-command",
                 "bg-worker-parse-stream",
                 "bg-worker-child-env",
