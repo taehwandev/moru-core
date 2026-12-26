@@ -24,6 +24,37 @@ CHECKPOINT = {"step_index": 9, "source": "SYSTEM", "type": "CHECKPOINT",
               "content": "# Resuming from a compaction\n\nsummary"}
 
 
+class DeliveryReuseTests(unittest.TestCase):
+    def test_mixed_replay_and_environment(self):
+        rows = [{"proven": True, "bound": False, "registered": False},
+                {"proven": True, "bound": False, "registered": True},
+                {"proven": True, "bound": True, "registered": True},
+                {"proven": False, "bound": False, "registered": False}]
+        exact = [True, False, True, False]
+        with patch.object(NativeProbe, "request", return_value={"reuse": exact}) as probe:
+            self.assertIs(exact, hook._reuse_mask(rows))
+            probe.assert_called_once_with("--completion-probe", "agy-delivery-reuse", {"rows": rows})
+        with patch.dict(os.environ, {"GH_TOKEN": "private"}, clear=True):
+            self.assertNotIn("GH_TOKEN", _process_environment("--completion-probe", "agy-delivery-reuse"))
+
+    def test_only_exact_reuse_preserves_unresolved_projects(self):
+        request = ("s", ["/plain", "/project"], "")
+        batch = {"session": "s", "runs": {"/plain": {"project": None}, "/project": {"project": "/project"}}}
+        for reply in (None, OSError(), {}, {"reuse": [True, True]}, {"reuse": [False, True]},
+                      {"reuse": [True]}, {"reuse": [True, False], "extra": 1}, {"reuse": [True, False]}):
+            with patch("agent_runtime_session.launcher_binding_decides_run", return_value=False), \
+                    patch.object(hook, "_proven_run", return_value=(True, None)), \
+                    patch.object(NativeProbe, "request", side_effect=[batch, reply]) as probe:
+                self.assertEqual({"/plain": None}, hook._standalone_runs(request))
+                self.assertEqual(2, probe.call_count)
+        rows = [{"proven": True, "bound": False, "registered": flag} for flag in (False, True)]
+        with patch.object(NativeProbe, "request", return_value={"reuse": [1, 0]}):
+            self.assertIs(True, hook._reuse_mask(rows)[0])
+        with patch.object(NativeProbe, "request") as probe:
+            self.assertEqual([False, False], hook._reuse_mask([rows[1]] * 2))
+            probe.assert_not_called()
+
+
 class DeliveryOrderTests(unittest.TestCase):
     def test_mixed_batch_keeps_duplicates_without_sending_paths(self):
         runs = {"skip": None, "bound": Path("private")}

@@ -60,6 +60,31 @@ def _init_repo(root: Path, rules_text: str | None = None) -> None:
 
 
 class StructureCheckPolicyNativeTests(unittest.TestCase):
+    def test_block_candidates_preserve_order_and_exclusions(self):
+        import agent_review_structure as review
+
+        op = "structure-block-candidates"
+        with patch.dict(os.environ, {"GH_TOKEN": "private"}, clear=True):
+            self.assertNotIn("GH_TOKEN", native_probe_transport._process_environment("--completion-probe", op))
+        files = [{"path": "private", "block_spans": {"initial": False}, "metadata": {"status": "M"}},
+                 {}, {"block_spans": {"initial": True}},
+                 {"block_spans": {"initial": False}, "metadata": {"status": "A"}},
+                 {"block_spans": {"initial": False}, "metadata": {"status": "R"}}]
+        with patch.object(review.NativeProbe, "available", return_value=False), patch.object(
+                review.NativeProbe, "request") as probe:
+            expected = review._block_candidates(files)
+            probe.assert_not_called()
+        self.assertEqual([files[0], files[4]], expected)
+        for reply in (None, OSError(), {"indices": [0, 4]}, {"indices": [4, 0]}, {"indices": []},
+                      {"indices": [0, 3]}, {"indices": [False, 4]}, {"indices": [0, 4], "extra": 1}):
+            with patch.object(review.NativeProbe, "available", return_value=True), patch.object(
+                    review.NativeProbe, "request", side_effect=[reply]) as probe:
+                actual = review._block_candidates(files)
+                self.assertEqual(expected, actual)
+                self.assertIs(files[4], actual[1])
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "rows": [[False, False], None, [True, False], [False, True], [False, False]]})
+
     def test_deletion_selection_preserves_exclusions_order_and_inclusive_limit(self):
         import agent_review_structure as review
 

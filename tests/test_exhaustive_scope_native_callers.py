@@ -195,13 +195,14 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
         raw = "\0\nz\u00a0\0\nz\0\n+kept\0\nsplit\u2028name\0\nmain\0\nmaster\0\nz\0\n\0\n"
         expected = ["+kept", "split\u2028name", "z", "z\u00a0"]
         with patch.object(scope.subprocess, "run", return_value=_completed(raw)):
-            for reply in (None, {"branches": ["main", "master", *expected]}, {"branches": [False]}):
+            for reply in (None, {"branches": expected}, {"branches": ["main", "master", *expected]},
+                          {"branches": [False]}, {"branches": expected[:-1]}, {"branches": expected[::-1]}):
                 with patch.object(NativeProbe, "request", return_value=reply) as probe:
                     self.assertEqual(expected, scope.enumerate_merged_branches(Path("/repo")))
-                    probe.assert_called_once_with("--completion-probe", "exhaustive-merged-branches",
+                    probe.assert_called_once_with("--completion-probe", "exhaustive-branch-candidates",
                                                   {"merged_z": raw})
 
-    def test_enumerate_merged_branches_keeps_protected_filter_in_python_and_falls_back(self) -> None:
+    def test_merged_branch_candidates_require_exact_filtered_names(self) -> None:
         branch_stdout = ("* main\n+ feat/active\n  zeta\n  master\n  main\n  alpha\n  zeta\n\n"
                          "  +kept\n  split\u2028name\n  zeta\u00a0\n  \n")
         expected = ["+kept", "alpha", "split\u2028name", "zeta", "zeta\u00a0"]
@@ -217,19 +218,22 @@ class ExhaustiveScopeNativeCallersTests(unittest.TestCase):
             patch.object(
                 NativeProbe,
                 "request",
-                return_value={"branches": ["main", "master", *expected]},
+                return_value={"branches": expected},
             ) as probe,
         ):
-            self.assertEqual(scope.enumerate_merged_branches(Path("/repo")), expected)
+            self.assertIs(scope.enumerate_merged_branches(Path("/repo")), expected)
             probe.assert_called_once_with(
                 "--completion-probe",
-                "exhaustive-merged-branches",
+                "exhaustive-branch-candidates",
                 {"branch_lines": branch_stdout},
             )
             for decline in (
                 None,
                 {},
                 {"branches": [None]},
+                {"branches": ["feat/active", *expected]},
+                {"branches": ["master", *expected]},
+                {"branches": []},
                 {"branches": expected, "extra": True},
             ):
                 probe.return_value = decline

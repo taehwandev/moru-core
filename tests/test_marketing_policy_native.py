@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
+from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS, _process_environment  # noqa: E402
 
 
 def _load_marketing_optimizer():
@@ -38,6 +39,8 @@ class MarketingPolicyNativeTests(unittest.TestCase):
             "marketing-diagnosis-policy",
             "marketing-allocation-policy",
             "marketing-report-policy",
+            "marketing-stage-advice",
+            "marketing-keyword-table",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
 
@@ -164,6 +167,61 @@ class MarketingPolicyNativeTests(unittest.TestCase):
                                                                    "min_explore_floor": float("nan")})
         req.assert_not_called()
 
+    def test_batch_stage_advice_exact_and_isolated(self):
+        op = "marketing-stage-advice"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        measured = [([100, 30, 10, 2], [0.2, 0.15, 0.05])] * 5
+        stages = [3, 1, 0, 2, 1]
+        expected = [list(self.mod._stage_diagnosis(*row, s)) for row, s in zip(measured, stages)]
+        rows = expected[:4]
+        batch = self.mod._batch_stage_advice
+        with (mock.patch.object(self.mod.NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(self.mod.NativeProbe, "request", return_value={"advice": rows}) as probe):
+            result = batch(measured, stages)
+            self.assertEqual(result, expected)
+            self.assertIs(result[-1], rows[1])
+            probe.assert_called_once_with("--completion-probe", op, {"keys": [[3, 0], [1, 15], [0, 20], [2, 5]]})
+            for reply in (None, {}, {"advice": rows[::-1]}, {"advice": rows[:-1]},
+                          {"advice": rows, "extra": 1}, {"advice": rows[:3] + [[False, "bad"]]}):
+                probe.return_value = reply
+                result = batch(measured, stages)
+                self.assertEqual(result, expected)
+                self.assertIsNot(result[0], rows[0])
+            available.return_value = False
+            probe.reset_mock()
+            self.assertEqual(batch(measured, stages), expected)
+            probe.assert_not_called()
+
+    def test_keyword_table_compact_isolated_and_exact(self):
+        op = "marketing-keyword-table"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        row = dict(archetype="saas", tier="workflow", lang="ko", keyword="사용법",
+                   utm_url="url#trial", hook="unused", product="unused", channel="unused")
+        rows = [row, dict(row, keyword="guide"), row]
+        first = "[SAAS|workflow|ko] 사용법 -> url#trial\n"
+        text = first + "[SAAS|workflow|ko] guide -> url#trial\n" + first
+        with (mock.patch.object(self.mod.NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(self.mod.NativeProbe, "request", return_value={"stdout": text}) as probe):
+            self.assertIs(self.mod._keyword_table(rows), text)
+            probe.assert_called_once_with("--completion-probe", op, {
+                "rows": [["saas", "workflow", "ko", kw, "url#trial"] for kw in ("사용법", "guide", "사용법")],
+            })
+            for reply in (None, {}, {"stdout": False}, {"stdout": text.rstrip()},
+                          {"stdout": first}, {"stdout": text, "extra": 1}):
+                probe.return_value = reply
+                output = self.mod._keyword_table(rows)
+                self.assertEqual(output, text)
+                self.assertIsNot(output, text)
+            available.return_value = False
+            probe.reset_mock()
+            self.assertEqual(self.mod._keyword_table([]), "")
+            self.assertEqual(self.mod._keyword_table(rows), text)
+            probe.assert_not_called()
+
     def test_report_policy_and_main_wiring_preserve_outputs_and_fallback(self) -> None:
         slug_got = self.mod._evaluate_report_policy("slug", {"name": "Desk Craft! 2.0"})
         self.assertEqual(slug_got, {"slug": "desk_craft_2_0"})
@@ -202,7 +260,9 @@ class MarketingPolicyNativeTests(unittest.TestCase):
             rc = self.mod.main(["keywords", "--archetype", "saas", "--lang", "en", "--format", "table"])
         self.assertEqual(rc, 0)
         self.assertIn("[SAAS|pain_point|en]", table_out.getvalue())
-        self.assertIn("marketing-report-policy", seen_ops)
+        self.assertIn("marketing-keyword-table", seen_ops)
+        self.assertNotIn("marketing-report-policy", seen_ops)
+        self.assertTrue(table_out.getvalue().endswith("\n"))
 
 
 if __name__ == "__main__":

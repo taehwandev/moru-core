@@ -329,6 +329,36 @@ class VisibleLabRuleTests(unittest.TestCase):
 
 
 class StopTranslationTests(unittest.TestCase):
+    def test_stop_request_activation_and_isolation(self):
+        from support.native_probe_transport import NativeProbe, _process_environment
+
+        for execution, count, active in ((-1, 0, False), (0, "1", True), (1, "broken", True)):
+            exact = {"hook_event_name": "Stop", "stop_hook_active": active}
+            with patch.object(NativeProbe, "request", return_value=exact) as probe:
+                self.assertIs(exact, adapter._stop_request_fields(execution, {"continuations": count}))
+                probe.assert_called_once_with("--completion-probe", "agy-stop-request", {
+                    "repeated": execution >= 1, "continued": execution < 1 and active,
+                })
+        with patch.dict(os.environ, {"HOME": "/tmp/home", "GH_TOKEN": "private"}, clear=True):
+            env = _process_environment("--completion-probe", "agy-stop-request")
+            self.assertEqual("/tmp/home", env["HOME"])
+            self.assertNotIn("GH_TOKEN", env)
+
+    def test_declined_or_forged_stop_request_preserves_activation(self):
+        from support.native_probe_transport import NativeProbe
+
+        expected = {"hook_event_name": "Stop", "stop_hook_active": True}
+        for reply in (None, {}, dict(expected, extra=True), dict(expected, stop_hook_active=1),
+                      dict(expected, stop_hook_active=False), dict(expected, hook_event_name="PreToolUse")):
+            with patch.object(NativeProbe, "request", return_value=reply):
+                result = adapter._stop_request_fields(0, {"continuations": 2})
+                self.assertEqual(expected, result)
+                self.assertIs(True, result["stop_hook_active"])
+        with patch.object(NativeProbe, "request", side_effect=OSError):
+            self.assertEqual(expected, adapter._stop_request_fields(1, {}))
+            with self.assertRaises(ValueError):
+                adapter._stop_request_fields(0, {"continuations": "broken"})
+
     def test_a_block_becomes_continue_once(self):
         captured = []
 

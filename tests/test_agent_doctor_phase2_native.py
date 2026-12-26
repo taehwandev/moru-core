@@ -33,6 +33,32 @@ PHASE2_OPS = (
 
 
 class AgentDoctorPhase2NativeTests(unittest.TestCase):
+    def test_partial_check_admission(self):
+        today = doctor.date.today()
+        row = {"facts": {"private": True}, "memory": {}, "open_cards": 0}
+        plan = {"accept": True, "reuse_cards": True}
+        expected = doctor._DoctorChecks(row["facts"], {}, today, 0)
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value=plan,
+        ) as probe:
+            self.assertEqual(expected, doctor._admit_checks(row, today))
+            probe.assert_called_once_with("--completion-probe", "doctor-check-admission", {
+                "fields": ["facts", "memory", "open_cards"], "unknown": False, "count": 0,
+            })
+            self.assertIsNone(doctor._admit_checks(dict(row, extra=True), today))
+            for count in (True, None, -1, "3"):
+                bad = dict(row, open_cards=count, preview={"stale": True})
+                self.assertEqual(expected._replace(open_cards=None), doctor._admit_checks(bad, today))
+            for reply in (None, {}, dict(plan, accept=False), dict(plan, reuse_cards=False)):
+                probe.return_value = reply
+                self.assertEqual(expected, doctor._admit_checks(row, today))
+            for reply in (dict(plan, accept=1), dict(plan, extra=True)):
+                probe.return_value = reply
+                self.assertIs(plan, doctor._exact_doctor_policy("doctor-check-admission", {}, plan))
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as probe:
+            self.assertEqual(expected, doctor._admit_checks(row, today))
+            probe.assert_not_called()
+
     def test_partial_recovery_projects_only_field_states(self):
         facts = {"files": {"private": "local"}, "permissions": None, "active_runs": 0}
         exact = {"retry": ["permissions"]}
@@ -61,7 +87,7 @@ class AgentDoctorPhase2NativeTests(unittest.TestCase):
 
     def test_operations_registered_isolated_and_strip_credentials(self) -> None:
         env = {"HOME": "/tmp/home", "OPENROUTER_API_KEY": "sk-secret", "GH_TOKEN": "gh-secret"}
-        for op in (*PHASE2_OPS, "doctor-fact-recovery"):
+        for op in (*PHASE2_OPS, "doctor-fact-recovery", "doctor-check-admission"):
             with self.subTest(op=op):
                 self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
                 with patch.dict(os.environ, env, clear=True):

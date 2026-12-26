@@ -37,6 +37,8 @@ def _completion_probe(operation: str, payload: dict[str, Any]) -> dict[str, Any]
         if any(k.startswith(("PYTHON", "_PYTHON")) and k not in python_env for k in os.environ):
             return None
         allowed = python_env | {"HOME", "MORU_HOME", "MORU_STATE_HOME", "CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR"}
+        if operation in {"unittest-empty-receipt", "unittest-run-outcome"}:
+            allowed = {"HOME"}
         env = {k: v for k, v in os.environ.items() if k in allowed}
         env["MORU_HOME"] = str(Path(__file__).resolve().parents[1])
         raw = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("utf-8")
@@ -49,7 +51,8 @@ def _completion_probe(operation: str, payload: dict[str, Any]) -> dict[str, Any]
         if done.returncode == 0 and not done.stderr and len(done.stdout) <= 1024 * 1024:
             envelope = json.loads(done.stdout)
             if (isinstance(envelope, dict) and set(envelope) == {"schema_version", "result"}
-                    and envelope["schema_version"] == 1 and isinstance(envelope["result"], dict)):
+                    and type(envelope["schema_version"]) is int and envelope["schema_version"] == 1
+                    and isinstance(envelope["result"], dict)):
                 return envelope["result"]
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         return None
@@ -366,10 +369,14 @@ def _encode_request(payload):
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _bounded_selectors(names):
+    return (type(names) in (list, tuple) and len(names) <= 64
+            and all(type(name) is str and len(name) <= 240 for name in names))
+
+
 def _report_request(result):
     names = result.selected_names
-    if (len(result.events) > _MAX_REPORT_EVENTS or type(names) not in (list, tuple) or len(names) > 64
-            or any(type(name) is not str or len(name) > 240 for name in names)):
+    if len(result.events) > _MAX_REPORT_EVENTS or not _bounded_selectors(names):
         return None
     try:
         payload = {
@@ -398,7 +405,10 @@ def _report_request(result):
 
 
 def _receipt_evidence(result):
-    if result.events is not None:
+    # With no ID events, selector attribution is empty. Replace the full
+    # report request with counts alone, without retrying a declined probe.
+    empty = result.events == [] and result.passed_count == 0 and _bounded_selectors(result.selected_names)
+    if result.events is not None and not empty:
         if (request := _report_request(result)) is not None:
             try:
                 run = subprocess.run(
@@ -413,12 +423,39 @@ def _receipt_evidence(result):
                 pass
         result._replay_events()
     executed = result.testsRun - result.skipped_methods - len(result.expectedFailures)
-    return {"successful": result.wasSuccessful() and executed > 0,
-            "passed_ids": result.passed_ids, "failed_ids": result.failed_ids,
-            "passed_selectors": sorted(result.passed_selectors),
-            "failed_selectors": sorted(result.failed_selectors),
-            "ids_complete": result.ids_complete, "passed_count": result.passed_count,
-            "skip_events": len(result.skipped)}
+    ok = result.wasSuccessful()
+    receipt = {
+        "successful": ok and executed > 0,
+        "passed_ids": result.passed_ids, "failed_ids": result.failed_ids,
+        "passed_selectors": sorted(result.passed_selectors),
+        "failed_selectors": sorted(result.failed_selectors),
+        "ids_complete": result.ids_complete, "passed_count": result.passed_count,
+        "skip_events": len(result.skipped),
+    }
+    if not empty:
+        return receipt
+    return _exact_unittest_policy("unittest-empty-receipt", {
+        "tests_run": result.testsRun, "skipped_methods": result.skipped_methods,
+        "expected_failures": len(result.expectedFailures), "skip_events": len(result.skipped),
+        "was_successful": ok,
+    }, receipt)
+
+
+def _run_outcome(result):
+    """Separate unittest's process status from evidence of completed methods."""
+    ok = result.wasSuccessful()
+    skipped = result.skipped_methods
+    expected_failures = len(result.expectedFailures)
+    executed = result.testsRun - skipped - expected_failures
+    fallback = {"executed": executed, "successful": ok and executed > 0,
+                "exit_code": 0 if ok else 1}
+    # Avoid an extra process for ordinary passing suites.
+    if ok and executed > 0 and not skipped and not expected_failures:
+        return fallback
+    return _exact_unittest_policy("unittest-run-outcome", {
+        "runner_ok": ok, "tests_run": result.testsRun,
+        "skipped_methods": skipped, "expected_failures": expected_failures,
+    }, fallback)
 
 
 def main() -> int:
@@ -441,11 +478,13 @@ def main() -> int:
     result = unittest.TextTestRunner(resultclass=lambda *a, **kw:
         _ProofResult(*a, selected_names=selected, **kw)).run(suite)
     report = _receipt_evidence(result)
+    outcome = _run_outcome(result)
+    report["successful"] = outcome["successful"]
     Path(receipt).write_text(
         json.dumps({"tests_run": result.testsRun, **report}),
         encoding="utf-8",
     )
-    return 0 if result.wasSuccessful() else 1
+    return outcome["exit_code"]
 
 
 if __name__ == "__main__":

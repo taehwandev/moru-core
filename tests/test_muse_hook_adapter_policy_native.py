@@ -26,6 +26,7 @@ class MuseHookAdapterPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-ant-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "muse-hook-gate-failure",
                 "muse-gate-failure",
                 "muse-hook-pretool-plan",
                 "muse-hook-pretool-verdict",
@@ -34,6 +35,36 @@ class MuseHookAdapterPolicyNativeTests(unittest.TestCase):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_failure_envelopes_accept_only_exact_replies(self):
+        deny = {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "The Moru workflow gate did not return a usable verdict.",
+        }}
+        notice = {"systemMessage": "The Moru finish gate did not return a usable verdict."}
+        with mock.patch.object(NativeProbe, "request") as probe:
+            for event, expected, other in (("PreToolUse", deny, notice), ("Stop", notice, deny)):
+                probe.return_value = expected
+                self.assertEqual(muse_hook_adapter._gate_failure(event), expected)
+                probe.assert_called_with("--completion-probe", "muse-gate-failure", {"event": event})
+                for bad in (None, [], {}, other, {**expected, "extra": True},
+                            {"hookSpecificOutput": {**deny["hookSpecificOutput"], "permissionDecision": "allow"}}):
+                    probe.return_value = bad
+                    self.assertEqual(muse_hook_adapter._gate_failure(event), expected)
+
+    def test_gate_timeout_with_missing_native_binary(self):
+        with (
+            mock.patch.object(NativeProbe, "request", side_effect=FileNotFoundError),
+            mock.patch.object(muse_hook_adapter, "_run_gate", side_effect=subprocess.TimeoutExpired("gate", 8)),
+        ):
+            payload = {"session_id": "s", "tool_name": "shell", "tool_input": "echo private"}
+            result = muse_hook_adapter._pre_tool(payload)["hookSpecificOutput"]
+            self.assertEqual(result["permissionDecision"], "deny")
+            self.assertEqual(result["permissionDecisionReason"], "The Moru workflow gate did not return a usable verdict.")
+            self.assertEqual(muse_hook_adapter._stop(payload), {
+                "systemMessage": "The Moru finish gate did not return a usable verdict.",
+            })
+
 
     def test_gate_failure_envelopes_and_forged_replies(self):
         pre = {"hookSpecificOutput": {

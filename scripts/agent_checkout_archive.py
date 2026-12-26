@@ -142,6 +142,31 @@ def _repair_receipts(directory):
     return True
 
 
+def _timing_log(entry):
+    """Accept only bounded, regular stage-timing records, never an arbitrary ignored file."""
+    from datetime import datetime
+
+    if entry.is_symlink() or not entry.is_file() or not 0 < entry.stat().st_size <= 1024 * 1024:
+        return False
+    try:
+        with entry.open(encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                if not isinstance(row, dict) or row.keys() != {"hook", "status", "recorded_at", "timings"}:
+                    return False
+                if row["status"] not in ("SUCCESS", "FAIL") or not isinstance(row["hook"], str):
+                    return False
+                if not isinstance(row["recorded_at"], str) or not isinstance(row["timings"], dict):
+                    return False
+                if not row["hook"] or datetime.fromisoformat(row["recorded_at"]).tzinfo is None:
+                    return False
+                if (not row["timings"] or any(type(ms) is not int or ms < 0 for ms in row["timings"].values())):
+                    return False
+    except (OSError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def _runtime_entries(work, git):
     metadata = work / ".moru"
     if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
@@ -154,6 +179,8 @@ def _runtime_entries(work, git):
     entries = [entry for entry in metadata.iterdir()
                if not (entry.name == ".gitignore" and tracked)]
     for entry in entries:
+        if entry.name == "timings.jsonl" and _timing_log(entry):
+            continue
         if entry.name == "repair-verification" and _repair_receipts(entry):
             continue
         if entry.name not in _RUNTIME_ENTRIES or entry.is_symlink():

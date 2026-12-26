@@ -125,6 +125,28 @@ def _receipt_project_policy(payload: dict[str, Any], *, native: bool = True) -> 
     )
 
 
+def _probe_sequence(plan: dict[str, Any], *, native: bool = True) -> list[dict[str, Any]]:
+    """Both checks must succeed in order before either artifact is published."""
+    keys = ("checkout_probe_argv", "launcher_probe_argv")
+    payload = {key: plan[key] for key in keys}
+    steps = [{"argv": plan[key], "timeout": 5} for key in keys]
+    return _exact_build_policy(
+        "build-runtime-probe-sequence", payload, {"steps": steps}, native=native,
+    )["steps"]
+
+
+def _publication_plan(plan: dict[str, Any], *, native: bool = True) -> list[list[str]]:
+    keys = ("checkout_source", "checkout_dest", "launcher_source", "launcher_dest")
+    payload = {key: plan[key] for key in keys}
+    pairs = [
+        [plan["checkout_source"], plan["checkout_dest"]],
+        [plan["launcher_source"], plan["launcher_dest"]],
+    ]
+    return _exact_build_policy(
+        "build-runtime-publication-plan", payload, {"pairs": pairs}, native=native,
+    )["pairs"]
+
+
 def build() -> dict:
     preflight = _preflight_plan_policy({
         "os_name": os.name,
@@ -146,15 +168,12 @@ def build() -> dict:
         subprocess.run(plan["cargo_argv"], cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
     probe_env = dict(os.environ, **plan["probe_env_overrides"])
-    subprocess.run(plan["checkout_probe_argv"], input=b"", capture_output=True,
-                   env=probe_env, check=True, timeout=5)
-    subprocess.run(plan["launcher_probe_argv"],
-                   input=b"", capture_output=True, env=probe_env, check=True, timeout=5)
-    for source_path, dest_path in (
-        (Path(plan["checkout_source"]), Path(plan["checkout_dest"])),
-        (Path(plan["launcher_source"]), Path(plan["launcher_dest"])),
-    ):
-        _publish(source_path, dest_path)
+    # Bootstrap must not depend on the runtime being replaced.
+    for step in _probe_sequence(plan, native=False):
+        subprocess.run(step["argv"], input=b"", capture_output=True,
+                       env=probe_env, check=True, timeout=step["timeout"])
+    for source_path, dest_path in _publication_plan(plan, native=False):
+        _publish(Path(source_path), Path(dest_path))
     version = subprocess.check_output(plan["rustc_version_argv"], text=True).strip()
     inputs = source_inputs(PROJECT)
     projected = _receipt_project_policy({

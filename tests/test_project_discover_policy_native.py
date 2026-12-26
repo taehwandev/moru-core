@@ -69,6 +69,7 @@ class ProjectDiscoverPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "project-discover-cli-options",
                 "project-discover-cli-roots",
                 "project-discover-normalize-registry",
                 "project-discover-match-name",
@@ -78,6 +79,43 @@ class ProjectDiscoverPolicyNativeTests(unittest.TestCase):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)
                     self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_cli_options_exact_projection_and_declines(self):
+        roots = ["", "///a", "~/../b", "/a"]
+        args = discover_cli.build_parser().parse_args([
+            "--request", "private", "--cwd=//host/./dir/", "--registry=",
+            "--include-default-search-roots", "--no-default-search-roots",
+            *["--search-root=" + root for root in roots],
+        ])
+        expected = {"cwd": "//host/dir", "registry": None,
+                    "search_roots": [".", "/a", "~/../b", "/a"], "include_default_search_roots": False}
+        with mock.patch.object(native_probe_transport.NativeProbe, "request", return_value=expected) as probe:
+            self.assertIs(discover_cli._discovery_options(args), expected)
+            probe.assert_called_once_with("--completion-probe", "project-discover-cli-options", {
+                "cwd": "//host/./dir/", "registry": "", "search_roots": roots,
+                "include_default_search_roots": True, "no_default_search_roots": True,
+            })
+            for bad in (None, [], {}, dict(expected, extra=True), dict(expected, cwd="/host/dir"),
+                        dict(expected, registry="/evil"), dict(expected, search_roots=["/a"]),
+                        dict(expected, include_default_search_roots=0),
+                        dict(expected, include_default_search_roots=True)):
+                with self.subTest(reply=bad):
+                    probe.return_value = bad
+                    actual = discover_cli._discovery_options(args)
+                    self.assertEqual(actual, expected)
+                    self.assertIs(actual["include_default_search_roots"], False)
+
+    def test_cli_without_binary_preserves_discovery_arguments(self):
+        with mock.patch.object(Path, "is_file", return_value=False), \
+                mock.patch.object(discovery, "discover_projects") as discover, \
+                mock.patch.object(discover_cli, "_format_cli_output", return_value=("ok", 0)), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(discover_cli.main([
+                "--request=x", "--cwd=", "--registry=./한글", "--search-root=a/../b",
+                "--include-default-search-roots", "--max-depth=-1",
+            ]), 0)
+            discover.assert_called_once_with("x", Path("."), registry_path=Path("한글"),
+                search_roots=[Path("a/../b")], max_depth=-1, include_default_search_roots=True)
 
     def test_normalize_registry_dispatches_native_and_blocks_forged_shape(self) -> None:
         reg_file = self.root / "projects.json"

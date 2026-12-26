@@ -293,7 +293,7 @@ def _registry_runs(project: Path, cache: dict[Path, dict[str, str]]) -> dict[str
     return cache[project]
 
 
-def _stale_state(card: dict[str, Any], cache: dict[Path, dict[str, str]]) -> str:
+def _card_observation(card, cache):
     """"" for unfinished work, else the state an abandoned card settles to.
 
     A card is unfinished only while its project still exists and that
@@ -313,13 +313,42 @@ def _stale_state(card: dict[str, Any], cache: dict[Path, dict[str, str]]) -> str
         settled = "done" if state == "completed" else "cancelled"
     else:
         settled = ""
+    return {"project_exists": exists, "registry_state": state}, settled
+
+
+def _stale_state(card: dict[str, Any], cache: dict[Path, dict[str, str]]) -> str:
+    row, settled = _card_observation(card, cache)
     verdict = _exact_card_reply(
-        NativeProbe.request("--completion-probe", "work-cards-stale-state", {
-            "project_exists": exists, "registry_state": state,
-        }),
+        NativeProbe.request("--completion-probe", "work-cards-stale-state", row),
         {"settled_state": settled, "is_stale": bool(settled)},
     )
     return verdict["settled_state"]
+
+
+def _partition_checked(checked):
+    cache = {}
+    if len(checked) == 1:
+        card = checked[0]
+        state = _stale_state(card, cache)
+        return ([], [(card, state)]) if state else ([(card, "")], [])
+    rows, live, stale = [], [], []
+    for index, card in enumerate(checked):
+        row, state = _card_observation(card, cache)
+        rows.append(row)
+        if state:
+            stale.append([index, state])
+        else:
+            live.append(index)
+    expected = {"live": live, "stale": stale}
+    try:
+        reply = NativeProbe.request("--completion-probe", "work-cards-partition", {"rows": rows})
+    except (OSError, RuntimeError, ValueError):
+        reply = None
+    plan = _exact_card_reply(reply, expected)
+    if any(type(i) is not int for i in plan["live"]) or any(type(i) is not int for i, _ in plan["stale"]):
+        plan = expected
+    return ([(checked[i], "") for i in plan["live"]],
+            [(checked[i], state) for i, state in plan["stale"]])
 
 
 def _settle_card_pairs(project: Path, pairs) -> None:
@@ -366,12 +395,7 @@ def open_card_lines(project: Path, current_work_id: str, *, settle_stale: bool =
     unchecked = plan["unchecked"]
     if not plan["indices"] and not unchecked:
         return []
-    cache: dict[Path, dict[str, str]] = {}
-    live, stale = [], []
-    for index in plan["indices"]:
-        card = cards[index]
-        settled = _stale_state(card, cache)
-        (stale if settled else live).append((card, settled))
+    live, stale = _partition_checked([cards[index] for index in plan["indices"]])
     _settle_card_pairs(project, ((card["work_id"], state) for card, state in stale) if settle_stale else ())
     if not live and not unchecked:
         expected_lines: list[str] = []

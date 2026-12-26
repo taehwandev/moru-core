@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -14,9 +15,51 @@ if str(ROOT / "scripts") not in sys.path:
 
 import agent_os_maintenance as maint
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
+from support.native_probe_transport import _process_environment
 
 
 class MaintenancePolicyNativeTests(unittest.TestCase):
+    def test_scan_children_exact_indexes_and_fallback(self):
+        names = ["z", ".hidden", "node_modules", "Build", "build", "dist", "target", "a"]
+        expected = [0, 3, 7]
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(maint._scan_child_indexes(names), expected)
+            req.assert_not_called()
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as req:
+            self.assertEqual(maint._scan_child_indexes([]), [])
+            self.assertEqual(maint._scan_child_indexes([".hidden"] * 4097), [])
+            req.assert_not_called()
+            req.return_value = {"indexes": expected}
+            self.assertIs(maint._scan_child_indexes(names), expected)
+            req.assert_called_once_with("--completion-probe", "maintenance-scan-children", {"names": names})
+            for reply in (None, [], {"indexes": [False, 3, 7]}, {"indexes": [0, 3, 7], "extra": True},
+                          {"indexes": [7, 3, 0]}, {"indexes": [1, 4]}, {"indexes": [-1, 8]}):
+                with self.subTest(reply=reply):
+                    req.return_value = reply
+                    result = maint._scan_child_indexes(names)
+                    self.assertEqual(result, expected)
+                    self.assertTrue(all(type(i) is int for i in result))
+            req.side_effect = FileNotFoundError
+            self.assertEqual(maint._scan_child_indexes(names), expected)
+
+    def test_forged_selection_cannot_visit_excluded_children(self):
+        root = Path("/fixture/.explicit")
+        children = [root / "build", root / "src", root / ".hidden"]
+        with (
+            patch.object(Path, "is_dir", return_value=True),
+            patch.object(maint, "ordered_paths", return_value=children),
+            patch.object(maint, "_has_run_state", return_value=True) as state,
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"indexes": [0, 2]}),
+        ):
+            self.assertEqual(maint._projects_under(root), [root, children[1]])
+            self.assertEqual([c.args[0] for c in state.call_args_list], [root, children[1]])
+
+    def test_scan_environment(self):
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "fixture"}, clear=True):
+            env = _process_environment("--completion-probe", "maintenance-scan-children")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "maintenance-cli-validate",

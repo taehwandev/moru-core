@@ -109,7 +109,7 @@ def _exact_policy_reply(operation: str, probe_payload: dict, expected: dict) -> 
 
     try:
         reply = NativeProbe.request("--completion-probe", operation, probe_payload)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OSError):
         return expected
     if (
         isinstance(reply, dict) and reply == expected

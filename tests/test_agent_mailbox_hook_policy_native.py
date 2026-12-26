@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -10,6 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_mailbox_hook as hook
 import agent_mailbox_task as task_mod
+from support import native_probe_transport
 from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPERATIONS
 
 VALID_ID = "0123456789abcdef0123456789abcdef"
@@ -18,11 +21,40 @@ VALID_ID = "0123456789abcdef0123456789abcdef"
 class AgentMailboxHookPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_mailbox_hook_policy_ops(self) -> None:
         for op in (
+            "mailbox-hook-json",
             "mailbox-hook-cli-policy",
             "mailbox-hook-output-policy",
             "mailbox-hook-task-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_hook_json_exact_line_and_isolation(self):
+        context = '한"\n\\\x1f🙂'
+        output = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
+        line = json.dumps(output, ensure_ascii=False) + "\n"
+        with (
+            patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "drop", "OPENROUTER_API_KEY": "drop"}, clear=True),
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"line": line}) as request,
+        ):
+            self.assertIs(hook._hook_json_line(output), line)
+            request.assert_called_once_with("--completion-probe", "mailbox-hook-json", {"context": context})
+            env = native_probe_transport._process_environment("--completion-probe", "mailbox-hook-json")
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+            for reply in (None, [], {}, {"line": False}, {"line": line, "extra": True},
+                          {"line": line.rstrip()}, {"line": line + "{}\n"},
+                          {"line": line.replace("UserPromptSubmit", "Stop")},
+                          {"line": json.dumps(output) + "\n"}):
+                with self.subTest(reply=reply):
+                    request.return_value = reply
+                    self.assertEqual(hook._hook_json_line(output), line)
+
+    def test_hook_json_absent_and_oversize_stay_local(self):
+        for available, context in ((False, "x"), (True, "한" * 22000)):
+            output = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
+            with patch.object(NativeProbe, "available", return_value=available), patch.object(NativeProbe, "request") as req:
+                self.assertEqual(hook._hook_json_line(output), json.dumps(output, ensure_ascii=False) + "\n")
+                req.assert_not_called()
 
     def test_cli_policy_enforces_bound_session_and_rejects_forged_admission(self) -> None:
         unbound = {

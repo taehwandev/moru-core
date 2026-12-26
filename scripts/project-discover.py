@@ -76,6 +76,27 @@ def _format_cli_output(result, fmt: str, format_text) -> tuple[str, int]:
     return format_text(result), expected_code
 
 
+def _discovery_options(args: argparse.Namespace) -> dict:
+    from support.native_probe_transport import NativeProbe
+
+    reply = NativeProbe.request("--completion-probe", "project-discover-cli-options", {
+        "cwd": args.cwd, "registry": args.registry, "search_roots": args.search_root,
+        "include_default_search_roots": args.include_default_search_roots,
+        "no_default_search_roots": args.no_default_search_roots,
+    })
+    expected = {
+        "cwd": str(Path(args.cwd)),
+        "registry": str(Path(args.registry)) if args.registry else None,
+        "search_roots": [str(Path(item)) for item in args.search_root],
+        "include_default_search_roots": args.include_default_search_roots and not args.no_default_search_roots,
+    }
+    # JSON numbers 0 and 1 compare equal to Python booleans.
+    if (not isinstance(reply, dict) or reply != expected
+            or type(reply["include_default_search_roots"]) is not bool):
+        return expected
+    return reply
+
+
 def _cli_roots(args: argparse.Namespace) -> dict:
     from support.native_probe_transport import NativeProbe
 
@@ -106,12 +127,13 @@ def main(argv: list[str]) -> int:
         return native
     from agent_project_discovery import discover_projects, format_discovery_text
 
+    options = _discovery_options(args)
     plan = _cli_roots(args)
     result = discover_projects(
         args.request,
-        Path(args.cwd),
+        Path(options["cwd"]),
         search_roots=[Path(item) for item in plan["roots"]],
-        registry_path=Path(args.registry) if args.registry else None,
+        registry_path=Path(options["registry"]) if options["registry"] else None,
         max_depth=args.max_depth,
         include_default_search_roots=plan["include_defaults"],
     )

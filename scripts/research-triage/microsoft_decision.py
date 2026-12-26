@@ -35,20 +35,32 @@ def validate_input(payload: object) -> dict:
         raise ValueError("Input needs a query and sources")
     if not payload["query"].strip() or not isinstance(payload.get("sources"), list):
         raise ValueError("Input needs a nonempty query and a sources array")
+    messages = (
+        "Each source must be an object", "Each source needs id, url, title, and text",
+        "Source ids must be unique", "required must be a boolean", "published_at must be a string",
+    )
     seen = set()
+    checks = []
+    error = None
+    probe = 0 < len(payload["sources"]) <= 16_384 and NativeProbe.available()
     for source in payload["sources"]:
-        if not isinstance(source, dict):
-            raise ValueError("Each source must be an object")
-        for field in ("id", "url", "title", "text"):
-            if not isinstance(source.get(field), str) or not source[field].strip():
-                raise ValueError("Each source needs id, url, title, and text")
-        if source["id"] in seen:
-            raise ValueError("Source ids must be unique")
+        obj = isinstance(source, dict)
+        fields = obj and all(isinstance(source.get(k), str) and source[k].strip()
+                             for k in ("id", "url", "title", "text"))
+        flags = [obj, fields, fields and source["id"] not in seen,
+                 obj and isinstance(source.get("required", False), bool),
+                 obj and isinstance(source.get("published_at", ""), str)]
+        if probe:
+            checks.append(flags)
+        if False in flags:
+            error = messages[flags.index(False)]
+            break
         seen.add(source["id"])
-        if "required" in source and not isinstance(source["required"], bool):
-            raise ValueError("required must be a boolean")
-        if "published_at" in source and not isinstance(source["published_at"], str):
-            raise ValueError("published_at must be a string")
+    if probe:
+        reply = NativeProbe.request("--completion-probe", "triage-source-validation", {"checks": checks})
+        error = _exact_reply(reply, {"error": error})["error"]
+    if error is not None:
+        raise ValueError(error)
     return payload
 
 
@@ -408,22 +420,37 @@ def _relevance(item):
 
 
 def _decision_summary(results):
-    if results and NativeProbe.available():
-        report = NativeProbe.request("--decision-cache-probe", "summarize", {
-            "rows": [(item["required"], item["status"] == "unscored", _relevance(item))
-                     for item in results],
-        })
-        if report is not None and set(report) == {"order", "unscored"}:
-            order, unscored = report["order"], report["unscored"]
-            if (type(unscored) is int and 0 <= unscored <= len(results)
-                    and type(order) is list and len(order) == len(results)
-                    and all(type(index) is int and 0 <= index < len(results) for index in order)
-                    and len(set(order)) == len(results)):
+    if 0 < len(results) <= 16_384 and NativeProbe.available():
+        rows = [[item["required"], item["status"] == "unscored", _relevance(item)] for item in results]
+        if all(type(required) is bool and probability(score) for required, _, score in rows):
+            report = NativeProbe.request("--completion-probe", "triage-source-ranking", {"rows": rows})
+            unscored = sum(missing for _, missing, _ in rows)
+            if (type(report) is dict and set(report) == {"order", "unscored"}
+                    and type(report["unscored"]) is int and report["unscored"] == unscored
+                    and _exact_rank_order(report["order"], rows)):
+                order = report["order"]
                 return [results[index]["id"] for index in order], unscored
     ranked = sorted(results, key=lambda item: (
         not (item["required"] or item["status"] == "unscored"), -_relevance(item),
     ))
     return [item["id"] for item in ranked], sum(item["status"] == "unscored" for item in results)
+
+
+def _exact_rank_order(order, rows):
+    # A strict total order including the input index rules out duplicates.
+    # At full length this proves the exact stable permutation in one pass.
+    if type(order) is not list or len(order) != len(rows):
+        return False
+    previous = None
+    for index in order:
+        if type(index) is not int or not 0 <= index < len(rows):
+            return False
+        required, missing, score = rows[index]
+        key = (not (required or missing), -score, index)
+        if previous is not None and previous >= key:
+            return False
+        previous = key
+    return True
 
 
 def _read_only_report_text(payload, options, plan, now) -> str | None:
