@@ -89,6 +89,27 @@ if _running_unittest():
     os.environ.setdefault(UNDER_TEST_ENV, "1")
 
 
+def _same_json(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            k in right and _same_json(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _exact_state_policy(payload: dict[str, object], fallback: dict[str, object]) -> dict[str, object]:
+    from support.native_probe_transport import NativeProbe
+
+    if not NativeProbe.available():
+        return fallback
+    reply = NativeProbe.request("--completion-probe", "doctor-state-policy", payload)
+    return reply if isinstance(reply, dict) and _same_json(reply, fallback) else fallback
+
+
 def user_store_write_error() -> str:
     """Why a user-level store (work cards, project memory) may not be written.
 
@@ -96,14 +117,23 @@ def user_store_write_error() -> str:
     developer's real `~/.moru`, where nothing removes it. Only writes are
     refused; lookups read nothing that is not already there.
     """
-    if os.environ.get(STATE_HOME_ENV, "").strip():
-        return ""
-    if os.environ.get(UNDER_TEST_ENV, "").strip() or _running_unittest():
-        return (
+    state_home_env = os.environ.get(STATE_HOME_ENV, "")
+    under_test_env = os.environ.get(UNDER_TEST_ENV, "")
+    in_unittest = False if state_home_env.strip() else (bool(under_test_env.strip()) or _running_unittest())
+    if state_home_env.strip():
+        expected = ""
+    elif under_test_env.strip() or in_unittest:
+        expected = (
             f"refusing to write the user's Moru state from a test run; set "
             f"{STATE_HOME_ENV} to a temporary directory"
         )
-    return ""
+    else:
+        expected = ""
+    verdict = _exact_state_policy({
+        "mode": "user_store_write_guard", "state_home_env": state_home_env,
+        "under_test_env": under_test_env, "running_unittest": in_unittest,
+    }, {"allowed": not expected, "error": expected})
+    return str(verdict["error"])
 
 
 def _resolved(path: Path) -> Path | None:
@@ -113,18 +143,38 @@ def _resolved(path: Path) -> Path | None:
         return None
 
 
+def _classify_global_state(path: Path, *, target_label: str | None = None) -> dict[str, object]:
+    resolved = _resolved(path)
+    home = _resolved(Path.home())
+    global_resolved = _resolved(global_state_dir())
+    has_marker = bool(resolved is not None and any((resolved / marker).exists() for marker in GLOBAL_ONLY_MARKERS))
+    is_dir = path.is_dir()
+    is_global = bool(
+        resolved is not None and (
+            (home is not None and resolved == home / STATE_DIR_NAME)
+            or (global_resolved is not None and resolved == global_resolved)
+            or has_marker
+        )
+    )
+    label = target_label if target_label is not None else (str(resolved) if resolved is not None else "")
+    err = (
+        f"refusing to write project-scoped state to {label}: that is the "
+        "global Moru Core install directory, not a project. Re-run with "
+        "--project pointing at the repository you are working in."
+        if is_global else ""
+    )
+    return _exact_state_policy({
+        "mode": "classify_global_state",
+        "resolved_path": str(resolved) if resolved is not None else None,
+        "resolved_home": str(home) if home is not None else None,
+        "resolved_global_state": str(global_resolved) if global_resolved is not None else None,
+        "has_global_marker": has_marker, "path_is_dir": is_dir, "target_state_dir": label,
+    }, {"is_global": is_global, "is_project_state": is_dir and not is_global, "project_scoped_error": err})
+
+
 def is_global_state_dir(path: Path) -> bool:
     """True when this ``.moru`` directory is the global install, not project state."""
-    resolved = _resolved(path)
-    if resolved is None:
-        return False
-    home = _resolved(Path.home())
-    if home is not None and resolved == home / STATE_DIR_NAME:
-        return True
-    global_resolved = _resolved(global_state_dir())
-    if global_resolved is not None and resolved == global_resolved:
-        return True
-    return any((resolved / marker).exists() for marker in GLOBAL_ONLY_MARKERS)
+    return bool(_classify_global_state(path)["is_global"])
 
 
 def is_project_state_dir(path: Path) -> bool:
@@ -133,35 +183,25 @@ def is_project_state_dir(path: Path) -> bool:
     Used by the opt-in checks in both Claude gates. Keeping it here stops the
     two gates from drifting into disagreeing about what a project is.
     """
-    if not path.is_dir():
-        return False
-    return not is_global_state_dir(path)
+    return bool(_classify_global_state(path)["is_project_state"])
 
 
 
 def is_host_config_dir(path: Path) -> bool:
-    """True when ``path`` is host configuration rather than a project checkout.
-
-    Setup writes the managed runtime bridge into each runtime's own config
-    directory, so ``~/.claude/CLAUDE.md`` and ``~/.codex/AGENTS.md`` always carry
-    the opt-in token. Marker-file opt-in then reads those directories as projects
-    and the edit gate demands a workflow lifecycle before touching, for instance,
-    a session memory file. ``$HOME`` itself is already excluded; these are the
-    same case one level down.
-
-    The rule is the shape rather than a list of vendor names, so a runtime this
-    file has never heard of is covered too. A hidden directory sitting directly
-    in ``$HOME`` is configuration unless it is itself a Git checkout; ``.git``
-    may be either a directory or a linked-worktree file, and both prove project
-    ownership more strongly than the hidden-directory heuristic.
-    """
+    """True when ``path`` is host configuration rather than a project checkout."""
     resolved = _resolved(path)
     home = _resolved(Path.home())
-    if resolved is None or home is None:
-        return False
-    if (resolved / ".git").exists():
-        return False
-    return resolved.parent == home and resolved.name.startswith(".")
+    has_git = bool(resolved is not None and (resolved / ".git").exists())
+    expected = bool(
+        resolved is not None and home is not None and not has_git
+        and resolved.parent == home and resolved.name.startswith(".")
+    )
+    return bool(_exact_state_policy({
+        "mode": "classify_host_and_optin",
+        "resolved_path": str(resolved) if resolved is not None else None,
+        "resolved_home": str(home) if home is not None else None,
+        "has_dot_git": has_git, "has_project_state_dir": False, "opt_in_file_heads": [],
+    }, {"is_host_config": expected, "marks_moru_project": False})["is_host_config"])
 
 
 
@@ -171,48 +211,45 @@ OPT_IN_TOKENS = ("moru",)
 
 
 def marks_moru_project(path: Path) -> bool:
-    """True when ``path`` opts in by its own state directory or marker prose.
-
-    The pretool gate and the worktree policy both ask this, and the policy
-    module cannot import the gate that imports it; owning the answer here keeps
-    the two from disagreeing about which repositories are governed. Host
-    configuration and the global install never count, so ``$HOME`` stays out.
-    """
-    if is_host_config_dir(path):
-        return False
-    if is_project_state_dir(path / STATE_DIR_NAME):
-        return True
-    for name in OPT_IN_FILES:
-        try:
-            head = (path / name).read_text(encoding="utf-8", errors="ignore")[:8192]
-        except OSError:
-            continue
-        if any(token in head.lower() for token in OPT_IN_TOKENS):
-            return True
-    return False
+    """True when ``path`` opts in by its own state directory or marker prose."""
+    resolved = _resolved(path)
+    home = _resolved(Path.home())
+    has_git = bool(resolved is not None and (resolved / ".git").exists())
+    is_host = bool(
+        resolved is not None and home is not None and not has_git
+        and resolved.parent == home and resolved.name.startswith(".")
+    )
+    has_proj_state = False if is_host else is_project_state_dir(path / STATE_DIR_NAME)
+    heads: list[str] = []
+    if not is_host and not has_proj_state:
+        for name in OPT_IN_FILES:
+            try:
+                heads.append((path / name).read_text(encoding="utf-8", errors="ignore")[:8192])
+            except OSError:
+                continue
+    expected = (not is_host) and (has_proj_state or any(
+        token in head.lower() for head in heads for token in OPT_IN_TOKENS
+    ))
+    return bool(_exact_state_policy({
+        "mode": "classify_host_and_optin",
+        "resolved_path": str(resolved) if resolved is not None else None,
+        "resolved_home": str(home) if home is not None else None,
+        "has_dot_git": has_git, "has_project_state_dir": has_proj_state,
+        "opt_in_file_heads": heads,
+    }, {"is_host_config": is_host, "marks_moru_project": expected})["marks_moru_project"])
 
 
 def prefer_git_root(candidates: list[Path]) -> Path | None:
-    """Choose the project root from opt-in candidates ordered nearest-first.
-
-    A repository keeps its agent documentation in a subdirectory, and that
-    subdirectory carries its own ``AGENTS.md``. Marker opt-in alone therefore
-    reads it as a project and it shadows the repository that owns it. Everything
-    downstream then resolves against the wrong root at once: run evidence lands
-    outside the repository, the VibeGuard scan root is no longer a Git checkout,
-    and the skill catalog looks for project skills one level too deep.
-
-    A project root is a repository root, so the nearest candidate that is one
-    wins. Nearest rather than outermost, because a submodule or a linked
-    worktree is its own project. When no candidate is a repository the nearest
-    candidate still stands: a plain directory may opt in deliberately.
-    """
-    for candidate in candidates:
-        # A linked worktree records ``.git`` as a file, a main checkout as a
-        # directory. Both are repository roots.
-        if (candidate / ".git").exists():
-            return candidate
-    return candidates[0] if candidates else None
+    """Choose the project root from opt-in candidates ordered nearest-first."""
+    rows = [{"path": str(candidate), "has_dot_git": (candidate / ".git").exists()} for candidate in candidates]
+    sel_idx = next((idx for idx, row in enumerate(rows) if row["has_dot_git"]), 0 if rows else None)
+    sel_path = rows[sel_idx]["path"] if sel_idx is not None else None
+    verdict = _exact_state_policy(
+        {"mode": "prefer_git_root", "candidates": rows},
+        {"selected_index": sel_idx, "selected_path": sel_path},
+    )
+    idx = verdict["selected_index"]
+    return candidates[idx] if isinstance(idx, int) else None
 
 def project_state_dir_target(project: Path) -> Path:
     return project / STATE_DIR_NAME
@@ -255,20 +292,6 @@ def ensure_local_only_state_dir(project: Path) -> Path:
 
 
 def project_scoped_state_error(project: Path) -> str:
-    """Why ``project`` may not receive project-scoped state, or "" when it may.
-
-    The distinction that matters is "new project, no state yet" versus "not a
-    project at all". A fresh repo whose ``.moru`` does not exist must still be
-    able to start, so absence of state is never the failure -- this only refuses
-    a target whose ``.moru`` *is* the global install directory. That is the case
-    that produced ``~/.moru/preflight.json``: project-scoped route state written
-    into global state, which later gates then demanded a finish for.
-    """
+    """Why ``project`` may not receive project-scoped state, or "" when it may."""
     state_dir = project_state_dir_target(project)
-    if not is_global_state_dir(state_dir):
-        return ""
-    return (
-        f"refusing to write project-scoped state to {state_dir}: that is the "
-        "global Moru Core install directory, not a project. Re-run with "
-        "--project pointing at the repository you are working in."
-    )
+    return str(_classify_global_state(state_dir, target_label=str(state_dir))["project_scoped_error"])

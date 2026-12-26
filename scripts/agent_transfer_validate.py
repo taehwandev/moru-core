@@ -23,6 +23,54 @@ from agent_run_registry import (
     registered_run,
 )
 from agent_runtime_session import same_runtime_session
+from support.native_probe_transport import NativeProbe
+
+
+def _native_validate_transfer_checks(
+    *,
+    paths: dict[str, bool],
+    git_facts: dict[str, bool],
+    source_run: dict[str, Any],
+    replacement_run: dict[str, Any],
+    session: dict[str, bool],
+) -> list[str] | None:
+    reply = NativeProbe.request(
+        "--completion-probe",
+        "hook-transfer-cancel-policy",
+        {
+            "kind": "validate_transfer_checks",
+            "paths": paths,
+            "git": git_facts,
+            "source_run": source_run,
+            "replacement_run": replacement_run,
+            "session": session,
+        },
+    )
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"failures"}
+        or not isinstance(reply["failures"], list)
+        or not all(isinstance(item, str) for item in reply["failures"])
+    ):
+        return None
+    # Fail closed against forged empty failures on core transfer invariants.
+    if not reply["failures"] and (
+        paths["same_evidence"]
+        or paths["same_project"]
+        or not git_facts["same_common_dir"]
+        or not git_facts["git_status_ok"]
+        or git_facts["git_status_dirty"]
+        or not source_run["registered"]
+        or not source_run["cancellable"]
+        or not source_run["owned"]
+        or not replacement_run["registered"]
+        or not replacement_run["completed"]
+        or not source_run["request_fingerprint"]
+        or source_run["request_fingerprint"] != replacement_run["request_fingerprint"]
+        or not session["same_session"]
+    ):
+        return None
+    return reply["failures"]
 
 
 def validate_transfer(
@@ -43,46 +91,13 @@ def validate_transfer(
     replacement_project = payload_project(replacement_payload, "replacement", failures)
     if source_payload_project is None or replacement_project is None:
         return failures, {}
-    if source_payload_project != source_project.resolve():
-        failures.append("source evidence does not belong to --project")
     source_rules = payload_path(source_payload, "rules", "source", failures)
     replacement_rules = payload_path(
         replacement_payload, "rules", "replacement", failures
     )
-    if source_rules != rules.resolve():
-        failures.append("source evidence does not use --rules")
-    if replacement_rules != rules.resolve():
-        failures.append("replacement evidence does not use the same rules root")
-    if source_evidence.resolve() == replacement_evidence.resolve():
-        failures.append("replacement evidence must name a different run")
-    # Either direction is the same event. The superseded run is as often the one
-    # in the linked worktree -- a worktree run abandoned when the replacement
-    # landed the work from the main checkout -- and pinning the roles to
-    # "source is main, replacement is linked" left that run with no close path
-    # at all: no-change cancellation refuses its recorded changed scope, and
-    # this one refused its direction. What has to be true is that both are
-    # checkouts of one repository, which the common-directory check below
-    # proves, and that they are two different checkouts.
-    if not is_checkout(source_project):
-        failures.append("source project must be a Git checkout")
-    if not is_checkout(replacement_project):
-        failures.append("replacement project must be a Git checkout")
-    if source_project.resolve() == replacement_project.resolve():
-        failures.append("replacement must run in a different checkout of the same repository")
     source_common_dir = git_common_dir(source_project)
     replacement_common_dir = git_common_dir(replacement_project)
-    if (
-        source_common_dir is None
-        or replacement_common_dir is None
-        or source_common_dir != replacement_common_dir
-    ):
-        failures.append("source and replacement must share one Git common directory")
     status = git(source_project, "status", "--porcelain=v1", "--untracked-files=all")
-    if status.returncode != 0:
-        failures.append("source checkout Git status could not be verified")
-    elif status.stdout.strip():
-        failures.append("source checkout has tracked or untracked changes")
-
     source_run = registered_run(
         source_project,
         source_evidence,
@@ -93,15 +108,101 @@ def validate_transfer(
         replacement_evidence,
         run_id=str(replacement_payload.get("agent_run_id") or ""),
     )
+    source_owned = bool(
+        source_run
+        and (
+            paused_run_is_owned(source_run)
+            or ledger_writable_run_claim_is_owned(
+                source_project,
+                source_evidence,
+                str(source_run.get("run_id") or ""),
+            )
+        )
+    )
+    source_session = source_payload.get("runtime_session")
+    replacement_session = replacement_payload.get("runtime_session")
+    source_session_present = isinstance(source_session, dict) and bool(
+        source_session.get("session_id")
+    )
+    same_sess = (
+        _same_session(source_session, source_run, replacement_session, replacement_run)
+        if source_session_present
+        else False
+    )
+    native_failures = _native_validate_transfer_checks(
+        paths={
+            "source_project_matches": source_payload_project == source_project.resolve(),
+            "source_rules_matches": source_rules == rules.resolve(),
+            "replacement_rules_matches": replacement_rules == rules.resolve(),
+            "same_evidence": source_evidence.resolve() == replacement_evidence.resolve(),
+            "same_project": source_project.resolve() == replacement_project.resolve(),
+        },
+        git_facts={
+            "source_is_checkout": is_checkout(source_project),
+            "replacement_is_checkout": is_checkout(replacement_project),
+            "same_common_dir": (
+                source_common_dir is not None
+                and replacement_common_dir is not None
+                and source_common_dir == replacement_common_dir
+            ),
+            "git_status_ok": status.returncode == 0,
+            "git_status_dirty": bool(status.stdout.strip()) if status.returncode == 0 else False,
+        },
+        source_run={
+            "registered": source_run is not None,
+            "cancellable": bool(
+                source_run and source_run.get("state") in TRANSFER_CANCELLABLE_RUN_STATES
+            ),
+            "owned": source_owned,
+            "request_fingerprint": str((source_run or {}).get("request_fingerprint") or ""),
+            "command": str((source_run or {}).get("command") or ""),
+        },
+        replacement_run={
+            "registered": replacement_run is not None,
+            "completed": bool(replacement_run and replacement_run.get("state") == "completed"),
+            "request_fingerprint": str((replacement_run or {}).get("request_fingerprint") or ""),
+            "command": str((replacement_run or {}).get("command") or ""),
+        },
+        session={
+            "source_present": source_session_present,
+            "same_session": same_sess,
+        },
+    )
+    if native_failures is not None:
+        failures.extend(native_failures)
+        return failures, {
+            "source_run": source_run,
+            "replacement_run": replacement_run,
+        }
+    if source_payload_project != source_project.resolve():
+        failures.append("source evidence does not belong to --project")
+    if source_rules != rules.resolve():
+        failures.append("source evidence does not use --rules")
+    if replacement_rules != rules.resolve():
+        failures.append("replacement evidence does not use the same rules root")
+    if source_evidence.resolve() == replacement_evidence.resolve():
+        failures.append("replacement evidence must name a different run")
+    if not is_checkout(source_project):
+        failures.append("source project must be a Git checkout")
+    if not is_checkout(replacement_project):
+        failures.append("replacement project must be a Git checkout")
+    if source_project.resolve() == replacement_project.resolve():
+        failures.append("replacement must run in a different checkout of the same repository")
+    if (
+        source_common_dir is None
+        or replacement_common_dir is None
+        or source_common_dir != replacement_common_dir
+    ):
+        failures.append("source and replacement must share one Git common directory")
+    if status.returncode != 0:
+        failures.append("source checkout Git status could not be verified")
+    elif status.stdout.strip():
+        failures.append("source checkout has tracked or untracked changes")
     if source_run is None:
         failures.append("source run is not registered for its evidence")
     elif source_run.get("state") not in TRANSFER_CANCELLABLE_RUN_STATES:
         failures.append("source run is already terminal or not cancellable")
-    elif not paused_run_is_owned(source_run) and not ledger_writable_run_claim_is_owned(
-        source_project,
-        source_evidence,
-        str(source_run.get("run_id") or ""),
-    ):
+    elif not source_owned:
         failures.append("source run is not owned by the current runtime session")
     if replacement_run is None:
         failures.append("replacement run is not registered for its evidence")
@@ -114,11 +215,9 @@ def validate_transfer(
             failures.append("source and replacement requests do not match")
         if source_run.get("command") != replacement_run.get("command"):
             failures.append("source and replacement workflow routes do not match")
-    source_session = source_payload.get("runtime_session")
-    replacement_session = replacement_payload.get("runtime_session")
-    if not isinstance(source_session, dict) or not source_session.get("session_id"):
+    if not source_session_present:
         failures.append("source runtime session is missing")
-    elif not _same_session(source_session, source_run, replacement_session, replacement_run):
+    elif not same_sess:
         failures.append("source and replacement runtime sessions do not match")
     return failures, {
         "source_run": source_run,

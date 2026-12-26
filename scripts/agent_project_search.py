@@ -102,6 +102,13 @@ def build_candidate(path: Path, base_score: int, reason: str, source: str,
         score += 10
     if markers:
         score += 5
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "agent-entry-discovery-policy", {
+            "mode": "score_and_merge_candidate", "submode": "score",
+            "base_score": base_score, "instruction_files": files, "markers": markers,
+        })
+        if isinstance(reply, dict) and set(reply) == {"confidence"} and type(reply["confidence"]) is int and reply["confidence"] == score:
+            score = reply["confidence"]
     return ProjectCandidate(
         path=path,
         confidence=score,

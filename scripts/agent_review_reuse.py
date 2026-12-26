@@ -106,40 +106,7 @@ class ReviewReuse:
         return _publication_candidate(cls, evidence)
 
     def complete(self, checks: dict[str, Any], failures: list[str]) -> None:
-        if self.before is None:
-            return
-        after = self.capture()
-        if after != self.before:
-            checks['review_snapshot_stability'] = {
-                'status': 'FAIL',
-                'snapshot_available': after is not None,
-                'changed_fields': sorted(
-                    key for key in self.before if after is not None and self.before[key] != after.get(key)
-                ),
-            }
-            if after is None:
-                if self.capture_failure:
-                    checks['review_snapshot_stability']['cause'] = dict(self.capture_failure)
-                failures.append('review snapshot unavailable after checks; byte stability cannot be verified'
-                                + _snapshot_failure_suffix(self.capture_failure))
-            else:
-                fields = ', '.join(checks['review_snapshot_stability']['changed_fields'])
-                failures.append(f'reviewed bytes changed while the review hook was running (changed fields: {fields})')
-            return
-        if failures:
-            return
-        if self.before.get('scope') == 'pathspec' and self.paths:
-            closing = scoped_review_binding(self.project, self.paths, include_index=True)
-            source = {key: value for key, value in closing.items() if key != 'index_sha256'}
-            if self.digest(source) != self.before.get('scope_inputs'):
-                failures.append('reviewed scoped inputs changed before attestation')
-                return
-            checks['scoped_review_inputs'] = self.digest(closing)
-        results = _reusable_checks(checks)
-        checks['review_checks'] = {
-            'snapshot_sha256': self.digest(self.before), 'results_sha256': self.digest(results),
-            'source_attestation': self.reused['attestation_id'] if self.reused else '',
-        }
+        _complete_reuse(self, checks, failures)
 
     def publish(self, checks: dict[str, Any]) -> None:
         if not checks.get('review_checks') or self.before is None:
@@ -207,6 +174,83 @@ def _publication_candidate(
         return None
 
 
+def _complete_reuse(reuse: ReviewReuse, checks: dict[str, Any], failures: list[str]) -> None:
+    if reuse.before is None:
+        return
+    after = reuse.capture()
+    if not _try_native_snapshot_stability(reuse.before, after, reuse.capture_failure, checks, failures):
+        if after != reuse.before:
+            checks['review_snapshot_stability'] = {
+                'status': 'FAIL',
+                'snapshot_available': after is not None,
+                'changed_fields': sorted(
+                    key for key in reuse.before if after is not None and reuse.before[key] != after.get(key)
+                ),
+            }
+            if after is None:
+                if reuse.capture_failure:
+                    checks['review_snapshot_stability']['cause'] = dict(reuse.capture_failure)
+                failures.append('review snapshot unavailable after checks; byte stability cannot be verified'
+                                + _snapshot_failure_suffix(reuse.capture_failure))
+            else:
+                fields = ', '.join(checks['review_snapshot_stability']['changed_fields'])
+                failures.append(f'reviewed bytes changed while the review hook was running (changed fields: {fields})')
+            return
+    elif after != reuse.before:
+        return
+    if failures:
+        return
+    if reuse.before.get('scope') == 'pathspec' and reuse.paths:
+        closing = scoped_review_binding(reuse.project, reuse.paths, include_index=True)
+        source = {key: value for key, value in closing.items() if key != 'index_sha256'}
+        if reuse.digest(source) != reuse.before.get('scope_inputs'):
+            failures.append('reviewed scoped inputs changed before attestation')
+            return
+        checks['scoped_review_inputs'] = reuse.digest(closing)
+    results = _reusable_checks(checks)
+    checks['review_checks'] = {
+        'snapshot_sha256': reuse.digest(reuse.before), 'results_sha256': reuse.digest(results),
+        'source_attestation': reuse.reused['attestation_id'] if reuse.reused else '',
+    }
+
+
+def _try_native_snapshot_stability(
+    before: dict[str, Any],
+    after: dict[str, Any] | None,
+    capture_failure: dict[str, Any] | None,
+    checks: dict[str, Any],
+    failures: list[str],
+) -> bool:
+    if not NativeProbe.available():
+        return False
+    reply = NativeProbe.request("--completion-probe", "hook-review-attestation-projection", {
+        "kind": "snapshot_stability", "before": before, "after": after, "capture_failure": capture_failure,
+    })
+    if type(reply) is not dict:
+        return False
+    same = after == before
+    if same:
+        return reply == {"stable": True}
+    if (
+        set(reply) != {"stable", "review_snapshot_stability", "failure"}
+        or reply["stable"] is not False
+        or type(reply["review_snapshot_stability"]) is not dict
+        or type(reply["failure"]) is not str or not reply["failure"]
+    ):
+        return False
+    expected_changed = sorted(k for k in before if after is not None and before[k] != after.get(k))
+    stab = reply["review_snapshot_stability"]
+    if (
+        stab.get("status") != "FAIL"
+        or stab.get("snapshot_available") is not (after is not None)
+        or stab.get("changed_fields") != expected_changed
+    ):
+        return False
+    checks["review_snapshot_stability"] = stab
+    failures.append(reply["failure"])
+    return True
+
+
 def inherit_publication_defaults(args: Any) -> None:
     """Carry attested changed-path limit and structure evidence into a reuse-eligible review."""
     evidence = getattr(args, 'evidence', None)
@@ -217,6 +261,42 @@ def inherit_publication_defaults(args: Any) -> None:
         return
     limits = candidate.get('limits') or {}
     cached_max_paths = limits.get('max_changed_paths')
+    review_input = candidate.get('review_input') or {}
+    cur_max = getattr(args, 'max_changed_paths', 25)
+    cur_struct = str(getattr(args, 'structure_review_evidence', '') or '')
+    cached_struct = str(review_input.get('structure_review_evidence') or '')
+    if NativeProbe.available() and type(cur_max) is int and isinstance(limits, dict):
+        reply = NativeProbe.request("--completion-probe", "hook-review-scope-rules", {
+            "kind": "budget_override", "route_command": "", "max_changed_paths": cur_max,
+            "repo_max_paths": None, "cached_limits": limits,
+            "current_limits": {
+                "max_source_file_lines": getattr(args, 'max_source_file_lines', 500),
+                "max_function_lines": getattr(args, 'max_function_lines', 120),
+                "max_added_lines": getattr(args, 'max_added_lines', 300),
+            },
+            "structure_review_evidence": cur_struct, "cached_structure_evidence": cached_struct,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"max_changed_paths", "small_change_path_cap", "structure_review_evidence"}
+            and type(reply["max_changed_paths"]) is int
+            and reply["small_change_path_cap"] is False
+            and type(reply["structure_review_evidence"]) is str
+            and (reply["max_changed_paths"] == cur_max or (
+                cur_max == 25 and type(cached_max_paths) is int and cached_max_paths > 25
+                and reply["max_changed_paths"] == cached_max_paths
+                and getattr(args, 'max_source_file_lines', 500) == limits.get('max_source_file_lines', 500)
+                and getattr(args, 'max_function_lines', 120) == limits.get('max_function_lines', 120)
+                and getattr(args, 'max_added_lines', 300) == limits.get('max_added_lines', 300)
+            ))
+            and (not cur_struct.strip() or reply["structure_review_evidence"] == cur_struct)
+            and (cur_struct.strip() or reply["structure_review_evidence"] == cached_struct.strip())
+        ):
+            if reply["max_changed_paths"] != cur_max:
+                args.max_changed_paths = reply["max_changed_paths"]
+            if not cur_struct.strip() and reply["structure_review_evidence"]:
+                args.structure_review_evidence = reply["structure_review_evidence"]
+            return
     if (
         getattr(args, 'max_changed_paths', 25) == 25
         and isinstance(cached_max_paths, int)
@@ -226,7 +306,6 @@ def inherit_publication_defaults(args: Any) -> None:
         and getattr(args, 'max_added_lines', 300) == limits.get('max_added_lines', 300)
     ):
         args.max_changed_paths = cached_max_paths
-    review_input = candidate.get('review_input') or {}
     if not str(getattr(args, 'structure_review_evidence', '') or '').strip():
         cached_structure = str(review_input.get('structure_review_evidence') or '').strip()
         if cached_structure:

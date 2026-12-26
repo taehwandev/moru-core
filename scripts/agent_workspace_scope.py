@@ -46,10 +46,14 @@ def add_workspace_group_candidates(
     request_lc: str,
 ) -> None:
     """Add candidates from local workspace groups without selecting a repo alone."""
+    group_payloads: list[dict[str, Any]] = []
+    path_lookup: dict[str, Path] = {}
+    ref_additions: list[dict[str, Any]] = []
     for group in workspace_groups(registry):
         g_aliases = group_aliases(group)
         group_alias_set = {alias.strip().lower() for alias in g_aliases if alias.strip()}
         group_matched = matches_request(g_aliases, request_lc)
+        mem_rows: list[dict[str, Any]] = []
         for member in group_members(group):
             path = member_path(member)
             if not path or not path.exists():
@@ -58,19 +62,36 @@ def add_workspace_group_candidates(
             if not root:
                 continue
             aliases = member_aliases(member, root)
+            root_str = str(root)
+            path_lookup[root_str] = root
+            mem_rows.append({"path": root_str, "aliases": aliases})
             specific_aliases = [a for a in aliases if a.strip().lower() not in group_alias_set]
             member_matched = _member_match(specific_aliases, request_lc, named_group=group_matched)
             if not group_matched and not member_matched:
                 continue
-
-            score = 120 if member_matched else 35
-            reason = (
-                "workspace group member alias matched request"
-                if member_matched
-                else "workspace group alias matched request"
-            )
-            build_and_add_candidate(candidates, root, score, reason, "workspace_group",
-                                    aliases=unique([*g_aliases, *aliases]))
+            ref_additions.append({
+                "path": root_str,
+                "base_score": 120 if member_matched else 35,
+                "reason": ("workspace group member alias matched request"
+                           if member_matched else "workspace group alias matched request"),
+                "source": "workspace_group",
+                "aliases": unique([*g_aliases, *aliases]),
+            })
+        group_payloads.append({"group_aliases": g_aliases, "members": mem_rows})
+    additions = ref_additions
+    if group_payloads and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "agent-entry-scope-policy", {
+            "mode": "score_workspace_group_members", "request_lc": request_lc, "groups": group_payloads,
+        })
+        if (isinstance(reply, dict) and set(reply) == {"additions"}
+                and reply["additions"] == ref_additions
+                and all(type(row.get("base_score")) is int for row in reply["additions"])):
+            additions = reply["additions"]
+    for item in additions:
+        build_and_add_candidate(
+            candidates, path_lookup[item["path"]], item["base_score"],
+            item["reason"], item["source"], aliases=item["aliases"],
+        )
 
 
 def workspace_scope_manifest(

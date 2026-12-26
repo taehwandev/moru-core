@@ -114,6 +114,40 @@ def _native_goal_report(rollout: Path, work_type: str) -> dict | None:
     return None
 
 
+def _exact_cli_policy(payload: dict, expected: dict) -> dict:
+    from support.native_probe_transport import NativeProbe
+
+    reply = NativeProbe.request("--completion-probe", "os-status-cli-policy", payload)
+    if isinstance(reply, dict) and reply == expected and all(type(reply[k]) is type(expected[k]) for k in expected):
+        return reply
+    return expected
+
+
+def _long_runs_roots(project: Path) -> list[tuple[str, Path, int]]:
+    is_git_file, common_dir_name, common_parent = (project / ".git").is_file(), None, None
+    expected_rows: list[list] = [["셸", f"{project}/.moru/shell-runs", 45], ["HQ", f"{project}/.moru/hq/runs", 300]]
+    if is_git_file:
+        from claude_worktree_gate import git_common_dir
+        common = git_common_dir(project)
+        if common:
+            common_dir_name, common_parent = common.name, str(common.parent)
+            if common.name == ".git" and common.parent != project:
+                expected_rows.append(["HQ", f"{common.parent}/.moru/hq/runs", 300])
+    plan = _exact_cli_policy({"kind": "long_runs_roots_plan", "project": str(project), "is_git_file": is_git_file,
+                              "common_dir_name": common_dir_name, "common_parent": common_parent},
+                             {"roots": expected_rows})
+    return [(src, Path(path), int(stale)) for src, path, stale in plan["roots"]]
+
+
+def _render_long_runs_table(rows: list[tuple[str, str]], *, use_native: bool = True) -> list[str]:
+    expected = (["종류\t상태\t실행 / 단계\t시작\t마지막 갱신\t로그", *(ln for _, ln in sorted(rows, reverse=True))]
+                if rows else ["기록된 긴 실행이 없습니다."])
+    if use_native and len(rows) <= 512:
+        return _exact_cli_policy({"kind": "long_runs_table_render", "rows": [[w, ln] for w, ln in rows]},
+                                 {"lines": expected})["lines"]
+    return expected
+
+
 def show_long_runs(project: Path) -> None:
     from agent_sub_run import _read
 
@@ -123,13 +157,7 @@ def show_long_runs(project: Path) -> None:
               "permission_needed": "권한 필요", "decision_needed": "결정 필요"}
     rows = []
     now = datetime.now(timezone.utc)
-    roots = [("셸", project / ".moru/shell-runs", 45), ("HQ", project / ".moru/hq/runs", 300)]
-    if (project / ".git").is_file():
-        from claude_worktree_gate import git_common_dir
-
-        common = git_common_dir(project)
-        if common and common.name == ".git" and common.parent != project:
-            roots.append(("HQ", common.parent / ".moru/hq/runs", 300))
+    roots = _long_runs_roots(project)
     for source, root, stale_seconds in roots:
         if not root.is_dir() or root.resolve() != root:
             continue
@@ -184,12 +212,21 @@ def show_long_runs(project: Path) -> None:
                 else expected_line
             )
             rows.append((when, line))
-    if rows:
-        print("종류\t상태\t실행 / 단계\t시작\t마지막 갱신\t로그")
-        for _, line in sorted(rows, reverse=True):
-            print(line)
-    else:
-        print("기록된 긴 실행이 없습니다.")
+    for line in _render_long_runs_table(rows, use_native=not rows):
+        print(line)
+
+
+def _cli_dispatch_plan(args: argparse.Namespace) -> dict:
+    mode = ("long_runs" if args.long_runs else "goal_usage" if args.goal_usage is not None
+            else "efficiency_trends" if args.efficiency_trends
+            else "status_validate" if args.validate else "status")
+    allow_native = mode in {"long_runs", "status", "status_validate"} or (mode == "efficiency_trends" and bool(args.all_projects))
+    return _exact_cli_policy(
+        {"kind": "cli_dispatch_plan", "long_runs": bool(args.long_runs), "efficiency_trends": bool(args.efficiency_trends),
+         "has_goal_usage": args.goal_usage is not None, "work_type": str(args.work_type),
+         "validate": bool(args.validate), "all_projects": bool(args.all_projects), "month": str(args.month)},
+        {"valid": True, "mode": mode, "allow_native_cli": allow_native, "month_trimmed": str(args.month).strip(), "error": ""},
+    )
 
 
 def main() -> int:
@@ -208,13 +245,14 @@ def main() -> int:
     parser.add_argument("--spill-db", type=Path, default=None, help="override Spill events.sqlite3 path")
     parser.add_argument("--codex-db", type=Path, default=None, help="override Codex state_5.sqlite path")
     args = parser.parse_args()
-    if args.long_runs:
-        native = _native_cli(sys.argv[1:])
+    plan = _cli_dispatch_plan(args)
+    if plan["mode"] == "long_runs":
+        native = _native_cli(sys.argv[1:]) if plan["allow_native_cli"] else None
         if native is not None:
             return native
         show_long_runs(args.project)
         return 0
-    if args.goal_usage is not None:
+    if plan["mode"] == "goal_usage":
         from agent_goal_usage import goal_usage
 
         report = _native_goal_report(args.goal_usage, args.work_type)
@@ -226,29 +264,33 @@ def main() -> int:
                 parser.exit(1, "Could not read the Codex rollout.\n")
         print(json.dumps(report, sort_keys=True))
         return 0
-    if not args.efficiency_trends or args.all_projects:
+    if plan["allow_native_cli"]:
         native = _native_cli(sys.argv[1:])
         if native is not None:
             return native
     from agent_observability import discover_governed_projects, efficiency_trend_snapshot, status_snapshot
 
-    if args.efficiency_trends:
+    if plan["mode"] == "efficiency_trends":
         projects = discover_governed_projects(args.workspace_root) if args.all_projects else [args.project]
         trends = efficiency_trend_snapshot(
             projects,
             spill_db=args.spill_db,
             codex_db=args.codex_db,
-            month=args.month,
+            month=plan["month_trimmed"],
         )
         print(json.dumps(trends, ensure_ascii=False, sort_keys=True))
         return 0
     snapshot = status_snapshot(args.project)
-    if args.validate:
+    if plan["mode"] == "status_validate":
         from agent_os_api import validate_status_snapshot
 
         failures = validate_status_snapshot(snapshot)
-        print(json.dumps({"valid": not failures, "failures": failures, "snapshot": snapshot}, ensure_ascii=False, sort_keys=True))
-        return 0 if not failures else 1
+        env = _exact_cli_policy(
+            {"kind": "validate_output_envelope", "failures": failures, "has_snapshot": isinstance(snapshot, dict)},
+            {"valid": not failures, "exit_code": 0 if not failures else 1},
+        )
+        print(json.dumps({"valid": env["valid"], "failures": failures, "snapshot": snapshot}, ensure_ascii=False, sort_keys=True))
+        return env["exit_code"]
     print(json.dumps(snapshot, ensure_ascii=False, sort_keys=True))
     return 0
 

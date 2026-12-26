@@ -31,6 +31,7 @@ from agent_skill_state import (
 )
 from agent_skill_draft import draft_binding
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 
 
@@ -164,6 +165,50 @@ def _next_candidate_order(root: Path, candidate_id: str) -> int:
     return latest + 1
 
 
+def _native_review_decision_validate(
+    candidate_id: str, decision: str, gap_type: str, change_type: str, promotion_target: str,
+    *, occurrences: int, min_occurrences: int, has_draft: bool, staged_full: bool,
+    restaging: bool, existing_gaps: list[str],
+) -> tuple[str, str, str, list[str]]:
+    if not CANDIDATE_ID_RE.fullmatch(candidate_id):
+        expected: tuple[str, str, str, list[str]] = ("invalid_candidate_id", "", "", [])
+    elif decision not in {"no_change", "stage_patch"}:
+        expected = ("invalid_review_decision", "", "", [])
+    elif occurrences < max(1, int(min_occurrences)):
+        expected = ("candidate_observations_missing", "", "", [])
+    elif decision == "stage_patch" and not all(_safe_slug(v) for v in (gap_type, change_type, promotion_target)):
+        expected = ("unsafe_review_fields", "", "", [])
+    elif decision == "stage_patch" and not has_draft:
+        expected = ("skill_draft_required", "", "", [])
+    elif decision == "stage_patch" and not restaging and staged_full:
+        expected = ("staged_queue_full", "", "", [])
+    else:
+        merged = (
+            [gap_type, *(g for g in existing_gaps if g != gap_type)][:4]
+            if gap_type and _safe_slug(gap_type) else existing_gaps[:4]
+        )
+        status = "no_change" if decision == "no_change" else "staged_patch"
+        next_action = "none" if decision == "no_change" else "separate_verified_skill_maintenance"
+        expected = ("", status, next_action, merged)
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "hook-skill-feedback-policy", {
+            "kind": "review_decision_validate", "candidate_id": candidate_id, "decision": decision,
+            "promotion_target_canonical": True, "gap_type": gap_type, "change_type": change_type,
+            "promotion_target": promotion_target,
+            "context": {
+                "occurrences": occurrences, "min_occurrences": int(min_occurrences),
+                "has_reviewed_draft": has_draft, "staged_full": staged_full,
+                "restaging": restaging, "existing_gaps": existing_gaps,
+            },
+        })
+        if type(reply) is dict:
+            if expected[0] and reply == {"ok": False, "reason": expected[0]}:
+                return expected
+            if not expected[0] and reply == {"ok": True, "status": expected[1], "next_action": expected[2], "merged_gaps": expected[3]}:
+                return "", reply["status"], reply["next_action"], reply["merged_gaps"]
+    return expected
+
+
 def review_candidate(
     root: Path,
     candidate_id: str,
@@ -189,54 +234,38 @@ def review_candidate(
                 return {"updated": False, "reason": "candidate_not_found"}
             queued = staged
             restaging = True
-        if _candidate_occurrence_count(root, candidate_id) < max(1, int(min_occurrences)):
-            return {"updated": False, "reason": "candidate_observations_missing"}
-        if decision == "stage_patch" and not all(
-            _safe_slug(value) for value in (gap_type, change_type, promotion_target)
-        ):
-            return {"updated": False, "reason": "unsafe_review_fields"}
+        occurrences = _candidate_occurrence_count(root, candidate_id)
         reviewed_draft = draft_binding(root, candidate_id)
-        if decision == "stage_patch" and not reviewed_draft:
-            return {"updated": False, "reason": "skill_draft_required"}
+        existing_gaps = [g for g in (queued.get("gap_types") or []) if isinstance(g, str) and _safe_slug(g)]
         cap_lock = (
             state_lock(root / "skill-learning" / "locks" / "staged-cap.json")
             if decision == "stage_patch" and not restaging
             else nullcontext()
         )
         with cap_lock:
-            if (
-                decision == "stage_patch"
-                and not restaging
+            staged_full = (
+                decision == "stage_patch" and not restaging
                 and _json_count(root / "skill-learning" / "staged") >= MAX_STAGED
-            ):
-                return {"updated": False, "reason": "staged_queue_full"}
-            status = "no_change" if decision == "no_change" else "staged_patch"
-            existing_gaps = [
-                g for g in (queued.get("gap_types") or []) if isinstance(g, str) and _safe_slug(g)
-            ]
-            merged_gaps = (
-                [gap_type, *(g for g in existing_gaps if g != gap_type)][:4]
-                if gap_type and _safe_slug(gap_type)
-                else existing_gaps[:4]
             )
+            reason, status, next_action, merged_gaps = _native_review_decision_validate(
+                candidate_id, decision, gap_type, change_type, promotion_target,
+                occurrences=occurrences, min_occurrences=min_occurrences,
+                has_draft=bool(reviewed_draft), staged_full=staged_full,
+                restaging=restaging, existing_gaps=existing_gaps,
+            )
+            if reason:
+                return {"updated": False, "reason": reason}
             payload = {
-                **queued,
-                "gap_types": merged_gaps,
-                "status": status,
-                "reviewed_at": _now(),
-                "review_decision": decision,
+                **queued, "gap_types": merged_gaps, "status": status,
+                "reviewed_at": _now(), "review_decision": decision, "next_action": next_action,
             }
             if decision == "stage_patch":
                 payload.update(
-                    gap_type=gap_type,
-                    change_type=change_type,
-                    promotion_target=promotion_target,
-                    next_action="separate_verified_skill_maintenance",
+                    gap_type=gap_type, change_type=change_type, promotion_target=promotion_target,
+                    **reviewed_draft,
                 )
-                payload.update(reviewed_draft)
                 destination = staged_file
             else:
-                payload["next_action"] = "none"
                 destination = root / _completed_path(candidate_id)
             try:
                 if restaging:

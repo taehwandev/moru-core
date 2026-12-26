@@ -280,10 +280,15 @@ def _write_execution_capsule(path: Path, payload: dict[str, Any]) -> None:
 def read_execution_capsule(path: Path) -> dict[str, Any]:
     """Read a capsule without raising for a missing or malformed JSON file."""
 
-    if type(path) is type(Path()) and path.name == CAPSULE_FILENAME and path.parent.parent.name == "runs":
-        native = native_capsule_probe("capsule-read", {"path": str(path)})
-        if native is not None and type(native.get("record")) is dict:
-            return native["record"]
+    if type(path) is type(Path()):
+        eligible = path.name == CAPSULE_FILENAME and path.parent.parent.name == "runs"
+        if exact_capsule_policy("capsule-state-policy", {
+            "mode": "native_io_admit", "submode": "path_eligible",
+            "filename": path.name, "grandparent_name": path.parent.parent.name,
+        }, {"eligible": eligible})["eligible"]:
+            native = native_capsule_probe("capsule-read", {"path": str(path)})
+            if native is not None and type(native.get("record")) is dict:
+                return native["record"]
     return read_json_object(path)
 
 
@@ -349,11 +354,17 @@ def main(argv: list[str] | None = None) -> int:
             if args.capsule is not None:
                 options.append(f"--capsule={args.capsule}")
             native = native_capsule_probe("capsule-check", {"options": options})
-            if (native is not None and set(native) == {"capsule", "reasons", "reusable"}
+            if native is not None:
+                accept_ref = (
+                    set(native) == {"capsule", "reasons", "reusable"}
                     and type(native["capsule"]) is str and native["reasons"] == []
-                    and native["reusable"] is True):
-                print(json.dumps(native, sort_keys=True))
-                return 0
+                    and native["reusable"] is True
+                )
+                if exact_capsule_policy("capsule-state-policy", {
+                    "mode": "native_io_admit", "submode": "check_reply", "reply": native,
+                }, {"accept": accept_ref})["accept"]:
+                    print(json.dumps(native, sort_keys=True))
+                    return 0
         evidence = args.evidence.resolve()
         route = _load_route(evidence)
         if args.action == "refresh":

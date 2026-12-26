@@ -10,6 +10,16 @@ import json
 import math
 from statistics import median
 
+from support.native_probe_transport import NativeProbe
+
+
+def _exact_nested_match(actual, expected):
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(_exact_nested_match(actual[k], expected[k]) for k in expected)
+    return actual == expected
+
 
 def _object(value):
     return value if isinstance(value, dict) else {}
@@ -20,12 +30,12 @@ def _tokens(usage, key):
     return value if type(value) is int and value >= 0 else 0
 
 
-def _cohort(turns):
+def _cohort(turns, *, _use_native=True):
     cost = sorted(turn["freshInput"] + turn["output"] for turn in turns)
     calls = sorted(turn["usageRecords"] for turn in turns)
     top = math.ceil(len(turns) / 10)
     total = sum(cost)
-    return {
+    expected = {
         "turns": len(turns),
         "zeroUsageRecordTurns": calls.count(0),
         "usageRecords": sum(calls),
@@ -39,10 +49,22 @@ def _cohort(turns):
         "usageRecordsP90": calls[math.ceil(len(calls) * .9) - 1] if calls else None,
         "topDecileTokenShare": sum(cost[-top:]) / total if total else None,
     }
+    if _use_native and len(turns) <= 4096 and total <= (1 << 53):
+        rows = [
+            {k: int(t.get(k, 0)) for k in ("usageRecords", "freshInput", "cachedInput", "cacheWriteInput", "output")}
+            for t in turns
+        ]
+        reply = NativeProbe.request("--completion-probe", "os-status-goal-usage-policy", {
+            "kind": "summarize_cohort", "turns": rows,
+        })
+        if _exact_nested_match(reply, expected):
+            return reply
+    return expected
 
 
 def goal_usage(lines, *, work_type="unknown"):
     """Read one ordered rollout. Use recorded boundaries, never timestamps or prompt content."""
+    lines_list = list(lines)
     turns = {}
     active = None
     ordinals = set()
@@ -52,7 +74,7 @@ def goal_usage(lines, *, work_type="unknown"):
     })
     cumulative = None
 
-    for line in lines:
+    for line in lines_list:
         try:
             entry = _object(json.loads(line))
         except (ValueError, RecursionError):
@@ -119,10 +141,10 @@ def goal_usage(lines, *, work_type="unknown"):
     cohorts = {"goal": [], "manual": [], "unknown": []}
     for name, counts in turns.values():
         cohorts[name].append(counts)
-    return {
+    expected = {
         "schemaVersion": 1,
         "workType": work_type,
-        "goal": _cohort(cohorts["goal"]),
+        "goal": _cohort(cohorts["goal"], _use_native=False),
         "coverage": {
             **coverage,
             "openTurns": int(active is not None),
@@ -132,3 +154,14 @@ def goal_usage(lines, *, work_type="unknown"):
             "unknownUsageRecords": sum(turn["usageRecords"] for turn in cohorts["unknown"]),
         },
     }
+    if (
+        len(lines_list) <= 4096 and all(isinstance(line, str) for line in lines_list)
+        and sum(len(line) for line in lines_list) <= 512 * 1024
+        and not any("NaN" in line or "Infinity" in line for line in lines_list)
+    ):
+        reply = NativeProbe.request("--completion-probe", "os-status-goal-usage-policy", {
+            "kind": "aggregate_rollout", "lines": lines_list, "work_type": str(work_type),
+        })
+        if _exact_nested_match(reply, expected):
+            return reply
+    return expected

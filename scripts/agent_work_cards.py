@@ -77,6 +77,10 @@ def _exact_card_reply(reply: object, expected: dict[str, Any]) -> dict[str, Any]
     return expected
 
 
+def _lifecycle_policy(payload: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
+    return _exact_card_reply(NativeProbe.request("--completion-probe", "work-cards-lifecycle-policy", payload), expected)
+
+
 def _check_version(connection: sqlite3.Connection) -> int:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     ok = version in (0, 1, 2, SCHEMA_VERSION)
@@ -114,13 +118,16 @@ def _connect() -> sqlite3.Connection:
         connection.close()  # Original _check_version closes unsupported stores.
         raise
     connection.execute("PRAGMA journal_mode=WAL")
-    _check_version(connection)
+    version = _check_version(connection)
     connection.execute(_SCHEMA)
-    columns = {row["name"] for row in connection.execute("PRAGMA table_info(cards)")}
-    for column in ("run_id", "runtime", "session_id"):
-        if column not in columns:
-            connection.execute(f"ALTER TABLE cards ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
-    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    cols = sorted({row["name"] for row in connection.execute("PRAGMA table_info(cards)")})
+    missing = [c for c in ("run_id", "runtime", "session_id") if c not in cols]
+    alters = [f"ALTER TABLE cards ADD COLUMN {c} TEXT NOT NULL DEFAULT ''" for c in missing]
+    mig = _lifecycle_policy({"kind": "plan_schema_migration", "version": version, "existing_columns": cols},
+                            {"valid": True, "missing_columns": missing, "alter_statements": alters, "target_version": SCHEMA_VERSION})
+    for sql in mig["alter_statements"]:
+        connection.execute(sql)
+    connection.execute(f"PRAGMA user_version = {mig['target_version']}")
     return connection
 
 
@@ -251,14 +258,14 @@ def list_cards(project: Path, *, include_settled: bool = False) -> list[dict[str
             "ORDER BY updated_at DESC",
             (repository_key(project), *states),
         ).fetchall()
-    cards = []
-    for row in rows:
-        card = dict(row)
-        card.pop("repo", None)
-        card.setdefault("run_id", "")  # a version 1 store has no run ids yet
-        card.setdefault("runtime", "")
-        card.setdefault("session_id", "")
-        cards.append(card)
+    raw_rows = [dict(row) for row in rows]
+    cards = [{k: v for k, v in r.items() if k != "repo"} | {c: r.get(c, "") for c in ("run_id", "runtime", "session_id") if c not in r}
+             for r in raw_rows]
+    if raw_rows and len(raw_rows) <= 256 and all(
+        isinstance(v, (str, int, float, bool, type(None))) and (not isinstance(v, float) or (v == v and abs(v) != float("inf")))
+        for r in raw_rows for v in r.values()
+    ):
+        return _lifecycle_policy({"kind": "normalize_list_rows", "rows": raw_rows}, {"cards": cards})["cards"]
     return cards
 
 
@@ -268,12 +275,21 @@ def _registry_runs(project: Path, cache: dict[Path, dict[str, str]]) -> dict[str
         runs: dict[str, str] = {}
         try:
             payload = json.loads((project_state_dir_target(project) / REGISTRY_FILENAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError, AttributeError):
+            cache[project] = runs
+            return runs
+        type_error = False
+        try:
             for run in payload.get("runs", []) if isinstance(payload, dict) else []:
                 if isinstance(run, dict) and isinstance(run.get("run_id"), str):
                     runs[run["run_id"]] = str(run.get("state") or "")
-        except (OSError, ValueError, AttributeError):
-            pass
-        cache[project] = runs
+        except TypeError:
+            type_error = True
+        verdict = _lifecycle_policy({"kind": "parse_registry_runs", "payload": payload},
+                                    {"type_error": True} if type_error else {"type_error": False, "runs": runs})
+        if verdict.get("type_error"):
+            raise TypeError("registry runs field is not iterable")
+        cache[project] = verdict["runs"]
     return cache[project]
 
 
@@ -367,7 +383,13 @@ def open_card_lines(project: Path, current_work_id: str, *, settle_stale: bool =
 
 def _evidence_work_id(evidence: Path) -> str:
     payload = json.loads(evidence.read_text(encoding="utf-8"))
-    return _work_id(str((payload.get("work") or {}).get("id") or ""))
+    raw = str((payload.get("work") or {}).get("id") or "")
+    ok = bool(WORK_ID_RE.fullmatch(raw))
+    verdict = _lifecycle_policy({"kind": "extract_work_id", "payload": payload},
+                                {"valid": True, "work_id": raw} if ok else {"valid": False, "error": "invalid work id"})
+    if not verdict["valid"]:
+        raise ValueError(verdict["error"])
+    return verdict["work_id"]
 
 
 def start_lines(project: Path, evidence: Path, *, summary: str, command: str) -> list[str]:
@@ -377,21 +399,24 @@ def start_lines(project: Path, evidence: Path, *, summary: str, command: str) ->
     store leaves the admitted run untouched instead of failing start.
     """
     try:
-        work_id = _evidence_work_id(evidence)
-        # Run evidence lives at `.moru/runs/<run id>/preflight.json`.
+        payload = json.loads(evidence.read_text(encoding="utf-8"))
+        raw_wid = str((payload.get("work") or {}).get("id") or "")
         run_id = evidence.parent.name if WORK_ID_RE.fullmatch(evidence.parent.name) else ""
-        if summary.strip():
+        sess = payload.get("runtime_session") if isinstance(payload.get("runtime_session"), dict) else {}
+        expected = ({"valid": True, "work_id": raw_wid, "run_id": run_id, "should_open": bool(summary.strip()),
+                     "runtime": str(sess.get("runtime") or ""), "session_id": str(sess.get("session_id") or "")}
+                    if WORK_ID_RE.fullmatch(raw_wid) else {"valid": False, "error": "invalid work id"})
+        info = _lifecycle_policy({"kind": "start_evidence_extract", "payload": payload,
+                                  "evidence_parent_name": evidence.parent.name, "summary": summary}, expected)
+        if not info["valid"]:
+            raise ValueError(info["error"])
+        if info["should_open"]:
             try:
-                payload = json.loads(evidence.read_text(encoding="utf-8"))
-                session = payload.get("runtime_session") or {}
-                if not isinstance(session, dict):
-                    session = {}
-                open_card(project, work_id, summary=summary, command=command, run_id=run_id,
-                          runtime=str(session.get("runtime") or ""),
-                          session_id=str(session.get("session_id") or ""))
+                open_card(project, info["work_id"], summary=summary, command=command,
+                          run_id=info["run_id"], runtime=info["runtime"], session_id=info["session_id"])
             except (OSError, ValueError, sqlite3.Error):
                 pass  # An unwritable store still lets the other cards be named.
-        return open_card_lines(project, work_id, settle_stale=True)
+        return open_card_lines(project, info["work_id"], settle_stale=True)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return []
 
@@ -414,7 +439,25 @@ def _main(argv: list[str] | None = None) -> int:
     close_parser = commands.add_parser("close")
     close_parser.add_argument("work_id")
     close_parser.add_argument("--state", choices=STATES[1:], default="done")
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    probe_cli = len(raw_argv) <= 64 and not ("resume" in raw_argv and NativeProbe.available()) and not ({"-h", "--help"} & set(raw_argv))
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        if probe_cli:
+            NativeProbe.request("--completion-probe", "work-cards-lifecycle-policy", {"kind": "cli_parse", "argv": raw_argv})
+        raise
+    if probe_cli:
+        proj_arg = next((t.split("=", 1)[1] if t.startswith("--project=") else raw_argv[i + 1]
+                         for i, t in reversed(list(enumerate(raw_argv)))
+                         if (t.startswith("--project=") or (t == "--project" and i + 1 < len(raw_argv)))
+                         and i < next((j for j, c in enumerate(raw_argv) if c in ("list", "resume", "close")), len(raw_argv))), None)
+        exp_cli: dict[str, Any] = {"valid": True, "command": args.command, "project": proj_arg}
+        if args.command == "list":
+            exp_cli["include_settled"] = bool(args.all)
+        elif args.command == "close":
+            exp_cli.update(work_id=args.work_id, state=args.state)
+        _lifecycle_policy({"kind": "cli_parse", "argv": raw_argv}, exp_cli)
     project = args.project.resolve()
     try:
         if args.command == "resume":

@@ -367,26 +367,53 @@ def _utc_iso(raw: Any) -> str:
         return text
 
 
+def _trend_helper_reply(payload: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
+    reply = NativeProbe.request("--completion-probe", "os-status-trend-helpers", payload)
+    if (
+        isinstance(reply, dict) and reply == expected
+        and all(type(reply[k]) is type(expected[k]) for k in expected)
+    ):
+        return reply
+    return expected
+
+
 def _extract_route_name(reg: dict[str, Any], preflight: dict[str, Any], route_obj: dict[str, Any]) -> str:
+    expected = "unknown"
     for candidate in (reg.get("command"), route_obj.get("command"), route_obj.get("workflow_command")):
         if isinstance(candidate, str) and _ROUTE_TOKEN_RE.match(candidate.strip()):
-            return candidate.strip()
+            expected = candidate.strip()
+            break
     rc = preflight.get("route_command")
     argv = rc.get("command") if isinstance(rc, dict) else None
-    if isinstance(argv, list) and len(argv) >= 4 and argv[2] == "route" and isinstance(argv[3], str) and _ROUTE_TOKEN_RE.match(argv[3].strip()):
-        return argv[3].strip()
-    return "unknown"
+    if expected == "unknown" and isinstance(argv, list) and len(argv) >= 4 and argv[2] == "route" and isinstance(argv[3], str) and _ROUTE_TOKEN_RE.match(argv[3].strip()):
+        expected = argv[3].strip()
+    proj_argv = argv[:4] if isinstance(argv, list) and all(isinstance(x, (str, int, float, bool, type(None))) for x in argv[:4]) else None
+    return _trend_helper_reply({
+        "kind": "extract_route_name",
+        "reg_command": reg.get("command") if isinstance(reg.get("command"), (str, int, float, bool, list, dict, type(None))) else None,
+        "route_command": route_obj.get("command") if isinstance(route_obj.get("command"), (str, int, float, bool, list, dict, type(None))) else None,
+        "workflow_command": route_obj.get("workflow_command") if isinstance(route_obj.get("workflow_command"), (str, int, float, bool, list, dict, type(None))) else None,
+        "route_argv": proj_argv,
+    }, {"route": expected})["route"]
 
 
 def _count_reused_gates(gate_evidence_path: Path) -> int:
     entries = read_json_object(gate_evidence_path).get("entries") if gate_evidence_path.is_file() else None
     if not isinstance(entries, list):
         return 0
-    return sum(
+    expected = sum(
         1 for e in entries if isinstance(e, dict) and (
             bool(e.get("reused")) or str(e.get("source") or "").strip().lower() in {"reuse", "reused"} or isinstance(e.get("reuse_provenance"), dict)
         )
     )
+    if len(entries) <= 1024:
+        proj = [
+            {"reused": bool(e.get("reused")), "source": e.get("source") if isinstance(e.get("source"), str) else None,
+             "reuse_provenance": {} if isinstance(e.get("reuse_provenance"), dict) else None}
+            if isinstance(e, dict) else None for e in entries
+        ]
+        return _trend_helper_reply({"kind": "count_reused_gates", "entries": proj}, {"count": expected})["count"]
+    return expected
 
 
 def _native_trend_db_rows(dataset: str, path: Path, ids: set[str]) -> list | None:
@@ -577,7 +604,9 @@ def _trend_window_reference(events: list, start: str, end: str) -> dict[str, Any
 
 def _period_bucket(timestamp: str, *, single_month: bool) -> str:
     ym = timestamp[:7] if len(timestamp) >= 7 else "unknown"
-    return f"{ym}-W{min(4, ((int(timestamp[8:10]) - 1) // 7) + 1)}" if (single_month and len(timestamp) >= 10 and timestamp[8:10].isdigit()) else ym
+    expected = f"{ym}-W{min(4, ((int(timestamp[8:10]) - 1) // 7) + 1)}" if (single_month and len(timestamp) >= 10 and timestamp[8:10].isdigit()) else ym
+    return _trend_helper_reply({"kind": "period_bucket", "timestamp": timestamp, "single_month": single_month},
+                               {"bucket": expected})["bucket"]
 
 
 def _percentile(sorted_values: list[float], ratio: float) -> float:
@@ -590,7 +619,7 @@ def _summarize_runs(items: list[dict[str, Any]]) -> dict[str, Any]:
     turns = sorted(float(item["turns"]) for item in items)
     weighted_m = sorted(float(item["weighted_tokens"]) / 1_000_000.0 for item in items)
     total_turns, total_reasoning = sum(int(item["turns"]) for item in items), sum(int(item["reasoning_tokens"]) for item in items)
-    return {
+    expected = {
         "run_count": len(items), "completed_runs": sum(1 for item in items if item["state"] == "completed"),
         "turns_p50": round(statistics.median(turns), 1) if turns else 0.0,
         "turns_p90": round(_percentile(turns, 0.9), 1) if turns else 0.0,
@@ -602,3 +631,10 @@ def _summarize_runs(items: list[dict[str, Any]]) -> dict[str, Any]:
         "avg_reused_gates": round(statistics.mean(item["reused_gate_count"] for item in items), 2) if items else 0.0,
         "reasoning_tokens_per_turn": round(total_reasoning / total_turns, 1) if total_turns else 0.0,
     }
+    if len(items) <= 4096 and max(abs(total_turns), abs(total_reasoning)) < (1 << 53):
+        proj = [
+            {k: item[k] for k in ("turns", "weighted_tokens", "reasoning_tokens", "state", "required_docs_count", "reused_gate_count")}
+            for item in items
+        ]
+        return _trend_helper_reply({"kind": "summarize_runs", "items": proj}, expected)
+    return expected

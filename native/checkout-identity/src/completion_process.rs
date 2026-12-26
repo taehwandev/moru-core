@@ -6,10 +6,22 @@
 mod agent_input_normalizer;
 #[path = "agent_entry_assembly.rs"]
 mod agent_entry_assembly;
+#[path = "agent_entry_cli_policy.rs"]
+mod agent_entry_cli_policy;
+#[path = "agent_entry_scope_policy.rs"]
+mod agent_entry_scope_policy;
+#[path = "agent_entry_discovery_policy.rs"]
+mod agent_entry_discovery_policy;
 #[path = "codex_operator_review.rs"]
 mod codex_operator_review;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
+#[path = "doctor_state_policy.rs"]
+mod doctor_state_policy;
+#[path = "doctor_remediation_policy.rs"]
+mod doctor_remediation_policy;
+#[path = "doctor_validation_policy.rs"]
+mod doctor_validation_policy;
 #[path = "mailbox_hook_json.rs"]
 mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
@@ -129,6 +141,24 @@ mod gate_record_template;
 mod hook_gate_records;
 #[path = "hook_lifecycle_policy.rs"]
 mod hook_lifecycle_policy;
+#[path = "hook_transfer_cancel_policy.rs"]
+mod hook_transfer_cancel_policy;
+#[path = "hook_resume_policy.rs"]
+mod hook_resume_policy;
+#[path = "hook_checkpoint_policy.rs"]
+mod hook_checkpoint_policy;
+#[path = "hook_review_scope_rules.rs"]
+mod hook_review_scope_rules;
+#[path = "hook_review_attestation_projection.rs"]
+mod hook_review_attestation_projection;
+#[path = "hook_review_guidance_policy.rs"]
+mod hook_review_guidance_policy;
+#[path = "hook_skill_state_policy.rs"]
+mod hook_skill_state_policy;
+#[path = "hook_skill_feedback_policy.rs"]
+mod hook_skill_feedback_policy;
+#[path = "hook_skill_maintenance_policy.rs"]
+mod hook_skill_maintenance_policy;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
@@ -222,6 +252,14 @@ mod capsule_ledger;
 mod capsule_shape;
 #[path = "capsule_policy.rs"]
 mod capsule_policy;
+#[path = "capsule_outbound_policy.rs"]
+mod capsule_outbound_policy;
+#[path = "capsule_state_policy.rs"]
+mod capsule_state_policy;
+#[path = "capsule_worktree_policy.rs"]
+mod capsule_worktree_policy;
+#[path = "capsule_workspace_doc_policy.rs"]
+mod capsule_workspace_doc_policy;
 #[path = "capsule_validation_batch.rs"]
 mod capsule_validation_batch;
 #[path = "capsule_worktree_signature.rs"]
@@ -485,10 +523,26 @@ mod maintenance_retention;
 mod runs_prune_policy;
 #[path = "maintenance_policy.rs"]
 mod maintenance_policy;
+#[path = "maintenance_registry_policy.rs"]
+mod maintenance_registry_policy;
+#[path = "maintenance_skill_retention_policy.rs"]
+mod maintenance_skill_retention_policy;
+#[path = "maintenance_delivery_retention_policy.rs"]
+mod maintenance_delivery_retention_policy;
+#[path = "maintenance_scheduler_policy.rs"]
+mod maintenance_scheduler_policy;
 #[path = "scheduler_recovery.rs"]
 mod scheduler_recovery;
 #[path = "watchdog_policy_probe.rs"]
 mod watchdog_policy_probe;
+#[path = "watchdog_cli_health_policy.rs"]
+mod watchdog_cli_health_policy;
+#[path = "watchdog_owner_policy.rs"]
+mod watchdog_owner_policy;
+#[path = "watchdog_ipc_policy.rs"]
+mod watchdog_ipc_policy;
+#[path = "watchdog_scheduler_state_policy.rs"]
+mod watchdog_scheduler_state_policy;
 #[path = "grok_hook_policy.rs"]
 mod grok_hook_policy;
 #[path = "grok_statusline_policy.rs"]
@@ -499,6 +553,18 @@ mod grok_statusline_setup_policy;
 mod continuation_hook_policy;
 #[path = "codex_pretool_policy.rs"]
 mod codex_pretool_policy;
+#[path = "pretool_worktree_policy.rs"]
+mod pretool_worktree_policy;
+#[path = "pretool_publication_policy.rs"]
+mod pretool_publication_policy;
+#[path = "pretool_finish_readiness_policy.rs"]
+mod pretool_finish_readiness_policy;
+#[path = "pretool_bash_git_policy.rs"]
+mod pretool_bash_git_policy;
+#[path = "pretool_bash_syntax_policy.rs"]
+mod pretool_bash_syntax_policy;
+#[path = "pretool_bash_readonly_policy.rs"]
+mod pretool_bash_readonly_policy;
 #[path = "claude_prompt_policy.rs"]
 mod claude_prompt_policy;
 #[path = "muse_hook_policy.rs"]
@@ -511,18 +577,40 @@ mod bg_worker_policy;
 mod shell_run_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
+#[path = "os_status_cli_policy.rs"]
+mod os_status_cli_policy;
+#[path = "os_status_goal_usage_policy.rs"]
+mod os_status_goal_usage_policy;
+#[path = "os_status_trend_helpers.rs"]
+mod os_status_trend_helpers;
 #[path = "research_triage_policy.rs"]
 mod research_triage_policy;
 #[path = "project_memory_policy.rs"]
 mod project_memory_policy;
 #[path = "work_cards_policy.rs"]
 mod work_cards_policy;
+#[path = "work_cards_lifecycle_policy.rs"]
+mod work_cards_lifecycle_policy;
+#[path = "work_cards_resume_policy.rs"]
+mod work_cards_resume_policy;
 #[path = "next_action_policy.rs"]
 mod next_action_policy;
+#[path = "next_action_cli_gate_policy.rs"]
+mod next_action_cli_gate_policy;
+#[path = "next_runtime_identity_policy.rs"]
+mod next_runtime_identity_policy;
+#[path = "next_session_resolution_policy.rs"]
+mod next_session_resolution_policy;
 #[path = "review_packet_policy.rs"]
 mod review_packet_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
+#[path = "mailbox_task_binding_policy.rs"]
+mod mailbox_task_binding_policy;
+#[path = "mailbox_store_validation.rs"]
+mod mailbox_store_validation;
+#[path = "mailbox_delivery_claim_policy.rs"]
+mod mailbox_delivery_claim_policy;
 #[path = "mailbox_hook_policy.rs"]
 mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
@@ -942,6 +1030,21 @@ impl CompletionProcess {
                 | "hook-validate-args"
                 | "hook-compact-start-effects"),
             ) => hook_lifecycle_policy::HookLifecyclePolicy::probe(operation, &payload),
+            Some("hook-transfer-cancel-policy") => {
+                hook_transfer_cancel_policy::HookTransferCancelPolicy::probe(
+                    "hook-transfer-cancel-policy",
+                    &payload,
+                )
+            }
+            Some("hook-resume-policy") => {
+                hook_resume_policy::HookResumePolicy::probe("hook-resume-policy", &payload)
+            }
+            Some("hook-checkpoint-policy") => {
+                hook_checkpoint_policy::HookCheckpointPolicy::probe(
+                    "hook-checkpoint-policy",
+                    &payload,
+                )
+            }
             Some("hq-archive-closure") => hq_archive_closure::witness(&payload),
             Some(
                 operation @ ("hq-archive-cli-validate"
@@ -1015,6 +1118,24 @@ impl CompletionProcess {
                 | "mailbox-dedupe-packets"
                 | "mailbox-cli-format"),
             ) => mailbox_policy_probe::MailboxPolicyProbe::probe(operation, &payload),
+            Some("mailbox-task-binding-policy") => {
+                mailbox_task_binding_policy::MailboxTaskBindingPolicy::probe(
+                    "mailbox-task-binding-policy",
+                    &payload,
+                )
+            }
+            Some("mailbox-store-packet-validate") => {
+                mailbox_store_validation::MailboxStoreValidation::probe(
+                    "mailbox-store-packet-validate",
+                    &payload,
+                )
+            }
+            Some("mailbox-delivery-claim-policy") => {
+                mailbox_delivery_claim_policy::MailboxDeliveryClaimPolicy::probe(
+                    "mailbox-delivery-claim-policy",
+                    &payload,
+                )
+            }
             Some(
                 operation @ ("mailbox-hook-cli-policy"
                 | "mailbox-hook-output-policy"
@@ -1037,6 +1158,16 @@ impl CompletionProcess {
                 | "watchdog-scheduler-policy"
                 | "watchdog-maintenance-roots"),
             ) => watchdog_policy_probe::WatchdogPolicyProbe::probe(operation, &payload),
+            Some("watchdog-cli-health-policy") => {
+                watchdog_cli_health_policy::WatchdogCliHealthPolicy::probe(&payload)
+            }
+            Some("watchdog-owner-policy") => {
+                watchdog_owner_policy::WatchdogOwnerPolicy::probe(&payload)
+            }
+            Some("watchdog-ipc-policy") => watchdog_ipc_policy::WatchdogIpcPolicy::probe(&payload),
+            Some("watchdog-scheduler-state-policy") => {
+                watchdog_scheduler_state_policy::WatchdogSchedulerStatePolicy::probe(&payload)
+            }
             Some(
                 operation @ ("grok-hook-tool-map"
                 | "grok-hook-event-classify"
@@ -1063,11 +1194,54 @@ impl CompletionProcess {
                 | "codex-pretool-scope-firewall"),
             ) => codex_pretool_policy::CodexPretoolPolicy::probe(operation, &payload),
             Some(
+                operation @ ("pretool-worktree-policy-validate"
+                | "pretool-worktree-policy-eval"),
+            ) => pretool_worktree_policy::PretoolWorktreePolicy::probe(operation, &payload),
+            Some("pretool-publication-policy") => {
+                pretool_publication_policy::PretoolPublicationPolicy::probe(
+                    "pretool-publication-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-finish-readiness-policy") => {
+                pretool_finish_readiness_policy::PretoolFinishReadinessPolicy::probe(
+                    "pretool-finish-readiness-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-bash-git-policy") => {
+                pretool_bash_git_policy::PretoolBashGitPolicy::probe(
+                    "pretool-bash-git-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-bash-syntax-policy") => {
+                pretool_bash_syntax_policy::PretoolBashSyntaxPolicy::probe(
+                    "pretool-bash-syntax-policy",
+                    &payload,
+                )
+            }
+            Some("pretool-bash-readonly-policy") => {
+                pretool_bash_readonly_policy::PretoolBashReadonlyPolicy::probe(
+                    "pretool-bash-readonly-policy",
+                    &payload,
+                )
+            }
+            Some(
                 operation @ ("os-status-snapshot-validate"
                 | "os-status-goal-schema"
                 | "os-status-snapshot-rollup"
                 | "os-status-long-run-row"),
             ) => os_status_policy::OsStatusPolicy::probe(operation, &payload),
+            Some(operation @ "os-status-cli-policy") => {
+                os_status_cli_policy::OsStatusCliPolicy::probe(operation, &payload)
+            }
+            Some(operation @ "os-status-goal-usage-policy") => {
+                os_status_goal_usage_policy::OsStatusGoalUsagePolicy::probe(operation, &payload)
+            }
+            Some(operation @ "os-status-trend-helpers") => {
+                os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
+            }
             Some(
                 operation @ ("triage-cli-policy"
                 | "triage-item-gate"
@@ -1085,12 +1259,27 @@ impl CompletionProcess {
                 | "work-cards-context-lines"
                 | "work-cards-cli-close"),
             ) => work_cards_policy::WorkCardsPolicy::probe(operation, &payload),
+            Some(operation @ "work-cards-lifecycle-policy") => {
+                work_cards_lifecycle_policy::WorkCardsLifecyclePolicy::probe(operation, &payload)
+            }
+            Some(operation @ "work-cards-resume-policy") => {
+                work_cards_resume_policy::WorkCardsResumePolicy::probe(operation, &payload)
+            }
             Some(
                 operation @ ("next-action-porcelain-paths"
                 | "next-action-no-active"
                 | "next-action-step-decision"
                 | "next-action-render-markdown"),
             ) => next_action_policy::NextActionPolicy::probe(operation, &payload),
+            Some("next-action-cli-gate-policy") => {
+                next_action_cli_gate_policy::NextActionCliGatePolicy::probe(&payload)
+            }
+            Some("next-runtime-identity-policy") => {
+                next_runtime_identity_policy::NextRuntimeIdentityPolicy::probe(&payload)
+            }
+            Some("next-session-resolution-policy") => {
+                next_session_resolution_policy::NextSessionResolutionPolicy::probe(&payload)
+            }
             Some(
                 operation @ ("review-packet-validate-inputs"
                 | "review-packet-validate-checks"
@@ -1110,6 +1299,15 @@ impl CompletionProcess {
                 | "agent-entry-runtime-launch"
                 | "agent-entry-manifest-assemble"),
             ) => agent_entry_assembly::AgentEntryAssembly::probe(operation, &payload),
+            Some("agent-entry-cli-policy") => {
+                agent_entry_cli_policy::AgentEntryCliPolicy::probe(&payload)
+            }
+            Some("agent-entry-scope-policy") => {
+                agent_entry_scope_policy::AgentEntryScopePolicy::probe(&payload)
+            }
+            Some("agent-entry-discovery-policy") => {
+                agent_entry_discovery_policy::AgentEntryDiscoveryPolicy::probe(&payload)
+            }
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some(
                 operation @ ("lab-worker-context-policy"
@@ -1280,6 +1478,20 @@ impl CompletionProcess {
                 | "maintenance-checkout-sweep-admit"
                 | "maintenance-batch-summary"),
             ) => maintenance_policy::MaintenancePolicy::probe(operation, &payload),
+            Some("maintenance-registry-policy") => {
+                maintenance_registry_policy::MaintenanceRegistryPolicy::probe(&payload)
+            }
+            Some("maintenance-skill-retention-policy") => {
+                maintenance_skill_retention_policy::MaintenanceSkillRetentionPolicy::probe(&payload)
+            }
+            Some("maintenance-delivery-retention-policy") => {
+                maintenance_delivery_retention_policy::MaintenanceDeliveryRetentionPolicy::probe(
+                    &payload,
+                )
+            }
+            Some("maintenance-scheduler-policy") => {
+                maintenance_scheduler_policy::MaintenanceSchedulerPolicy::probe(&payload)
+            }
             Some("scheduler-stale-tasks") => scheduler_recovery::SchedulerRecovery::stale(&payload),
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
             Some(
@@ -1491,6 +1703,42 @@ impl CompletionProcess {
                 review_hook_policy::evaluate(operation, &payload)
             }
             Some("review-hook-verdict-details") => review_hook_details::evaluate(&payload),
+            Some("hook-review-scope-rules") => {
+                hook_review_scope_rules::HookReviewScopeRules::probe(
+                    "hook-review-scope-rules",
+                    &payload,
+                )
+            }
+            Some("hook-review-attestation-projection") => {
+                hook_review_attestation_projection::HookReviewAttestationProjection::probe(
+                    "hook-review-attestation-projection",
+                    &payload,
+                )
+            }
+            Some("hook-review-guidance-policy") => {
+                hook_review_guidance_policy::HookReviewGuidancePolicy::probe(
+                    "hook-review-guidance-policy",
+                    &payload,
+                )
+            }
+            Some("hook-skill-state-policy") => {
+                hook_skill_state_policy::HookSkillStatePolicy::probe(
+                    "hook-skill-state-policy",
+                    &payload,
+                )
+            }
+            Some("hook-skill-feedback-policy") => {
+                hook_skill_feedback_policy::HookSkillFeedbackPolicy::probe(
+                    "hook-skill-feedback-policy",
+                    &payload,
+                )
+            }
+            Some("hook-skill-maintenance-policy") => {
+                hook_skill_maintenance_policy::HookSkillMaintenancePolicy::probe(
+                    "hook-skill-maintenance-policy",
+                    &payload,
+                )
+            }
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some(
                 operation @ ("structure-check-cli-parse"
@@ -1546,6 +1794,15 @@ impl CompletionProcess {
                 | "doctor-cli-args"
                 | "doctor-health-classify"),
             ) => doctor_diagnostics::DoctorDiagnostics::probe(operation, &payload),
+            Some("doctor-state-policy") => {
+                doctor_state_policy::DoctorStatePolicy::probe(&payload)
+            }
+            Some("doctor-remediation-policy") => {
+                doctor_remediation_policy::DoctorRemediationPolicy::probe(&payload)
+            }
+            Some("doctor-validation-policy") => {
+                doctor_validation_policy::DoctorValidationPolicy::probe(&payload)
+            }
             Some(
                 operation @ ("workflow-request-decision"
                 | "workflow-auto-route"
@@ -1597,6 +1854,18 @@ impl CompletionProcess {
                 | "capsule-binding-checks"
                 | "capsule-refresh-policy"),
             ) => capsule_policy::CapsulePolicy::probe(operation, &payload),
+            Some("capsule-outbound-policy") => {
+                capsule_outbound_policy::CapsuleOutboundPolicy::probe(&payload)
+            }
+            Some("capsule-state-policy") => {
+                capsule_state_policy::CapsuleStatePolicy::probe(&payload)
+            }
+            Some("capsule-worktree-policy") => {
+                capsule_worktree_policy::CapsuleWorktreePolicy::probe(&payload)
+            }
+            Some("capsule-workspace-doc-policy") => {
+                capsule_workspace_doc_policy::CapsuleWorkspaceDocPolicy::probe(&payload)
+            }
             Some("incremental-scope-hashes") => {
                 incremental_finish_scope::IncrementalFinishScope::hashes(&payload)
             }

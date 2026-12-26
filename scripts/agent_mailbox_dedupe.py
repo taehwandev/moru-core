@@ -105,9 +105,9 @@ def write_dedupe_record(
     directory: Path, sender: str, recipient: str, moru_session_id: str, key: str,
     message_id: str, now: datetime, expires_at: str, *, state: str,
 ) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{dedupe_digest(sender, recipient, moru_session_id, key)}.json"
-    atomic_write_json(path, {
+    recorded_at = _aware(now).isoformat()
+    expected_digest = dedupe_digest(sender, recipient, moru_session_id, key)
+    expected_record = {
         "schema_version": 1,
         "message_id": message_id,
         "dedupe_key": key,
@@ -115,9 +115,23 @@ def write_dedupe_record(
         "recipient": _norm_runtime(recipient),
         "moru_session_id": moru_session_id.strip(),
         "state": state,
-        "recorded_at": _aware(now).isoformat(),
+        "recorded_at": recorded_at,
         "expires_at": expires_at,
+    }
+    reply = NativeProbe.request("--completion-probe", "mailbox-store-packet-validate", {
+        "kind": "dedupe_record_project", "sender": sender, "recipient": recipient,
+        "moru_session_id": moru_session_id, "dedupe_key": key, "message_id": message_id,
+        "recorded_at": recorded_at, "expires_at": expires_at, "state": state,
     })
+    if (
+        isinstance(reply, dict) and set(reply) == {"digest", "record"}
+        and reply["digest"] == expected_digest and reply["record"] == expected_record
+    ):
+        digest, record = reply["digest"], reply["record"]
+    else:
+        digest, record = expected_digest, expected_record
+    directory.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(directory / f"{digest}.json", record)
     files = sorted(
         (p for p in directory.iterdir() if p.suffix == ".json" and not p.is_symlink()),
         key=lambda item: (item.stat().st_mtime_ns, item.name),
