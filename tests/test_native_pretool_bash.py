@@ -86,6 +86,10 @@ FILE_LISTS = (
     "grep -n fruit grove/{a,b}/notes 2>&1 || true", "cat grove/{leaf,root}.txt | sort",
 )
 READS = (
+    "ps -p 214,221 -o pid,ppid,lstart,comm=", "ps -o etime=,state= -p 205,271,288",
+    "ps -ww -p 214,228 -o pid,command", "ps -axo pid,lstart,etime,command | head -3",
+    "ps -axo pid,uid,tty,start,rss -m", "ps -ww -axo pid,etime,comm",
+    "ps -axo pid,lstart,pcpu,comm -r | head -6",
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
     "git -C . worktree list --porcelain | awk '{print $1}'",
@@ -109,6 +113,10 @@ READS = (
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
 ) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES + FILE_LISTS
 UNSAFE = (
+    "ps -p 15,,17 -o pid", "ps -p 15, -o pid", "ps -p 15,-1 -o pid",
+    "ps -p 15,1000001 -o pid", "ps -p 15,17 -o pid,command=bad", "ps -p 15,17 -o pid,env",
+    "ps -p 15,$PID -o pid", "ps -p 15,$(touch written) -o pid", "ps -p 15,17 -o pid >written",
+    "ps -ww -p 15,17 -o pid | xargs kill", "ps -axo pid,lstart -e", "ps -axo pid,lstart -r; rm notes",
     "cat 'grove/{a,b}'", "cat grove/{a,b}{c,d}", "cat grove/{a,{b,c}}", "cat grove/{a,}",
     "cat grove/{a,b", "cat grove/{1..4}", "cat grove/{a,b}/../notes", "cat grove/{..,src}",
     "cat ./{notes,missing}", "cat grove/{a,b} >written", "ls grove/{a,b}; touch written",
@@ -291,10 +299,12 @@ class NativeBashTests(unittest.TestCase):
     def test_reader_options_keep_operand_and_pipeline_shadow_checks(self):
         (self.project / "link").symlink_to("link")
         (self.project / "src/cut").symlink_to(self.launcher)
+        (self.project / "src/ps").symlink_to(self.launcher)
         (self.project / "nl").write_text("fixture")
         for alias in ALIASES:
             for cmd in ("head -13 link", "rg -i sprout link", "cat notes | nl -ba",
                         "cat link/agent_sub_run.py", "rg -n agent_sub_run.py notes | nl -ba",
+                        "cd src && ps -p 214,221 -o pid,lstart",
                         "cd src && ls -lt | cut -c1-18"):
                 with self.subTest(alias=alias, command=cmd):
                     raw = b"\t" + encode(request(self.project, cmd)) + b" \n"
@@ -417,7 +427,7 @@ class NativeBashTests(unittest.TestCase):
                 for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
                                 "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD",
                                 "ls -lt ~/.moru", "rg -n agent_sub_run.py notes",
-                                "cat grove/{twig,seed}"):
+                                "cat grove/{twig,seed}", "ps -p 214,221 -o pid,lstart"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))

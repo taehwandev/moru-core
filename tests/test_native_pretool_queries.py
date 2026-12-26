@@ -211,6 +211,8 @@ class NativeQueryTests(unittest.TestCase):
                 ("cat grove/agent_sub_run.py >written", "deny"),
                 ("rg -n fruit ./{src,notes.txt}", "silent"),
                 ("cat grove/{twig,seed} >written", "deny"),
+                ("ps -p 214,221 -o pid,ppid,lstart,comm=", "silent"),
+                ("ps -p 214,221 -o pid,command >written", "deny"),
                 ("echo worktree remove", "locks"),
                 ("grep -r worktree remove --include=*.txt", "locks"),
                 ("cat src/*.seed && touch written", "deny"),

@@ -307,12 +307,17 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || b",-".contains(&c));
     match words {
         ["sleep", seconds] if context_count(seconds) => Some(end),
-        ["ps", "-p", pid, "-o", columns] | ["ps", "-o", columns, "-p", pid]
-            if context_count(pid) && ps_columns(columns) =>
+        ["ps", "-p", pid, "-o", columns]
+        | ["ps", "-o", columns, "-p", pid]
+        | ["ps", "-ww", "-p", pid, "-o", columns]
+            if pid.split(',').all(context_count) && ps_columns(columns) =>
         {
             Some(end)
         }
-        ["ps", "-axo" | "-eo" | "-o", columns] | ["ps", "-ax", "-o", columns]
+        ["ps", "-axo" | "-eo" | "-o", columns]
+        | ["ps", "-ax", "-o", columns]
+        | ["ps", "-axo", columns, "-r" | "-m"]
+        | ["ps", "-ww", "-axo", columns]
             if ps_columns(columns) =>
         {
             Some(end)
@@ -396,6 +401,10 @@ fn ps_columns(columns: &str) -> bool {
                 | "stat"
                 | "state"
                 | "etime"
+                | "lstart"
+                | "start"
+                | "uid"
+                | "tty"
                 | "time"
                 | "rss"
                 | "vsz"
