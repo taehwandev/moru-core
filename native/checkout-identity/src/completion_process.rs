@@ -18,6 +18,8 @@ mod behavior_eval_matrix;
 mod behavior_trace_render;
 #[path = "build_publication_plan.rs"]
 mod build_publication_plan;
+#[path = "claude_compile_paths.rs"]
+mod claude_compile_paths;
 #[path = "claude_scope_denial.rs"]
 mod claude_scope_denial;
 #[path = "codex_lookup_recovery.rs"]
@@ -1249,6 +1251,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("pretool-compile-paths") => claude_compile_paths::probe(&payload),
             Some("pretool-bash-git-policy") => {
                 pretool_bash_git_policy::PretoolBashGitPolicy::probe(
                     "pretool-bash-git-policy",
