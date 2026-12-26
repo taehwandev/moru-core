@@ -84,6 +84,8 @@ mod path_claim_blockers;
 mod path_claim_edit_target;
 #[path = "pending_publication_notice.rs"]
 mod pending_publication_notice;
+#[path = "pending_publication_owed.rs"]
+mod pending_publication_owed;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
 #[path = "react_rn_manifest_inventory.rs"]
@@ -2014,6 +2016,7 @@ impl CompletionProcess {
                 | "pending-publication-closeout-policy"),
             ) => pending_publication_policy::PendingPublicationPolicy::probe(operation, &payload),
             Some("pending-publication-notice") => pending_publication_notice::classify(&payload),
+            Some("pending-publication-owed") => pending_publication_owed::project(&payload),
             _ => None,
         };
         Self::respond(result)

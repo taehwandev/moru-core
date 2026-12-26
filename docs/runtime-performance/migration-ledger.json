@@ -93,7 +93,8 @@
       80,
       81,
       82,
-      83
+      83,
+      84
     ],
     "external_boundary": [
       53
@@ -944,7 +945,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct status/settle CLI and moru-hook pending-publication status/settle",
-      "remaining": "Rust status reads only the checkpoint and state fields for display after verifying receipt shape, run and exact evidence bytes. Settlement still requires the full receipt. pending_publication_policy.rs now also owns CLI option validation (pending-publication-cli-validate), settle/closeout/push-integration admission policy (pending-publication-admission-policy), external-blocker admission and marker verification (pending-publication-external-block), and closeout/retirement-notice eligibility policy (pending-publication-closeout-policy) with fail-closed Python fallback. Remaining work: native compilation and installed parity acceptance for the new policy operations, remaining settle argument/receipt profiles, registry compatibility and caller admission, upstream Git observation orchestration, and status cases requiring full continuation admission. Preserve exact failures, Finish and Stop imports, and no authority to publish. Verify both supported hosts and installed acceptance.",
+      "remaining": "Rust status reads only the checkpoint and state fields for display after verifying receipt shape, run and exact evidence bytes. Settlement still requires the full receipt. pending_publication_policy.rs now also owns CLI option validation (pending-publication-cli-validate), settle/closeout/push-integration admission policy (pending-publication-admission-policy), external-blocker admission and marker verification (pending-publication-external-block), and closeout/retirement-notice eligibility policy (pending-publication-closeout-policy) with fail-closed Python fallback. pending_publication_owed.rs matches validated receipt rows against declarations by opaque ID (pending-publication-owed) with exact Python fallback. Remaining work: native compilation and installed parity acceptance for the new policy operations, remaining settle argument/receipt profiles, registry compatibility and caller admission, upstream Git observation orchestration, and status cases requiring full continuation admission. Preserve exact failures, Finish and Stop imports, and no authority to publish. Verify both supported hosts and installed acceptance.",
       "verification": {
         "checkout_notice": "pending-publication-notice in pending_publication_notice.rs classifies local delivery and external blocker hints from checkpoint kinds. Python verifies both flags and retains settlement and rendering. Rust execution pending.",
         "policy_probe": "Source-level Rust pending_publication_policy.rs wired into scripts/agent_pending_publication.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending.",
@@ -1263,6 +1264,14 @@
       "verification": {
         "policy_probe": "Source-level Rust retire_delivery_policy.rs and retire_delivery_guards.rs wired into scripts/agent_retire_delivery.py with focused Python parity/security fallback tests; native compilation, parity, and installed acceptance remain pending."
       }
+    },
+    {
+      "id": "scripts/agent_skill_delivery.py",
+      "inventory_id": 84,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Port read-only skill delivery reporting and verify exact-byte comparisons against local Git history."
     }
   ],
   "unmigrated_python_sources": [
@@ -1493,6 +1502,7 @@
     "scripts/agent_skill_backlog.py",
     "scripts/agent_skill_catalog.py",
     "scripts/agent_skill_curator.py",
+    "scripts/agent_skill_delivery.py",
     "scripts/agent_skill_draft.py",
     "scripts/agent_skill_feedback.py",
     "scripts/agent_skill_followup.py",

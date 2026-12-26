@@ -270,6 +270,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "pending-publication-admission-policy", "pending-publication-cli-validate",
     "pending-publication-closeout-policy", "pending-publication-external-block",
     "pending-publication-notice",
+    "pending-publication-owed",
     "preflight-read-only-mode", "preflight-route-command", "preflight-worker-env",
     "preflight-worker-evidence",
     "pretool-compile-paths",

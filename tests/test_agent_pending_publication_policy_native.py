@@ -27,12 +27,39 @@ class PendingPublicationPolicyNativeTests(unittest.TestCase):
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
             "pending-publication-notice",
+            "pending-publication-owed",
             "pending-publication-cli-validate",
             "pending-publication-admission-policy",
             "pending-publication-external-block",
             "pending-publication-closeout-policy",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_owed_preserves_receipt_order_and_deduplicates_missing_declarations(self):
+        op = "pending-publication-owed"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "CODEX_THREAD_ID": "private"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", op)
+            self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+        a, b, c = "publication.push/origin/private", "publication.commit", "publication.push"
+        items = [{"checkpoint": a, "state": "pending"}, {"checkpoint": b, "state": "observed"}]
+        record = {"items": [*items, items[0]]}
+        with (
+            patch.object(pending, "_load_python", return_value=(record, "")),
+            patch.object(NativeProbe, "available", return_value=True) as available,
+            patch.object(NativeProbe, "request") as probe,
+        ):
+            for reply in ({"owed": [0, 0, 2]}, None, [], {"owed": []}, {"owed": [1]},
+                          {"owed": [2, 0, 0]}, {"owed": [999]}, {"owed": [], "extra": True}):
+                probe.return_value = reply
+                self.assertEqual(pending._outstanding_python(ROOT, [b, c, a, c]), [a, a, c])
+                probe.assert_called_with("--completion-probe", op, {
+                    "items": [[0, True], [1, False], [0, True]], "declared": [1, 2, 0, 2],
+                })
+            probe.reset_mock()
+            self.assertEqual(pending._outstanding_python(ROOT, [c] * 513), [a, a, c])
+            available.return_value = False
+            self.assertEqual(pending._outstanding_python(ROOT, [b, c]), [a, a, c])
+            probe.assert_not_called()
 
     def test_notice_isolates_environment_and_sends_only_canonical_kinds(self):
         reply = {"local": False, "external_hint": True}

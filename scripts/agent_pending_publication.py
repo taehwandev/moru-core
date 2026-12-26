@@ -439,7 +439,21 @@ def _outstanding_python(evidence: Path, names: list[str]) -> list[str]:
         return list(dict.fromkeys(names)) or [f"receipt ({problem})"]
     pending = [i["checkpoint"] for i in record["items"] if i["state"] == "pending"]
     recorded = {i["checkpoint"] for i in record["items"]}
-    return pending + [n for n in dict.fromkeys(names) if n not in recorded]
+    owed = pending + [n for n in dict.fromkeys(names) if n not in recorded]
+    items = record["items"]
+    if len(items) + len(names) > 512 or not NativeProbe.available():
+        return owed
+    # Keep branch and remote names local. Equal checkpoint strings share an ID.
+    keys = list(dict.fromkeys([item["checkpoint"] for item in items] + names))
+    ids = {key: index for index, key in enumerate(keys)}
+    try:
+        plan = _exact_pub_policy("pending-publication-owed", {
+            "items": [[ids[item["checkpoint"]], item["state"] == "pending"] for item in items],
+            "declared": [ids[name] for name in names],
+        }, {"owed": [ids[name] for name in owed]})
+    except (OSError, RuntimeError, ValueError):
+        return owed
+    return [keys[index] for index in plan["owed"]]
 
 
 def declared_deferrable(project: Path, evidence: Path) -> list:
