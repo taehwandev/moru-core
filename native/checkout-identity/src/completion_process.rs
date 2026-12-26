@@ -66,6 +66,8 @@ mod runs_prune_report_reads;
 mod triage_source_ranking;
 #[path = "unittest_empty_receipt.rs"]
 mod unittest_empty_receipt;
+#[path = "workflow_review_gates.rs"]
+mod workflow_review_gates;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
 use self::capsule_doc_drift::CapsuleDocDrift;
@@ -1861,6 +1863,7 @@ impl CompletionProcess {
             Some("doctor-validation-policy") => {
                 doctor_validation_policy::DoctorValidationPolicy::probe(&payload)
             }
+            Some("workflow-review-gates") => workflow_review_gates::place(&payload),
             Some(
                 operation @ ("workflow-request-decision"
                 | "workflow-auto-route"

@@ -320,6 +320,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "work-cards-resume-policy", "work-cards-stale-state", "work-cards-validate-inputs",
     "workflow-auto-route",
     "workflow-dual-run-compare",
+    "workflow-review-gates",
     "workflow-request-decision", "workflow-route-flags", "workspace-project-manifest",
 })
 
