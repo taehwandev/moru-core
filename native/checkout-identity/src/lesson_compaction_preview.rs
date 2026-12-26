@@ -56,7 +56,10 @@ impl LessonCompactionPreview {
                 .into_iter()
                 .map(|(name, record, _)| (name, record))
                 .unzip();
-            let needs_fold = names.len() != 1 || names.first()? != &format!("{lesson}.json");
+            let needs_fold = super::lesson_compaction_plan::LessonCompactionPlan::needs_fold(
+                names.len(),
+                names.len() == 1 && names.first()? == &format!("{lesson}.json"),
+            );
             let merged = LessonCompactionMerge::merge(&records, keys, days)?;
             if LessonCompactionMerge::newly_stale(&merged, cutoff)? {
                 stale.push(lesson.clone());

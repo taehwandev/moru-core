@@ -56,10 +56,45 @@ class LessonsCompactPolicyNativeTests(unittest.TestCase):
         path.write_text(json.dumps(record), encoding="utf-8")
         return path
 
+    def test_plan_keeps_fold_and_stale_independent_without_sending_records(self):
+        groups = {
+            "c": [(Path("c.json"), {}), (Path("old.json"), {})],
+            "a": [(Path("a.json"), {})],
+            "b": [(Path("legacy.json"), {})],
+        }
+        merges = [({"private": key}, key != "b") for key in "abc"]
+        reply = {"records": 4, "folds": [1, 2], "stale": [0, 2]}
+        with (
+            mock.patch.object(compact, "read_records", return_value=(groups, [])),
+            mock.patch.object(compact, "_native_merges", return_value=merges),
+            mock.patch.object(NativeProbe, "request", return_value=reply) as probe,
+        ):
+            result = compact.plan(self.inbox)
+        probe.assert_called_once_with("--completion-probe", "lesson-compaction-plan", {
+            "groups": [[1, True, True], [1, False, False], [2, False, True]],
+        })
+        self.assertEqual(result["records"], 4)
+        self.assertEqual(result["stale"], ["a", "c"])
+        self.assertEqual([f["lesson_id"] for f in result["folds"]], ["b", "c"])
+        self.assertEqual(result["folds"][1]["merged"], {"private": "c"})
+
+    def test_selection_rejects_forged_indices_and_declines(self):
+        groups = [[1, True, True], [2, False, False]]
+        expected = {"records": 3, "folds": [1], "stale": [0]}
+        for reply in (None, FileNotFoundError(), dict(expected, folds=[True]),
+                      dict(expected, stale=[0.0]), dict(expected, folds=[0, 1]),
+                      dict(expected, stale=[]), dict(expected, extra=True), dict(expected, records=4)):
+            with mock.patch.object(NativeProbe, "request", side_effect=[reply]):
+                result = compact._select_groups(groups)
+            self.assertEqual(expected, result)
+            self.assertIs(type(result["folds"][0]), int)
+            self.assertIs(type(result["stale"][0]), int)
+
     def test_lessons_compact_policy_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.state), "OPENAI_API_KEY": "sk-secret", "GITHUB_TOKEN": "ghp_secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "lesson-compaction-plan",
                 "lesson-compaction-validate-report",
                 "lesson-compaction-validate-resume",
                 "lesson-compaction-format-report",

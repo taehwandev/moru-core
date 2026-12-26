@@ -377,6 +377,8 @@ pub(crate) mod lesson_compaction_cli;
 mod lesson_compaction_merge;
 #[path = "lesson_compaction_preview.rs"]
 mod lesson_compaction_preview;
+#[path = "lesson_compaction_plan.rs"]
+mod lesson_compaction_plan;
 #[path = "lesson_compaction_policy.rs"]
 mod lesson_compaction_policy;
 #[path = "live_web_edit_log.rs"]
@@ -1453,6 +1455,9 @@ impl CompletionProcess {
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
             Some("lesson-compaction-preview") => lesson_compaction_preview::LessonCompactionPreview::probe(&payload),
             Some("lesson-compaction-apply-report") => lesson_compaction_preview::LessonCompactionPreview::apply_report(&payload),
+            Some("lesson-compaction-plan") => {
+                lesson_compaction_plan::LessonCompactionPlan::select(&payload)
+            }
             Some(
                 operation @ ("lesson-compaction-validate-report"
                 | "lesson-compaction-validate-resume"

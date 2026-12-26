@@ -175,37 +175,58 @@ def _native_merges(groups, now: datetime | None) -> list[tuple[dict, bool]] | No
     return None
 
 
+def _select_groups(groups):
+    expected = {
+        "records": sum(count for count, _, _ in groups),
+        "folds": [i for i, (count, canonical, _) in enumerate(groups) if count != 1 or not canonical],
+        "stale": [i for i, (_, _, stale) in enumerate(groups) if stale],
+    }
+    if not groups or len(groups) > 4096:
+        return expected
+    try:
+        result = _safe_policy_probe("lesson-compaction-plan", {"groups": groups}, expected)
+    except OSError:
+        return expected
+    # Python equality alone accepts booleans and floats as integer indices.
+    if any(type(i) is not int for field in ("folds", "stale") for i in result[field]):
+        return expected
+    return result
+
+
 def plan(inbox: Path, now: datetime | None = None) -> dict:
     groups, unreadable = read_records(inbox)
     current = now or datetime.now(timezone.utc)
     ordered = sorted(groups.items())
     records = [[record for _, record in items] for _, items in ordered]
     merges = _native_merges(records, current)
-    folds = []
-    stale = []
+    facts = []
+    merged_records = []
     for index, (lesson_id, items) in enumerate(ordered):
         if merges is None:
             merged = merge_group(records[index])
             newly_stale = merged.get("status") != "stale" and is_stale(merged, current)
         else:
             merged, newly_stale = merges[index]
-        if newly_stale:
-            stale.append(lesson_id)
-        if len(items) == 1 and items[0][0].name == f"{lesson_id}.json":
-            continue
+        canonical = len(items) == 1 and items[0][0].name == f"{lesson_id}.json"
+        facts.append([len(items), canonical, newly_stale])
+        merged_records.append(merged)
+    selection = _select_groups(facts)
+    folds = []
+    for index in selection["folds"]:
+        lesson_id, items = ordered[index]
         folds.append(
             {
                 "lesson_id": lesson_id,
                 "paths": [path for path, _ in items],
-                "merged": merged,
+                "merged": merged_records[index],
             }
         )
     return {
-        "records": sum(len(items) for items in groups.values()),
+        "records": selection["records"],
         "lessons": len(groups),
         "unreadable": unreadable,
         "folds": folds,
-        "stale": stale,
+        "stale": [ordered[i][0] for i in selection["stale"]],
     }
 
 
