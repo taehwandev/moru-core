@@ -92,16 +92,20 @@ def _discovered_frames(summary, root, scale, quick):
             or type(receipt["frames"]) is not list or len(receipt["frames"]) > 32000
             or any(type(receipt[k]) is not int or not 0 <= receipt[k] <= 32000 for k in ("svg_count", "png_count"))):
         return None
-    if "sample" in receipt:
-        expected = int(not quick and receipt["svg_count"] == 0)
-        if receipt["failures"].count(_MISSING_SVG) != expected:
-            return None
-        sample = receipt["sample"]
-        if sample != "None" and (not receipt["frames"] or type(sample) is not str
-                                 or not re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample)):
-            return None
-    previous = ""
     valid = True
+    operation = "figma-smoke-frame-list"
+    payload = {"frames": receipt["frames"]}
+    if "sample" in receipt:
+        sample = receipt["sample"]
+        if type(sample) is not str or len(sample) > 24:
+            return None
+        missing = receipt["failures"].count(_MISSING_SVG)
+        valid = missing == int(not quick and receipt["svg_count"] == 0) and (
+            sample == "None" or bool(receipt["frames"] and re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample))
+        )
+        operation = "figma-smoke-receipt"
+        payload.update(sample=sample, quick=quick, svg_count=receipt["svg_count"], missing_svg_count=missing)
+    previous = ""
     for name in receipt["frames"]:
         if type(name) is not str:
             return None
@@ -109,9 +113,10 @@ def _discovered_frames(summary, root, scale, quick):
                 or name.count("/") != 1 or not name.endswith(".png") or "\0" in name):
             valid = False
         previous = name
-    verdict = _exact_figma_policy(
-        "figma-smoke-frame-list", {"frames": receipt["frames"]}, {"valid": valid},
-    )
+    try:
+        verdict = _exact_figma_policy(operation, payload, {"valid": valid})
+    except (OSError, RuntimeError, ValueError):
+        verdict = {"valid": valid}
     return receipt if verdict["valid"] else None
 
 

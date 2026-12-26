@@ -533,6 +533,8 @@ mod figma_asset_bindings;
 mod figma_handoff_policy;
 #[path = "figma_smoke_frames.rs"]
 mod figma_smoke_frames;
+#[path = "figma_smoke_receipt.rs"]
+mod figma_smoke_receipt;
 #[path = "figma_live_smoke_policy.rs"]
 mod figma_live_smoke_policy;
 #[path = "figma_validate_policy.rs"]
@@ -1830,6 +1832,7 @@ impl CompletionProcess {
                 | "figma-bundle-output-policy"),
             ) => figma_handoff_policy::FigmaHandoffPolicy::probe(operation, &payload),
             Some("figma-smoke-frame-list") => figma_smoke_frames::validate(&payload),
+            Some("figma-smoke-receipt") => figma_smoke_receipt::validate(&payload),
             Some(
                 operation @ ("figma-smoke-cli-plan"
                 | "figma-smoke-coverage-policy"

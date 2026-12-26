@@ -19,8 +19,38 @@ class FigmaLiveSmokePolicyNativeTests(unittest.TestCase):
     def test_frame_environment(self):
         from support.native_probe_transport import _process_environment
         with patch.dict(os.environ, {"HOME": "/fixture", "FIGMA_TOKEN": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "figma-smoke-receipt"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
             self.assertEqual(_process_environment("--completion-probe", "figma-smoke-frame-list"),
                              {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_sample_receipt_exact_dispatch_and_fallback(self):
+        names = ["frames/a.png"]
+        missing = live_smoke._MISSING_SVG
+        receipt = dict(frames=names, failures=[missing, "private"], sample="(1, 2)", svg_count=0, png_count=1)
+        with (patch.object(live_smoke, "_frame_probe", return_value=receipt),
+              patch.object(NativeProbe, "available", return_value=True)):
+            for reply in ({"valid": True}, None, OSError(), {"valid": False}, {"valid": 0}):
+                with patch.object(NativeProbe, "request", side_effect=[reply]) as request:
+                    self.assertIs(live_smoke._discovered_frames({}, ROOT, 1, False), receipt)
+                    request.assert_called_once_with("--completion-probe", "figma-smoke-receipt", {
+                        "frames": names, "sample": "(1, 2)", "quick": False,
+                        "svg_count": 0, "missing_svg_count": 1,
+                    })
+            with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as request:
+                self.assertIs(live_smoke._discovered_frames({}, ROOT, 1, False), receipt)
+                request.assert_not_called()
+
+    def test_forged_sample_admission(self):
+        missing = live_smoke._MISSING_SVG
+        base = dict(frames=["frames/a.png"], failures=[missing], sample="(1, 2)", svg_count=0, png_count=0)
+        for change in (dict(sample="(１, 2)"), dict(sample="(1,2)"), dict(frames=[]),
+                       dict(failures=[]), dict(failures=[missing, missing]), dict(svg_count=1),
+                       dict(frames=["frames/b.png", "frames/a.png"])):
+            with (self.subTest(change=change), patch.object(live_smoke, "_frame_probe", return_value={**base, **change}),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value={"valid": True})):
+                self.assertIsNone(live_smoke._discovered_frames({}, ROOT, 1, False))
 
     def test_frame_dispatch_and_fallback(self):
         names = ["frames/a.png", "frames/한.png"]
