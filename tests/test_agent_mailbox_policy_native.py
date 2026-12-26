@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
+import agent_mailbox as mailbox
 import agent_mailbox_dedupe as dedupe  # noqa: E402
 import agent_mailbox_delivery as delivery  # noqa: E402
 import agent_mailbox_reference as reference  # noqa: E402
@@ -40,6 +41,29 @@ class MailboxPolicyNativeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
+    def test_status_totals_exact_isolated_and_bounded(self):
+        local, reference = [1, 2, 0, 4], [4, 0, 1, 2]
+        totals = [5, 2, 1, 6]
+        probe = native_probe_transport.NativeProbe
+        with (mock.patch.object(probe, "available", return_value=False) as available,
+              mock.patch.object(probe, "request") as request):
+            self.assertEqual(mailbox._status_totals(local, reference), totals)
+            available.return_value = True
+            self.assertEqual(mailbox._status_totals(local, [0] * 4), local)
+            self.assertEqual(mailbox._status_totals([2**64 - 1] * 4, [1] * 4), [2**64] * 4)
+            request.assert_not_called()
+            request.return_value = {"totals": totals}
+            self.assertIs(mailbox._status_totals(local, reference), totals)
+            request.assert_called_once_with("--completion-probe", "mailbox-status-totals",
+                                            {"local": local, "reference": reference})
+            for reply in (None, {}, {"totals": totals[::-1]}, {"totals": totals[:3]},
+                          {"totals": [5, 2, True, 6]}, {"totals": totals, "extra": 1}):
+                request.return_value = reply
+                result = mailbox._status_totals(local, reference)
+                self.assertEqual(result, totals)
+                self.assertIs(type(result[2]), int)
+                self.assertIsNot(result, (reply or {}).get("totals"))
+
     def test_new_mailbox_probes_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
@@ -48,6 +72,7 @@ class MailboxPolicyNativeTests(unittest.TestCase):
                 "mailbox-delivery-policy",
                 "mailbox-dedupe-packets",
                 "mailbox-cli-format",
+                "mailbox-status-totals",
             ):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)

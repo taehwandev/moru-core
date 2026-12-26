@@ -90,6 +90,8 @@ mod loop_attempt_totals;
 mod mailbox_hook_json;
 #[path = "mailbox_pending_results.rs"]
 mod mailbox_pending_results;
+#[path = "mailbox_status_totals.rs"]
+mod mailbox_status_totals;
 #[path = "maintenance_scan_children.rs"]
 mod maintenance_scan_children;
 #[path = "marketing_stage_advice.rs"]
@@ -1252,6 +1254,7 @@ impl CompletionProcess {
                 )
             }
             Some("mailbox-pending-results") => mailbox_pending_results::select(&payload),
+            Some("mailbox-status-totals") => mailbox_status_totals::combine(&payload),
             Some("mailbox-delivery-claim-policy") => {
                 mailbox_delivery_claim_policy::MailboxDeliveryClaimPolicy::probe(
                     "mailbox-delivery-claim-policy",
