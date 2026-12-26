@@ -90,7 +90,7 @@ impl StopProcess {
             // Reject only. Each root is checked again under both locks before admission.
             StopState::checkout_candidate(project)?;
         }
-        StopState::candidate(project, None, !disabled)?;
+        let observed = StopState::candidate(project, None, !disabled)?;
         let core = CallbackGuard::root(launcher, "git")?;
         let state = env::var("MORU_STATE_HOME")
             .ok()
@@ -110,7 +110,7 @@ impl StopProcess {
         let repeated_claude_stop = runtime == "claude"
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
             && payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
-        StopState::quiet(
+        observed.quiet(
             project,
             &state,
             &core,
