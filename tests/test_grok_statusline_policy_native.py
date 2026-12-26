@@ -19,11 +19,45 @@ class GrokStatuslinePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_grok_statusline_policy_ops(self) -> None:
         for op in (
             "grok-refresh-line",
+            "grok-refresh-session",
             "grok-statusline-render-policy",
             "grok-statusline-segment-policy",
             "grok-statusline-setup-plan",
         ):
             self.assertIn(op, _ISOLATED_COMPLETION_OPERATIONS)
+
+    def test_refresh_session_exact_isolated_and_no_usage_read(self):
+        op = "grok-refresh-session"
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        with (patch.object(grok_statusline.grok_plan_usage, "refresh_cache"),
+              patch.object(grok_statusline.grok_hook_state, "_marker_snapshot", return_value=({}, None)),
+              patch.object(grok_statusline.grok_plan_usage, "_cache_snapshot", return_value=None),
+              patch.object(grok_statusline, "session_usage_file", side_effect=AssertionError),
+              patch.object(grok_statusline, "location_segment", return_value=""),
+              patch.object(NativeProbe, "available") as available,
+              patch.object(NativeProbe, "request") as request):
+            for cost, count, display in ((0.004, 2500, "2k"), (0.125, 3500, "$0.12 4k"),
+                                         (1.5, 1250000, "$1.50 1.2M"), (0, 999, "999")):
+                payload = json.dumps({"trigger": "refresh_interval", "model": {"display_name": "G"},
+                                      "cost": {"total_cost_usd": cost}, "private": "omit",
+                                      "context_window": {"session_input_tokens": count - 1, "session_output_tokens": 1}})
+                available.return_value = False
+                request.reset_mock()
+                line = grok_statusline.render(payload)
+                self.assertEqual(line, f"G · {display} tok")
+                request.assert_not_called()
+                available.return_value = True
+                request.return_value = {"line": line}
+                self.assertIs(grok_statusline.render(payload), line)
+                request.assert_called_once_with("--completion-probe", op, {
+                    "segments": ["G", "", "", "", ""], "total": cost, "tokens": count})
+                for reply in (None, {}, {"line": False}, {"line": "G"}, {"line": line, "extra": True}):
+                    request.return_value = reply
+                    result = grok_statusline.render(payload)
+                    self.assertEqual(result, line)
+                    self.assertIsNot(result, line)
 
     def test_refresh_line_isolated_and_exact(self):
         op = "grok-refresh-line"

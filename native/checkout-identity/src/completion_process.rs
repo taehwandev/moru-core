@@ -72,6 +72,8 @@ mod finish_required_signals;
 mod grok_pretool_response;
 #[path = "grok_refresh_line.rs"]
 mod grok_refresh_line;
+#[path = "grok_refresh_session.rs"]
+mod grok_refresh_session;
 #[path = "live_device_active.rs"]
 mod live_device_active;
 #[path = "live_device_ready_selection.rs"]
@@ -1289,6 +1291,7 @@ impl CompletionProcess {
             ) => grok_hook_policy::GrokHookPolicy::probe(operation, &payload),
             Some("grok-pretool-response") => grok_pretool_response::compose(&payload),
             Some("grok-refresh-line") => grok_refresh_line::compose(&payload),
+            Some("grok-refresh-session") => grok_refresh_session::compose(&payload),
             Some(
                 operation @ ("grok-statusline-render-policy"
                 | "grok-statusline-segment-policy"),
