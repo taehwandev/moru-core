@@ -188,6 +188,8 @@ mod hq_archive_policy;
 mod hq_sub_run_read;
 #[path = "sub_run_policy.rs"]
 mod sub_run_policy;
+#[path = "sub_run_delivery.rs"]
+mod sub_run_delivery;
 #[path = "sub_run_stop_policy.rs"]
 mod sub_run_stop_policy;
 #[path = "checkout_retirement.rs"]
@@ -1483,6 +1485,7 @@ impl CompletionProcess {
             ) => {
                 hq_sub_run_read::read(operation, &payload)
             }
+            Some("sub-run-delivery") => sub_run_delivery::classify(&payload),
             Some("sub-run-stop-policy") => sub_run_stop_policy::decide(&payload),
             Some(
                 operation @ ("sub-run-validate-effects"

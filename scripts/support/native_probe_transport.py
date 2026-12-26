@@ -320,6 +320,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "structure-check-cli-parse", "structure-config-guard", "structure-declaration-batch",
     "structure-glob-policy", "structure-limits-validate",
     "sub-run-followup-policy", "sub-run-intake-discuss", "sub-run-preflight-evidence",
+    "sub-run-delivery",
     "sub-run-preflight-plan", "sub-run-stop-policy", "sub-run-validate-effects", "sub-run-validate-start",
     "sub-run-worker-guidance",
     "triage-cli-policy", "triage-error-classify", "triage-item-gate", "triage-report-assemble",

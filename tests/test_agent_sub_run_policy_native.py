@@ -20,6 +20,37 @@ from support.native_probe_transport import NativeProbe
 
 
 class SubRunPolicyNativeTests(unittest.TestCase):
+    def test_delivery_replays_order_and_never_sends_run_identifiers(self):
+        runs = {
+            "private-a": ([], None),
+            "private-b": (["b"], None),
+            "private-c": (["c"], {"state": "permission_needed", "prompt": "private"}),
+            "private-d": (["d", "tip"], {"state": "done"}),
+            "private-e": (["e"], {"state": "done", "closeout": "unverified"}),
+            "private-f": (["f"], {"state": "failed"}),
+            "private-g": (["g"], {"state": "done"}),
+        }
+        reasons = ["not started yet", "status not published", "permission_needed",
+                   "closeout not published", "unverified", None, None]
+        expected = ["private-a (not started yet)", "b (status not published)", "c (permission_needed)",
+                    "tip (closeout not published)", "e (unverified)"]
+        for reply in (None, OSError(), {"reasons": reasons}, {"reasons": []}, {"reasons": reasons[::-1]},
+                      {"reasons": [None] * len(runs)}, {"reasons": [], "extra": True}):
+            with mock.patch.object(sub, "_processed_requests", return_value=[]), \
+                    mock.patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                self.assertEqual(expected, sub._unfinished_runs(ROOT, runs))
+                self.assertEqual(("--completion-probe", "sub-run-delivery"), probe.call_args.args[:2])
+                self.assertNotIn("private", json.dumps(probe.call_args.args[2]))
+
+    def test_last_known_isolation_controls_continued_closeout(self):
+        runs = {"a": (["a", "b"], {"state": "done", "closeout": "not_finished"})}
+        for isolation, expected in (("readonly", []), ("worktree", ["b (not_finished)"])):
+            records = [{"runId": "a", "isolation": "readonly"}, {"runId": "b", "isolation": isolation}]
+            with mock.patch.object(sub, "_processed_requests", return_value=[1, 2]), \
+                    mock.patch.object(sub, "_read", side_effect=records), \
+                    mock.patch.object(NativeProbe, "request", return_value={"reasons": [None]}):
+                self.assertEqual(expected, sub._unfinished_runs(ROOT, runs))
+
     def test_stop_owner_exact_replies_and_fallback(self) -> None:
         for session, parent, allowed in (("leader", "leader", True), ("leader", "other", False),
                                          ("", None, False), ("../bad", "../bad", False)):
@@ -68,6 +99,7 @@ class SubRunPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "sub-run-delivery",
                 "sub-run-stop-policy",
                 "sub-run-validate-effects",
                 "sub-run-validate-start",

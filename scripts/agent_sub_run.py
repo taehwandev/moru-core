@@ -1851,22 +1851,37 @@ def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, A
     for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
         if record and _id_or_none(record.get("runId")):
             isolation[record["runId"]] = record.get("isolation")
-    left = []
+    labels, rows, reasons = [], [], []
     for run, (chain, status) in runs.items():
+        labels.append(chain[-1] if chain else run)
         if not chain:
-            left.append(f"{run} (not started yet)")
+            rows.append({"state": "pending"})
+            reasons.append("not started yet")
             continue
         if status is None:
-            left.append(f"{chain[-1]} (status not published)")
+            rows.append({"state": "unpublished"})
+            reasons.append("status not published")
             continue
         state, closeout = status.get("state"), status.get("closeout")
         readonly = next((isolation[link] for link in reversed(chain) if link in isolation), None) == "readonly"
+        reason = None
         if state in OPEN_RUN_STATES:
-            left.append(f"{chain[-1]} ({state})")
-        elif state == "done" and not readonly:
-            if closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout):
-                left.append(f"{chain[-1]} ({closeout or 'closeout not published'})")
-    return left
+            rows.append({"state": state})
+            reason = state
+        elif state == "done":
+            category = closeout if closeout in UNFINISHED_CLOSEOUTS else ("other" if closeout else "missing")
+            rows.append({"state": "done", "readonly": readonly, "continued": len(chain) > 1, "closeout": category})
+            if not readonly and (closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout)):
+                reason = closeout or "closeout not published"
+        else:
+            rows.append({"state": "other"})
+        reasons.append(reason)
+    if 0 < len(rows) <= 512:
+        try:
+            reasons = _exact_sub_run_policy("sub-run-delivery", {"rows": rows}, {"reasons": reasons})["reasons"]
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass  # Retain all locally determined blockers on transport failure.
+    return [f"{label} ({reason})" for label, reason in zip(labels, reasons) if reason]
 
 
 def _keep_reasons(options: tuple[str, ...], runs: list[str]) -> dict[str, str]:
