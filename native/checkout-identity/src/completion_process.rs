@@ -202,6 +202,8 @@ mod hq_sub_run_read;
 mod sub_run_policy;
 #[path = "sub_run_delivery.rs"]
 mod sub_run_delivery;
+#[path = "sub_run_queue_health.rs"]
+mod sub_run_queue_health;
 #[path = "sub_run_stop_policy.rs"]
 mod sub_run_stop_policy;
 #[path = "checkout_retirement.rs"]
@@ -1588,6 +1590,7 @@ impl CompletionProcess {
                 hq_sub_run_read::read(operation, &payload)
             }
             Some("sub-run-delivery") => sub_run_delivery::classify(&payload),
+            Some("sub-run-queue-health") => sub_run_queue_health::classify(&payload),
             Some("sub-run-stop-policy") => sub_run_stop_policy::decide(&payload),
             Some(
                 operation @ ("sub-run-validate-effects"

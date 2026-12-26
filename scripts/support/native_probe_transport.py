@@ -358,6 +358,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "structure-glob-policy", "structure-limits-validate",
     "sub-run-followup-policy", "sub-run-intake-discuss", "sub-run-preflight-evidence",
     "sub-run-delivery",
+    "sub-run-queue-health",
     "sub-run-preflight-plan", "sub-run-stop-policy", "sub-run-validate-effects", "sub-run-validate-start",
     "sub-run-worker-header",
     "sub-run-worker-guidance",
