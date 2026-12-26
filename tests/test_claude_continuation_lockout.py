@@ -31,8 +31,7 @@ from _moru_test_support import ROOT, TemplateRepository, fake_vibeguard_environm
 
 import claude_pretool_gate as gate
 from agent_route_state import request_fingerprint
-from agent_runtime_session import SESSION_ENV_VARS
-from support.global_state import STATE_HOME_ENV
+from support.global_state import STATE_HOME_ENV, UNDER_TEST_ENV
 
 SESSION_ID = "lockout-session"
 
@@ -40,10 +39,7 @@ SESSION_ID = "lockout-session"
 # the global state home. Without an override these cases appended temporary
 # project paths to the developer's own index on every run -- this session id's
 # file there had grown past 280 KB of directories that no longer exist.
-_STATE_HOME: "tempfile.TemporaryDirectory | None" = None
-_OUTER_STATE_HOME: "str | None" = None
-# The lockout cases test the edit gate, not audit findings.
-_FAKE_VIBEGUARD = fake_vibeguard_environment()
+_FIXTURE = contextlib.ExitStack()
 
 
 def _build_fresh_repository(project: Path) -> None:
@@ -61,22 +57,23 @@ _FRESH_REPOSITORY = TemplateRepository(_build_fresh_repository)
 
 
 def setUpModule() -> None:
-    global _STATE_HOME, _OUTER_STATE_HOME
-    _OUTER_STATE_HOME = os.environ.get(STATE_HOME_ENV)
-    _STATE_HOME = tempfile.TemporaryDirectory()
-    os.environ[STATE_HOME_ENV] = _STATE_HOME.name
-    _FAKE_VIBEGUARD.start()
+    home = _FIXTURE.enter_context(tempfile.TemporaryDirectory())
+    # The real start subprocess and the in-process gate must agree on both
+    # runtime and session, even when the test runner is a different agent.
+    _FIXTURE.enter_context(patch.dict(os.environ, {
+        "PATH": os.environ["PATH"],
+        "HOME": home,
+        STATE_HOME_ENV: str(Path(home) / ".moru"),
+        UNDER_TEST_ENV: "1",
+        "MORU_AI_TOOL": "claude",
+        "CLAUDE_CODE_SESSION_ID": SESSION_ID,
+    }, clear=True))
+    _FIXTURE.enter_context(fake_vibeguard_environment())
 
 
 def tearDownModule() -> None:
-    _FAKE_VIBEGUARD.stop()
     _FRESH_REPOSITORY.cleanup()
-    if _OUTER_STATE_HOME is None:
-        os.environ.pop(STATE_HOME_ENV, None)
-    else:
-        os.environ[STATE_HOME_ENV] = _OUTER_STATE_HOME
-    if _STATE_HOME is not None:
-        _STATE_HOME.cleanup()
+    _FIXTURE.close()
 
 
 def _decide(payload: dict) -> tuple[bool, str]:
@@ -108,10 +105,6 @@ class ContinuationLockoutTests(unittest.TestCase):
         override.start()
         self.addCleanup(override.stop)
 
-        environment = dict(os.environ)
-        for _, variable in SESSION_ENV_VARS:
-            environment[variable] = SESSION_ID
-        self.environment = environment
         request = "clear-exact: fix one named parser bug in module.py; blockers resolved"
         envelope = {
             "schema_version": 1,
@@ -129,7 +122,7 @@ class ContinuationLockoutTests(unittest.TestCase):
              "--command", "bugfix", "--request", request,
              "--intent-envelope", json.dumps(envelope),
              "--runtime-session-id", SESSION_ID],
-            capture_output=True, text=True, env=environment,
+            capture_output=True, text=True,
         )
         self.assertEqual(0, started.returncode, started.stdout + started.stderr)
 
@@ -157,6 +150,11 @@ class ContinuationLockoutTests(unittest.TestCase):
         allowed, reason = _decide(self._payload())
         self.assertTrue(allowed, reason)
 
+    def test_the_same_id_in_another_runtime_cannot_reuse_the_start(self) -> None:
+        self.assertEqual(self._run_evidence_dir() / "preflight.json", gate.session_evidence(self.project, SESSION_ID))
+        with patch.dict(os.environ, {"MORU_PRETOOL_RUNTIME": "codex"}):
+            self.assertIsNone(gate.session_evidence(self.project, SESSION_ID))
+
     def test_existing_ignore_rules_are_not_replaced(self) -> None:
         # A project that already declared rules for this directory -- tracking a
         # skills subtree, as this repository does -- must keep them.
@@ -166,7 +164,7 @@ class ContinuationLockoutTests(unittest.TestCase):
             [sys.executable, str(ROOT / "scripts" / "agent-hook.py"), "gate",
              "--project", str(self.project), "--rules", str(ROOT),
              "--gate-name", "reproduce", "--gate-evidence", "reproduced"],
-            capture_output=True, text=True, env=self.environment, check=False,
+            capture_output=True, text=True, check=False,
         )
         self.assertIn("!/keep-me", ignore.read_text(encoding="utf-8"))
 
