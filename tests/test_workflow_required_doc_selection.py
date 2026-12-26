@@ -439,9 +439,13 @@ class RequiredDocMembershipTests(unittest.TestCase):
         )
         self.assertEqual("fixed-route", route["document_search"]["backend"])
         self.assertEqual("resolved", route["document_search"]["status"])
+        # Bound each owner as well as the pair, including the settled-worktree
+        # and archive safeguards now in the cleanup reference.
+        self.assertLess(doc_size(ROOT, OPERATING_SKILL), 5_300)
+        self.assertLess(doc_size(ROOT, BRANCH_CLEANUP_REFERENCE), 15_200)
         self.assertLess(
             sum(doc_size(ROOT, doc) for doc in route["required_docs"]),
-            10_000,
+            20_500,
         )
 
     def test_cleanup_with_a_separate_risk_keeps_full_document_selection(self) -> None:
