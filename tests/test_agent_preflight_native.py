@@ -92,6 +92,44 @@ class AgentPreflightNativeTests(unittest.TestCase):
         self.project = self.root / "proj"
         self.project.mkdir()
 
+    def test_evidence_plan_dispatch(self) -> None:
+        for code, route, state, failures in (
+            (2, None, "absent", ["route failed"]),
+            (0, None, "absent", ["invalid JSON"]),
+            (0, {}, "empty", []),
+            (0, {"missing": ["doc"]}, "present", ["missing doc"]),
+            (0, {"command": "feature"}, "present", []),
+        ):
+            result = {"stderr": "diagnostic", "stdout": "private", "returncode": code}
+            expected = preflight.route_command_record(result, route)
+            bind = not failures and bool(route)
+            reply = {"fields": list(expected), "snapshot": bind}
+            with self.subTest(state=state, code=code), mock.patch.object(
+                preflight.NativeProbe, "request", return_value=reply
+            ) as probe, mock.patch.object(preflight, "route_command_record", side_effect=AssertionError):
+                record, snapshot = preflight._evidence_plan(result, route, failures)
+                self.assertEqual(list(expected.items()), list(record.items()))
+                self.assertIs(bind, snapshot)
+                probe.assert_called_once_with("--completion-probe", "preflight-evidence-plan", {
+                    "status": code, "fields": list(result), "route": state, "failed": bool(failures),
+                })
+
+    def test_evidence_decline_or_forgery_uses_python(self) -> None:
+        result = {"returncode": 0, "stdout": "malformed", "stderr": "detail"}
+        for reply in (
+            None, {}, {"fields": list(result), "snapshot": True},
+            {"fields": list(result), "snapshot": 0},
+            {"fields": ["returncode", "stderr"], "snapshot": False},
+            {"fields": list(reversed(result)), "snapshot": False},
+        ):
+            with self.subTest(reply=reply), mock.patch.object(
+                preflight.NativeProbe, "request", return_value=reply
+            ), mock.patch.object(
+                preflight, "route_command_record", wraps=preflight.route_command_record
+            ) as fallback:
+                self.assertEqual((result, False), preflight._evidence_plan(result, None, ["parse"]))
+                fallback.assert_called_once_with(result, None)
+
     def test_new_preflight_probe_operations_drop_ambient_credentials(self) -> None:
         env = {"HOME": str(self.root), "OPENROUTER_API_KEY": "secret", "UNRELATED": "drop"}
         with mock.patch.dict(os.environ, env, clear=True):
@@ -100,6 +138,7 @@ class AgentPreflightNativeTests(unittest.TestCase):
                 "preflight-worker-evidence",
                 "preflight-route-command",
                 "preflight-read-only-mode",
+                "preflight-evidence-plan",
             ):
                 with self.subTest(operation=op):
                     isolated = native_probe_transport._process_environment("--completion-probe", op)

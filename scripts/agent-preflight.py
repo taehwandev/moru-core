@@ -583,6 +583,31 @@ def route_command_record(
     return {key: value for key, value in route_result.items() if key != "stdout"}
 
 
+def _evidence_plan(
+    result: dict[str, Any], route: dict[str, Any] | None, failures: list[str]
+) -> tuple[dict[str, Any], bool]:
+    """Project ordered command fields without sending route or diagnostic values."""
+    snapshot = not failures and bool(route)
+    status = result.get("returncode")
+    if type(status) is int and (route is None or type(route) is dict) and all(
+        type(key) is str for key in result
+    ):
+        reply = NativeProbe.request("--completion-probe", "preflight-evidence-plan", {
+            "status": status,
+            "fields": list(result),
+            "route": "absent" if route is None else ("present" if route else "empty"),
+            "failed": bool(failures),
+        })
+        if type(reply) is dict and reply.keys() == {"fields", "snapshot"}:
+            keep_stdout = status != 0 or route is None
+            fields = reply["fields"]
+            if reply["snapshot"] is snapshot and fields == [
+                key for key in result if keep_stdout or key != "stdout"
+            ]:
+                return {key: result[key] for key in fields}, reply["snapshot"]
+    return route_command_record(result, route), snapshot
+
+
 def collect_failures(
     route_result: dict[str, Any],
     route_payload: dict[str, Any] | None,
@@ -725,7 +750,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
         "disk_headroom": disk_headroom(project),
         "route": route_payload,
         "route_parse_error": route_parse_error,
-        "route_command": route_command_record(route_result_payload, route_payload),
+        "route_command": route_result_payload,
         "git_status": git_status,
         "vibeguard": vibeguard,
         "global_lessons": global_lessons,
@@ -734,14 +759,13 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     with stage("runtime_hooks"):
         hook_warnings, hook_failures = check_agent_hooks(moru_root)
     failures = collect_failures(
-        route_result_payload,
-        route_payload,
-        route_parse_error,
-        git_status,
-        vibeguard,
-        hook_failures,
+        route_result_payload, route_payload, route_parse_error,
+        git_status, vibeguard, hook_failures,
     )
-    if not failures and route_payload:
+    preflight["route_command"], bind_snapshot = _evidence_plan(
+        route_result_payload, route_payload, failures
+    )
+    if bind_snapshot:
         try:
             with stage("snapshot"):
                 preflight["execution_snapshot"] = create_preflight_snapshot(

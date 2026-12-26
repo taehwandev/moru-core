@@ -263,3 +263,33 @@ fn read_only_mode_enforces_route_floors_and_unknown_fail_closed() {
         json!({"route_minimum_effect": "local_write", "read_only": true, "skip_vibeguard": true})
     );
 }
+
+#[test]
+fn evidence_keeps_diagnostics_and_requires_an_accepted_nonempty_route() {
+    for (status, route, failed, snapshot) in [
+        (2, "absent", true, false),
+        (0, "absent", true, false),
+        (0, "empty", false, false),
+        (0, "present", true, false),
+        (0, "present", false, true),
+    ] {
+        let payload = json!({
+            "status": status, "route": route, "failed": failed,
+            "fields": ["stderr", "stdout", "returncode"]
+        });
+        let expected = if route == "absent" {
+            payload["fields"].clone()
+        } else {
+            json!(["stderr", "returncode"])
+        };
+        assert_eq!(
+            PreflightPolicy::probe("preflight-evidence-plan", &payload),
+            Some(json!({"fields": expected, "snapshot": snapshot}))
+        );
+    }
+    assert!(PreflightPolicy::probe(
+        "preflight-evidence-plan",
+        &json!({"status": 2, "route": "present", "failed": false, "fields": []})
+    )
+    .is_none());
+}

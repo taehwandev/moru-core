@@ -1532,6 +1532,7 @@ impl CompletionProcess {
                 operation @ ("preflight-worker-env"
                 | "preflight-worker-evidence"
                 | "preflight-route-command"
+                | "preflight-evidence-plan"
                 | "preflight-read-only-mode"),
             ) => preflight_policy::PreflightPolicy::probe(operation, &payload),
             Some("doctor-launcher") => doctor_launcher::DoctorLauncher::inspect(&payload),

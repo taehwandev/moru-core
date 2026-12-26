@@ -1,4 +1,4 @@
-//! owner: preflight worker capability, evidence boundary, route argv, and read-only mode policy.
+//! owner: preflight worker capability, evidence boundary, route argv, evidence projection, and read-only mode policy.
 //! allowed imports: JSON and standard library only.
 //! forbidden imports: filesystem, process execution, environment, and writes.
 //! callers/tests: completion probe, agent-preflight, and preflight parity tests.
@@ -13,12 +13,37 @@ pub(super) struct PreflightPolicy;
 impl PreflightPolicy {
     pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         match operation {
+            "preflight-evidence-plan" => Self::evidence_plan(payload),
             "preflight-worker-env" => Self::worker_env(payload),
             "preflight-worker-evidence" => Self::worker_evidence(payload),
             "preflight-route-command" => Self::route_command(payload),
             "preflight-read-only-mode" => Self::read_only_mode(payload),
             _ => None,
         }
+    }
+
+    fn evidence_plan(payload: &Value) -> Option<Value> {
+        let obj = payload.as_object()?;
+        if obj.len() != 4 {
+            return None;
+        }
+        let success = obj.get("status")?.as_i64()? == 0;
+        let fields = Self::str_list(obj.get("fields")?)?;
+        let failed = Self::b(obj, "failed")?;
+        let parsed = match obj.get("route")?.as_str()? {
+            "absent" => false,
+            "empty" | "present" if success => true,
+            _ => return None,
+        };
+        // An empty object still accounts for stdout but cannot bind a snapshot.
+        let retained: Vec<_> = fields
+            .into_iter()
+            .filter(|field| !parsed || *field != "stdout")
+            .collect();
+        Some(json!({
+            "fields": retained,
+            "snapshot": parsed && !failed && obj["route"] == "present",
+        }))
     }
 
     fn worker_env(payload: &Value) -> Option<Value> {
