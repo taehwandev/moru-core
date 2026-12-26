@@ -90,11 +90,7 @@ impl StopState {
         let peers = Checkouts::registered(root)?;
         let mut locks = Vec::new();
         for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
-            let local = path.join(".moru");
-            State::safe_path(path, &local)?;
-            // Python creates these locks on first lookup. Never skip that effect.
-            locks.push(State::lock(&local.join(".state.lock.lock"))?);
-            locks.push(State::lock(&local.join(".run-registry.json.lock"))?);
+            locks.extend(history_locks(path)?);
             if path != root {
                 Self::candidate(path, Some((runtime, session)), true)?;
             }
@@ -103,6 +99,103 @@ impl StopState {
         check_history(root, &registry, Some((runtime, session)), true)?;
         // A newly registered checkout or a newly created registry can add debt.
         (peers == Checkouts::registered(root)?).then_some((locks, registry))
+    }
+
+    // Unlike Stop, workflow_followup_hint visits only the session index and
+    // the current project. The latter is often itself the sole index entry.
+    pub(crate) fn prompt_history(
+        root: &Path,
+        state: &Path,
+        session: &str,
+        followup: bool,
+    ) -> Option<Vec<fs::File>> {
+        let index = state.join("claude-session-projects").join(session);
+        State::safe_path(state, &index)?;
+        if !missing(&index)?
+            && State::read(&index, 8192)?.trim_end_matches('\n') != root.to_str()?
+        {
+            return None;
+        }
+        let local = root.join(".moru");
+        State::safe_path(root, &local)?;
+        // Codex and answer_first skip the follow-up lookup. Preserve the
+        // empty checkout case where neither Python lock has been created yet.
+        if !followup
+            && missing(&local.join("run-registry.json"))?
+            && missing(&local.join(".state.lock.lock"))?
+            && missing(&local.join(".run-registry.json.lock"))?
+        {
+            empty_history(&local)?;
+            return Some(Vec::new());
+        }
+        let locks = history_locks(root)?;
+        let rows = registry_runs(root)?;
+        if rows.is_empty() {
+            empty_history(&local)?;
+        }
+        if rows.len() > 512 {
+            return None;
+        }
+        // active_run_bindings replaces older claims for the same evidence
+        // key before filtering by state. Never ignore an unknown state.
+        let mut seen = std::collections::HashSet::new();
+        // Prompt lookup checks the binding only, not Stop packet contents.
+        // Allow several hundred preflights, still bounded per file and in sum.
+        let mut remaining = 16 * 1024 * 1024;
+        #[derive(serde::Deserialize)]
+        struct Binding {
+            runtime_session: Value,
+        }
+        for row in rows.iter().rev() {
+            let status = row["state"].as_str()?;
+            match status {
+                "cancelled" | "completed" | "running" | "paused" | "interrupted" | "blocked"
+                | "resuming" | "failed" | "reconcile_required" => {}
+                _ => return None,
+            }
+            let key = row["evidence_key"].as_str()?;
+            if !seen.insert(key) {
+                if !matches!(status, "completed" | "cancelled") {
+                    return None;
+                }
+                continue;
+            }
+            let path = claim_path(root, row)?;
+            // Only a possible --continue-from hint needs completed bindings.
+            // The index, locks, ledger limits and unfinished claims still apply.
+            if status == "cancelled" || (!followup && status == "completed") {
+                continue;
+            }
+            if missing(&path)? {
+                // Failed runs are outside follow-up lookup. Without the
+                // canonical packet AND binding there is no resume target
+                // (agent_continuation_claim._bound_packet).
+                if status == "completed"
+                    || (status == "failed"
+                        && path.parent()?.file_name()? == row["run_id"].as_str()?
+                        && missing(&path.with_file_name("continuation.json"))?)
+                {
+                    continue;
+                }
+                return None;
+            }
+            let raw = read_claim(&path, &mut remaining)?;
+            if !raw.trim_start().starts_with('{') {
+                return None;
+            }
+            let bound = serde_json::from_str::<Binding>(&raw).ok()?.runtime_session;
+            let owner = bound["session_id"].as_str()?;
+            if owner.is_empty()
+                || owner == session
+                || bound["runtime"].as_str()?.is_empty()
+                // Failed runs never supply a hint. Even on a failed resume,
+                // only the session in the bound preflight can be its owner.
+                || (status != "failed" && generation(row)? != generation(&bound)?)
+            {
+                return None;
+            }
+        }
+        Some(Vec::from(locks))
     }
 
     pub(crate) fn quiet(
@@ -217,14 +310,33 @@ fn check_history(
     Some(())
 }
 
-// Never use the newest finish to excuse debt from an earlier run.
-fn quiet_claim(
-    root: &Path,
-    run: &Value,
-    runtime: &str,
-    session: &str,
-    remaining: &mut u64,
-) -> Option<()> {
+fn empty_history(local: &Path) -> Option<()> {
+    missing(&local.join("preflight.json"))?.then_some(())?;
+    State::empty(&local.join("runs"))
+}
+
+fn generation(record: &Value) -> Option<u64> {
+    record
+        .get("resume_generation")
+        .map_or(Some(0), Value::as_u64)
+}
+
+fn history_locks(root: &Path) -> Option<[fs::File; 2]> {
+    let local = root.join(".moru");
+    State::safe_path(root, &local.join(".state.lock"))?;
+    State::safe_path(root, &local.join("run-registry.json"))?;
+    Some([
+        State::lock(&local.join(".state.lock.lock"))?,
+        State::lock(&local.join(".run-registry.json.lock"))?,
+    ])
+}
+
+fn registry_runs(root: &Path) -> Option<Vec<Value>> {
+    let mut registry = read_registry(root)?;
+    Some(std::mem::take(registry.get_mut("runs")?.as_array_mut()?))
+}
+
+fn claim_path(root: &Path, run: &Value) -> Option<PathBuf> {
     let id = run.get("run_id")?.as_str()?;
     let name = run.get("evidence_name")?.as_str()?;
     if id.len() != 32
@@ -240,14 +352,33 @@ fn quiet_claim(
         .find(|path| format!("{:x}", Sha256::digest(path.as_bytes())) == key)?;
     let path = root.join(relative);
     State::safe_path(root, &path)?;
+    Some(path)
+}
+
+fn read_claim(path: &Path, remaining: &mut u64) -> Option<String> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let raw = State::read(path, (*remaining).min(1048576))?;
+    *remaining -= raw.len() as u64;
+    Some(raw)
+}
+
+// Never use the newest finish to excuse debt from an earlier run.
+fn quiet_claim(
+    root: &Path,
+    run: &Value,
+    runtime: &str,
+    session: &str,
+    remaining: &mut u64,
+) -> Option<()> {
+    let id = run["run_id"].as_str()?;
+    let name = run["evidence_name"].as_str()?;
+    let path = claim_path(root, run)?;
     if missing(&path)? {
         return (run["state"] == "completed" && path.parent()? == root.join(".moru")).then_some(());
     }
-    if !fs::symlink_metadata(&path).ok()?.is_file() {
-        return None;
-    }
-    let raw = State::read(&path, *remaining)?;
-    *remaining -= raw.len() as u64;
+    let raw = read_claim(&path, remaining)?;
     let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = evidence.get("runtime_session")?;
     if bound.get("session_id")?.as_str()? != session {

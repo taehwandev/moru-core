@@ -23,6 +23,17 @@ impl CallbackGuard {
         selected
     }
 
+    pub(crate) fn prompt_root(launcher: &OsStr, runtime: &str) -> Option<PathBuf> {
+        let sources = match runtime {
+            "claude" => contract::CLAUDE_PROMPT,
+            "codex" => contract::CODEX_PROMPT,
+            _ => return None,
+        };
+        let mut selected = None;
+        validate(launcher, "git", &mut selected, sources);
+        selected
+    }
+
     // Only the standalone alias has this import graph. The shared setup
     // protocol still validates all sources for its other operations.
     pub(crate) fn codex_statusline_ready(launcher: &OsStr) -> bool {
