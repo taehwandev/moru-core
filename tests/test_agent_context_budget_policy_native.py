@@ -24,6 +24,7 @@ class ContextBudgetPolicyNativeTests(unittest.TestCase):
         env = {"HOME": str(ROOT), "OPENAI_API_KEY": "sk-secret", "MORU_SESSION_TOKEN": "tok-secret"}
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
+                "context-budget-summary",
                 "context-budget-parse-usage",
                 "context-budget-measure",
                 "context-budget-truncate-plan",
@@ -31,6 +32,25 @@ class ContextBudgetPolicyNativeTests(unittest.TestCase):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
                 self.assertEqual({"HOME", "MORU_HOME"}, set(isolated))
+
+    def test_cli_summary_uses_normalized_sizes_only(self):
+        for text in ("", "private 한🙂\n", "é" * 20000):
+            size = len(text.encode("utf-8"))
+            with mock.patch.object(budget, "NativeProbe", None):
+                expected = json.dumps(budget.measure(text, text))
+                self.assertEqual(expected, budget._cli_summary(text))
+            with mock.patch.object(budget.NativeProbe, "request", return_value={"line": expected}) as probe:
+                self.assertEqual(expected, budget._cli_summary(text))
+                probe.assert_called_once_with("--completion-probe", "context-budget-summary",
+                                              {"normalized_bytes": size})
+
+    def test_cli_summary_rejects_wrong_counts_order_and_extra_output(self):
+        expected = '{"originalBytes": 4, "injectedBytes": 4}'
+        for reply in (None, OSError(), {"line": False}, {"line": expected + "\n"},
+                      {"line": expected.replace("4", "1")}, {"line": expected, "extra": True},
+                      {"line": '{"injectedBytes": 4, "originalBytes": 4}'}):
+            with self.subTest(reply=reply), mock.patch.object(budget.NativeProbe, "request", side_effect=[reply]):
+                self.assertEqual(expected, budget._cli_summary("🙂"))
 
     def test_parse_usage_and_measure_reject_forged_replies_and_support_unicode_decimals(self) -> None:
         seen: list[str] = []

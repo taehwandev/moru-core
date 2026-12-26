@@ -129,12 +129,24 @@ def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[
     return preview + plan["suffix"], plan["usage"]
 
 
+def _cli_summary(text: str) -> str:
+    # The direct CLI delivers the entire file, already newline-normalized by read_text.
+    size = len(text.encode("utf-8"))
+    expected = json.dumps({"originalBytes": size, "injectedBytes": size})
+    try:
+        return _exact_budget_policy(
+            "context-budget-summary", {"normalized_bytes": size}, {"line": expected},
+        )["line"]
+    except (OSError, ValueError, RuntimeError):
+        return expected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Measure UTF-8 context bytes from a file")
     parser.add_argument("file", type=Path)
     args = parser.parse_args()
     text = args.file.read_text(encoding="utf-8")
-    print(json.dumps(measure(text, text)))
+    print(_cli_summary(text))
 
 
 if __name__ == "__main__":

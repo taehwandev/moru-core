@@ -188,6 +188,8 @@ mod retire_delivery_policy;
 mod aux_worktree_inspection;
 #[path = "aux_worktrees_policy.rs"]
 mod aux_worktrees_policy;
+#[path = "context_budget_summary.rs"]
+pub(crate) mod context_budget_summary;
 #[path = "context_budget_policy.rs"]
 mod context_budget_policy;
 #[path = "context_bundle_policy.rs"]
@@ -1144,6 +1146,9 @@ impl CompletionProcess {
                 | "aux-worktree-cwd-policy"
                 | "aux-worktree-cli-policy"),
             ) => aux_worktrees_policy::AuxWorktreesPolicy::probe(operation, &payload),
+            Some("context-budget-summary") => {
+                context_budget_summary::ContextBudgetSummary::probe(&payload)
+            }
             Some(
                 operation @ ("context-budget-parse-usage"
                 | "context-budget-measure"
