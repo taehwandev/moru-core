@@ -28,6 +28,8 @@ mod doctor_validation_policy;
 mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "path_claim_blockers.rs"]
+mod path_claim_blockers;
 #[path = "preflight_policy.rs"]
 mod preflight_policy;
 #[path = "workflow_routing_policy.rs"]
@@ -1651,6 +1653,7 @@ impl CompletionProcess {
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
+            Some("path-claim-blockers") => path_claim_blockers::select(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some(

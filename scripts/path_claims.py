@@ -430,6 +430,21 @@ def conflicts(project: Path, paths: Iterable[str], holder: str) -> list[dict]:
     return _find_conflicts(project, paths, holder)
 
 
+def _active_blockers(active: list[dict], wanted: list[str], holder: str) -> list[dict]:
+    foreign = [claim for claim in active if claim.get("holder") != holder]
+    if not foreign or not wanted:
+        return []
+    paths = [claim["path"] for claim in foreign]
+    indices = [i for i, path in enumerate(paths) if any(overlaps(path, p) for p in wanted)]
+    if (len(paths) <= 2048 and len(wanted) <= 2048
+            and all(type(p) is str for p in paths + wanted)):
+        plan = _exact_path_claim_policy(
+            "path-claim-blockers", {"paths": paths, "wanted": wanted}, {"indices": indices},
+        )
+        indices = plan["indices"]
+    return [foreign[i] for i in indices]
+
+
 def _find_conflicts(
     project: Path, paths: Iterable[str], holder: str, *, started: Optional[str] = None,
 ) -> list[dict]:
@@ -451,11 +466,7 @@ def _find_conflicts(
             "arbitrate", {"claims": active, "wanted": wanted, "holder": holder, "started": started},
         )
         return [active[idx] for idx in arb["lost_indices"]]
-    blocking = [
-        claim
-        for claim in active
-        if claim.get("holder") != holder and any(overlaps(claim["path"], p) for p in wanted)
-    ]
+    blocking = _active_blockers(active, wanted, holder)
     if started is None:
         return blocking
     return [claim for claim in blocking if (claim.get("since", ""), claim.get("holder", "")) < (started, holder)]
