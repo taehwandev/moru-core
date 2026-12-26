@@ -227,12 +227,21 @@ class NativeCompletionTests(unittest.TestCase):
             self.assertEqual({current: baseline},
                              purpose.native_review_baselines(self.project, "HEAD", [current], {}))
             self.assertEqual({}, purpose.native_review_baselines(self.project, "main~1", paths, metadata))
-            with patch.object(structure, "native_review_baselines", wraps=purpose.native_review_baselines) as batch, (
+            (folder / "new.py").write_text("class ChangedAgain:\n    pass\n")
+            with patch.object(NativeProbe, "request", wraps=NativeProbe.request) as probe:
+                actual = structure.structure_review(self.project, 200, 1, structure.review_runtime_command)
+            self.assertEqual([[{"suffix": ".py", "lines": ["class ChangedAgain:", "    pass"]},
+                               {"suffix": ".py", "lines": baseline.splitlines()}]], [
+                call.args[2]["files"] for call in probe.call_args_list if call.args[1] == "structure-declaration-batch"
+            ])
+            # A declined declaration batch still reuses the fetched baseline.
+            with patch.object(structure, "_declaration_batch", return_value={}), (
+                patch.object(structure, "native_review_baselines", wraps=purpose.native_review_baselines)
+            ) as batch, (
                 patch.object(structure, "previous_top_level_type_declarations",
                              wraps=purpose.previous_top_level_type_declarations)
             ) as owners, patch.object(structure, "_previous_block_spans", wraps=structure._previous_block_spans) as blocks:
-                (folder / "new.py").write_text("class ChangedAgain:\n    pass\n")
-                actual = structure.structure_review(self.project, 200, 1, structure.review_runtime_command)
+                self.assertEqual(actual, structure.structure_review(self.project, 200, 1, structure.review_runtime_command))
                 batch.assert_called_once()
                 self.assertEqual(baseline, owners.call_args.kwargs["baseline_text"])
                 self.assertEqual(baseline, blocks.call_args.kwargs["baseline_text"])
