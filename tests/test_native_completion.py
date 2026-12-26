@@ -4164,8 +4164,11 @@ class NativeCompletionTests(unittest.TestCase):
                    "recorded_common": str(project / ".git"), "base": base, "source": "source", "targets": ["integration"],
                    "checkpoint": "publication.commit", "commit_declared": True}
 
+        # Avoid paying for the macOS Git shim up to 64 times within the scan deadline.
+        git_path = os.pathsep.join((git("--exec-path"), os.defpath))
+
         def observe(**overrides):
-            result = self.raw("staged-v1-observe", {**payload, **overrides}, PATH=os.defpath)
+            result = self.raw("staged-v1-observe", {**payload, **overrides}, PATH=git_path)
             self.assertEqual((0, b""), (result.returncode, result.stderr))
             return json.loads(result.stdout)["result"]
 
