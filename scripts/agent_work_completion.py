@@ -43,9 +43,11 @@ def work_completion_failures(project: Path, evidence: Path) -> list[str]:
     version = route.get("lifecycle_version")
     if type(version) is not int or version != 2 or route_minimum_effect(route.get("command", "")) == "read":
         return []
+    from agent_live_verification import LiveVerification
+    failures = LiveVerification.failures(preflight, evidence)
     path = continuation_path(project, evidence.parent.name)
     if not path.exists() and not path.is_symlink():
-        return []  # Older/worker runs need not carry a semantic checkpoint.
+        return failures  # Explicit obligations also hold without a semantic checkpoint.
     try:
         packet = bound_work_packet(project, evidence)
     except (OSError, ValueError, RuntimeError):
@@ -53,7 +55,6 @@ def work_completion_failures(project: Path, evidence: Path) -> list[str]:
     if packet is None:
         return ["work completion checkpoint is unreadable or stale; reconcile it before finish"]
     work = packet.get("work") or {}
-    failures = []
     # Commit/PR finish attests readiness to publish, before publication runs.
     # Retain delivery context without replaying implementation gates here.
     delivery = route.get("command") != "commit"
