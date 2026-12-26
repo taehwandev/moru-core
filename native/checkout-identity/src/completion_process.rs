@@ -24,6 +24,8 @@ mod capsule_identity_drift;
 mod claude_compile_paths;
 #[path = "claude_scope_denial.rs"]
 mod claude_scope_denial;
+#[path = "claude_stop_projects.rs"]
+mod claude_stop_projects;
 #[path = "codex_lookup_recovery.rs"]
 mod codex_lookup_recovery;
 #[path = "codex_operator_review.rs"]
@@ -1717,6 +1719,7 @@ impl CompletionProcess {
             Some("claude-scope-denial") => claude_scope_denial::render(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
+            Some("claude-stop-projects") => claude_stop_projects::select(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
