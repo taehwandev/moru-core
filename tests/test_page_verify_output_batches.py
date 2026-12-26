@@ -296,50 +296,26 @@ class PageOutputBatchTests(unittest.TestCase):
         self.assertEqual(len(full), 16383)
         reason = "; ".join(full)[:400]
         failed = dict(target, verdict="fail", reason=reason)
-        templates = [
-            "desktop primary: input at (\0,\0) for the main action lands on invisible <\0> \0",
-            "desktop canvasRunning: input at (\0,\0) for the scene lands on invisible <\0> \0",
-            "mobile canvasInitial: input at (\0,\0) for the scene lands on invisible <\0> \0",
-        ]
-        prefix = [[0, 0, templates[0]], [2, 0, templates[1]]] + [[4, i, templates[2]] for i in range(4)]
-        valid = {"count": len(full), "prefix": prefix}
-
-        def respond(_, operation, packet):
-            if operation == "page-verify-pointer-occlusion":
-                self.assertEqual(packet, {"report": ["21", "", "2", "", "2" * 16381, ""]})
-                return valid
-            if operation == "page-verify-basic-round":
-                self.assertEqual("; ".join(packet["invisible_blockers"])[:400], reason)
-                return {"rows": [dict(failed, basis="contradicted")]}
-            return None
-
-        with patch.object(verify.NativeProbe, "request", side_effect=respond), \
-             patch.object(evidence_module, "_blocker_lines", side_effect=AssertionError("rendered all")), \
-             patch.object(evidence_module, "_native_occluded_indices", side_effect=AssertionError("full list")):
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            visible = evidence_module._verdict_blockers(evidence)
+            self.assertLess(len(visible), 8)
+            self.assertEqual("; ".join(visible)[:400], reason)
             self.assertEqual(verify.floor_results([target], evidence), [failed])
-            self.assertEqual(verify.native_basic_round([target], evidence), [dict(failed, basis="contradicted")])
             self.assertEqual(verify.settle_input_items([target], evidence), [failed])
             self.assertEqual(verify.finalize([target], evidence), [dict(failed, basis="contradicted")])
             self.assertEqual(verify._judged_floor([target], evidence), [dict(failed, basis="contradicted")])
-        with patch.object(verify.NativeProbe, "request", return_value=valid):
             self.assertEqual(verify.invisible_blockers(evidence), full)
 
-    def test_dense_blocker_reports_reject_missing_false_or_unsafe_positions(self):
+    def test_dense_blocker_reports_keep_late_failures_and_raise_on_missing_coordinates(self):
         point = dict(x=1, y=2, by="div", text="x", reaches=False, invisible=True)
-        evidence = {"inputProbes": {"primary": [point] * 257}}
+        points = [{}] * 256 + [point]
+        evidence = {"inputProbes": {"primary": points}}
         target = {"id": "input-reaches-controls"}
-        with patch.object(verify.NativeProbe, "available", return_value=False):
-            expected = verify.floor_results([target], evidence)
-        template = "desktop primary: input at (\0,\0) for the main action lands on invisible <\0> \0"
-        prefix = [[0, i, template] for i in range(6)]
-        for count, rows in ((0, []), (257, prefix[:1]), (257, prefix[::-1]),
-                            (257, [[False, 0, template], *prefix[1:]]),
-                            (257, [[0, 0, "{}"], *prefix[1:]])):
-            with patch.object(verify.NativeProbe, "request", return_value={"count": count, "prefix": rows}) as send:
-                self.assertEqual(verify.floor_results([target], evidence), expected)
-                self.assertIn("report", send.call_args_list[0].args[-1])
-        evidence["inputProbes"]["primary"][-1] = dict(reaches=False, invisible=True)
         with patch.object(verify.NativeProbe, "request", return_value=None):
+            failed, = verify.floor_results([target], evidence)
+            self.assertEqual(failed["verdict"], "fail")
+            self.assertIn("input at (1,2)", failed["reason"])
+            points[:] = [point] * 256 + [dict(reaches=False, invisible=True)]
             with self.assertRaises(KeyError):
                 verify.floor_results([target], evidence)
 
@@ -361,7 +337,7 @@ class PageOutputBatchTests(unittest.TestCase):
         evidence["mobileInputProbes"]["canvasRunning"][0].update(invisible=True, x=1, y=2)
         with patch.object(verify.NativeProbe, "request", return_value=None) as send:
             self.assertEqual(verify._judged_floor(items, evidence)[0]["basis"], "contradicted")
-            self.assertEqual(send.call_args_list[0].args[1], "page-verify-pointer-occlusion")
+            self.assertNotIn("page-verify-pointer-occlusion", [c.args[1] for c in send.call_args_list])
 
     def test_blocked_finalization_keeps_local_details_and_group_coverage_in_one_request(self):
         pointer = "input-reaches-controls"

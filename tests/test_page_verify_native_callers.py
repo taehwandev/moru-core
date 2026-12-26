@@ -561,46 +561,23 @@ class OfflineProbeCallerTests(unittest.TestCase):
         }
         expected = [f"desktop primary: input at (2,3) for the main action lands on invisible <div> {text!r}",
                     f"mobile canvasRunning: input at (4,3) for the scene lands on invisible <div> {text!r}"]
-        for response in ({"indices": [[0], [], [], [], [], [0]]}, None,
-                         {"indices": [[2], [], [], [], [], [0]]}):
-            with (self.subTest(response=response),
-                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
-                  patch.object(verify_evidence.NativeProbe, "request", return_value=response) as request):
-                self.assertEqual(expected, verify.invisible_blockers(evidence))
-                request.assert_called_once_with("--completion-probe", "page-verify-pointer-occlusion", {
-                    "groups": [[{"reaches": False, "invisible": True}, {"invisible": True}],
-                               [], [], [], [], [{"reaches": None, "invisible": True}]],
-                })
+        with patch.object(verify_evidence.NativeProbe, "request", side_effect=AssertionError):
+            self.assertEqual(expected, verify.invisible_blockers(evidence))
 
-    def test_compact_pointers_hide_values_and_reject_missing_or_invented_blockers(self):
+    def test_pointers_keep_python_truthiness_and_missing_reach_default(self):
         points = [{"reaches": 0}, {}, {"reaches": [], "invisible": "private", "x": 1, "y": 2},
                   {"reaches": "false", "invisible": {"private": True}}]
-        evidence = {"inputProbes": {"primary": points}}
-        with patch.object(verify.NativeProbe, "available", return_value=False):
-            expected = verify.invisible_blockers(evidence)
-        self.assertEqual(len(expected), 1)
-        for indices in ([2], [], [3], [1, 2], [True], None):
-            reply = {"indices": [indices, [], [], [], [], []]}
-            with (patch.object(verify.NativeProbe, "available", return_value=True),
-                  patch.object(verify.NativeProbe, "request", return_value=reply) as send):
-                self.assertEqual(verify.invisible_blockers(evidence), expected)
-                self.assertEqual(send.call_args.args[-1]["groups"], ["0123", "", "", "", "", ""])
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            lines = verify.invisible_blockers({"inputProbes": {"primary": points}})
+        self.assertEqual(len(lines), 1)
+        self.assertIn("input at (1,2)", lines[0])
 
     def test_sparse_pointer_points_preserve_missing_and_null(self):
         points = [{}, {"invisible": True}, {"reaches": None, "invisible": True, "x": 0, "y": 1},
                   {"reaches": False}]
-        evidence = {"inputProbes": {"primary": points}}
-        with patch.object(verify_evidence.NativeProbe, "available", return_value=False):
-            expected = verify.invisible_blockers(evidence)
-        self.assertEqual(len(expected), 1)
-        for reply in (None, {"indices": [[2], [], [], [], [], []]}, {"indices": [[False], [], [], [], [], []]},
-                      {"indices": [[], [], [], [], [], []]}, {"indices": [[1], [], [], [], [], []]}):
-            with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
-                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
-                self.assertEqual(verify.invisible_blockers(evidence), expected)
-                self.assertEqual(request.call_args.args[-1]["groups"][0], [
-                    {}, {"invisible": True}, {"reaches": None, "invisible": True}, {"reaches": False},
-                ])
+        lines = verify.invisible_blockers({"inputProbes": {"primary": points}})
+        self.assertEqual(len(lines), 1)
+        self.assertIn("input at (0,1)", lines[0])
 
     def test_derived_checklist_validates_native_shape_and_keeps_python_defaults(self):
         raw = [{"id": "Show -- Progress!", "claim": "🧪" * 301, "evidence": ["unknown"]},
@@ -1160,31 +1137,17 @@ class OfflineProbeCallerTests(unittest.TestCase):
         items.append(dict(id="error", verdict="fail", basis="custom", reason="private"))
         with patch.object(verify.NativeProbe, "request", return_value=None):
             expected = verify.finalize(items, {})
-        reply = [dict(id=str(i), verdict="fail", basis="unverified", reason=row["reason"])
-                 for i, row in enumerate(expected[:-1])]
-        reply.append(dict(id="129", verdict="fail", basis="contradicted"))
-        with patch.object(verify, "native_rows", return_value=reply) as probe:
-            self.assertEqual(verify._normalize_retry(items), expected)
-            wire = probe.call_args.args[1]["settled"]
-            self.assertEqual(wire[0], dict(id="0", verdict="unobserved", reason=items[0]["reason"][:388]))
-            self.assertEqual(wire[-1], dict(id="129", verdict="fail"))
-            for bad in (dict(reply[0], reason="changed"), dict(reply[0], source="changed"),
-                        dict(id="0", verdict="fail", reason=reply[0]["reason"])):
-                probe.return_value = [bad, *reply[1:]]
-                self.assertIsNone(verify._normalize_retry(items))
+        self.assertEqual(expected[-1], items[-1])
+        for item, row in zip(items[:-1], expected):
+            self.assertEqual(row, dict(item, verdict="fail", basis="unverified",
+                                       reason=("unverified: " + item["reason"])[:400]))
 
     def test_normalization_receives_already_settled_input(self):
         original = [{"id": "input-reaches-controls", "verdict": "pass", "reason": "judge answer"}]
-        settled = [{"id": "input-reaches-controls", "verdict": "unobserved", "reason": "input was not probed"}]
         expected = [{"id": "input-reaches-controls", "verdict": "fail", "basis": "unverified",
                      "reason": "unverified: input was not probed"}]
-        operation = "page-verify-normalize-verdicts"
-        for rows in (expected, [], original, [dict(expected[0], id="other")], ["bad row"], None):
-            with (patch.object(verify.NativeProbe, "available", return_value=True),
-                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
-                               {"rows": rows} if op == operation else None) as request):
-                self.assertEqual(verify.finalize(original, {}), expected)
-                request.assert_any_call("--completion-probe", operation, {"settled": settled})
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            self.assertEqual(verify.finalize(original, {}), expected)
 
     def test_mixed_clear_points_share_one_request_and_long_blockers_preserve_separators(self):
         target = {"id": "input-reaches-controls"}
@@ -1203,11 +1166,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
         for length in (397, 398, 399, 400, 2000):
             lines = ["界" * length, "💡" * 1000, "private"]
             row = dict(target, verdict="fail", reason="; ".join(lines)[:400])
-            for result in (row, dict(row, reason="stale")):
-                with patch.object(verify.NativeProbe, "request", return_value={"rows": [result]}) as send:
-                    self.assertEqual(verify_evidence.settle_input_items([target], {}, blockers=lines), [row])
-                    self.assertNotIn("private", str(send.call_args))
-                    self.assertEqual("; ".join(send.call_args.args[-1]["invisible_blockers"])[:400], row["reason"])
+            with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+                self.assertEqual(verify_evidence.settle_input_items([target], {}, blockers=lines), [row])
 
     def test_input_settlement_is_driven_by_formatted_pointer_probe_evidence(self):
         target = {"id": "input-reaches-controls", "verdict": "pass", "reason": "judge", "source": "checklist"}
@@ -1222,18 +1182,10 @@ class OfflineProbeCallerTests(unittest.TestCase):
         blocker = prefix + "🧪" * 400 + "'"
         results.append({**target, "source": "derived"})
         decision = {"id": target["id"], "verdict": "fail", "reason": blocker[:400]}
-        for rows in ([decision], [], [decision, decision], [{**decision, "verdict": "pass"}],
-                     [{**decision, "source": "changed"}], [{**decision, "reason": blocker}]):
-            def respond(protocol, operation, payload):
-                return {"rows": rows} if operation == "page-verify-settle-input-items" else None
-
-            with patch.object(verify.NativeProbe, "request", side_effect=respond) as request:
-                actual = verify_evidence.settle_input_items(results, evidence)
-                self.assertEqual(actual, [{**target, **decision}, unrelated, {**results[-1], **decision}])
-                self.assertIs(actual[1], unrelated)
-                request.assert_any_call("--completion-probe", "page-verify-settle-input-items", {
-                    "results": [{"id": target["id"]}], "invisible_blockers": [blocker], "probed": True,
-                })
+        with patch.object(verify.NativeProbe, "request", side_effect=AssertionError):
+            actual = verify_evidence.settle_input_items(results, evidence)
+            self.assertEqual(actual, [{**target, **decision}, unrelated, {**results[-1], **decision}])
+            self.assertIs(actual[1], unrelated)
         with patch.object(verify.NativeProbe, "request") as request:
             self.assertEqual(verify_evidence.settle_input_items([unrelated], {}, blockers=[]), [unrelated])
             request.assert_not_called()

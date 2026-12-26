@@ -533,42 +533,6 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
         pass
 
 
-def _normalize_retry(settled: list[dict]) -> list[dict] | None:
-    """Keep checklist metadata local when the combined decision declines."""
-    if not 0 < len(settled) <= 4096:
-        return None
-    projected = []
-    for index, item in enumerate(settled):
-        if type(item) is not dict or type(item.get("id")) is not str or type(item.get("verdict")) is not str:
-            return None
-        verdict = item["verdict"]
-        if verdict not in ("pass", "fail", "unobserved"):
-            return None
-        row = {"id": str(index) if len(settled) > 128 or len(item["id"]) > 128 else item["id"], "verdict": verdict}
-        if verdict == "unobserved":
-            if type(item.get("reason")) is not str:
-                return None
-            row["reason"] = item["reason"][:388]
-        projected.append(row)
-    rows = native_rows("page-verify-normalize-verdicts", {"settled": projected})
-    if rows is None or len(rows) != len(projected):
-        return None
-    restored = []
-    for item, sent, result in zip(settled, projected, rows):
-        expected = dict(sent)
-        if sent["verdict"] == "unobserved":
-            expected.update(verdict="fail", basis="unverified", reason="unverified: " + sent["reason"])
-        elif sent["verdict"] == "fail":
-            expected["basis"] = "contradicted"
-        if result != expected:
-            return None
-        if sent["verdict"] == "unobserved":
-            restored.append({**item, **result, "id": item["id"]})
-        else:
-            restored.append({**result, **item})
-    return restored
-
-
 def finalize(results: list[dict], evidence: dict) -> list[dict]:
     """The only two outcomes a caller sees: pass, or fail with the reason it could not be passed."""
 
@@ -584,9 +548,6 @@ def finalize(results: list[dict], evidence: dict) -> list[dict]:
     if batch is not None:
         return batch
     settled = settle_input_items(results, evidence, blockers=blockers)
-    native = _normalize_retry(settled)
-    if native is not None:
-        return native
     final = []
     for result in settled:
         if result["verdict"] == "unobserved":

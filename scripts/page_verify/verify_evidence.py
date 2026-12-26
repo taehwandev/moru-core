@@ -583,21 +583,17 @@ def _capture_masks(groups):
 def invisible_blockers(evidence: dict) -> list[str]:
     """Where pointer input lands on something invisible (transparent or hidden) instead of the control or scene."""
     groups = _pointer_groups(evidence)
-    return _blocker_lines(groups, _native_occluded_indices(groups))
+    return list(_blocker_lines(groups))
 
 
 def _verdict_blockers(evidence):
-    """Restrict formatting to the 400-character verdict. Full diagnostics remain separate."""
+    """Only trim dense verdicts after checking the whole capture for malformed points."""
     groups = _pointer_groups(evidence)
-    if (not all(type(points) is list for _, _, points in groups)
-            or not 256 < sum(len(points) for _, _, points in groups) <= 16_384 or not NativeProbe.available()):
-        return _blocker_lines(groups, _native_occluded_indices(groups))
-    if not _safe_blocker_fields(groups):
-        return _blocker_lines(groups, None)
-    masks = _pointer_masks(groups)
-    reply = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {"report": masks})
-    lines = _bind_blocker_prefix(groups, masks, reply)
-    return _blocker_lines(groups, None) if lines is None else lines
+    if (all(type(points) is list for _, _, points in groups)
+            and 256 < sum(len(points) for _, _, points in groups) <= 16_384
+            and _safe_blocker_fields(groups)):
+        return _visible_blockers(_blocker_lines(groups))
+    return list(_blocker_lines(groups))
 
 
 def _safe_blocker_fields(groups):
@@ -644,57 +640,13 @@ def _bind_blocker_prefix(groups, masks, reply):
     return _visible_blockers(lines)
 
 
-def _blocker_lines(groups, native):
-    found = []
-    for index, (viewport, name, entries) in enumerate(groups):
-        if native is None:
-            points = (point for point in entries if not point.get("reaches", True) and point.get("invisible"))
-        else:
-            points = (entries[i] for i in native[index])
+def _blocker_lines(groups):
+    for viewport, name, entries in groups:
         target = "the main action" if name == "primary" else "the scene"
-        for point in points:
-            found.append(f"{viewport} {name}: input at ({point['x']},{point['y']}) for {target} lands on "
-                         f"invisible <{point.get('by')}> {point.get('text', '')!r}")
-    return found
-
-
-def _native_occluded_indices(groups) -> list[list[int]] | None:
-    if not NativeProbe.available() or not any(entries for _, _, entries in groups) or not all(
-        type(entries) is list and all(type(point) is dict for point in entries) for _, _, entries in groups
-    ):
-        return None
-    count = sum(len(entries) for _, _, entries in groups)
-    if count > 16_384:
-        return None
-    compact = count > 256 or any(
-        type(point.get(key)) not in (bool, type(None))
-        for _, _, entries in groups for point in entries for key in ("reaches", "invisible"))
-    if compact:
-        if any(type(point.get(key)) not in (bool, int, float, str, list, dict, type(None))
-               for _, _, entries in groups for point in entries for key in ("reaches", "invisible")):
-            return None
-        # Keep truthy strings and containers local. A missing reach defaults to true.
-        wire = _pointer_masks(groups)
-    else:
-        wire = [[{key: point[key] for key in ("reaches", "invisible") if key in point}
-                 for point in entries] for _, _, entries in groups]
-    native = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {"groups": wire})
-    if not isinstance(native, dict) or set(native) != {"indices"}:
-        return None
-    indices = native["indices"]
-    if type(indices) is not list or len(indices) != len(groups):
-        return None
-    for found, encoded, (_, _, entries) in zip(indices, wire, groups):
-        if (type(found) is not list or not all(type(index) is int and 0 <= index < len(entries) for index in found)
-                or found != sorted(set(found))):
-            return None
-        # An incomplete reply could otherwise hide a blocker and permit judging.
-        if compact:
-            if len(found) != encoded.count("2") or any(encoded[i] != "2" for i in found):
-                return None
-        elif found != [i for i, p in enumerate(encoded) if not p.get("reaches", True) and p.get("invisible")]:
-            return None
-    return indices
+        for point in entries:
+            if not point.get("reaches", True) and point.get("invisible"):
+                yield (f"{viewport} {name}: input at ({point['x']},{point['y']}) for {target} lands on "
+                       f"invisible <{point.get('by')}> {point.get('text', '')!r}")
 
 
 def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[str] | None = None) -> list[dict]:
@@ -708,9 +660,6 @@ def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[st
         return list(results)
     # Every occurrence shares one probe decision. Keep checklist metadata local.
     visible = _visible_blockers(blockers) if len(blockers) > 1 or (blockers and len(blockers[0]) > 512) else blockers
-    native = native_rows("page-verify-settle-input-items", {
-        "results": [{"id": target}], "invisible_blockers": visible, "probed": probed,
-    })
     status = "fail" if blockers else "pass" if probed else "unobserved"
     if blockers:
         reason = "; ".join(visible)[:400]
@@ -718,8 +667,7 @@ def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[st
         reason = "no invisible element sat over the probed controls or scene"
     else:
         reason = "input was not probed"
-    expected = {"id": target, "verdict": status, "reason": reason}
-    decision = native[0] if native == [expected] else expected
+    decision = {"id": target, "verdict": status, "reason": reason}
     return [{**row, **decision} if row["id"] == target else row for row in results]
 
 
