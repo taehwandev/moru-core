@@ -9,13 +9,15 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from native_launcher_support import NATIVE
 from native_pretool_support import environment
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = os.environ.get("MORU_TEST_NATIVE_LAUNCHER")
+BINARY = os.environ.get("MORU_TEST_NATIVE_LAUNCHER") or (str(NATIVE) if NATIVE.is_file() else None)
 
 
-@unittest.skipUnless(BINARY, "requires a debug launcher via MORU_TEST_NATIVE_LAUNCHER")
+@unittest.skipUnless(BINARY, "requires a local native build or MORU_TEST_NATIVE_LAUNCHER")
 class NativeOverheadDirectTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

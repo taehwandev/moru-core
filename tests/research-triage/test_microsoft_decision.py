@@ -273,6 +273,16 @@ class OpenRouterDecisionTests(unittest.TestCase):
         self.assertEqual(expected[1]["cache_hits"], 5)
         fallback.assert_called_once()
 
+    def test_read_only_report_rejects_short_and_long_cache_plans(self):
+        self.payload["sources"] = [source()]
+        with patch.object(adapter.NativeProbe, "available", return_value=True), \
+                patch.object(adapter.NativeProbe, "request", return_value=None), \
+                patch.object(adapter, "evaluate", side_effect=AssertionError("truncated plan")):
+            for plan in ([], [("x", 1), ("y", 2)]):
+                with self.subTest(rows=len(plan)), patch.object(adapter, "_cache_plan", return_value=plan):
+                    status, output, errors = self.run_cli_output()
+                    self.assertEqual((2, "", "Invalid or unreadable research input\n"), (status, output, errors))
+
     def test_native_read_only_report_stdout_preserves_python_numeric_and_unicode_bytes(self):
         if NATIVE is None or not NATIVE.is_file():
             self.skipTest("native test artifact unavailable")
@@ -283,7 +293,8 @@ class OpenRouterDecisionTests(unittest.TestCase):
         costs = [1466481018931781.25, 1e-7, 1e20, 5e-324, 2**128 + 1, -0.0]
         self.payload["sources"] = [source(str(index), f"Evidence {index}") for index in range(len(costs))]
         with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
-            for row, cost in zip(self.payload["sources"], costs, strict=True):
+            self.assertEqual(len(self.payload["sources"]), len(costs))
+            for row, cost in zip(self.payload["sources"], costs):
                 key = adapter.cache_key(adapter.request_for(self.payload["query"], row, adapter.MODEL))
                 reply = {**response(-0.0, cost=cost), "provider": '한글😀\u2028\n\x00"\\'}
                 result = adapter.validate_response(reply)

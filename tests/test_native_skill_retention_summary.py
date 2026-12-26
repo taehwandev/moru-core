@@ -1,10 +1,12 @@
 """Exercise the operator report through the actual read-only native transport."""
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_global_lessons import lesson_summary
 import agent_skill_retention as retention
 from native_launcher_support import require_launcher_binary

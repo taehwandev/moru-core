@@ -89,12 +89,15 @@ class DiscoveryCommandTests(unittest.TestCase):
                 "protected_branches": ["main"]}))
             self.assertEqual(root, pretool.find_project_root(root))
             self.assertIsNotNone(pretool.worktree_denial(root))
+            # Keep the same trusted launcher that setUp resolved. Clearing
+            # HOME would switch the gate back to the login account's home.
+            env = {"MORU_PRETOOL_RUNTIME": "codex", "HOME": str(Path.home())}
             for command, allowed in ((
                 f"{self.launcher} project-discover --request x --cwd {root}", True),
                 (f"touch {root}/owned.txt", False)):
                 output = io.StringIO()
-                with patch.dict(os.environ, {"MORU_PRETOOL_RUNTIME": "codex"}, clear=True), \
-                        redirect_stdout(output):
+                with patch.dict(os.environ, env, clear=True), redirect_stdout(output):
+                    self.assertEqual(self.launcher, shlex.quote(str(stable_launcher_path())))
                     pretool.decide({"tool_name": "Bash", "cwd": "/workspace",
                                     "session_id": "discovery-regression",
                                     "tool_input": {"command": command}})
