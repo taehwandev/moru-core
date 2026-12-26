@@ -233,6 +233,29 @@ def _parse_start_output(stdout: str) -> tuple[str | None, Path | None]:
     return run_id, evidence
 
 
+def _worker_guidance(handoff: dict[str, Any]) -> dict[str, str]:
+    effect = handoff["approvedEffect"]
+    cleanup = handoff.get("route") == "cleanup"
+    separate = handoff["workDir"] != handoff["targetRepo"]
+    bound = bool(handoff.get("approvedDiscardWorktrees"))
+    discard = bool(handoff.get("approvedDiscard"))
+    expected = {
+        "closeout": "read" if effect == "read" else "standard",
+        "commit": "stage" if not cleanup and effect in {"git_write", "external_write"} else "none",
+        "delivery": ("local" if effect == "git_write" and separate else
+                     "publish" if effect == "external_write" else "none"),
+        "discard": ("worktrees" if bound else "paths" if discard else
+                    "cleanup" if cleanup and effect == "destructive" else "none"),
+    }
+    if effect not in {"read", "local_write", "git_write", "external_write", "destructive"}:
+        return expected
+    reply = _native_reply("sub-run-worker-guidance", {
+        "effect": effect, "cleanup": cleanup, "separate": separate,
+        "bound_worktrees": bound, "discard": discard,
+    }, tuple(expected))
+    return reply if reply == expected else expected
+
+
 def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     """Prepend the bound Moru preflight context so the worker uses this exact run."""
     lines = [
@@ -247,7 +270,8 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     ]
     if handoff.get("allowRawAgents"):
         lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
-    if handoff["approvedEffect"] == "read":
+    guidance = _worker_guidance(handoff)
+    if guidance["closeout"] == "read":
         lines.extend([
             "Already started. Keep the project read-only. Even with no diff, follow the bound route's required "
             "gates, review if required, and finish. The hooks may record only this run's Moru evidence.",
@@ -256,10 +280,10 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
         ])
     else:
         lines.append("Already started. Use this run for review and finish before reporting completion.")
-    if handoff["approvedEffect"] in {"git_write", "external_write"} and handoff.get("route") != "cleanup":
+    if guidance["commit"] == "stage":
         lines.append("For approved commits, stage named files and check the staged diff before committing. "
                      "Preserve unrelated edits and existing staged work.")
-    if handoff["approvedEffect"] == "git_write" and handoff["workDir"] != handoff["targetRepo"]:
+    if guidance["delivery"] == "local":
         lines.extend([
             "Only for owner-approved local main integration, review the entire main..HEAD range and pending edits.",
             "Run your own checks, review and finish here, then commit any approved edits. Never reuse another receipt.",
@@ -267,18 +291,18 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             f'git -C {shlex.quote(handoff["targetRepo"])} merge --ff-only <full-reviewed-SHA>',
             "Verify main afterwards. A commit alone does not authorize merging. No push or deployment.",
         ])
-    if handoff.get("approvedDiscardWorktrees"):
+    if guidance["discard"] == "worktrees":
         lines.append("The owner approved discarding these worktrees with their uncommitted work. For each, "
                      "issue these literal commands separately, then verify both listings:")
         for path, bound in handoff["approvedDiscardWorktrees"].items():
             lines.extend([f'git worktree remove --force "{path}"', f'git branch -D "{bound["branch"]}"'])
         lines.append("A refusal means the worktree is in use, changed since approval, or its branch has "
                      "unmerged commits. Keep it, continue with the others and report it.")
-    elif handoff.get("approvedDiscard"):
+    elif guidance["discard"] == "paths":
         lines.extend(["Use only the bound discard paths, one literal command at a time from this worker.",
                       'git worktree remove --force "<absolute approved path>"',
                       "Keep branches and stashes. Finish checks the archive and worktree listing."])
-    elif handoff.get("route") == "cleanup" and handoff["approvedEffect"] == "destructive":
+    elif guidance["discard"] == "cleanup":
         lines.extend([
             "For each authorized, clean, settled and integrated .moru/worktrees entry, "
             "issue separate literal commands from this worker. Never use a shell loop, chain or substitution.",
@@ -291,7 +315,7 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             "Preserve dirty, active, locked or unverified work and required recovery evidence. "
             "Continue independent targets and verify both listings.",
         ])
-    if handoff["approvedEffect"] == "external_write":
+    if guidance["delivery"] == "publish":
         from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE
 
         lines.extend(PUSH_CLOSEOUT_GUIDANCE)

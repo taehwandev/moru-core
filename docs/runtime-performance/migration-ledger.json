@@ -1160,7 +1160,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Rust resolves the requesting project, target, work directory and rules root, checks worktree containment and selects the route and effects. It also reads start evidence and confirms its session, project and runs directory. Python replays the containment, effect and ownership rules on each reply, words every refusal, checks the task branch, runs start, writes binding and grant records, handles approved discards, renders the worker prompt and keeps fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed sub-run acceptance remain pending.",
+      "remaining": "Rust resolves the requesting project, target, work directory and rules root, checks worktree containment and selects the route and effects. It also reads start evidence and confirms its session, project and runs directory. sub_run_worker_guidance.rs selects worker closeout, commit, delivery and discard instructions (sub-run-worker-guidance) with exact Python validation. Python replays the containment, effect and ownership rules on each reply, words every refusal, checks the task branch, runs start, writes binding and grant records, handles approved discards, renders the worker prompt and keeps fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed sub-run acceptance remain pending.",
       "verification": {}
     },
     {

@@ -511,6 +511,8 @@ pub(crate) mod project_relative_path;
 mod bounded_glob;
 #[path = "scope_firewall_verdicts.rs"]
 mod scope_firewall_verdicts;
+#[path = "sub_run_worker_guidance.rs"]
+mod sub_run_worker_guidance;
 #[path = "sub_run_preflight.rs"]
 mod sub_run_preflight;
 #[path = "codex_stop_context.rs"]
@@ -1783,6 +1785,7 @@ impl CompletionProcess {
             }
             Some("codex-stop-verdict") => codex_stop_verdict::probe(&payload),
             Some("codex-stop-context") => codex_stop_context::CodexStopContext::probe(&payload),
+            Some("sub-run-worker-guidance") => sub_run_worker_guidance::select(&payload),
             Some("sub-run-preflight-plan") => sub_run_preflight::SubRunPreflight::plan(&payload),
             Some("sub-run-preflight-evidence") => sub_run_preflight::SubRunPreflight::evidence(&payload),
             Some("path-claim-scan") => path_claim_scan::PathClaimScan::probe(&payload),
