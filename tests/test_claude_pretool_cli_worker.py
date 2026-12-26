@@ -77,6 +77,18 @@ class ForegroundCliWorkerDenialTests(unittest.TestCase):
 
 
 class GateForegroundCliWorkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Exercise the Claude timeout guard without inheriting an earlier
+        # managed-launch or desktop visibility denial from the test runner.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {
+            "HOME": home.name, "MORU_STATE_HOME": str(Path(home.name) / ".moru"),
+            "PATH": os.environ["PATH"],
+        }, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
     def _gate(self, command: str, cwd: Path, runtime: str = "claude", **tool_input: object) -> tuple[str, dict]:
         with patch.dict(os.environ, {"MORU_PRETOOL_RUNTIME": runtime}), patch.object(gate, "_learn_block") as learn:
             code, out = _decide(_payload(command, cwd=str(cwd), **tool_input))
@@ -101,12 +113,21 @@ class GateForegroundCliWorkerTests(unittest.TestCase):
 
     def test_gate_passes_background_worker_and_codex_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            out, _output = self._gate("codex exec - < brief.md", Path(directory), run_in_background=True)
+            out, output = self._gate("codex exec - < brief.md", Path(directory), run_in_background=True)
+            self.assertNotIn("permissionDecision", output)
             self.assertNotIn("run_in_background: true", out)
             self.assertNotIn("foreground_cli_worker", self.learned)
-            out, _output = self._gate("codex exec - < brief.md", Path(directory), runtime="codex")
+            out, output = self._gate("codex exec - < brief.md", Path(directory), runtime="codex")
+            self.assertNotIn("permissionDecision", output)
             self.assertNotIn("run_in_background: true", out)
             self.assertNotIn("foreground_cli_worker", self.learned)
+
+    def test_injected_harness_requires_the_launcher_even_in_background(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MORU_HARNESS_MODE": "injected"}):
+            _out, output = self._gate("codex exec - < brief.md", Path(directory), run_in_background=True)
+        self.assertEqual("deny", output["permissionDecision"])
+        self.assertIn("--harness", output["permissionDecisionReason"])
+        self.assertEqual(["moru_hidden_worker"], self.learned)
 
 
 if __name__ == "__main__":
