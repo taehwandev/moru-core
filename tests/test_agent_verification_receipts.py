@@ -173,7 +173,7 @@ class ExecutionReceiptTests(unittest.TestCase):
               patch.object(receipts.NativeProbe, 'request', side_effect=lambda _, op, payload:
                            bound if payload['mode'] == 'bound_preflight' else dict(ok=True, nonce=payload['nonce'])) as probe,
               patch.object(receipts, '_bounded', wraps=receipts._bounded) as read,
-              patch('agent_gate_evidence._admitted_fold_entries', side_effect=AssertionError('fold'))):
+              patch('agent_gate_evidence.synthesize_gate_evidence', side_effect=AssertionError('fold'))):
             self.assertEqual(receipts._bound(f.project, f.project, f.path)[1], expected)
             read.assert_called_once_with(ledger, 8 * 1024 * 1024)
             self.assertEqual([call.args[2]['mode'] for call in probe.call_args_list],
