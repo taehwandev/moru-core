@@ -25,13 +25,18 @@ impl FileQuery {
     }
 
     pub(crate) fn command(command: &str) -> Option<Self> {
-        let (tokens, patterns) = crate::literal_args::LiteralArgs::with_patterns(command)?;
+        let (mut tokens, patterns) = crate::literal_args::LiteralArgs::with_patterns(command)?;
+        for &index in &patterns {
+            if let Some(suffix) = tokens[index].strip_prefix("~/") {
+                tokens[index] = home_operand(suffix)?;
+            }
+        }
         let query = Self::parse(tokens, false)?;
         let reader = query.tokens[0].as_str();
         const MULTI_INPUT: &[&str] = &[
             "grep", "rg", "cat", "ls", "head", "tail", "wc", "sed", "jq", "du", "file", "nl",
         ];
-        // No globbing in a script, regex, option argument or program name.
+        // No expansion in a script, regex, option argument or program name.
         // A grep selector retains its fixed option prefix in every match.
         for i in &patterns {
             if reader == "grep" && grep_selector(&query.tokens[*i]) {
@@ -153,6 +158,34 @@ impl FileQuery {
                 word.contains('*') || read_operand(&cwd.join(word))
             })
     }
+}
+
+// Python path_arguments expands ~/ from HOME. Only the unquoted form means
+// the same to the shell. Keep a literal absolute prefix even for a glob or
+// a basename that looks like a switch. No user lookup or link traversal.
+fn home_operand(suffix: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let root = Path::new(&home);
+    if !root.is_absolute()
+        || !FileQuery::literal_path(&home)
+        || !root.is_dir()
+        || suffix.starts_with('/')
+        || suffix.contains('~')
+    {
+        return None;
+    }
+    let path = root.join(suffix);
+    if path.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    for prefix in path.ancestors() {
+        match fs::symlink_metadata(prefix) {
+            Ok(meta) if !meta.is_symlink() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    path.into_os_string().into_string().ok()
 }
 
 // A fixed directory and slash survive shell expansion. Even a match named

@@ -71,6 +71,11 @@ HISTORY = (
     "git diff --name-only origin/main...HEAD", "git diff main HEAD --stat",
     "git -C . diff --check HEAD~1..abcdef1 -- notes",
 )
+HOME_READS = (
+    "ls -la ~/", "ls -lt ~/.moru | head -9", "cat ~/.moru/moru-root 2>&1",
+    "rg -n fruit ~/.moru/bin | head -7", "grep -n seed ~/.moru/moru-root",
+    "jq -s 'map(.item)' ~/data/*.json", "wc -l ~/garden/fruit", "ls ~/garden/*.txt",
+)
 READS = (
     r"LC_ALL=C grep -En '\bfoo\b|bar' notes 2>&1 | sort -u || true",
     "find . -maxdepth 2 -type f -name '*.rs' 2>/dev/null | sort | uniq -c",
@@ -93,8 +98,14 @@ READS = (
     "git ls-files --others --exclude-standard | sort | uniq -c | sort -nr",
     "git -C . show -s --format='%h %s' HEAD", "git log --oneline --max-count=5",
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
-) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY
+) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS
 UNSAFE = (
+    "cat '~/.moru/moru-root'", 'ls "~/"', "ls ~root/", "ls ~+/", "ls ~//tmp",
+    "ls ~/../notes", "ls ~/$NAME", "ls ~/{notes,other}", "ls ~/$(touch written)",
+    "cat ~/.env", "cat ~/missing", "cat ~/garden/fruit >written", "ls ~/; git push",
+    "git -C ~/ status", "cd ~/ && ls", "echo ~/", "rg -n ~/fruit notes",
+    "rg --pre=tool twig ~/", "grep -n ~/ notes", "sed -n ~/ notes", "jq ~/ notes",
+    "uniq notes ~/output", "ls ~/foo**", "ls ~/foo/../*.txt", "ls ~/foo*(e:touch:)",
     "git branch main", "git tag origin/main", "git show --stat main",
     "git log main...-Otool", "git log main..--output=written", "git log HEAD....main",
     "git log 'main'..HEAD", "git log main..HEAD --out=written", "git show main:../notes",
@@ -283,6 +294,21 @@ class NativeBashTests(unittest.TestCase):
                         "cd src && git diff origin/main...HEAD", "git -C missing show main:notes"):
                 self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
 
+    def test_home_names_are_operands_only_and_links_replay(self):
+        home = self.base / "home"
+        (home / "--pre").touch()
+        (home / "linked").symlink_to(self.project)
+        (home / "circle").symlink_to("circle")
+        (self.project / "src/ls").symlink_to(self.launcher)
+        for alias in ALIASES:
+            for cmd in ("rg -n fruit ~/--pre", "ls ~/--*"):
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
+                self.assertTrue(self.native(alias, raw))
+            for cmd in ("ls ~/linked", "cat ~/linked/notes", "ls ~/circle/*.txt",
+                        "cd src && ls ~/", "ls ~/linked/*", "rg -n seed ~/--pre --pre=tool"):
+                self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
+
     def test_pattern_readers_require_safe_prefix_arguments_and_environment(self):
         (self.project / "cycle").symlink_to("cycle")
         (self.project / "src/--pre=tool").touch()
@@ -345,7 +371,8 @@ class NativeBashTests(unittest.TestCase):
             self.assertEqual(before, self.gate_state())
             for session in (alias, "another-session"):
                 for command in ("grep -rn fruit src --include=*.seed", "rg -n seed src/*.seed",
-                                "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD"):
+                                "jq -s 'map(.fruit) | last' notes", "git log --oneline main..HEAD",
+                                "ls -lt ~/.moru"):
                     raw = encode(request(self.project, command, session_id=session))
                     self.assertEqual(SILENT, self.call(alias, raw, backend="python"))
                     self.assertTrue(self.native(alias, raw))
