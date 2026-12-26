@@ -12,18 +12,34 @@ mod contract {
     include!(concat!(env!("OUT_DIR"), "/pretool_contract.rs"));
 }
 
+type Source = (&'static str, &'static [u8], u64);
+
 pub(crate) struct CallbackGuard;
 
 impl CallbackGuard {
     pub(crate) fn root(launcher: &OsStr, executable: &str) -> Option<PathBuf> {
         let mut selected = None;
-        validate(launcher, executable, &mut selected)
-            .then_some(selected)
-            .flatten()
+        validate(launcher, executable, &mut selected, contract::SOURCES);
+        selected
+    }
+
+    pub(crate) fn pretool_ready(launcher: &OsStr, alias: &OsStr, executable: &str) -> bool {
+        // The executable being classified (e.g. git) is shared by unrelated handlers.
+        let sources = match alias.to_str() {
+            Some("claude-pretool-gate") => contract::CLAUDE_PRETOOL,
+            Some("codex-pretool-gate") => contract::CODEX_PRETOOL,
+            _ => return false,
+        };
+        validate(launcher, executable, &mut None, sources)
     }
 }
 
-fn validate(launcher: &OsStr, executable: &str, selected_root: &mut Option<PathBuf>) -> bool {
+fn validate(
+    launcher: &OsStr,
+    executable: &str,
+    selected_root: &mut Option<PathBuf>,
+    sources: &[Source],
+) -> bool {
     if !environment_ready() {
         return false;
     }
@@ -71,7 +87,15 @@ fn validate(launcher: &OsStr, executable: &str, selected_root: &mut Option<PathB
     if !resolvable(&Path::new(&home).join(".moru/bin/moru-hook")) {
         return false;
     }
-    for (relative, expected, size) in contract::SOURCES {
+    let valid = sources_match(&root, sources);
+    if valid {
+        *selected_root = Some(root);
+    }
+    valid
+}
+
+fn sources_match(root: &Path, sources: &[Source]) -> bool {
+    for (relative, expected, size) in sources {
         if digest_file(&root.join(relative), *size)
             .as_ref()
             .map(|d| d.as_slice())
@@ -80,13 +104,10 @@ fn validate(launcher: &OsStr, executable: &str, selected_root: &mut Option<PathB
             return false;
         }
     }
-    let valid = contract::DIRECTORIES
+    // A new module can shadow an import, even outside the original closure.
+    contract::DIRECTORIES
         .iter()
-        .all(|relative| source_directory_matches(&root, relative));
-    if valid {
-        *selected_root = Some(root);
-    }
-    valid
+        .all(|relative| source_directory_matches(root, relative))
 }
 
 fn source_directory_matches(root: &Path, relative: &str) -> bool {
@@ -184,6 +205,29 @@ fn resolvable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pretool_source_receipts_match_checkout() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let receipts = [
+            ("claude", contract::CLAUDE_PRETOOL),
+            ("codex", contract::CODEX_PRETOOL),
+            ("full", contract::SOURCES),
+        ];
+        let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+        for round in 0..11 {
+            for offset in 0..receipts.len() {
+                let i = (round + offset) % receipts.len();
+                let start = std::time::Instant::now();
+                assert!(sources_match(&root, receipts[i].1));
+                samples[i].push(start.elapsed());
+            }
+        }
+        for ((name, sources), mut times) in receipts.into_iter().zip(samples) {
+            times.sort_unstable();
+            eprintln!("{name}: {} sources, median {:?}", sources.len(), times[5]);
+        }
+    }
 
     #[test]
     fn sha256_backend_matches_standard_vectors() {

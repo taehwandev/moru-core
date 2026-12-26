@@ -99,7 +99,7 @@ impl PretoolProcess {
         {
             return false;
         }
-        crate::pretool_guard::CallbackGuard::root(launcher, executable).is_some()
+        crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
     }
 }
 
