@@ -111,8 +111,7 @@ class LedgerHookDispatchTests(unittest.TestCase):
     def test_gate_template_and_other_hooks_do_not_resume(self):
         resume, _ = self._dispatch('gate-batch', gate_template=True)
         resume.assert_not_called()
-        with patch.object(agent_hook, 'handoff_hook', return_value=0):
-            resume, _ = self._dispatch('handoff')
+        resume, _ = self._dispatch('handoff')
         resume.assert_not_called()
 
 

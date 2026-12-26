@@ -14,6 +14,8 @@ import os
 import stat
 import subprocess
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -34,6 +36,17 @@ from support.path_inventory import ordered_paths
 
 
 RUNS_DIR = "runs"
+_PACKET_IGNORES = ContextVar("packet_ignores", default=None)
+
+
+@contextmanager
+def checkpoint_ignore_scope():
+    """Reuse definite Git answers only while reading one checkpoint."""
+    token = _PACKET_IGNORES.set({})
+    try:
+        yield
+    finally:
+        _PACKET_IGNORES.reset(token)
 
 
 def continuation_path(project: Path, run_id: str) -> Path:
@@ -101,6 +114,10 @@ def write_continuation_packet(project: Path, payload: dict[str, Any]) -> Path:
     except OSError as error:
         raise ContinuationPacketError([failure("local_boundary_unavailable", "")]) from error
     try:
+        # Recheck after opening the directory, even when the packet was
+        # ignored at the beginning of the checkpoint transaction.
+        if (answers := _PACKET_IGNORES.get()) is not None:
+            answers.clear()
         failures = boundary_failures(project, path)
         if failures:
             raise ContinuationPacketError(failures)
@@ -335,6 +352,11 @@ def _git_ignores(project: Path, path: Path) -> bool:
         # Only a definite answer (0 ignored, 1 not ignored) is kept.
         root = project.absolute()
         key = ("check-ignore", str(root), str(root / path))
+        answers = _PACKET_IGNORES.get()
+        if answers is not None:
+            if key not in answers:
+                answers[key] = _check_ignore(project, path)
+            return answers[key]
         return stable_read(key, lambda: _check_ignore(project, path))
     except (OSError, _IndefiniteIgnore):
         return False
