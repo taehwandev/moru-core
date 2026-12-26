@@ -101,13 +101,13 @@ def node_graph_failures(
 
     anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
     contracts = [_node_contract(texts[doc], anatomy.get(doc)) for doc in nodes]
-    orphans, masks, cycles = _node_diagnostics(nodes, referenced, contracts, promoting)
+    orphans, masks = _node_diagnostics(nodes, referenced, contracts)
     for i, doc in enumerate(nodes):
         failures.extend(_node_contract_failures(doc, contracts[i], masks[i], resolve))
         if i in orphans:
             failures.append(f"{doc}: orphan node; no route rule or document reaches it")
 
-    failures.extend(_cycle_failures(promoting, cycles))
+    failures.extend(_cycle_failures(promoting))
     return failures
 
 
@@ -283,25 +283,14 @@ def _probe_raw_document_refs(texts, nodes, markdown_refs):
     return found, anatomy
 
 
-def _node_diagnostics(nodes, referenced, contracts, edges):
-    orphans = [i for i, doc in enumerate(nodes) if doc not in referenced]
-    facts = [anatomy for _, anatomy, _ in contracts]
+def _node_diagnostics(nodes, referenced, contracts):
+    orphans = {i for i, doc in enumerate(nodes) if doc not in referenced}
     masks = [
         int(not row["use_when"]) | (int(not row["skip_when"]) << 1)
         | (int(row["body_lines"] > NODE_MAX_BODY_LINES) << 2) | (int(not row["verification"]) << 3)
-        for row in facts
+        for _, row, _ in contracts
     ]
-    if nodes and len(nodes) <= 1024 and len(referenced) <= 2048:
-        payload = {"nodes": nodes, "referenced": sorted(referenced), "contracts": facts,
-                   "line_limit": NODE_MAX_BODY_LINES}
-        if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
-            payload["edges"] = edges
-        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-orphans", payload)
-        if (type(reply) is dict and reply.get("orphans") == orphans and reply.get("masks") == masks
-                and all(type(i) is int for i in reply["orphans"] + reply["masks"])):
-            graph = {key: reply[key] for key in ("cycles", "postorder") if key in reply}
-            return set(reply["orphans"]), reply["masks"], graph or None
-    return set(orphans), masks, None
+    return orphans, masks
 
 
 def _valid_anatomy(text, row):
@@ -382,12 +371,11 @@ def _valid_postorder(edges, order):
                for source, targets in edges.items() for target in targets if target in positions)
 
 
-def _cycle_failures(edges: dict[str, list[str]], prepared) -> list[str]:
+def _cycle_failures(edges: dict[str, list[str]]) -> list[str]:
     """Report each `requires`/`refines` cycle once, by its smallest member."""
 
     if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
-        reply = (prepared if prepared is not None else
-                 NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges}))
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges})
         if (type(reply) is dict and reply.get("cycles") == []
                 and _valid_postorder(edges, reply.get("postorder"))):
             return []

@@ -16,9 +16,7 @@ from typing import BinaryIO
 _REAL_SUBPROCESS_RUN = subprocess.run
 _PURE_READ_OPERATIONS = frozenset({
     ("--workflow-query-probe", "surface-rules-schema"),
-    ("--workflow-query-probe", "doc-first-seen"),
     ("--workflow-query-probe", "doc-modal-digest"),
-    ("--workflow-query-probe", "doc-graph-required-rows"),
 })
 _READ_MEMO: dict[tuple, dict] = {}
 _READ_MEMO_MAX = 128
@@ -171,7 +169,7 @@ def _process_environment(protocol, operation):
         "markdown-validation-batch", "surface-rules-schema",
         "raw-document-refs",
         "doc-graph-required-walk",
-        "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
+        "catalog-supported-values", "catalog-inferred-concern-note",
         "path-inventory", "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",
         "guided-sections-markdown", "kmp-project-nested-layout",
         "guidance-node-anatomy-batch",
