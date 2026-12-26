@@ -10,6 +10,8 @@ mod agent_entry_assembly;
 mod codex_operator_review;
 #[path = "doctor_diagnostics.rs"]
 mod doctor_diagnostics;
+#[path = "mailbox_hook_json.rs"]
+mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
 mod native_bundle;
 #[path = "preflight_policy.rs"]
@@ -1018,6 +1020,7 @@ impl CompletionProcess {
                 | "mailbox-hook-output-policy"
                 | "mailbox-hook-task-policy"),
             ) => mailbox_hook_policy::MailboxHookPolicy::probe(operation, &payload),
+            Some("mailbox-hook-json") => mailbox_hook_json::render(&payload),
             Some(
                 operation @ ("stable-launcher-root-guard"
                 | "stable-launcher-install-plan"),

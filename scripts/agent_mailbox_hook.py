@@ -118,6 +118,16 @@ def _output_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
     )
 
 
+def _hook_json_line(output: dict) -> str:
+    expected = json.dumps(output, ensure_ascii=False) + "\n"
+    context = output["hookSpecificOutput"]["additionalContext"]
+    if len(context) > 65536 or len(context.encode("utf-8", "surrogatepass")) > 65536:
+        return expected
+    return _exact_hook_policy(
+        "mailbox-hook-json", {"context": context}, {"line": expected},
+    )["line"]
+
+
 def _project(cwd: str) -> Path | None:
     try:
         current = Path(cwd).expanduser().resolve()
@@ -354,7 +364,7 @@ def _deliver(payload: dict, runtime: str) -> int:
     }, native=False)
     if not assembled["emit"]:
         return 0
-    sys.stdout.write(json.dumps(assembled["output"], ensure_ascii=False) + "\n")
+    sys.stdout.write(_hook_json_line(assembled["output"]))
     sys.stdout.flush()
     from agent_inprocess import prompt_receipt
 
