@@ -408,18 +408,41 @@ def describe(name: str, entry: Optional[dict], items: list[dict]) -> str:
     return f"{name}: {_format_entry_body_python(row, outcome)}"
 
 
+def _ready_index(events: list[list[Any]]) -> Optional[int]:
+    selected = None
+    for index in reversed(range(len(events))):
+        kind, current = events[index]
+        if kind == "preparing" or (kind == "ready" and not current):
+            break
+        if current:
+            selected = index
+            break
+    if not events or len(events) > MAX_PROBE_ROWS:
+        return selected
+    return _exact_live_device_policy(
+        "live-device-ready-selection", {"events": events}, {"index": selected},
+    )["index"]
+
+
 def ready_line(project: Path, name: str, since: float) -> Optional[str]:
     """How ``name``'s newest start ended at or after ``since``: ready or failed; None while it prepares."""
-    rows = []
+    candidates, events = [], []
     for entry in by_device(read_events(project)).get(name, []):
-        ev = entry["event"]
-        row: dict[str, Any] = {"event": _kind(entry), "moment": _since_epoch(entry.get("time", "")) or 0.0,
-                               "time": entry.get("time", "?"), "files": _strings(ev.get("files"))}
-        for key in ("package", "ms", "reason", "detail"):
-            if key in ev:
-                row[key] = ev[key]
-        rows.append(row)
-    return _evaluate_outcome_policy("ready_line", {"since": since, "entries": rows})["line"]
+        kind = _kind(entry)
+        if kind not in ("ready", "preparing") and not (
+            kind == "failed" and entry["event"].get("reason") == "prepare"
+        ):
+            continue
+        candidates.append(entry)
+        events.append([kind, (_since_epoch(entry.get("time", "")) or 0.0) >= since])
+    index = _ready_index(events)
+    if index is None:
+        return None
+    entry = candidates[index]
+    ev = entry["event"]
+    if _kind(entry) == "ready":
+        return f"ready for {ev.get('package', '?')}"
+    return _format_entry_body_python({**ev, "time": entry.get("time", "?")}, None)
 
 
 def _live_line(name: str, last: dict, ready: Optional[dict], preparation: Optional[dict]) -> str:

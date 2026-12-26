@@ -18,13 +18,14 @@ if str(SCRIPTS) not in sys.path:
 
 import live_device  # noqa: E402
 import live_device_arm  # noqa: E402
-from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS  # noqa: E402
+from support.native_probe_transport import _ISOLATED_COMPLETION_OPERATIONS, _process_environment  # noqa: E402
 
 
 class LiveDevicePolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_live_device_policy_ops(self) -> None:
         expected = {
             "live-device-cli-parse",
+            "live-device-ready-selection",
             "live-device-outcome-policy",
             "live-device-describe-policy",
             "live-device-arm-policy",
@@ -197,6 +198,47 @@ class LiveDevicePolicyNativeTests(unittest.TestCase):
                       mock.patch.object(live_device.NativeProbe, "request", return_value={"forged": True})):
                     self.assertEqual(live_device._evaluate_arm_policy(mode, payload), expected)
 
+    def test_ready_selection_isolated_exact_and_bounded(self):
+        op = "live-device-ready-selection"
+        with mock.patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE": "omit"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", op),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+        events = [["ready", True], ["failed", False]]
+        with (mock.patch.object(live_device.NativeProbe, "available", return_value=True) as available,
+              mock.patch.object(live_device.NativeProbe, "request", return_value={"index": 0}) as probe):
+            self.assertEqual(live_device._ready_index(events), 0)
+            probe.assert_called_once_with("--completion-probe", op, {"events": events})
+            for reply in (None, {}, {"index": False}, {"index": -1}, {"index": 1},
+                          {"index": 3}, {"index": None}, {"index": 0, "extra": True}):
+                probe.return_value = reply
+                result = live_device._ready_index(events)
+                self.assertIs(type(result), int)
+                self.assertEqual(result, 0)
+            probe.return_value = {"index": 0}
+            self.assertIsNone(live_device._ready_index(events + [["preparing", True]]))
+            self.assertIsNone(live_device._ready_index(events + [["ready", False]]))
+            probe.reset_mock()
+            self.assertIsNone(live_device._ready_index([]))
+            self.assertEqual(live_device._ready_index(events * 2049), 4096)
+            available.return_value = False
+            self.assertEqual(live_device._ready_index(events + [["failed", True]]), 2)
+            probe.assert_not_called()
+
+    def test_ready_poll_keeps_original_failure_details_local(self):
+        stamp = "1970-01-01T00:00:10Z"
+        rows = [{"platform": "ios", "device": "sim", "time": stamp, "event": event} for event in (
+            {"event": "ready", "package": "private.app"},
+            {"event": "failed", "reason": "prepare", "detail": "first\nsecond", "files": ["a"], "ms": 1200},
+            {"event": "failed", "reason": "save"},
+        )]
+        with (mock.patch.object(live_device, "read_events", return_value=rows),
+              mock.patch.object(live_device.NativeProbe, "available", return_value=True),
+              mock.patch.object(live_device.NativeProbe, "request", return_value={"index": 1}) as probe):
+            self.assertEqual(live_device.ready_line(ROOT, "ios sim", 10),
+                             f"failed {stamp} a in 1.2s; reason: prepare; detail: first")
+            probe.assert_called_once_with("--completion-probe", "live-device-ready-selection",
+                                          {"events": [["ready", True], ["failed", True]]})
+
     def test_main_start_and_ready_line_wire_native_probes_with_safe_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -229,7 +271,7 @@ class LiveDevicePolicyNativeTests(unittest.TestCase):
                 code = live_device.main(["start", "--project", str(project)])
             self.assertEqual(code, 0)
             self.assertEqual(out.getvalue().strip(), "android emu-1: ready for dev.moru.app")
-            self.assertEqual(seen_ops, ["live-device-cli-parse", "live-device-outcome-policy"])
+            self.assertEqual(seen_ops, ["live-device-cli-parse", "live-device-ready-selection"])
 
 
 if __name__ == "__main__":

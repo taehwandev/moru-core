@@ -34,6 +34,8 @@ mod doctor_validation_policy;
 mod exhaustive_remaining_plan;
 #[path = "grok_refresh_line.rs"]
 mod grok_refresh_line;
+#[path = "live_device_ready_selection.rs"]
+mod live_device_ready_selection;
 #[path = "mailbox_hook_json.rs"]
 mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
@@ -1560,6 +1562,7 @@ impl CompletionProcess {
             Some("live-device-check-selection") => {
                 live_device_report::LiveDeviceReport::check(&payload)
             }
+            Some("live-device-ready-selection") => live_device_ready_selection::select(&payload),
             Some(
                 operation @ ("live-device-cli-parse"
                 | "live-device-outcome-policy"
