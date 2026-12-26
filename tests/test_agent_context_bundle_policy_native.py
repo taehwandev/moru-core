@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -22,8 +23,45 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class ContextBundlePolicyNativeTests(unittest.TestCase):
+    def test_local_selection_is_stable_and_score_only(self):
+        from support.native_probe_transport import _process_environment
+
+        op = "context-bundle-selection"
+        rows = [(score, {"id": i, "summary": "private"}) for i, score in enumerate([2, 1, 2, 3, 2])]
+        expected = [item for _, item in sorted(rows, key=lambda pair: -pair[0])[:3]]
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value={"indices": [3, 0, 2]}
+        ) as request:
+            self.assertEqual(expected, acb._bounded_memories(rows))
+            request.assert_called_once_with("--completion-probe", op, {"scores": [2, 1, 2, 3, 2], "max_items": 3})
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(_process_environment("--completion-probe", op)))
+
+    def test_local_selection_rejects_invalid_plans_before_clipping(self):
+        rows = [(1, {"summary": "😀" * 50}), (1, {"summary": "later"}),
+                (2, {"summary": "x" * 1160}), (1, {"summary": "last"})]
+        expected = [rows[2][1], {"summary": "😀" * 37 + "..."}]
+        for reply in (None, OSError(), {"indices": [2, 1, 0]}, {"indices": [2, 0, 99]},
+                      {"indices": [2, False, 1]}, {"indices": [2, 0, 1], "extra": True}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=[reply]
+            ) as request:
+                self.assertEqual(expected, acb._bounded_memories(rows))
+                request.assert_called_once()
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(NativeProbe, "request") as request:
+            self.assertEqual(expected, acb._bounded_memories(rows))
+            request.assert_not_called()
+
+    def test_local_selection_skips_small_and_oversized_batches(self):
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(NativeProbe, "request") as request:
+            for size in (0, 3, 4097):
+                rows = [(1, {"summary": str(i)}) for i in range(size)]
+                self.assertEqual([item for _, item in rows[:3]], acb._bounded_memories(rows))
+            request.assert_not_called()
+
     def test_operations_are_registered_as_isolated_completion_probes(self) -> None:
         for op in (
+            "context-bundle-selection",
             "context-bundle-cli-parse",
             "context-bundle-terms-policy",
             "context-bundle-budget-policy",

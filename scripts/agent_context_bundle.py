@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import date
+import heapq
 import json
 import re
 import sys
@@ -222,12 +223,18 @@ def _native_bundle(root, route, required_docs, query, worker_id):
 
 
 def _bounded_memories(scored: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
-    scored.sort(key=lambda item: item[0], reverse=True)
+    # Only the first MAX_MEMORY_ITEMS can survive the character budget.
+    indices = heapq.nlargest(MAX_MEMORY_ITEMS, range(len(scored)), key=lambda i: scored[i][0])
+    if MAX_MEMORY_ITEMS < len(scored) <= 4096:
+        indices = _exact_bundle_policy(
+            "context-bundle-selection",
+            {"scores": [score for score, _ in scored], "max_items": MAX_MEMORY_ITEMS},
+            {"indices": indices},
+        )["indices"]
     selected: list[dict[str, Any]] = []
     used_chars = 0
-    for _, item in scored:
-        if len(selected) >= MAX_MEMORY_ITEMS:
-            break
+    for index in indices:
+        item = scored[index][1]
         text_len = len(item["summary"])
         if used_chars + text_len > MAX_MEMORY_CHARS:
             remaining = MAX_MEMORY_CHARS - used_chars

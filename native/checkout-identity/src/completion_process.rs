@@ -158,6 +158,8 @@ mod aux_worktrees_policy;
 mod context_budget_policy;
 #[path = "context_bundle_policy.rs"]
 mod context_bundle_policy;
+#[path = "context_bundle_selection.rs"]
+mod context_bundle_selection;
 #[path = "hq_decision_ingress.rs"]
 pub(crate) mod hq_decision_ingress;
 #[path = "hq_decision_cli.rs"]
@@ -1030,6 +1032,9 @@ impl CompletionProcess {
                 | "context-budget-measure"
                 | "context-budget-truncate-plan"),
             ) => context_budget_policy::ContextBudgetPolicy::probe(operation, &payload),
+            Some("context-bundle-selection") => {
+                context_bundle_selection::ContextBundleSelection::plan(&payload)
+            }
             Some(
                 operation @ ("context-bundle-cli-parse"
                 | "context-bundle-terms-policy"
