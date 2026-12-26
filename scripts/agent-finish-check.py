@@ -818,8 +818,15 @@ def _evaluate_route_gates(
     gate_signals: list[dict[str, str]] = []
     gate_route = route
     if gate_evidence_ledger.get("tests_not_applicable"):
-        gate_route = {**route, "gates": [gate for gate in route["gates"] if gate != "tests"]}
         add_gate_signal(gate_signals, "SUCCESS", "tests", "not applicable", "verified no-change review")
+        remaining = [gate for gate in route["gates"] if gate != "tests"]
+        reply = NativeProbe.request("--completion-probe", "finish-exempt-route", {
+            "gates": route["gates"], "tests_not_applicable": gate_evidence_ledger["tests_not_applicable"],
+        })
+        if isinstance(reply, dict) and reply == {"gates": remaining, "signal": gate_signals[0]}:
+            remaining = reply["gates"].copy()
+            gate_signals[0] = reply["signal"].copy()
+        gate_route = {**route, "gates": remaining}
     required_gates, missed_gates, gate_policy_failures = check_required_gates(
         gate_route,
         gate_evidence,

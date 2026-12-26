@@ -41,6 +41,8 @@ mod workflow_routing_policy;
 
 #[path = "finish_drift_receipts.rs"]
 mod finish_drift_receipts;
+#[path = "finish_exempt_route.rs"]
+mod finish_exempt_route;
 #[path = "finish_failure_plan.rs"]
 mod finish_failure_plan;
 #[path = "finish_pending_verification.rs"]
@@ -1187,6 +1189,7 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-exempt-route") => finish_exempt_route::probe(&payload),
             Some("finish-pending-verification") => finish_pending_verification::probe(&payload),
             Some("finish-skill-followup") => finish_skill_followup::probe(&payload),
             Some("finish-failure-plan") => finish_failure_plan::probe(&payload),
