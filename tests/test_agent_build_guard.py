@@ -36,6 +36,23 @@ class BuildGuardTests(unittest.TestCase):
         self.assertNotIn("updatedInput", answer)
         return answer["permissionDecisionReason"].split("\n", 1)[1]
 
+    def test_heredoc_bodies_are_data_unless_a_shell_reads_them(self):
+        from agent_build_guard import shell_kind
+
+        for command, kind in (
+            ("python3 - <<'E'\n# it's data\nE\necho ok", None),
+            ("cat > note <<'E'\nnpm test\nE", None),
+            ("cat > note <<E\nit's npm test\nE", None),
+            ("cat <<'E'\nit's\nE\nnpm test", "suite"),
+            ("bash <<'E'\nnpm test\nE", "suite"),
+            ("cat <<'E' | sh -s\nnpm test\nE", "suite"),
+            ("cat <<E\n$(npm test)\nE", "suite"),
+            ("cat <<'E'\nnpm test", "suite"),
+            ("# <<'E'\nnpm test\nE", "suite"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(kind, shell_kind(command))
+
     def test_runtime(self):
         command = "node --test a.ts; echo requires-approval"
         for runtime in ("codex", "claude"):
