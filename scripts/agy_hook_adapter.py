@@ -459,6 +459,25 @@ def stop(payload: dict) -> dict:
     return verdict
 
 
+def _stop_request_fields(execution: int, counter: dict) -> dict:
+    repeated = execution >= 1
+    # A repeated execution already activates Stop even with a malformed counter.
+    continued = not repeated and int(counter.get("continuations", 0)) >= 1
+    active = repeated or continued
+    expected = {"hook_event_name": "Stop", "stop_hook_active": active}
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", "agy-stop-request", {
+            "repeated": repeated, "continued": continued,
+        })
+    except Exception:  # Probe failure must never skip the Stop gate.
+        return expected
+    if type(reply) is dict and reply == expected and reply["stop_hook_active"] is active:
+        return reply
+    return expected
+
+
 def _stop_verdict(payload: dict) -> dict:
     if payload.get("error") == "rate_limit":
         from agent_leader_quota import rejected_until
@@ -475,8 +494,7 @@ def _stop_verdict(payload: dict) -> dict:
     except (TypeError, ValueError):
         execution = 0
     counter_path, counter = continuations_for(payload)
-    claude = {"session_id": session_id(payload), "cwd": cwd, "hook_event_name": "Stop",
-              "stop_hook_active": execution >= 1 or int(counter.get("continuations", 0)) >= 1}
+    claude = {"session_id": session_id(payload), "cwd": cwd, **_stop_request_fields(execution, counter)}
     out = parse_json(run_script("claude_stop_gate.py", [], claude, cwd, {"MORU_STOP_RUNTIME": RUNTIME}))
     if out.get("decision") == "block":
         count_continuation(counter_path, counter)

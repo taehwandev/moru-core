@@ -591,6 +591,8 @@ mod claude_stop_context;
 mod claude_stop_continuation;
 #[path = "agy_pretool_response.rs"]
 mod agy_pretool_response;
+#[path = "agy_stop_request.rs"]
+mod agy_stop_request;
 #[path = "agy_delivery_order.rs"]
 mod agy_delivery_order;
 #[path = "agy_invocation_context.rs"]
@@ -1925,6 +1927,7 @@ impl CompletionProcess {
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
+            Some("agy-stop-request") => agy_stop_request::project(&payload),
             Some("agy-pretool-response") => agy_pretool_response::select(&payload),
             Some("agy-inflight") => agy_inflight::probe(&payload),
             Some("agy-pretool-plan") => crate::agy_hook_process::AgyHookProcess::pretool_plan(&payload),
