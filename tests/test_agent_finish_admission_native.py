@@ -62,6 +62,7 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
             for op in (
                 "finish-drift-receipts",
                 "finish-failure-plan",
+                "finish-pending-verification",
                 "finish-worker-boundary",
                 "finish-retrospective-decision",
                 "finish-read-only-mode",
@@ -101,6 +102,36 @@ class FinishAdmissionPolicyNativeTests(unittest.TestCase):
                     ],
                 })
                 self.assertEqual(result.split("snapshot check; ")[-1], "; ".join(lines))
+
+    def test_pending_verification_preserves_only_completed_test_evidence(self):
+        message = "tests verification has 65 pending targets; run the next verification batch (first: a)"
+        for count, batch in ((0, []), (65, ["a", "private"])):
+            exact = {"withdraw": bool(count), "failure": message if count else None}
+            for reply in (None, {}, exact, dict(exact, extra=True), dict(exact, failure="forged"),
+                          {"withdraw": False, "failure": None}, {"withdraw": True, "failure": message},
+                          {"withdraw": 1, "failure": None}, []):
+                evidence = {"tests": "local", "review hook": "ok"}
+                ledger = {"has_observed_test_attempt": True}
+                failures = []
+                with (
+                    self.subTest(count=count, reply=reply),
+                    mock.patch.object(finish, "merge_gate_evidence_from_ledger", return_value=(evidence, ledger)),
+                    mock.patch.object(finish, "incomplete_gate_evidence_failures", return_value=[]),
+                    mock.patch("agent_next_action.pending_observed_batch", return_value=(count, batch)),
+                    mock.patch.object(finish, "enforce_review_hook_attestation"),
+                    mock.patch.object(finish, "_no_change_test_exemption", return_value=False),
+                    mock.patch("agent_observed_tests.enforce_observed_test_execution"),
+                    mock.patch.object(finish.NativeProbe, "request", return_value=reply) as probe,
+                ):
+                    result, _ = finish._validated_gate_evidence(
+                        route={}, project=self.root, rules=self.root,
+                        evidence_path=self.root / "run", failures=failures,
+                    )
+                    probe.assert_called_once_with("--completion-probe", "finish-pending-verification",
+                                                  {"count": count, "first": "a" if count else None})
+                    self.assertEqual(result, {"review hook": "ok"} if count else
+                                     {"tests": "local", "review hook": "ok"})
+                    self.assertEqual(failures, [message] if count else [])
 
     def test_worker_boundary_dispatches_native_and_rejects_forged_allow(self) -> None:
         worker_ev = self.root / "worker/preflight.json"

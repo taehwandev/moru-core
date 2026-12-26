@@ -43,6 +43,8 @@ mod workflow_routing_policy;
 mod finish_drift_receipts;
 #[path = "finish_failure_plan.rs"]
 mod finish_failure_plan;
+#[path = "finish_pending_verification.rs"]
+mod finish_pending_verification;
 #[path = "finish_review_freshness.rs"]
 mod finish_review_freshness;
 #[path = "finish_skill_followup.rs"]
@@ -1185,6 +1187,7 @@ impl CompletionProcess {
                 | "finish-status-select-run"
                 | "finish-status-classify"),
             ) => finish_status_policy::FinishStatusPolicy::probe(operation, &payload),
+            Some("finish-pending-verification") => finish_pending_verification::probe(&payload),
             Some("finish-skill-followup") => finish_skill_followup::probe(&payload),
             Some("finish-failure-plan") => finish_failure_plan::probe(&payload),
             Some("finish-drift-receipts") => finish_drift_receipts::probe(&payload),

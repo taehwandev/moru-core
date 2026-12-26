@@ -566,10 +566,18 @@ def _validated_gate_evidence(
         from agent_next_action import pending_observed_batch
 
         count, batch = pending_observed_batch(project, rules, evidence_path)
-        if count:
+        first = batch[0] if count else None
+        failure = (f"tests verification has {count} pending targets; "
+                   f"run the next verification batch (first: {first})") if count else None
+        reply = NativeProbe.request("--completion-probe", "finish-pending-verification", {
+            "count": count, "first": first,
+        })
+        if (isinstance(reply, dict) and reply.get("withdraw") is bool(count)
+                and reply == {"withdraw": bool(count), "failure": failure}):
+            failure = reply["failure"]
+        if failure is not None:
             gate_evidence.pop("tests")
-            failures.append(f"tests verification has {count} pending targets; "
-                            f"run the next verification batch (first: {batch[0]})")
+            failures.append(failure)
     enforce_review_hook_attestation(
         route=route,
         project=project,
