@@ -571,6 +571,12 @@ mod work_cards_lifecycle_policy;
 mod work_cards_resume_policy;
 #[path = "next_action_policy.rs"]
 mod next_action_policy;
+#[path = "next_action_cli_gate_policy.rs"]
+mod next_action_cli_gate_policy;
+#[path = "next_runtime_identity_policy.rs"]
+mod next_runtime_identity_policy;
+#[path = "next_session_resolution_policy.rs"]
+mod next_session_resolution_policy;
 #[path = "review_packet_policy.rs"]
 mod review_packet_policy;
 #[path = "mailbox_policy_probe.rs"]
@@ -1238,6 +1244,15 @@ impl CompletionProcess {
                 | "next-action-step-decision"
                 | "next-action-render-markdown"),
             ) => next_action_policy::NextActionPolicy::probe(operation, &payload),
+            Some("next-action-cli-gate-policy") => {
+                next_action_cli_gate_policy::NextActionCliGatePolicy::probe(&payload)
+            }
+            Some("next-runtime-identity-policy") => {
+                next_runtime_identity_policy::NextRuntimeIdentityPolicy::probe(&payload)
+            }
+            Some("next-session-resolution-policy") => {
+                next_session_resolution_policy::NextSessionResolutionPolicy::probe(&payload)
+            }
             Some(
                 operation @ ("review-packet-validate-inputs"
                 | "review-packet-validate-checks"
