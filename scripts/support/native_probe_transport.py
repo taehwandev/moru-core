@@ -17,6 +17,7 @@ _REAL_SUBPROCESS_RUN = subprocess.run
 _PURE_READ_OPERATIONS = frozenset({
     ("--workflow-query-probe", "surface-rules-schema"),
     ("--workflow-query-probe", "doc-first-seen"),
+    ("--workflow-query-probe", "doc-manifest-resolution"),
     ("--workflow-query-probe", "doc-modal-digest"),
     ("--workflow-query-probe", "doc-graph-required-rows"),
 })
@@ -305,6 +306,7 @@ def _process_environment(protocol, operation):
         "extract-offline-files",
         "doc-entrypoint-corpus",
         "doc-guidance-batch",
+        "doc-manifest-resolution",
         "route-initial-contracts",
     }
     isolated_registry = protocol == "--registry-read-probe" and operation in {

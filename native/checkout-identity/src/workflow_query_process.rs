@@ -184,7 +184,7 @@ impl WorkflowQueryProcess {
             "project-signal-candidates" => project_signal_candidates::candidates(&payload()?),
             "doc-entrypoint-corpus" => entrypoint_corpus::digests(&payload()?),
             "doc-guidance-batch" => guidance_batch::resolve(&payload()?),
-            operation @ ("doc-modal-digest" | "doc-first-seen") => {
+            operation @ ("doc-modal-digest" | "doc-first-seen" | "doc-manifest-resolution") => {
                 doc_resolution::resolve(operation, &payload()?)
             }
             operation @ ("catalog-supported-values"

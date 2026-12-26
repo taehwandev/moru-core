@@ -879,48 +879,9 @@ def _document_resolution(
     manifest and must fail once with concrete repair targets.
     """
 
-    if missing:
-        return {
-            "status": "invalid_manifest",
-            "terminal": True,
-            "reason": "Route references missing document paths.",
-        }
-    if search_outcome.backend == "fixed-route":
-        return {
-            "status": "resolved",
-            "terminal": True,
-            "reason": "The fixed cleanup route uses its deterministic safety contract.",
-        }
-    if search_outcome.backend == "owner-lookup":
-        return {
-            "status": "resolved",
-            "terminal": True,
-            "reason": "A verified lookup owner makes broad document search unnecessary; required guidance is preserved.",
-        }
-    if search_outcome.backend == "not-run":
-        return {
-            "status": "not_searched",
-            "terminal": True,
-            "reason": "No request text was given, so natural-language document search did not run.",
-        }
-    if search_outcome.backend == "deterministic-route":
-        return {
-            "status": "resolved",
-            "terminal": True,
-            "reason": "Deterministic command, concern, and owner/action surface rules selected documents without natural-language search.",
-        }
-    if not search_seed_docs:
-        source = "Wikimap" if search_outcome.backend == "wikimap" else "local recovery search"
-        return {
-            "status": "no_matches",
-            "terminal": True,
-            "reason": f"{source} completed without matching project documents.",
-        }
-    return {
-        "status": "resolved",
-        "terminal": True,
-        "reason": "Natural-language document discovery returned candidate documents.",
-    }
+    from workflow_doc_resolution import manifest_resolution
+
+    return manifest_resolution(search_outcome.backend, bool(search_seed_docs), bool(missing))
 
 
 # Gate -> guidance mapping for gates that `automatic_docs` does not own.  The
