@@ -140,6 +140,32 @@ def project_memory_closeout_failures(route: dict[str, Any], gate_evidence: dict[
     )
 
 
+def reconcile_failed_gate(
+    signals: list[dict[str, str]], target: str, evidence: str
+) -> None:
+    """Replace all stale signals in place after a final freshness rejection."""
+    known = (REVIEW_HOOK_GATE, "retrospective check")
+    gates = [row.get("gate") for row in signals]
+    reply = NativeProbe.request("--completion-probe", "finish-reconcile-signals", {
+        "target": target,
+        "gates": [gate if gate in known else "other" for gate in gates],
+    })
+    # Never let an adapter retain a revoked success or discard another gate.
+    if type(reply) is dict and reply.keys() == {"keep", "replacement"}:
+        keep = reply["keep"]
+        replacement = reply["replacement"]
+        if (
+            type(keep) is list and len(keep) == len(signals)
+            and all(flag is (gate != target) for flag, gate in zip(keep, gates))
+            and replacement == {"gate": target, "signal": "FAIL", "status": "failed"}
+        ):
+            signals[:] = [row for row, retain in zip(signals, keep) if retain]
+            add_gate_signal(signals, replacement["signal"], target, replacement["status"], evidence)
+            return
+    signals[:] = [row for row in signals if row.get("gate") != target]
+    add_gate_signal(signals, "FAIL", target, "failed", evidence)
+
+
 def revalidate_project_memory_closeout(
     route: dict[str, Any],
     project: Path,
@@ -154,8 +180,7 @@ def revalidate_project_memory_closeout(
         return
     failures.extend(error for error in memory_failures if error not in failures)
     gate_policy_failures.extend(error for error in memory_failures if error not in gate_policy_failures)
-    gate_signals[:] = [signal for signal in gate_signals if signal.get("gate") != "retrospective check"]
-    add_gate_signal(gate_signals, "FAIL", "retrospective check", "failed", "; ".join(memory_failures))
+    reconcile_failed_gate(gate_signals, "retrospective check", "; ".join(memory_failures))
 
 
 def check_required_gates(

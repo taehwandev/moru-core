@@ -1,4 +1,4 @@
-//! Owner: finish check-step policy decisions (read-only drift, preflight VibeGuard, capsule bindings, Grill-Me dispatch).
+//! Owner: finish check-step policy decisions (read-only drift, preflight VibeGuard, capsule bindings, stale signals, Grill-Me dispatch).
 //! Allowed imports: serde_json, std collections, and private finish_check_grill_me submodule.
 //! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
 //! Callers/tests: agent_finish_check_steps; test_finish_check_steps_native_callers.
@@ -19,9 +19,36 @@ impl FinishCheckSteps {
             "finish-request-intake-check" => FinishGrillMe::request_intake(payload),
             "finish-grill-me-check" => FinishGrillMe::grill_me_check(payload),
             "finish-readonly-and-vibeguard" => Self::readonly_and_vibeguard(payload),
+            "finish-reconcile-signals" => Self::reconcile_signals(payload),
             "finish-gate-bindings-check" => Self::gate_bindings(payload),
             _ => None,
         }
+    }
+
+    // Freshness was already rejected by the caller. Never accept evidence here.
+    fn reconcile_signals(payload: &Value) -> Option<Value> {
+        let obj = payload.as_object()?;
+        let target = obj.get("target")?.as_str()?;
+        let gates = obj.get("gates")?.as_array()?;
+        if obj.len() != 2 || gates.len() > 512 {
+            return None;
+        }
+        if !matches!(target, "review hook" | "retrospective check") {
+            return None;
+        }
+        let mut keep = Vec::with_capacity(gates.len());
+        for gate in gates {
+            match gate.as_str()? {
+                name @ ("review hook" | "retrospective check" | "other") => {
+                    keep.push(name != target);
+                }
+                _ => return None,
+            }
+        }
+        Some(json!({
+            "keep": keep,
+            "replacement": {"gate": target, "signal": "FAIL", "status": "failed"}
+        }))
     }
 
     fn is_sha256(value: &str) -> bool {
@@ -205,6 +232,31 @@ impl FinishCheckSteps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconciliation_removes_every_stale_row_only() {
+        let gates = json!(["review hook", "other", "retrospective check", "review hook"]);
+        for (target, keep) in [
+            ("review hook", [false, true, true, false]),
+            ("retrospective check", [true, true, false, true]),
+        ] {
+            let plan = FinishCheckSteps::probe(
+                "finish-reconcile-signals",
+                &json!({"target": target, "gates": gates}),
+            );
+            assert_eq!(
+                plan,
+                Some(json!({
+                    "keep": keep,
+                    "replacement": {"gate": target, "signal": "FAIL", "status": "failed"}
+                }))
+            );
+        }
+        assert!(FinishCheckSteps::reconcile_signals(&json!({
+            "target": "tests", "gates": gates
+        }))
+        .is_none());
+    }
 
     #[test]
     fn combined_bindings_validate_optional_intake_and_keep_standalone_result() {

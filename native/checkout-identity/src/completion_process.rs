@@ -930,6 +930,7 @@ impl CompletionProcess {
                 operation @ ("finish-request-intake-check"
                 | "finish-grill-me-check"
                 | "finish-readonly-and-vibeguard"
+                | "finish-reconcile-signals"
                 | "finish-gate-bindings-check"),
             ) => finish_check_steps::FinishCheckSteps::probe(operation, &payload),
             Some("gate-record-template") => {
